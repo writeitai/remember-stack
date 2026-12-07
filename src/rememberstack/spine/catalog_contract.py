@@ -312,6 +312,7 @@ EXPECTED_INDEXES: Final = (
     "ix_relevidence_claim",
     "ix_resdec_entity",
     "ix_resdec_entity_live",
+    "ix_resdec_explicit",
     "ix_resdec_live",
     "ix_resdec_mention",
     "ix_review_pending",
@@ -409,7 +410,7 @@ EMPTY_AT_HEAD: Final = ("deployments", "entity_types", "predicates")
 EXPECTED_CONSTRAINT_COUNTS: Final = {
     "c": 136,
     "f": 161,
-    "n": 710,
+    "n": 711,
     "p": 96,
     "t": 7,
     "u": 40,

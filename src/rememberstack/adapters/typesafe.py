@@ -259,6 +259,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 except ValueError:
                     pass
             accounting_body: object = retry_body
+            unbilled = False
             if call is not None:
                 try:
                     accounting_body = provider_accounting_json(response)
@@ -272,6 +273,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
                     )
                 ):
                     call.unbilled()
+                    unbilled = True
             if transient_status:
                 # Ambiguous cost cannot resolve the slot, but any completion
                 # fields still prevent retrying a potentially billed request.
@@ -296,6 +298,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
                             body=accounting_body,
                             usage=failure.usage,
                             reported_cost=reported_cost,
+                            failed=not unbilled,
                         )
                     except (
                         ProviderAccountingError,
@@ -330,7 +333,13 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 if (
                     call is not None
                     and isinstance(accounting_body, dict)
-                    and "usage" in accounting_body
+                    and (
+                        "usage" in accounting_body
+                        or (
+                            reported_cost
+                            and has_wrapped_provider_charge(accounting_body)
+                        )
+                    )
                 ):
                     try:
                         failure.usage = _typesafe_usage(
@@ -345,6 +354,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
                             body=accounting_body,
                             usage=failure.usage,
                             reported_cost=reported_cost,
+                            failed=not unbilled,
                         )
                     except (
                         ProviderAccountingError,
@@ -400,16 +410,32 @@ def _record_cost(
     body: object,
     usage: ProviderCallUsage,
     reported_cost: bool,
+    failed: bool = False,
 ) -> None:
+    """Resolve a managed slot from the response's native identity and cost.
+
+    A failed response whose slot cannot be resolved, because it carries usage
+    but no native identity or a charge inside an error wrapper, raises
+    ``ProviderAccountingError``: the call may have been billed, so it must not
+    be repeated as an outage.
+    """
     if call is None or not isinstance(body, Mapping):
         return
     if reported_cost and has_wrapped_provider_charge(body):
+        if failed:
+            raise ProviderAccountingError(
+                "OpenRouter error response carried a wrapped provider charge"
+            )
         return
     identity = native_provider_id(
         body=body,
         response=response,
         header_name="x-generation-id" if reported_cost else "x-request-id",
     )
+    if identity is None and failed:
+        raise ProviderAccountingError(
+            "TypeSafe error response carried usage but no native request id"
+        )
     if identity is not None:
         call.record(
             native_id=identity,

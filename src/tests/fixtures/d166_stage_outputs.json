@@ -354,62 +354,62 @@
   ],
   "resolution_decisions": [
    {
-    "blocking_tier": "T0",
+    "blocking_tier": null,
     "decided_by": "auto",
     "entity": "Acme",
     "is_new_entity": false,
-    "method": "T4_small",
-    "resolver_version": "resolver-2026.11a",
+    "method": "T0",
+    "resolver_version": "resolver-2026.12a",
     "superseded": false,
     "surface_form": "Acme"
    },
    {
-    "blocking_tier": "T0",
+    "blocking_tier": null,
+    "decided_by": "auto",
+    "entity": "Acme",
+    "is_new_entity": false,
+    "method": "T0",
+    "resolver_version": "resolver-2026.12a",
+    "superseded": false,
+    "surface_form": "Acme"
+   },
+   {
+    "blocking_tier": null,
+    "decided_by": "auto",
+    "entity": "Acme",
+    "is_new_entity": false,
+    "method": "T0",
+    "resolver_version": "resolver-2026.12a",
+    "superseded": false,
+    "surface_form": "Acme"
+   },
+   {
+    "blocking_tier": null,
+    "decided_by": "auto",
+    "entity": "Acme",
+    "is_new_entity": true,
+    "method": "T0",
+    "resolver_version": "resolver-2026.12a",
+    "superseded": false,
+    "surface_form": "Acme"
+   },
+   {
+    "blocking_tier": null,
     "decided_by": "auto",
     "entity": "Alice Novak",
     "is_new_entity": false,
-    "method": "T4_small",
-    "resolver_version": "resolver-2026.11a",
+    "method": "T0",
+    "resolver_version": "resolver-2026.12a",
     "superseded": false,
     "surface_form": "Alice Novak"
    },
    {
     "blocking_tier": null,
     "decided_by": "auto",
-    "entity": "Acme",
-    "is_new_entity": false,
-    "method": "T0",
-    "resolver_version": "resolver-2026.11a",
-    "superseded": false,
-    "surface_form": "Acme"
-   },
-   {
-    "blocking_tier": null,
-    "decided_by": "auto",
-    "entity": "Acme",
-    "is_new_entity": false,
-    "method": "T0",
-    "resolver_version": "resolver-2026.11a",
-    "superseded": false,
-    "surface_form": "Acme"
-   },
-   {
-    "blocking_tier": null,
-    "decided_by": "auto",
-    "entity": "Acme",
-    "is_new_entity": true,
-    "method": "T0",
-    "resolver_version": "resolver-2026.11a",
-    "superseded": false,
-    "surface_form": "Acme"
-   },
-   {
-    "blocking_tier": null,
-    "decided_by": "auto",
     "entity": "Alice Novak",
     "is_new_entity": true,
     "method": "T0",
-    "resolver_version": "resolver-2026.11a",
+    "resolver_version": "resolver-2026.12a",
     "superseded": false,
     "surface_form": "Alice Novak"
    }

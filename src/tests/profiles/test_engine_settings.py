@@ -510,6 +510,44 @@ def test_readiness_reports_the_checked_fact_settings(
     assert bindings["fact_adjudication"] == "jev-latest"
 
 
+def test_setup_fails_when_the_binding_cutover_does_not_verify(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D167 §3.1.2: a binding rebuild that does not verify fails setup before
+    anything after it runs, so Compose never starts the workers with document
+    replay off."""
+    from rememberstack.profiles import selfhost
+    from rememberstack.spine import DeploymentBootstrapper
+    from rememberstack.spine.document_bindings import DocumentBindingRebuilder
+    from rememberstack.spine.document_bindings import DocumentBindingRebuildError
+    from rememberstack.spine.section_index_backfill import SectionIndexBackfill
+
+    later: list[str] = []
+
+    def unverified(self: object, *, deployment_id: object) -> bool:
+        raise DocumentBindingRebuildError("not every live decision is represented")
+
+    monkeypatch.setattr(selfhost, "_migration_config", lambda **_: None)
+    monkeypatch.setattr(selfhost.command, "upgrade", lambda **_: None)
+    monkeypatch.setattr(
+        DeploymentBootstrapper, "bootstrap_deployment", lambda *_, **__: None
+    )
+    monkeypatch.setattr(DocumentBindingRebuilder, "rebuild_if_needed", unverified)
+    monkeypatch.setattr(
+        SectionIndexBackfill, "run", lambda *_, **__: later.append("backfill")
+    )
+    profile = SelfHostProfile.from_settings(_settings())
+    try:
+        for store in ("_raw_store", "_artifact_store", "_corpusfs_store"):
+            monkeypatch.setattr(getattr(profile, store), "ensure_bucket", lambda: None)
+        monkeypatch.setattr(profile, "_reconcile_processing_layers", lambda: None)
+        with pytest.raises(DocumentBindingRebuildError):
+            profile.setup()
+    finally:
+        profile.close()
+    assert later == []  # setup stopped at the cutover
+
+
 @pytest.mark.parametrize("engine", ("jev", "prompt"))
 def test_identity_convergence_uses_the_primary_jev_client_only(
     monkeypatch: pytest.MonkeyPatch, engine: str
@@ -609,8 +647,9 @@ def test_a_deployment_without_a_routable_jev_release_refuses_to_build(
     overrides: dict[str, object],
     message: str,
 ) -> None:
-    """D166 §4.1, §7.3, §13: whatever the facts layer says, the profile
-    refuses when identity could not ask Jev, instead of failing its slots."""
+    """D166 §4.1, §7.3, §13 and D167 §3.2: whatever the facts layer says, the
+    profile refuses when identity or recognition could not ask Jev, instead of
+    failing its slots."""
     from rememberstack.adapters.typesafe import ConfigurationError
 
     monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
@@ -644,6 +683,45 @@ def test_the_direct_route_with_its_key_builds_and_maps_the_release(
     convergence = profile.identity_convergence()
     convergence._systemone.close()  # type: ignore[attr-defined]  # noqa: SLF001
     assert convergence._wire_model == "jev-1.14.0"  # noqa: SLF001
+
+
+@pytest.mark.parametrize("engine", ("prompt", "jev"))
+@pytest.mark.parametrize(
+    ("route", "wire_model"),
+    (("openrouter", "typesafe/jev-1.14"), ("typesafe", "jev-1.14.0")),
+)
+def test_recognition_asks_the_primary_jev_route_whatever_the_fact_engine(
+    monkeypatch: pytest.MonkeyPatch, engine: str, route: str, wire_model: str
+) -> None:
+    """D167 §3.2: T4 is one Jev Choice on the primary client under the pinned
+    release's wire id, never the fact engine's backup, and readiness reports
+    the recognition bindings."""
+    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
+    from rememberstack.model import PipelineStage
+    from rememberstack.model import T4_MATCH_ACCEPT
+    from rememberstack.spine import RESOLVER_VERSION
+
+    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
+    monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", "native-key")
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", route)
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_API_KEY", "direct-key")
+    profile = _bare_profile()
+    handler = profile._handler(stage=PipelineStage.NORMALIZE_RELATIONS)  # noqa: SLF001
+    resolver = handler._resolver  # type: ignore[attr-defined]  # noqa: SLF001
+    client = resolver._systemone  # noqa: SLF001
+    assert type(client) is TypeSafeSystemOneClient
+    client.close()
+    assert resolver._wire_model == wire_model  # noqa: SLF001
+    bindings = profile._model_bindings()  # noqa: SLF001
+    assert bindings["entity_resolution"] == "jev-1.14"
+    assert bindings["resolver_version"] == RESOLVER_VERSION
+    assert bindings["t4_match_accept"] == str(T4_MATCH_ACCEPT)
+    assert bindings.get("systemone_route") == (None if route == "typesafe" else route)
+    # the backup serves fact adjudication only (§11)
+    assert bindings.get("systemone_backup") == (
+        "openai_decisions" if engine == "jev" else "none"
+    )
 
 
 class _VerifiedRoute:

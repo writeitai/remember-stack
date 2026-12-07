@@ -39,6 +39,7 @@ from rememberstack.adapters import PostgresP1Index
 from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import NoopCostMeter
+from rememberstack.adapters.testing.systemone import RecordingSystemOne
 from rememberstack.core import BLOCKIZER_VERSION
 from rememberstack.core import blocks_from_sidecar
 from rememberstack.core import chunker_version
@@ -58,15 +59,24 @@ from rememberstack.model import IngestedVersion
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
 from rememberstack.model import ProcessingTarget
+from rememberstack.model import ResolverConfig
 from rememberstack.model import RunResultOutcome
+from rememberstack.spine import CascadeResolver
 from rememberstack.spine import ChunkCatalog
 from rememberstack.spine import ClaimCatalog
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import DocumentCatalog
+from rememberstack.spine import EntityProfileRefresher
+from rememberstack.spine import EntityRegistry
+from rememberstack.spine import FactCatalog
 from rememberstack.spine import ForgetCatalog
+from rememberstack.spine import RESOLVER_VERSION
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
 from rememberstack.spine.document_inventory import DocumentInventory
+from rememberstack.spine.entity_registry import normalized_lemma
+from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
+from rememberstack.spine.fact_adjudication import FactAdjudicator
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.spine.tags import TagCatalog
 from rememberstack.workers import ChunkHandler
@@ -78,15 +88,19 @@ from rememberstack.workers import E1_EMBED_VERSION
 from rememberstack.workers import E1Settings
 from rememberstack.workers import E2_EXTRACTOR_VERSION
 from rememberstack.workers import E2Settings
+from rememberstack.workers import E3Settings
 from rememberstack.workers import EmbedChunksHandler
 from rememberstack.workers import ExtractClaimsHandler
 from rememberstack.workers import HandlerRegistry
+from rememberstack.workers import NormalizeRelationsHandler
 from rememberstack.workers import P1Settings
 from rememberstack.workers import StructureHandler
 from rememberstack.workers import SummarySettings
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.t4_test_doubles import matching_systemone
+from tests.t4_test_doubles import T4_WIRE_MODEL
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("d4000000-0000-0000-0000-000000000001")
@@ -105,6 +119,8 @@ _STAGES = (
     PipelineStage.GROUND_CLAIMS,
 )
 _TARGET_PATTERN = re.compile(r"TARGET CHUNK:\n(.+)")
+_NORMALIZE_CLAIM = re.compile(r"CLAIM \(attributed=\w+\): (.+)", re.S)
+_PARAGRAPH = re.compile(r"Paragraph (\d+)")
 
 
 def _paragraphs(*, edited: bool) -> str:
@@ -130,6 +146,19 @@ def _canned(prompt: str, type_name: str) -> dict[str, object]:
         }
     if type_name == "ContextPrefix":
         return {"prefix": "Sits in the reuse spike corpus."}
+    if type_name == "NormalizationResponse":
+        paragraph = _PARAGRAPH.search(prompt)
+        assert paragraph is not None, "no paragraph in a normalization prompt"
+        return {
+            "relations": [
+                {
+                    "subject": {"name": "Atlas Novak"},
+                    "predicate": "works_for",
+                    "object": {"name": f"Orion Unit {paragraph.group(1)}"},
+                }
+            ],
+            "observations": [],
+        }
     match = _TARGET_PATTERN.search(prompt)
     assert match is not None, f"no target chunk in a {type_name} prompt"
     span = match.group(1).strip()
@@ -205,13 +234,22 @@ def _fresh_deployment(*, engine: Engine) -> None:
 class _ReuseRig:
     """The chain through extraction, instrumented for call counting."""
 
-    def __init__(self, *, engine: Engine, root: Path) -> None:
-        """Compose E0+E1+E2 over one lineage-capable ingest path."""
+    def __init__(
+        self,
+        *,
+        engine: Engine,
+        root: Path,
+        recognition: RecordingSystemOne | None = None,
+    ) -> None:
+        """Compose E0+E1+E2 over one lineage-capable ingest path, plus E3's
+        normalization and D167 recognition when ``recognition`` is given."""
         self.engine = engine
         raw_store = LocalFSObjectStore(root=root / "raw")
         artifact_store = LocalFSObjectStore(root=root / "artifacts")
         self.calls: list[tuple[str, str]] = []
         """Every Selection/Claimify call as (response type, target span)."""
+        self.normalized: list[str] = []
+        """The claim text of every normalization call."""
 
         def route(prompt: str, type_name: str) -> dict[str, object]:
             if type_name in {"SelectionResponse", "ClaimifyResponse"}:
@@ -219,6 +257,9 @@ class _ReuseRig:
                 self.calls.append(
                     (type_name, match.group(1).strip() if match is not None else "")
                 )
+            if type_name == "NormalizationResponse":
+                claim = _NORMALIZE_CLAIM.search(prompt)
+                self.normalized.append(claim.group(1).strip() if claim else "")
             return _canned(prompt, type_name)
 
         self.provider = FakeModelProvider(generate_router=route)
@@ -290,6 +331,40 @@ class _ReuseRig:
             stage=PipelineStage.GROUND_CLAIMS,
             handler=registry.handler_for(stage=PipelineStage.EXTRACT_CLAIMS),
         )
+        self.stages = _STAGES
+        if recognition is not None:
+            self.stages += (PipelineStage.NORMALIZE_RELATIONS,)
+            registry.register(
+                stage=PipelineStage.NORMALIZE_RELATIONS,
+                handler=NormalizeRelationsHandler(
+                    claim_catalog=self.claim_catalog,
+                    chunk_catalog=self.chunk_catalog,
+                    registry=EntityRegistry(engine=engine),
+                    resolver=CascadeResolver(
+                        engine=engine,
+                        model_provider=self.provider,
+                        systemone=recognition,
+                        wire_model=T4_WIRE_MODEL,
+                        config=ResolverConfig(resolver_version=RESOLVER_VERSION),
+                        embedding_model=P1Settings().embedding_model,
+                    ),
+                    facts=FactCatalog(engine=engine),
+                    observation_adjudicator=FactAdjudicator(
+                        engine=engine,
+                        model_provider=self.provider,
+                        settings=FactAdjudicationSettings(),
+                    ),
+                    profile_refresher=EntityProfileRefresher(
+                        identity_interval_s=60.0,
+                        engine=engine,
+                        model_provider=self.provider,
+                        embedding_model=P1Settings().embedding_model,
+                    ),
+                    model_provider=self.provider,
+                    settings=E3Settings(),
+                    chunker_version=chunker_version(params=_PARAMS),
+                ),
+            )
         self.worker = Worker(
             ledger=WorkLedger(
                 engine=engine,
@@ -328,7 +403,7 @@ class _ReuseRig:
         """Run every registered stage until the whole chain is idle."""
         while True:
             progressed = False
-            for stage in _STAGES:
+            for stage in self.stages:
                 outcome = self.worker.run_one(
                     deployment_id=_DEPLOYMENT_ID,
                     stage=stage,
@@ -422,6 +497,139 @@ def test_reuse_cost_is_proportional_to_the_edit(rig: _ReuseRig) -> None:
         f" selection_v2={selection_v2} prefix_v2={prefix_v2}"
         f" embeds_v2={embeds_v2} hit_rate={hit_rate:.2f}"
     )
+
+
+def _seed_profiled_entity(*, rig: _ReuseRig, name: str, statement: str) -> UUID:
+    """One active entity with an alias, a fact and a built profile, so a
+    reference to ``name`` from a document it is not anchored in asks Jev."""
+    entity_id = uuid4()
+    lemma = normalized_lemma(surface=name)
+    with rig.engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                " normalized_name) VALUES (:e, :d, :name, :lemma)"
+            ),
+            {"e": entity_id, "d": _DEPLOYMENT_ID, "name": name, "lemma": lemma},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO aliases (alias_id, deployment_id, entity_id, alias_text,"
+                " normalized_lemma, provenance)"
+                " VALUES (:a, :d, :e, :name, :lemma, 'llm_canonical')"
+            ),
+            {
+                "a": uuid4(),
+                "d": _DEPLOYMENT_ID,
+                "e": entity_id,
+                "name": name,
+                "lemma": lemma,
+            },
+        )
+        connection.execute(
+            text(
+                "INSERT INTO observations (observation_id, deployment_id,"
+                " subject_entity_id, statement, evidence_count, normalizer_version)"
+                " VALUES (:o, :d, :e, :statement, 1, 'reuse-test')"
+            ),
+            {"o": uuid4(), "d": _DEPLOYMENT_ID, "e": entity_id, "statement": statement},
+        )
+    EntityProfileRefresher(
+        identity_interval_s=60.0,
+        engine=rig.engine,
+        model_provider=rig.provider,
+        embedding_model=P1Settings().embedding_model,
+    ).refresh(deployment_id=_DEPLOYMENT_ID, entity_id=entity_id)
+    return entity_id
+
+
+def test_unchanged_claims_make_no_normalization_or_recognition_call(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """D167 WP-R.4: on version 2 only fresh claims are normalized and
+    recognized; reused claims keep their published normalization and their
+    committed decisions, so they reach no model and no Jev call at all."""
+    recognition = matching_systemone()
+    rig = _ReuseRig(engine=database_engine, root=tmp_path, recognition=recognition)
+    atlas = _seed_profiled_entity(
+        rig=rig, name="Atlas Novak", statement="Atlas Novak runs the Orion units."
+    )
+    rig.observe(content=_paragraphs(edited=False))
+    rig.drain()
+    claims_v1 = _carried_claim_texts(rig=rig)
+    assert sorted(rig.normalized) == sorted(claims_v1.values())
+    assert len(recognition.calls) >= 1  # Atlas Novak: Jev chose the profiled entity
+    assert {call.state["mention"]["name"] for call in recognition.calls} == {
+        "Atlas Novak"
+    }
+    with database_engine.connect() as connection:
+        assert set(
+            connection.execute(
+                text(
+                    "SELECT DISTINCT d.entity_id FROM resolution_decisions d"
+                    " JOIN mentions m ON m.mention_id = d.mention_id"
+                    " WHERE m.surface_form = 'Atlas Novak'"
+                )
+            ).scalars()
+        ) == {atlas}
+    selection_v1, normalized_v1 = len(rig.calls), len(rig.normalized)
+    recognized_v1, embedded_v1 = (
+        len(recognition.calls),
+        len(rig.provider.embedded_texts),
+    )
+
+    second = rig.observe(content=_paragraphs(edited=True))
+    assert second.created
+    rig.drain()
+
+    claims_v2 = _carried_claim_texts(rig=rig)
+    fresh = {claims_v2[claim_id] for claim_id in claims_v2.keys() - claims_v1.keys()}
+
+    def paragraph(claim_text: str) -> int:
+        found = _PARAGRAPH.search(claim_text)
+        assert found is not None, claim_text
+        return int(found.group(1))
+
+    # Each chunk yields one claim, its first paragraph. The chunker (budget 25,
+    # anchors every 4) re-cuts from paragraph 9, the chunk before the edited
+    # one: every claim of the opening paragraphs 0-8 keeps its id, and only
+    # the re-cut chunks' claims are fresh.
+    opening = {claim_id for claim_id, text in claims_v1.items() if paragraph(text) < 9}
+    assert opening and opening <= claims_v2.keys()
+    assert fresh and all(paragraph(text) >= 9 for text in fresh), sorted(fresh)
+    # Selection and Claimify ran only for chunks whose claims are fresh
+    assert {span for _, span in rig.calls[selection_v1:]} <= fresh
+    assert sorted(rig.normalized[normalized_v1:]) == sorted(fresh)
+    assert {
+        call.state["mention"]["claim"] for call in recognition.calls[recognized_v1:]
+    } <= fresh
+    recognition_contexts = [
+        embedded
+        for embedded in rig.provider.embedded_texts[embedded_v1:]
+        if embedded.startswith("ENTITY: ")
+    ]
+    assert all(
+        embedded.split("\nCLAIM CONTEXT: ", 1)[1] in fresh
+        for embedded in recognition_contexts
+    )
+
+
+def _carried_claim_texts(*, rig: _ReuseRig) -> dict[UUID, str]:
+    """The claims the lineage's current version carries, by id."""
+    with rig.engine.connect() as connection:
+        return {
+            row.claim_id: row.claim_text
+            for row in connection.execute(
+                text(
+                    "SELECT DISTINCT cl.claim_id, cl.claim_text FROM documents d"
+                    " JOIN chunks c ON c.version_id = d.current_version_id"
+                    " JOIN chunk_claims cc ON cc.chunk_id = c.chunk_id"
+                    " JOIN claims cl ON cl.claim_id = cc.claim_id"
+                    " WHERE d.deployment_id = :d"
+                ),
+                {"d": _DEPLOYMENT_ID},
+            )
+        }
 
 
 def test_summary_change_keeps_hash_and_reuses_unchanged_chunks(rig: _ReuseRig) -> None:

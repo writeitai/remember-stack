@@ -41,25 +41,44 @@ only *find candidates*; they never decide on their own.
    Smith" and "John Smyth".
 3. **Similar sound.** A phonetic code (Daitch–Mokotoff) finds names that
    sound alike but are spelled differently.
+
+If no step finds a candidate, or none of the candidates has any profile
+evidence yet (no profile description and no fact), the name is a new entity.
+Recognition never joins two records on their names alone, so this needs no
+model call. When two records do turn out to be one thing, [identity
+convergence](#merges-and-reversibility) merges them later.
+
 4. **Profile embedding.** The mention, together with its claim, is embedded
-   and compared with each candidate's profile. A strong match accepts a
-   repeat of a known entity without calling a model. This is how routine
-   mentions of known people stay cheap.
-5. **One small-model choice.** When the profile step cannot decide (no
-   profile yet, a conflict with the claim, several plausible candidates),
-   one call to a small model sees the mention, its claim and the bounded
-   candidate set, and returns one existing candidate or "new". It prefers an
-   existing compatible candidate unless the evidence positively
-   distinguishes a new referent.
+   and compared with each candidate's profile. When there is exactly one
+   candidate and its profile is current, a strong match accepts that repeat
+   of a known entity without calling a model. This is how routine mentions
+   of known people stay cheap. A weak score never rules a candidate out.
+5. **One Jev choice.** Otherwise one call to Jev, the System One model
+   identity convergence also uses, at the pinned release `jev-1.14`, sees the
+   mention, its claim and the candidates with their names, profiles and
+   facts, in profile-score order. Candidates without profile evidence are
+   shown but cannot be chosen. Jev answers with one candidate, `NEW` or
+   `UNSURE`, and a probability for each. The mention joins the candidate
+   only when Jev chooses it with a probability of at least the resolver's
+   match threshold; `NEW`, `UNSURE` and a less confident choice create a new
+   entity. A wrong split costs a later merge, which is reversible; a wrong
+   join mixes two people's facts.
 
-If no candidate matches, a new entity is created. Every verdict is recorded
-with its step, scores and the resolver version.
+Every verdict is recorded with its step, the candidates, Jev's probabilities
+and the resolver version.
 
-Two refinements matter in practice:
+A few refinements matter in practice:
 
-- Within one document, once a name has been matched to an entity, the same
-  exact name in the same document reuses that match rather than asking
-  again.
+- Within one document, once a name has been recognized, the same exact name
+  in the same document reuses that entity rather than asking again, as long
+  as the first decision's source is still live, only one entity is bound to
+  that name in the document, and no reviewer has kept two of the document's
+  entities for that name apart.
+- A retried claim gets back the decisions already recorded for its names, so
+  a retry never asks Jev again or creates a second entity.
+- If Jev cannot answer (the route is down or does not serve the pinned
+  release), the claim waits and is retried later; if it refuses the request,
+  the claim fails visibly. Neither case creates an entity.
 - Bare head nouns ("the system", "the app", "a card") are not entities
   unless the claim pins down a specific referent.
 - A document's own name is not an entity. When a claim names its own
@@ -74,7 +93,7 @@ Two refinements matter in practice:
 ## Parallel ingestion
 
 Workers can resolve mentions concurrently. Each identity decision uses a bounded
-snapshot of candidate evidence, and model calls hold no database locks. Adding
+snapshot of candidate evidence, and Jev calls hold no database locks. Adding
 facts or aliases to a candidate while a decision is running does not automatically
 repeat a completed match. Before recording it, the engine checks that its source
 is live and follows the selected entity's merge redirects to an active identity.

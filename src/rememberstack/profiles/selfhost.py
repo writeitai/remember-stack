@@ -93,6 +93,7 @@ _logger = logging.getLogger("rememberstack.profiles.selfhost")
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+    import httpx
 
     from rememberstack.adapters.managed.perimeter_trust import PerimeterStateStore
     from rememberstack.adapters.managed.perimeter_trust import PerimeterTrust
@@ -1019,6 +1020,7 @@ class SelfHostProfile:
         conversion_routes: Mapping[str, Converter] | None = None,
         corpus_caches: CorpusCachePurgePort | None = None,
         k_git: KGitPurgePort | None = None,
+        recognition_transport: "httpx.BaseTransport | None" = None,
     ) -> None:
         """Retain one dependency graph for an API, setup, or worker process.
 
@@ -1030,11 +1032,14 @@ class SelfHostProfile:
         ``work_ledger_settings`` (retry backoff, spend budgets) default to the
         environment's. ``conversion_routes`` (MIME type to converter) replace
         the routes named by ``settings.conversion_routes``, for a host that
-        runs conversion elsewhere.
+        runs conversion elsewhere. ``recognition_transport`` carries the
+        HTTP requests of the primary Jev client recognition's T4 asks (D167
+        §3.2), for tests that answer them; the client itself, its checked
+        route, key, ZDR preferences, wire id and metering stay the profile's.
 
         The System One settings are read and checked here, whatever the fact
-        engine, because identity convergence asks Jev on every deployment
-        (D166 §7.3): the deployment's OpenRouter settings must resolve (an
+        engine, because identity convergence and recognition ask Jev on every
+        deployment (D166 §7.3, D167 §3.2): the deployment's OpenRouter settings must resolve (an
         injected ``OpenRouterModelProvider``'s own settings are the source of
         truth, explicit ``model_provider_settings`` that differ are refused,
         and with neither the profile is refused), the primary route must be
@@ -1075,6 +1080,7 @@ class SelfHostProfile:
                 )
         self._corpus_caches = corpus_caches
         self._k_git = k_git
+        self._recognition_transport = recognition_transport
         fact_settings = FactAdjudicationSettings.model_validate({})
         self._fact_settings = fact_settings
         openrouter = _jev_openrouter_settings(
@@ -1300,6 +1306,32 @@ class SelfHostProfile:
             batch_size=self._settings.layer_seed_batch_size,
         )
 
+    def _bring_document_bindings_current(self) -> None:
+        """Bring the bindings to ``document-t0-v2`` or fail setup (D167 §3.1.2).
+
+        Workers start only after setup succeeds. Without the current
+        generation replay is off, so each repeat of a new name with no profile
+        evidence would mint another entity; a failed cutover must therefore
+        stop the upgrade, not degrade it. The next setup resumes the pass.
+        """
+        from rememberstack.spine.document_bindings import (  # noqa: PLC0415
+            DocumentBindingRebuilder,
+        )
+        from rememberstack.spine.document_bindings import (  # noqa: PLC0415
+            DocumentBindingRebuildError,
+        )
+
+        try:
+            DocumentBindingRebuilder(engine=self._engine).rebuild_if_needed(
+                deployment_id=self._settings.deployment_id
+            )
+        except DocumentBindingRebuildError:
+            _logger.exception(
+                "document binding rebuild failed; setup stops before any worker starts",
+                extra={"error_code": "document_binding_rebuild_failed"},
+            )
+            raise
+
     def setup(self) -> None:
         """Apply migrations, provision stores, bootstrap, and seed operations."""
         migration = _migration_config(
@@ -1323,22 +1355,7 @@ class SelfHostProfile:
             sole_deployment=True,
         )
         self._reconcile_processing_layers()
-        from rememberstack.spine.document_bindings import (  # noqa: PLC0415
-            DocumentBindingRebuilder,
-        )
-        from rememberstack.spine.document_bindings import (  # noqa: PLC0415
-            DocumentBindingRebuildError,
-        )
-
-        try:
-            DocumentBindingRebuilder(engine=self._engine).rebuild_if_needed(
-                deployment_id=self._settings.deployment_id
-            )
-        except DocumentBindingRebuildError:
-            _logger.exception(
-                "document binding rebuild failed; exact document-local T0 remains disabled",
-                extra={"error_code": "document_binding_rebuild_failed"},
-            )
+        self._bring_document_bindings_current()
         from rememberstack.spine.section_index_backfill import (  # noqa: PLC0415
             SectionIndexBackfill,
         )
@@ -1720,7 +1737,6 @@ class SelfHostProfile:
         if self._settings.meter_supplier_tariffs is None:
             return None
         from rememberstack.adapters.converters.mistral_ocr import MistralOcrSettings
-        from rememberstack.spine import ObservationSettings
         from rememberstack.workers import E1Settings
         from rememberstack.workers import E2Settings
         from rememberstack.workers import E3Settings
@@ -1740,7 +1756,6 @@ class SelfHostProfile:
             E1Settings(),
             E2Settings(),
             E3Settings(),
-            ObservationSettings(),
             P1Settings(),
             RoleSettings(),
             SkeletonCheckSettings(),
@@ -2041,7 +2056,6 @@ class SelfHostProfile:
         from rememberstack.spine import EntityRegistry
         from rememberstack.spine import FactCatalog
         from rememberstack.spine import LifecycleCatalog
-        from rememberstack.spine import ObservationSettings
         from rememberstack.spine import ReferenceCatalog
         from rememberstack.spine import RESOLVER_VERSION
         from rememberstack.spine import ReviewQueue
@@ -2154,8 +2168,24 @@ class SelfHostProfile:
                 chunker_version=chunk_generation,
             )
         if stage is PipelineStage.NORMALIZE_RELATIONS:
-            observation_settings = ObservationSettings.model_validate({})
+            import httpx
+
+            from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
+
             fact_settings = self._checked_fact_settings()
+            resolver_config = ResolverConfig(resolver_version=RESOLVER_VERSION)
+            # D167 §3.2: recognition asks the primary Jev route only; the
+            # availability backup is never composed for it.
+            recognition = TypeSafeSystemOneClient(
+                settings=self._systemone_settings,
+                openrouter=self._systemone_openrouter,
+                client=None
+                if self._recognition_transport is None
+                else httpx.Client(
+                    transport=self._recognition_transport,
+                    timeout=self._systemone_settings.timeout_s,
+                ),
+            )
             return NormalizeRelationsHandler(
                 claim_catalog=claims,
                 chunk_catalog=chunks,
@@ -2163,9 +2193,13 @@ class SelfHostProfile:
                 resolver=CascadeResolver(
                     engine=self._engine,
                     model_provider=self._model_provider,
-                    config=ResolverConfig(resolver_version=RESOLVER_VERSION),
+                    systemone=recognition,
+                    wire_model=jev_wire_model_id(
+                        release=resolver_config.t4_release,
+                        route=self._systemone_settings.route,
+                    ),
+                    config=resolver_config,
                     embedding_model=p1_settings.embedding_model,
-                    small_model=observation_settings.small_model,
                 ),
                 facts=facts,
                 observation_adjudicator=FactAdjudicator(
@@ -2612,15 +2646,16 @@ def _jev_openrouter_settings(
 def _check_identity_systemone(
     *, settings: TypeSafeSettings, openrouter: OpenRouterSettings
 ) -> None:
-    """Refuse a deployment whose identity job could not ask Jev (D166 §7.3).
+    """Refuse a deployment whose identity job or recognition could not ask Jev.
 
-    Identity asks the primary route only (the availability backup is never
-    composed for it), so the route must be safe without the backup, carry a
-    non-blank API key (the deployment's OpenRouter key, or on the direct
-    ``typesafe`` route ``TypeSafeSettings.api_key``) and map the pinned
-    ``jev_release`` to its wire id. Checked whatever the facts layer says: it
-    can be switched on after startup.
+    Identity (D166 §7.3) and recognition's T4 (D167 §3.2) ask the primary
+    route only (the availability backup is never composed for them), so the
+    route must be safe without the backup, carry a non-blank API key (the
+    deployment's OpenRouter key, or on the direct ``typesafe`` route
+    ``TypeSafeSettings.api_key``) and map both pinned releases to wire ids.
+    Checked whatever the facts layer says: recognition always needs it.
     """
+    from rememberstack.model import T4_RELEASE
     from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 
     validate_systemone_routing(
@@ -2641,6 +2676,7 @@ def _check_identity_systemone(
         release=IdentityConvergenceSettings.model_validate({}).jev_release,
         route=settings.route,
     )
+    jev_wire_model_id(release=T4_RELEASE, route=settings.route)
 
 
 def _model_bindings(
@@ -2656,7 +2692,9 @@ def _model_bindings(
     and ``facts`` the profile's checked System One and fact-adjudication
     settings; without them each is read from the environment.
     """
-    from rememberstack.spine import ObservationSettings
+    from rememberstack.model import ResolutionThresholds
+    from rememberstack.model import T4_RELEASE
+    from rememberstack.spine import RESOLVER_VERSION
     from rememberstack.workers import E2Settings
     from rememberstack.workers import E3Settings
     from rememberstack.workers import P1Settings
@@ -2671,14 +2709,15 @@ def _model_bindings(
     summaries = SummarySettings.model_validate({})
     e2 = E2Settings.model_validate({})
     e3 = E3Settings.model_validate({})
-    observations = ObservationSettings.model_validate({})
     if facts is None:
         facts = FactAdjudicationSettings.model_validate({})
     p1 = P1Settings.model_validate({})
     if openrouter is None:
         openrouter = OpenRouterSettings.model_validate({})
+    # Recognition's T4 always asks System One (D167), so its route is bound
+    # whatever the facts engine.
+    systemone = systemone or TypeSafeSettings.model_validate({})
     if facts.engine == "jev":
-        systemone = systemone or TypeSafeSettings.model_validate({})
         fact_adjudication_model = systemone.model
     else:
         fact_adjudication_model = facts.model
@@ -2689,7 +2728,9 @@ def _model_bindings(
         "section_summary": summaries.model,
         "claim_extraction": e2.extract_model,
         "relation_normalization": e3.normalize_model,
-        "entity_resolution": observations.small_model,
+        "entity_resolution": T4_RELEASE,
+        "resolver_version": RESOLVER_VERSION,
+        "t4_match_accept": str(ResolutionThresholds().t4_match_accept),
         "fact_adjudication": fact_adjudication_model,
         "systemone_backup": "none",
         **dict.fromkeys(
@@ -2733,13 +2774,13 @@ def _model_bindings(
         bindings["openrouter_embedding_provider_only"] = ",".join(
             openrouter.embedding_provider_only
         )
-    if facts.engine == "jev" and systemone is not None:
+    if systemone.route != "typesafe":
+        # Absent on the direct route, so direct-TypeSafe bindings and
+        # benchmark fingerprints stay byte-identical.
+        bindings["systemone_route"] = systemone.route
+    if facts.engine == "jev":
         settings = systemone
         bindings["systemone_backup"] = settings.backup
-        if settings.route != "typesafe":
-            # Absent on the direct route, so direct-TypeSafe bindings and
-            # benchmark fingerprints stay byte-identical.
-            bindings["systemone_route"] = settings.route
         if settings.backup == "openai_decisions":
             from rememberstack.adapters.openai_decisions import OpenAIDecisionsSettings
 

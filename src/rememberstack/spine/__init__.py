@@ -34,7 +34,6 @@ from rememberstack.spine.managed_metering import ManagedMeterCatalog
 from rememberstack.spine.managed_metering import MeterDrainResult
 from rememberstack.spine.observation_adjudication import OBSERVATION_ADJUDICATOR_VERSION
 from rememberstack.spine.observation_adjudication import ObservationAdjudicator
-from rememberstack.spine.observation_adjudication import ObservationSettings
 from rememberstack.spine.operations import error_class_from_traceback
 from rememberstack.spine.operations import OperationalCatalog
 from rememberstack.spine.operations import OperationalSettings
@@ -80,7 +79,6 @@ __all__ = (
     "OBSERVATION_ADJUDICATOR_VERSION",
     "ObservationAdjudicator",
     "ProfileRefreshResult",
-    "ObservationSettings",
     "OperationalCatalog",
     "OperationalSettings",
     "error_class_from_traceback",

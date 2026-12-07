@@ -26,7 +26,10 @@ from sqlalchemy.sql.elements import TextClause
 
 from rememberstack.model import CurrencyTransition
 from rememberstack.model import ReconciliationDelta
-from rememberstack.spine.document_bindings import live_binding_rows
+from rememberstack.spine.document_bindings import rebuild_document_bindings_on
+from rememberstack.spine.live_carriage import LIVE_CARRIAGE_SQL
+from rememberstack.spine.live_carriage import live_carriage_sql
+from rememberstack.spine.live_carriage import RETAINED_CARRIAGE_SQL
 
 CURRENCY_CACHE_MISMATCH_SQL = """
     SELECT cl.claim_id,
@@ -688,9 +691,13 @@ class LifecycleCatalog:
                 _REPOINT_AFTER_VERSION_DELETE,
                 {"doc_id": row["doc_id"], "version_id": version_id},
             )
-            connection.execute(
-                _CLEAR_DOCUMENT_BINDINGS,
-                {"deployment_id": row["deployment_id"], "doc_id": row["doc_id"]},
+            # D167: replace the document's bindings from the surviving
+            # versions' testimony in the tombstone's own transaction, under
+            # the lineage lock it holds, so no conflict row disappears.
+            rebuild_document_bindings_on(
+                connection=connection,
+                deployment_id=row["deployment_id"],
+                doc_id=row["doc_id"],
             )
             # D140 §8.2: the lineage continues with different in-force
             # intervals; queued in the tombstone's transaction (crash-safe)
@@ -842,14 +849,18 @@ class LifecycleCatalog:
     def clear_archived(self, *, deployment_id: UUID, doc_id: UUID) -> None:
         """The lineage is live again (D159 §2.3): clear the archive marks.
 
-        Queues the D140 window review, the D143 layer advance and the D155
-        corpus publication in the same transaction.
+        Restores the lineage's document bindings from its live testimony
+        (D167 §3.1.2) and queues the D140 window review, the D143 layer
+        advance and the D155 corpus publication, all in the same transaction.
         """
         from rememberstack.spine.corpus_publication import corpus_changed_on
         from rememberstack.spine.processing_layers import lineage_changed_on
 
         with self._engine.begin() as connection:
             connection.execute(_CLEAR_ARCHIVED, {"doc_id": doc_id})
+            rebuild_document_bindings_on(
+                connection=connection, deployment_id=deployment_id, doc_id=doc_id
+            )
             _request_review_on(
                 connection=connection,
                 deployment_id=deployment_id,
@@ -1025,32 +1036,17 @@ class LifecycleCatalog:
     def rebuild_live_document_bindings(
         self, *, deployment_id: UUID, doc_id: UUID
     ) -> None:
-        """Rebuild a live lineage's D102 anchors from its live testimony only.
+        """Replace a lineage's D102/D167 rows from its live testimony only.
 
         Late work of a deleted version can add bindings to a lineage that is
-        live again. Rather than dropping the live version's anchors with them,
-        the lineage's rows are recomputed from resolution decisions whose
-        mention belongs to testimony a live version carries.
+        live again, and an unarchived lineage has none. The rows are
+        recomputed under the lineage lock from every resolution decision
+        whose claim a live version carries, whatever its contract (§3.1.2).
         """
-
         with self._engine.begin() as connection:
-            connection.execute(
-                _CLEAR_DOCUMENT_BINDINGS,
-                {"deployment_id": deployment_id, "doc_id": doc_id},
+            rebuild_document_bindings_on(
+                connection=connection, deployment_id=deployment_id, doc_id=doc_id
             )
-            decisions = (
-                connection.execute(
-                    _SELECT_LIVE_BINDING_DECISIONS,
-                    {"deployment_id": deployment_id, "doc_id": doc_id},
-                )
-                .mappings()
-                .all()
-            )
-            rows = live_binding_rows(
-                deployment_id=deployment_id, decisions=[dict(row) for row in decisions]
-            )
-            if rows:
-                connection.execute(_INSERT_BINDING, rows)
 
     def lineage_state(
         self, *, deployment_id: UUID, doc_id: UUID
@@ -1337,37 +1333,6 @@ def _record_adjudication(
     )
 
 
-def _live_carriage(*, claim: str, archived_carries: bool = False) -> str:
-    """SQL predicate: claim ``claim`` is carried by a live version of a live lineage.
-
-    A lineage is live while it is neither archived nor hidden by forget, and a
-    version while it is not removed. ``archived_carries`` also counts a
-    version of an archived lineage (retained, not removed).
-    """
-    archived = "" if archived_carries else " AND ld.archived_at IS NULL"
-    return f"""
-    EXISTS (
-        SELECT 1
-        FROM chunks lc
-        JOIN document_versions lv
-          ON lv.version_id = lc.version_id AND lv.deleted_at IS NULL
-        JOIN documents ld
-          ON ld.doc_id = lv.doc_id
-         AND ld.deleted_at IS NULL{archived}
-        WHERE lc.chunk_id = {claim}.chunk_id
-           OR lc.chunk_id IN (SELECT lcc.chunk_id FROM chunk_claims lcc
-                              WHERE lcc.claim_id = {claim}.claim_id)
-    )
-"""
-
-
-LIVE_CARRIAGE_SQL = _live_carriage(claim="cl")
-"""SQL predicate: claim ``cl`` is carried by a live version of a live lineage."""
-
-RETAINED_CARRIAGE_SQL = _live_carriage(claim="cl", archived_carries=True)
-"""SQL predicate: claim ``cl`` is carried by a version no removal tombstoned."""
-
-
 REVIEW_MOOT_SQL = """EXISTS (
             SELECT 1 FROM claims mc
             JOIN documents md
@@ -1410,7 +1375,7 @@ def _live_review_holds(*, kind: str, fact: str, deployment: str) -> str:
             AND q.status IN ('pending', 'deferred')
             AND q.candidate ->> 'fact_kind' = '{kind}'
             AND q.candidate ->> 'fact_id' = {fact}::text
-            AND {_live_carriage(claim="rc")}
+            AND {live_carriage_sql(claim="rc")}
       )"""
 
 
@@ -2052,38 +2017,6 @@ _REOPEN_CUT_SHORT_WORK = text(
     SELECT pg_notify('queue_wake', CAST(processing_id AS text)) FROM reopened
     """
 )
-
-_SELECT_LIVE_BINDING_DECISIONS = text(
-    f"""
-    SELECT decision.decision_id, decision.decided_at, mention.doc_id,
-           decision.entity_id, decision.method::text AS method,
-           decision.is_new_entity, decision.features
-    FROM resolution_decisions decision
-    JOIN mentions mention
-      ON mention.deployment_id = decision.deployment_id
-     AND mention.mention_id = decision.mention_id
-    JOIN claims cl
-      ON cl.deployment_id = mention.deployment_id
-     AND cl.claim_id = mention.claim_id
-    WHERE decision.deployment_id = :deployment_id
-      AND mention.doc_id = :doc_id
-      AND decision.features -> 'document_t0' ->> 'contract' = 'document-t0-v1'
-      AND {LIVE_CARRIAGE_SQL}
-    ORDER BY decision.decided_at, decision.decision_id
-    """
-)
-
-_INSERT_BINDING = text(
-    """
-    INSERT INTO document_entity_bindings (
-        deployment_id, doc_id, canonical_lemma, entity_id,
-        anchor_decision_id, anchor_decided_at
-    ) VALUES (
-        :deployment_id, :doc_id, :canonical_lemma, :entity_id,
-        :anchor_decision_id, :anchor_decided_at
-    )
-    """
-).bindparams(bindparam("anchor_decision_id"), bindparam("anchor_decided_at"))
 
 _SELECT_LINEAGE_STATE = text(
     """

@@ -31,7 +31,6 @@ unset.
 | Section summary | `REMEMBERSTACK_SUMMARY_MODEL` | `openai/gpt-6-luna` | Writes the short summary of each section. |
 | Claim extraction | `REMEMBERSTACK_E2_EXTRACT_MODEL` | `openai/gpt-6-luna` | Selects the sentences that state something and turns them into claims. Used by both the `extract_claims` and `ground_claims` workers. |
 | Relation normalisation | `REMEMBERSTACK_E3_NORMALIZE_MODEL` | `openai/gpt-6-luna` | Turns claims into relations between entities. |
-| Entity resolution | `REMEMBERSTACK_OBS_SMALL_MODEL` | `openai/gpt-6-luna` | Decides between candidate entities when the deterministic name matching cannot. |
 | Fact adjudication (`prompt` engine) | `REMEMBERSTACK_FACT_MODEL` | `openai/gpt-6-luna` | Decides whether a new statement confirms, contradicts or replaces a fact the memory holds, when `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE=prompt`. The default `jev` engine uses Jev instead (see below). |
 | Embeddings | `REMEMBERSTACK_P1_EMBEDDING_MODEL` | `qwen/qwen3-embedding-8b` | Every vector: chunks, claims, facts, entity profiles, and the query text of each search. |
 
@@ -49,12 +48,13 @@ settings:
 | `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` | `jev` | `jev` asks TypeSafe AI's System One model Jev, through OpenRouter by default. `prompt` asks `REMEMBERSTACK_FACT_MODEL` through OpenRouter instead. |
 | `REMEMBERSTACK_FACT_CONFIDENCE_FLOOR` | `0.75` | Below this confidence the adjudicator does not replace or contradict anything: the new statement and the existing fact are both kept. |
 
-The `jev` engine has its own settings. [Identity
-convergence](/docs/concepts/entities#merges-and-reversibility) asks Jev
-through the same route, key, address and timeout whichever fact engine is
-selected, so those apply to it even with the `prompt` engine. Because of
+The `jev` engine has its own settings. [Entity
+recognition](/docs/concepts/entities#matching-a-mention-at-write-time) and
+[identity convergence](/docs/concepts/entities#merges-and-reversibility) ask
+Jev through the same route, key, address and timeout whichever fact engine is
+selected, so those apply to them even with the `prompt` engine. Because of
 that, the engine checks the route when it starts and refuses to start if
-identity convergence could not use it (see the key row below, the ZDR rules
+recognition or identity convergence could not use it (see the key row below, the ZDR rules
 under [Jev through OpenRouter](#jev-through-openrouter), and
 [operating the pipeline](/docs/self-hosting/operating#the-engine-checks-the-route-at-start)):
 
@@ -66,6 +66,13 @@ under [Jev through OpenRouter](#jev-through-openrouter), and
 | `REMEMBERSTACK_TYPESAFE_BASE_URL` | `https://api.typesafe.ai/v1` |
 | `REMEMBERSTACK_TYPESAFE_TIMEOUT_S` | `30.0` |
 | `REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` | `false`. When `true`, a failed TypeSafe call falls back to the `prompt` engine instead of failing the work item. |
+
+Entity recognition does not use `REMEMBERSTACK_TYPESAFE_MODEL` either. It
+asks the Jev release its resolver version pins, `jev-1.14`, sent the same way
+on each route as below. Changing that release is a new resolver version, not
+a setting. If the route does not serve it, or is down, claims wait for
+processing and are retried; recognition never falls back to another model,
+and the OpenAI Decisions backup below does not serve it.
 
 Identity convergence does not use `REMEMBERSTACK_TYPESAFE_MODEL`. It asks a
 pinned release, `REMEMBERSTACK_IDENTITY_JEV_RELEASE` (default `jev-1.14`),
@@ -98,11 +105,11 @@ cannot be held to zero data retention, refuses a
 (the default, `https://openrouter.ai/api/v1`, is fine; `provider.zdr` binds
 only OpenRouter), and refuses the OpenAI Decisions backup
 below, because it would send the same content outside OpenRouter; keep
-`REMEMBERSTACK_TYPESAFE_BACKUP=none`. Because identity convergence asks Jev
-whichever fact engine is selected, the route and base-URL refusals apply with
+`REMEMBERSTACK_TYPESAFE_BACKUP=none`. Because recognition and identity
+convergence ask Jev whichever fact engine is selected, the route and base-URL refusals apply with
 the `prompt` engine too: with ZDR on, the engine does not start on the direct
-`typesafe` route or with a base URL outside OpenRouter. Identity convergence
-never uses the backup.
+`typesafe` route or with a base URL outside OpenRouter. Recognition and
+identity convergence never use the backup.
 
 The request flag alone does not guarantee strict zero retention. OpenRouter
 combines `zdr: true` with your account's policy (or the policy of the
@@ -215,11 +222,6 @@ keep them current with [OpenAI's pricing](https://developers.openai.com/api/docs
 The current LoCoMo profile explicitly disables this backup.
 
 ## OpenRouter routing and limits
-
-Entity resolution gives the model a closed list of existing candidate IDs and
-an explicit new-entity outcome. Both the provider schema and local validation
-reject IDs outside that list. Choosing a new entity uses a null ID; the engine
-creates the ID. Invalid matches never implicitly create entities.
 
 These settings apply to every call through OpenRouter.
 
@@ -365,8 +367,9 @@ directory as customer data and leave the setting off otherwise.
 ## Cost
 
 Every document costs model calls: section work during structuring, claim
-extraction for every chunk, relation normalisation, entity resolution and
-fact adjudication for what it says, and embeddings for its chunks, claims
+extraction for every chunk, relation normalisation, a Jev call for each name
+that has candidates with profile evidence and no earlier decision in its
+document, fact adjudication for what it says, and embeddings for its chunks, claims
 and facts. Each search costs one query embedding. The size of the bill
 depends on your documents and the models you choose; RememberStack has
 published no per-document cost figures.

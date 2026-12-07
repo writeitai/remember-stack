@@ -25,7 +25,14 @@ def test_luna_profile_matches_composed_models_and_versions(
     for name, value in profile.ingest_environment.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "offline-test")
-    assert _model_bindings() == profile.ingest_model_bindings
+    # D167: Full-v48 predates Jev recognition, so its recognition bindings
+    # cannot match; WP-R.5's protocol identity pins them (LoCoMo design §8.2).
+    composed = dict(_model_bindings())
+    pinned = dict(profile.ingest_model_bindings)
+    for binding in store_backup.CODE_PINNED_BINDINGS:
+        composed.pop(binding)
+        pinned.pop(binding, None)
+    assert composed == pinned
     assert {
         stage.value: version for stage, version in _expected_components().items()
     } == profile.ingest_component_versions

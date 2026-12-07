@@ -200,7 +200,7 @@ def test_works_for_between_people_is_not_dropped() -> None:
     )
     assert [ref.name for ref in resolver.calls] == ["Alice", "Me"]
     assert facts.applications.published is not None
-    assert facts.applications.published[0].relations[0].predicate == "works_for"
+    assert facts.applications.published.response.relations[0].predicate == "works_for"
     assert facts.applications.staged[0]["kind"] == "relation"
     assert facts.upserts == []
 

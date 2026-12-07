@@ -43,7 +43,6 @@ DEFAULT_LOCK_FILE = Path("/var/lock/rememberstack-locomo-shard.lock")
 
 MODEL_BINDING_ENVIRONMENT = {
     "claim_extraction": "REMEMBERSTACK_E2_EXTRACT_MODEL",
-    "entity_resolution": "REMEMBERSTACK_OBS_SMALL_MODEL",
     "fact_adjudication": "REMEMBERSTACK_FACT_MODEL",
     "openrouter_embedding_provider": "REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER",
     "openrouter_embedding_provider_order": (
@@ -73,6 +72,14 @@ MODEL_BINDING_ENVIRONMENT = {
     "systemone_backup_long_context_multiplier": "REMEMBERSTACK_OPENAI_DECISIONS_LONG_CONTEXT_MULTIPLIER",
     "systemone_backup_pricing_multiplier": "REMEMBERSTACK_OPENAI_DECISIONS_PRICING_MULTIPLIER",
 }
+#: Bindings the engine revision pins in code (D167 recognition); the restore
+#: runs the saved image revision, so no environment variable replays them.
+CODE_PINNED_BINDINGS = frozenset(
+    {"entity_resolution", "resolver_version", "t4_match_accept"}
+)
+#: Pre-D167 readiness has no ``resolver_version`` and records T4's small-model
+#: seat as ``entity_resolution``; images of that era still read this variable.
+LEGACY_ENTITY_RESOLUTION_VARIABLE = "REMEMBERSTACK_OBS_SMALL_MODEL"
 #: Restored from the optional ``systemone_route`` binding (absent = ``typesafe``).
 SYSTEMONE_ROUTE_VARIABLE = "REMEMBERSTACK_TYPESAFE_ROUTE"
 #: The identity environment Full-v48 pins (``protocol.IDENTITY_ENVIRONMENT``);
@@ -499,6 +506,7 @@ def _runtime_environment(*, run_dir: Path, sample_id: str) -> dict[str, str]:
 
     backup_environment = _saved_backup_environment(bindings=bindings)
     route = _saved_systemone_route(bindings=bindings)
+    legacy_model = _saved_legacy_small_model(bindings=bindings)
     profile_data = _load_object(run_dir / "run.json").get("execution_profile")
     if profile_data is not None:
         profile = _RuntimeExecutionProfile.model_validate(profile_data)
@@ -532,6 +540,13 @@ def _runtime_environment(*, run_dir: Path, sample_id: str) -> dict[str, str]:
                 "execution profile differs from the saved System One route"
             )
         environment[SYSTEMONE_ROUTE_VARIABLE] = route
+        if legacy_model is not None:
+            recorded_model = environment.get(LEGACY_ENTITY_RESOLUTION_VARIABLE)
+            if recorded_model is not None and recorded_model != legacy_model:
+                raise StoreBackupError(
+                    "execution profile differs from the saved entity_resolution model"
+                )
+            environment[LEGACY_ENTITY_RESOLUTION_VARIABLE] = legacy_model
         return environment
 
     if PROFILE_ENVIRONMENT_BINDINGS & set(bindings):
@@ -550,7 +565,30 @@ def _runtime_environment(*, run_dir: Path, sample_id: str) -> dict[str, str]:
         if "\n" in normalized or "\r" in normalized or "\x00" in normalized:
             raise StoreBackupError(f"saved readiness has an unsafe {binding} binding")
         environment[variable] = normalized
+    if legacy_model is not None:
+        environment[LEGACY_ENTITY_RESOLUTION_VARIABLE] = legacy_model
     return environment
+
+
+def _saved_legacy_small_model(*, bindings: dict[str, object]) -> str | None:
+    """T4's small model of pre-D167 readiness; None for D167 readiness.
+
+    Readiness without ``resolver_version`` predates D167 and must name the
+    model its image reads from ``REMEMBERSTACK_OBS_SMALL_MODEL``; the Compose
+    default never stands in for a missing saved binding.
+    """
+    if "resolver_version" in bindings:
+        return None
+    legacy_model = bindings.get("entity_resolution")
+    if (
+        not isinstance(legacy_model, str)
+        or not legacy_model
+        or any(c in legacy_model for c in "\r\n\x00")
+    ):
+        raise StoreBackupError(
+            "saved pre-D167 readiness has no valid entity_resolution binding"
+        )
+    return legacy_model
 
 
 def _saved_systemone_route(*, bindings: dict[str, object]) -> str:
@@ -627,6 +665,7 @@ def _compose_runtime_command(
         item
         for variable in (
             *MODEL_BINDING_ENVIRONMENT.values(),
+            LEGACY_ENTITY_RESOLUTION_VARIABLE,
             "REMEMBERSTACK_OPENROUTER_CHAT_PROVIDER_ONLY",
             "REMEMBERSTACK_OPENROUTER_CHAT_PROVIDER_ORDER",
             "REMEMBERSTACK_FACT_ADJUDICATION_ENGINE",

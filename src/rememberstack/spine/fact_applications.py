@@ -203,6 +203,19 @@ def application_block(
     )
 
 
+@dataclass(frozen=True)
+class PublishedNormalization:
+    """One claim's frozen normalization output and when it was published.
+
+    ``normalized_at`` (the row's ``created_at``) bounds recognition's
+    committed-decision lookup to the partitions decided since (D167 §3.3.4).
+    """
+
+    response: NormalizationResponse
+    accepted: tuple[tuple[AssertionKind, int], ...]
+    normalized_at: datetime
+
+
 class FactApplicationCatalog:
     """The two internal stores, with no fact identity guesses during normalization."""
 
@@ -212,13 +225,13 @@ class FactApplicationCatalog:
 
     def normalization(
         self, *, deployment_id: UUID, claim_id: UUID, normalizer_version: str
-    ) -> tuple[NormalizationResponse, tuple[tuple[AssertionKind, int], ...]] | None:
+    ) -> PublishedNormalization | None:
         """Read the first complete response and its frozen original-array ordinals."""
         with self._engine.connect() as connection:
             row = (
                 connection.execute(
                     text("""
-              SELECT output,accepted_outputs FROM normalization_outputs
+              SELECT output,accepted_outputs,created_at FROM normalization_outputs
               WHERE deployment_id=:deployment_id AND claim_id=:claim_id
                 AND normalizer_version=:normalizer_version
             """),
@@ -234,12 +247,14 @@ class FactApplicationCatalog:
         return self._normalization_value(row=dict(row)) if row is not None else None
 
     @staticmethod
-    def _normalization_value(
-        *, row: Mapping[str, Any]
-    ) -> tuple[NormalizationResponse, tuple[tuple[AssertionKind, int], ...]]:
+    def _normalization_value(*, row: Mapping[str, Any]) -> "PublishedNormalization":
         """Decode one immutable response; original ordinals remain unchanged."""
-        return NormalizationResponse.model_validate(row["output"]), tuple(
-            (entry["kind"], entry["ordinal"]) for entry in row["accepted_outputs"]
+        return PublishedNormalization(
+            response=NormalizationResponse.model_validate(row["output"]),
+            accepted=tuple(
+                (entry["kind"], entry["ordinal"]) for entry in row["accepted_outputs"]
+            ),
+            normalized_at=row["created_at"],
         )
 
     def publish_normalization(
@@ -250,7 +265,7 @@ class FactApplicationCatalog:
         normalizer_version: str,
         output: NormalizationResponse,
         accepted: tuple[tuple[AssertionKind, int], ...],
-    ) -> tuple[NormalizationResponse, tuple[tuple[AssertionKind, int], ...]]:
+    ) -> "PublishedNormalization":
         """Publish response plus dispositions once; a racing loser reads the winner."""
         if len(set(accepted)) != len(accepted):
             raise ValueError("accepted output coordinates cannot repeat")
@@ -286,7 +301,7 @@ class FactApplicationCatalog:
             row = (
                 connection.execute(
                     text("""
-              SELECT output,accepted_outputs FROM normalization_outputs
+              SELECT output,accepted_outputs,created_at FROM normalization_outputs
               WHERE deployment_id=:deployment_id AND claim_id=:claim_id AND normalizer_version=:normalizer_version
             """),
                     params,

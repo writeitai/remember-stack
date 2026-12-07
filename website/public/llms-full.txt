@@ -1771,25 +1771,44 @@ only *find candidates*; they never decide on their own.
    Smith" and "John Smyth".
 3. **Similar sound.** A phonetic code (Daitch–Mokotoff) finds names that
    sound alike but are spelled differently.
+
+If no step finds a candidate, or none of the candidates has any profile
+evidence yet (no profile description and no fact), the name is a new entity.
+Recognition never joins two records on their names alone, so this needs no
+model call. When two records do turn out to be one thing, [identity
+convergence](#merges-and-reversibility) merges them later.
+
 4. **Profile embedding.** The mention, together with its claim, is embedded
-   and compared with each candidate's profile. A strong match accepts a
-   repeat of a known entity without calling a model. This is how routine
-   mentions of known people stay cheap.
-5. **One small-model choice.** When the profile step cannot decide (no
-   profile yet, a conflict with the claim, several plausible candidates),
-   one call to a small model sees the mention, its claim and the bounded
-   candidate set, and returns one existing candidate or "new". It prefers an
-   existing compatible candidate unless the evidence positively
-   distinguishes a new referent.
+   and compared with each candidate's profile. When there is exactly one
+   candidate and its profile is current, a strong match accepts that repeat
+   of a known entity without calling a model. This is how routine mentions
+   of known people stay cheap. A weak score never rules a candidate out.
+5. **One Jev choice.** Otherwise one call to Jev, the System One model
+   identity convergence also uses, at the pinned release `jev-1.14`, sees the
+   mention, its claim and the candidates with their names, profiles and
+   facts, in profile-score order. Candidates without profile evidence are
+   shown but cannot be chosen. Jev answers with one candidate, `NEW` or
+   `UNSURE`, and a probability for each. The mention joins the candidate
+   only when Jev chooses it with a probability of at least the resolver's
+   match threshold; `NEW`, `UNSURE` and a less confident choice create a new
+   entity. A wrong split costs a later merge, which is reversible; a wrong
+   join mixes two people's facts.
 
-If no candidate matches, a new entity is created. Every verdict is recorded
-with its step, scores and the resolver version.
+Every verdict is recorded with its step, the candidates, Jev's probabilities
+and the resolver version.
 
-Two refinements matter in practice:
+A few refinements matter in practice:
 
-- Within one document, once a name has been matched to an entity, the same
-  exact name in the same document reuses that match rather than asking
-  again.
+- Within one document, once a name has been recognized, the same exact name
+  in the same document reuses that entity rather than asking again, as long
+  as the first decision's source is still live, only one entity is bound to
+  that name in the document, and no reviewer has kept two of the document's
+  entities for that name apart.
+- A retried claim gets back the decisions already recorded for its names, so
+  a retry never asks Jev again or creates a second entity.
+- If Jev cannot answer (the route is down or does not serve the pinned
+  release), the claim waits and is retried later; if it refuses the request,
+  the claim fails visibly. Neither case creates an entity.
 - Bare head nouns ("the system", "the app", "a card") are not entities
   unless the claim pins down a specific referent.
 - A document's own name is not an entity. When a claim names its own
@@ -1804,7 +1823,7 @@ Two refinements matter in practice:
 ## Parallel ingestion
 
 Workers can resolve mentions concurrently. Each identity decision uses a bounded
-snapshot of candidate evidence, and model calls hold no database locks. Adding
+snapshot of candidate evidence, and Jev calls hold no database locks. Adding
 facts or aliases to a candidate while a decision is running does not automatically
 repeat a completed match. Before recording it, the engine checks that its source
 is live and follows the selected entity's merge redirects to an active identity.
@@ -9709,10 +9728,10 @@ objects are absent. This does not verify immediate erasure of unfinished parts.
 
 | Key | Required | Used for |
 |---|---|---|
-| OpenRouter API key (`REMEMBERSTACK_OPENROUTER_API_KEY`) | Yes | Every model call: structure, claim extraction, entity resolution, fact adjudication, and all embeddings, including query embeddings for search. On the default `openrouter` route it also pays for Jev, in fact adjudication and identity convergence |
+| OpenRouter API key (`REMEMBERSTACK_OPENROUTER_API_KEY`) | Yes | Every model call: structure, claim extraction, relation normalisation, fact adjudication, and all embeddings, including query embeddings for search. On the default `openrouter` route it also pays for Jev, in entity recognition, fact adjudication and identity convergence |
 | Mistral API key (`REMEMBERSTACK_MISTRAL_OCR_API_KEY`) | Required to read PDFs, or images routed to OCR | The `mistral_ocr` and `image_ocr_description` converters |
 | A second OpenRouter key (`REMEMBERSTACK_IMAGE_DESCRIPTION_API_KEY`) | Only if you route images to `image_ocr_description` | The vision-model description of an image |
-| TypeSafe AI key (`REMEMBERSTACK_TYPESAFE_API_KEY`) | Only with `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe`, where the engine refuses to start without it whichever fact engine is selected; the default `openrouter` route serves Jev with the OpenRouter key | Jev on TypeSafe's own API: the Jev fact adjudicator, and identity convergence whichever fact engine is selected |
+| TypeSafe AI key (`REMEMBERSTACK_TYPESAFE_API_KEY`) | Only with `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe`, where the engine refuses to start without it whichever fact engine is selected; the default `openrouter` route serves Jev with the OpenRouter key | Jev on TypeSafe's own API: the Jev fact adjudicator, and entity recognition and identity convergence whichever fact engine is selected |
 
 The engine starts with the placeholder OpenRouter key from `.env.example`,
 but the first document or search fails at the first model call. The model
@@ -10094,7 +10113,6 @@ unset.
 | Section summary | `REMEMBERSTACK_SUMMARY_MODEL` | `openai/gpt-6-luna` | Writes the short summary of each section. |
 | Claim extraction | `REMEMBERSTACK_E2_EXTRACT_MODEL` | `openai/gpt-6-luna` | Selects the sentences that state something and turns them into claims. Used by both the `extract_claims` and `ground_claims` workers. |
 | Relation normalisation | `REMEMBERSTACK_E3_NORMALIZE_MODEL` | `openai/gpt-6-luna` | Turns claims into relations between entities. |
-| Entity resolution | `REMEMBERSTACK_OBS_SMALL_MODEL` | `openai/gpt-6-luna` | Decides between candidate entities when the deterministic name matching cannot. |
 | Fact adjudication (`prompt` engine) | `REMEMBERSTACK_FACT_MODEL` | `openai/gpt-6-luna` | Decides whether a new statement confirms, contradicts or replaces a fact the memory holds, when `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE=prompt`. The default `jev` engine uses Jev instead (see below). |
 | Embeddings | `REMEMBERSTACK_P1_EMBEDDING_MODEL` | `qwen/qwen3-embedding-8b` | Every vector: chunks, claims, facts, entity profiles, and the query text of each search. |
 
@@ -10112,12 +10130,13 @@ settings:
 | `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` | `jev` | `jev` asks TypeSafe AI's System One model Jev, through OpenRouter by default. `prompt` asks `REMEMBERSTACK_FACT_MODEL` through OpenRouter instead. |
 | `REMEMBERSTACK_FACT_CONFIDENCE_FLOOR` | `0.75` | Below this confidence the adjudicator does not replace or contradict anything: the new statement and the existing fact are both kept. |
 
-The `jev` engine has its own settings. [Identity
-convergence](https://remember.dev/docs/concepts/entities#merges-and-reversibility) asks Jev
-through the same route, key, address and timeout whichever fact engine is
-selected, so those apply to it even with the `prompt` engine. Because of
+The `jev` engine has its own settings. [Entity
+recognition](https://remember.dev/docs/concepts/entities#matching-a-mention-at-write-time) and
+[identity convergence](https://remember.dev/docs/concepts/entities#merges-and-reversibility) ask
+Jev through the same route, key, address and timeout whichever fact engine is
+selected, so those apply to them even with the `prompt` engine. Because of
 that, the engine checks the route when it starts and refuses to start if
-identity convergence could not use it (see the key row below, the ZDR rules
+recognition or identity convergence could not use it (see the key row below, the ZDR rules
 under [Jev through OpenRouter](#jev-through-openrouter), and
 [operating the pipeline](https://remember.dev/docs/self-hosting/operating#the-engine-checks-the-route-at-start)):
 
@@ -10129,6 +10148,13 @@ under [Jev through OpenRouter](#jev-through-openrouter), and
 | `REMEMBERSTACK_TYPESAFE_BASE_URL` | `https://api.typesafe.ai/v1` |
 | `REMEMBERSTACK_TYPESAFE_TIMEOUT_S` | `30.0` |
 | `REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` | `false`. When `true`, a failed TypeSafe call falls back to the `prompt` engine instead of failing the work item. |
+
+Entity recognition does not use `REMEMBERSTACK_TYPESAFE_MODEL` either. It
+asks the Jev release its resolver version pins, `jev-1.14`, sent the same way
+on each route as below. Changing that release is a new resolver version, not
+a setting. If the route does not serve it, or is down, claims wait for
+processing and are retried; recognition never falls back to another model,
+and the OpenAI Decisions backup below does not serve it.
 
 Identity convergence does not use `REMEMBERSTACK_TYPESAFE_MODEL`. It asks a
 pinned release, `REMEMBERSTACK_IDENTITY_JEV_RELEASE` (default `jev-1.14`),
@@ -10161,11 +10187,11 @@ cannot be held to zero data retention, refuses a
 (the default, `https://openrouter.ai/api/v1`, is fine; `provider.zdr` binds
 only OpenRouter), and refuses the OpenAI Decisions backup
 below, because it would send the same content outside OpenRouter; keep
-`REMEMBERSTACK_TYPESAFE_BACKUP=none`. Because identity convergence asks Jev
-whichever fact engine is selected, the route and base-URL refusals apply with
+`REMEMBERSTACK_TYPESAFE_BACKUP=none`. Because recognition and identity
+convergence ask Jev whichever fact engine is selected, the route and base-URL refusals apply with
 the `prompt` engine too: with ZDR on, the engine does not start on the direct
-`typesafe` route or with a base URL outside OpenRouter. Identity convergence
-never uses the backup.
+`typesafe` route or with a base URL outside OpenRouter. Recognition and
+identity convergence never use the backup.
 
 The request flag alone does not guarantee strict zero retention. OpenRouter
 combines `zdr: true` with your account's policy (or the policy of the
@@ -10278,11 +10304,6 @@ keep them current with [OpenAI's pricing](https://developers.openai.com/api/docs
 The current LoCoMo profile explicitly disables this backup.
 
 ## OpenRouter routing and limits
-
-Entity resolution gives the model a closed list of existing candidate IDs and
-an explicit new-entity outcome. Both the provider schema and local validation
-reject IDs outside that list. Choosing a new entity uses a null ID; the engine
-creates the ID. Invalid matches never implicitly create entities.
 
 These settings apply to every call through OpenRouter.
 
@@ -10428,8 +10449,9 @@ directory as customer data and leave the setting off otherwise.
 ## Cost
 
 Every document costs model calls: section work during structuring, claim
-extraction for every chunk, relation normalisation, entity resolution and
-fact adjudication for what it says, and embeddings for its chunks, claims
+extraction for every chunk, relation normalisation, a Jev call for each name
+that has candidates with profile evidence and no earlier decision in its
+document, fact adjudication for what it says, and embeddings for its chunks, claims
 and facts. Each search costs one query embedding. The size of the bill
 depends on your documents and the models you choose; RememberStack has
 published no per-document cost figures.
@@ -11521,8 +11543,8 @@ the review items an undone merge raised).
 ### The engine checks the route at start
 
 Every engine process (`setup`, the API, the workers and `remember ops
-converge-identities`) checks when it starts that identity convergence could
-ask Jev, whichever fact engine is selected and whether or not the facts layer
+converge-identities`) checks when it starts that entity recognition and
+identity convergence could ask Jev, whichever fact engine is selected and whether or not the facts layer
 is on, because the facts layer can be switched on later. If the check fails,
 the process refuses to start: with Docker Compose, `setup` exits with an
 error that names the setting, and the API and workers do not start. It
@@ -11690,6 +11712,14 @@ including an upstream `invalid_embedding_input` wrapped in HTTP 502.
 These checks also cover error-only HTTP 200 responses. Malformed vector batches
 use the stage's retry budget.
 `last_error` includes the chunk ID, the rendered input hash and the binding.
+
+Entity recognition's Jev calls in `normalize_relations` fail in one of two
+ways, and neither creates an entity. A route that is down, rate limited or
+does not serve the pinned release (`last_error` containing
+`recognition_jev_unavailable` or `recognition_jev_model_unknown`) is a
+dependency outage: the claim's item uses the longer delay above. Jev refusing
+the request's content (HTTP 400, 413 or 422, `recognition_jev_refused`) sends
+the item straight to the dead letters; replay it once the cause is fixed.
 
 A dead-lettered item stays where it is. Its version is not ready, and the
 work after it in the pipeline waits. Nothing retries it on its own.
@@ -12796,7 +12826,13 @@ The `setup` service runs before the API and workers every time you run
 
 1. applies every database migration the new release brings
    (`alembic upgrade head`);
-2. checks that the deployment id, slug and name still match the database;
+2. checks that the deployment id, slug and name still match the database,
+   and brings the deployment's document-local name bindings to the current
+   contract (`document_binding_generation` `document-t0-v2`). An existing
+   deployment's reviewer-confirmed bindings are carried over; within a
+   document, only names decided by the current recognition are reused. If
+   this step fails, `setup` logs `document_binding_rebuild_failed` and exits
+   with an error, so no worker starts; the next `setup` resumes it;
 3. installs any assured operations and example saved queries the release adds;
 4. checks that the embedding model still matches the stored vectors, then
    re-publishes the search channels, rebuilding entity profile vectors
@@ -12807,8 +12843,9 @@ The `setup` service runs before the API and workers every time you run
    settings generation changed, queues every entity for one check
    ([settings generations](https://remember.dev/docs/self-hosting/operating#settings-generations)).
 
-Like the API and the workers, `setup` refuses to start when identity
-convergence could not reach Jev through the deployment's System One route,
+Like the API and the workers, `setup` refuses to start when entity
+recognition or identity convergence could not reach Jev through the
+deployment's System One route,
 whatever the fact engine
 ([the checks](https://remember.dev/docs/self-hosting/operating#the-engine-checks-the-route-at-start)).
 
@@ -12865,7 +12902,9 @@ documents again. Keep your source files for this reason. See
     slug and name as they are.
 
 4. **Stop the old processes**, so no old worker runs against a database
-   that is being migrated. When moving to blockizer `07c`, follow the
+   that is being migrated. When moving to conservative recognition, first
+   follow the [recognition cutover](#conservative-recognition-cutover).
+   When moving to blockizer `07c`, follow the
    [blockizer cutover](#blockizer-07c-cutover). When enabling
    hosted chunk splitting, also follow the
    [splitting cutover](#hosted-chunk-splitting-cutover).
@@ -12999,6 +13038,87 @@ of at least 0.80 in both orders are merged, unless a guard stops them; facts
 from both sides stay visible under the survivor. To keep the dry run, set
 `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` before the upgrade. See
 [merges and reversibility](https://remember.dev/docs/concepts/entities#merges-and-reversibility).
+
+### Conservative recognition cutover
+
+The release that brings conservative recognition (resolver
+`resolver-2026.12a`, document bindings `document-t0-v2`) cannot run beside
+the previous release, and you cannot roll back to the previous release
+afterwards. It identifies each name it recognizes in a way the previous release
+did not, so it cannot find a recognition the previous release made halfway
+through a claim, and would recognize that name again, possibly as a second
+entity. Let the previous release finish all its work first:
+
+1. **Stop every producer.** Stop the API (`docker compose stop api`), run
+   no ingestion or lifecycle command (archive, unarchive, version removal,
+   forget), and start no reconciliation or identity convergence run.
+2. **Drain the work.** Keep the previous release's workers running until
+   this query returns no `pending`, `running` or `failed` row (`failed` is
+   an item waiting to retry):
+
+    ```bash
+    docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+    SELECT stage, status, count(*) FROM processing_state
+    WHERE status IN ('pending', 'running', 'failed', 'dead_letter')
+      AND NOT (stage = 'reconcile_corpus' AND status = 'pending')
+      AND NOT (stage = 'convert' AND status = 'pending'
+               AND defer_reason::text = 'no_route')
+    GROUP BY stage, status ORDER BY stage, status;
+    SQL
+    ```
+
+    The query leaves out two kinds of waiting work that takes no part in
+    recognition and that the new release runs:
+
+    - the pending corpus verification: each verification books the next one
+      before it finishes, so one is always waiting;
+    - a conversion of a format this deployment has no converter for: it
+      waits, unconverted, until a converter is registered, so no worker takes
+      it and draining cannot finish it.
+
+3. **Replay every dead-lettered `normalize_relations` item.** List them all
+   (the `ops inspect` report shows only a sample):
+
+    ```bash
+    docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+    SELECT processing_id, attempts, last_error FROM processing_state
+    WHERE stage = 'normalize_relations' AND status = 'dead_letter';
+    SQL
+    ```
+
+    Replay each one in a worker container, then drain again as in step 2:
+
+    ```bash
+    DEPLOYMENT_ID=$(grep '^REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=' .env | cut -d= -f2)
+    docker compose exec -T worker-llm \
+      remember ops replay PROCESSING_ID --deployment "$DEPLOYMENT_ID"
+    ```
+
+    Fix the cause of an item that dead-letters again and replay it. Do not
+    continue while any `normalize_relations` item is dead-lettered.
+4. **Stop the previous release's workers and check once more**, with
+   PostgreSQL still running:
+
+    ```bash
+    docker compose stop worker-convert worker-llm
+    ```
+
+    Run the query of step 2 again. No `normalize_relations` row may be left
+    `pending`, `running`, `failed` or `dead_letter`; if one is, start the
+    workers again and go back to step 2. Then go on with step 4 of the
+    upgrade.
+
+The new release's `setup` then carries the reviewer-confirmed bindings over
+and switches the deployment to `document-t0-v2`. If that fails, `setup` logs
+`document_binding_rebuild_failed` and exits with an error, so the new
+workers do not start: without the switch, each repeat of a new name in a
+document would create another entity. Fix the cause and run
+`docker compose up -d --wait` again; `setup` resumes where it stopped.
+
+Conservative recognition leaves duplicates for identity convergence to merge.
+With `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` they stay separate
+until you turn automatic merging on or
+[decide the pairs yourself](https://remember.dev/docs/concepts/entities#merges-and-reversibility).
 
 ## Several deployments on one PostgreSQL server
 
@@ -18364,8 +18484,8 @@ None.
 | Field | Meaning |
 |---|---|
 | `build_revision` | The source revision stamped into the image when it was built (`REMEMBERSTACK_BUILD_REVISION`). Empty when the image was built without one. |
-| `model_bindings` | The model each pipeline role is bound to, by role name. A self-hosted deployment reports `structure_fallback`, `skeleton_check`, `section_role`, `section_summary`, `claim_extraction`, `relation_normalization`, `entity_resolution`, `fact_adjudication`, `p1_embedding` (the one embedding model, used for every vector), and the OpenRouter settings `openrouter_embedding_provider`, `openrouter_embedding_provider_order`, `openrouter_max_completion_tokens`, `openrouter_reasoning_effort` and `openrouter_reasoning_effort_map`, plus `openrouter_embedding_provider_only` when the embedding host allowlist (`REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER_ONLY`) is set. No secrets. |
-| `document_binding_generation` | The deployment's current document binding generation, or `null`. |
+| `model_bindings` | The model each pipeline role is bound to, by role name. A self-hosted deployment reports `structure_fallback`, `skeleton_check`, `section_role`, `section_summary`, `claim_extraction`, `relation_normalization`, `entity_resolution` (the pinned Jev release entity recognition asks), `resolver_version` and `t4_match_accept` (the recognition resolver version and its Jev match threshold), `fact_adjudication`, `p1_embedding` (the one embedding model, used for every vector), and the OpenRouter settings `openrouter_embedding_provider`, `openrouter_embedding_provider_order`, `openrouter_max_completion_tokens`, `openrouter_reasoning_effort` and `openrouter_reasoning_effort_map`, plus `openrouter_embedding_provider_only` when the embedding host allowlist (`REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER_ONLY`) is set. No secrets. |
+| `document_binding_generation` | The deployment's current document binding generation: `document-t0-v2` once `setup` has brought the deployment's document-local name bindings to the current contract, earlier values or `null` before that. |
 | `tools` | Each MCP memory tool this deployment serves, by tool name, with its tool version. A tool appears only when the route it calls is served: the seven query tools (`query_sql`, `explain_sql`, `describe_query_space`, `search_query_space`, `list_saved_queries`, `describe_saved_query`, `run_saved_query`) only when the open query space is enabled, `archive_document` and `unarchive_document` only when archiving is, `forget_document` only when forget is, `search_documents`
 only when document search is, and `section_history` and
 `document_references` only when their routes are. A tool's version rises whenever a call it accepts would fail, or mean something else, on a deployment serving the previous version. |
@@ -26121,15 +26241,15 @@ transports. Run a small live API check before enabling this default-off backup.
 | `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER_ORDER` | unset | comma-separated or JSON list | Preferred embedding providers, with fallback. |
 | `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER_ONLY` | unset | comma-separated or JSON list | Only these embedding providers. Two or more allow fallback within the set; one disables fallback. An embedding order used with it must name the same unique slugs. Not combinable with `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER`. |
 | `REMEMBERSTACK_OPENROUTER_EMBEDDING_PROVIDER` | unset | string | The one embedding provider, no fallback. The order wins if both are set. |
-| `REMEMBERSTACK_OPENROUTER_ZDR` | `false` | bool | Only zero-data-retention endpoints for chat and embeddings, and for Jev on `REMEMBERSTACK_TYPESAFE_ROUTE=openrouter` (`zdr: true`, `data_collection: deny`). With it on, Jev must use the `openrouter` route: the engine refuses to start on the `typesafe` route whichever fact engine is selected, because [identity convergence](#identity-convergence) asks Jev on every deployment. What counts as ZDR follows the OpenRouter account or key policy: strict zero retention needs it to enforce ZDR for each model group used, with Safety Retention excluded; see [models](https://remember.dev/docs/self-hosting/models). |
+| `REMEMBERSTACK_OPENROUTER_ZDR` | `false` | bool | Only zero-data-retention endpoints for chat and embeddings, and for Jev on `REMEMBERSTACK_TYPESAFE_ROUTE=openrouter` (`zdr: true`, `data_collection: deny`). With it on, Jev must use the `openrouter` route: the engine refuses to start on the `typesafe` route whichever fact engine is selected, because [entity recognition](https://remember.dev/docs/concepts/entities#matching-a-mention-at-write-time) and [identity convergence](#identity-convergence) ask Jev on every deployment. What counts as ZDR follows the OpenRouter account or key policy: strict zero retention needs it to enforce ZDR for each model group used, with Safety Retention excluded; see [models](https://remember.dev/docs/self-hosting/models). |
 | `REMEMBERSTACK_OPENROUTER_REASONING_EFFORT` | unset | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | Reasoning effort for every chat call. |
 | `REMEMBERSTACK_OPENROUTER_REASONING_EFFORT_MAP` | unset | JSON object | Reasoning effort per model id; wins over the global value. |
 | `REMEMBERSTACK_OPENROUTER_CHAT_THROTTLE_RETRIES` | `3` | int ≥ 0 | Retries of a chat call after HTTP 429, outside the work attempts. |
 | `REMEMBERSTACK_OPENROUTER_CHAT_UPSTREAM_OVERLOAD_MAX_RETRY_AFTER_S` | `30.0` | float > 0 | Longest wait before retrying an overloaded provider. |
 | `REMEMBERSTACK_OPENROUTER_INVALID_COMPLETION_CAPTURE_DIR` | unset | absolute path | Debug only: keep schema-invalid model answers as files. |
-| `REMEMBERSTACK_TYPESAFE_ROUTE` | `openrouter` | `openrouter`, `typesafe` | Who serves Jev, for the `jev` fact engine and for [identity convergence](#identity-convergence) whatever the fact engine. `openrouter` calls OpenRouter's System One endpoint with the deployment's OpenRouter key, base URL and ZDR setting, and ignores the TypeSafe key and base URL. `typesafe` calls TypeSafe's own API with the TypeSafe key. |
-| `REMEMBERSTACK_TYPESAFE_API_KEY` | unset | string | TypeSafe AI key. Required on the `typesafe` route whichever fact engine is selected, because [identity convergence](#identity-convergence) uses it: without it the engine refuses to start. Also read as `TYPESAFE_AI_API_KEY`. |
-| `REMEMBERSTACK_TYPESAFE_MODEL` | `jev-latest` | string | Jev model for fact adjudication. Identity convergence ignores it and asks `REMEMBERSTACK_IDENTITY_JEV_RELEASE`. |
+| `REMEMBERSTACK_TYPESAFE_ROUTE` | `openrouter` | `openrouter`, `typesafe` | Who serves Jev, for the `jev` fact engine and, whatever the fact engine, for [entity recognition](https://remember.dev/docs/concepts/entities#matching-a-mention-at-write-time) and [identity convergence](#identity-convergence). `openrouter` calls OpenRouter's System One endpoint with the deployment's OpenRouter key, base URL and ZDR setting, and ignores the TypeSafe key and base URL. `typesafe` calls TypeSafe's own API with the TypeSafe key. |
+| `REMEMBERSTACK_TYPESAFE_API_KEY` | unset | string | TypeSafe AI key. Required on the `typesafe` route whichever fact engine is selected, because entity recognition and [identity convergence](#identity-convergence) use it: without it the engine refuses to start. Also read as `TYPESAFE_AI_API_KEY`. |
+| `REMEMBERSTACK_TYPESAFE_MODEL` | `jev-latest` | string | Jev model for fact adjudication. Identity convergence ignores it and asks `REMEMBERSTACK_IDENTITY_JEV_RELEASE`; entity recognition ignores it and asks the release its resolver version pins, `jev-1.14`. |
 | `REMEMBERSTACK_TYPESAFE_BASE_URL` | `https://api.typesafe.ai/v1` | URL | TypeSafe API address. |
 | `REMEMBERSTACK_TYPESAFE_TIMEOUT_S` | `30.0` | float | TypeSafe request timeout. |
 
@@ -26149,7 +26269,6 @@ See [Models and providers](https://remember.dev/docs/self-hosting/models).
 | `REMEMBERSTACK_SUMMARY_MODEL` | `openai/gpt-6-luna` | model id | Section summaries. |
 | `REMEMBERSTACK_E2_EXTRACT_MODEL` | `openai/gpt-6-luna` | model id | Claim selection and extraction. |
 | `REMEMBERSTACK_E3_NORMALIZE_MODEL` | `openai/gpt-6-luna` | model id | Relation normalisation. |
-| `REMEMBERSTACK_OBS_SMALL_MODEL` | `openai/gpt-6-luna` | model id | Entity resolution. |
 | `REMEMBERSTACK_FACT_MODEL` | `openai/gpt-6-luna` | model id | Fact adjudication with the `prompt` engine. |
 | `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` | `jev` | `jev` or `prompt` | Fact adjudication engine. Also read as `REMEMBERSTACK_FACT_ENGINE`. |
 | `REMEMBERSTACK_FACT_CONFIDENCE_FLOOR` | `0.75` | float 0–1 | Below this, both the new statement and the existing fact are kept. |

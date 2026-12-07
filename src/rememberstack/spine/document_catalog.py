@@ -59,6 +59,7 @@ from rememberstack.spine.discards import clear_discard_key_on
 from rememberstack.spine.discards import key_discarded_on
 from rememberstack.spine.discards import lock_raw_key_on
 from rememberstack.spine.discards import record_discard_on
+from rememberstack.spine.document_bindings import rebuild_document_bindings_on
 from rememberstack.spine.document_metadata import merge_converter_metadata_on
 from rememberstack.spine.document_metadata import observe_names_on
 from rememberstack.spine.document_metadata import record_ingest_metadata_on
@@ -406,6 +407,12 @@ class DocumentCatalog:
             # may draw on its archived versions. Identical bytes (the no-op
             # above) leave it archived.
             connection.execute(_UNARCHIVE_LINEAGE, {"doc_id": doc_id})
+            # D167 §3.1.2: the archive cleared the bindings; the retained
+            # versions' testimony restores them, conflicts included, before
+            # any new mention could anchor and replay past them.
+            rebuild_document_bindings_on(
+                connection=connection, deployment_id=record.deployment_id, doc_id=doc_id
+            )
         principal_id: UUID | None = None
         if created and record.ingested_by is not None:
             # Attribution is creation-scoped: only a NEW version records a
