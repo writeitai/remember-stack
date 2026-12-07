@@ -2651,7 +2651,8 @@ def _model_bindings(
 ) -> dict[str, str]:
     """Non-secret provider model identities used by the composed pipeline.
 
-    ``openrouter`` is the deployment's provider settings, and ``systemone``
+    They include the identity convergence settings, release and question
+    version (D166 §10). ``openrouter`` is the deployment's provider settings, and ``systemone``
     and ``facts`` the profile's checked System One and fact-adjudication
     settings; without them each is read from the environment.
     """
@@ -2753,6 +2754,11 @@ def _model_bindings(
                     for name, value in native.items()
                 }
             )
+    # D166 §10: the identity settings, pinned release and question version,
+    # so a benchmark protocol pins identity convergence (LoCoMo Full-v48).
+    from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+
+    bindings.update(IdentityConvergenceSettings.model_validate({}).bindings())
     return bindings
 
 

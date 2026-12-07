@@ -1,4 +1,4 @@
-# RS-LoCoMo-Full-v47 setup
+# RS-LoCoMo-Full-v48 setup
 
 One current execution profile uses Luna 6 for ingestion and vision at low
 reasoning, Luna 6 for answering and judging at high reasoning, and Jev
@@ -7,7 +7,18 @@ Luna as the only fallback; actual provider usage records the higher price when
 standard processing serves a call. Historical protocols are retained in saved run artifacts
 and Git, not as runnable branches.
 
-Full-v47 keeps Full-v46's models, processing generations and bounded visual-label
+Full-v48 keeps Full-v47's models, processing generations, reader and corpus
+attestation. It measures the current (D163) query surface and identity
+convergence with automatic merging on (D166): the identity settings
+(`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true`, `ASK_BOTH_ORDERS=true`,
+`MERGE_THRESHOLD=0.8`, `DIFFERENT_THRESHOLD=0.9`, Jev release `jev-1.14`) are
+pinned in the ingest environment and readiness bindings, and each sample's
+answers wait for a settled `remember ops converge-identities --until-settled
+--max-wait-s 1800` report, recorded with the `settle` command
+([design §5.1](../../plan/designs/locomo_benchmark_design.md#51-identity-settlement-d166)).
+No Full-v48 benchmark has been run by this change.
+
+Full-v47 kept Full-v46's models, processing generations and bounded visual-label
 readings. It changes only corpus attestation: per-version nullable publication
 markers replace global snapshot state. Ready `document.json` / folder indexes
 must match exact ingests, and the run freezes streamed file hashes (including
@@ -213,16 +224,16 @@ Once a bundle exists, preparation is local and makes no API or model call:
 uv run --extra benchmark python -m benchmarks.locomo prepare \
   --dataset /absolute/path/locomo10.json \
   --tier smoke \
-  --protocol full-v47 \
+  --protocol full-v48 \
   --images /private/locomo-image-inputs \
   --output .benchmark-runs/locomo-smoke
 ```
 
 The harness validates the pinned bytes, renders session documents, and fingerprints the
 eight-question smoke plan. `--protocol` is prepare-only. Every later stage
-reads the immutable `full-v47` choice from `run.json`. Full-v47 requires the
-pre-D163 query-surface manifest. A deployment serving the D163 manifest fails
-the surface check before benchmark execution. Review
+reads the immutable `full-v48` choice from `run.json`. Full-v48 requires the
+current (D163) query-surface manifest; a deployment serving another manifest
+fails the surface check before benchmark execution. Review
 [`locomo_benchmark_design.md`](../../plan/designs/locomo_benchmark_design.md).
 
 The run contains its own `image-inputs/` copy. Its index and every original and
@@ -244,7 +255,7 @@ missing/Unknown answer is wrong. Equivalent calendar and relative dates are
 accepted without a fixed date-error tolerance. Luna high still judges; old
 Sol grades are not relabeled. This is a new protocol identity, not a new score.
 
-Full-v47 asks the answerer to give its best-supported answer to every scored
+Full-v47 (and Full-v48) asks the answerer to give its best-supported answer to every scored
 question, including a qualified inference when evidence is indirect. It forbids
 terminal abstentions such as `Unknown`; uncertainty belongs in `likely` or
 `possibly` attached to an actual answer. The prompt still forbids invented source
@@ -336,9 +347,17 @@ authorization guards and before any upload, so a bad credential fails in seconds
 instead of surfacing later as per-stage dead-letters.
 
 The stock Compose deployment now includes all eleven continuous E/P1 workers. After ingesting one
-isolated conversation and waiting for them to settle, publish the aggregate projections once:
+isolated conversation and waiting for them to settle, settle identity convergence and record
+its report ([design §5.1](../../plan/designs/locomo_benchmark_design.md#51-identity-settlement-d166);
+`answer` refuses a sample without it), then publish the aggregate projections once:
 
 ```bash
+docker compose exec -T api remember ops converge-identities \
+  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
+  --until-settled --max-wait-s 1800 > conv-26-settle.json
+uv run --extra benchmark python -m benchmarks.locomo settle \
+  --run .benchmark-runs/locomo-smoke --sample conv-26 \
+  --report conv-26-settle.json --execute
 docker compose --profile operations run --rm projections
 ```
 
@@ -432,7 +451,8 @@ when their serving identities and original processing revision/fingerprint match
 Its summary retains all per-sample origins; mixing ordinary and retained runs fails.
 
 Keep the matching P3 mount root and frozen dataset available to the new run;
-this command does not republish or copy the mount. Use normal answer/judge or
+this command does not republish or copy the mount. Record the sample's identity
+settlement on the live store with `settle`, then use normal answer/judge or
 `retrieval-ablation --profile full` with that run. Native store backups then name
 the actual serving revision for restoration, while retaining the paid processing
 origin. A partially prepared output is inspected and removed explicitly before
@@ -441,7 +461,7 @@ retrying; the command refuses a nonempty output. No automatic paid retry occurs.
 
 ## Retrieval-access ablations (development only)
 
-The additive D124 runner reuses one completely processed Full-v47 sample and
+The additive D124 runner reuses one completely processed current-protocol sample and
 compares answer routes or full-surface prompt variants without re-ingesting it:
 
 | Profile | Answer runtime | Available evidence |
@@ -528,7 +548,7 @@ Codex home merely to hide those schemas.
 Only compare `codex-p3` with `codex-p3-mcp`, and `mcp` with `mcp-p3`, as causal
 access changes. Cross-runtime scores are directional because native Codex has
 its own agent loop and shell semantics. A Codex result with `audit_status`
-`pending` or `invalid` is not comparable. The canonical Full-v47 protocol and
+`pending` or `invalid` is not comparable. The canonical protocol and
 its source state are never modified by this command.
 
 ## Sharded runs

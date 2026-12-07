@@ -8,12 +8,11 @@ and [image-input parity analysis](../analysis/locomo_image_input_parity_20261110
 and [unpublished-branch audit](../analysis/locomo_unpublished_branch_audit_20261111.md)
 and [superseded protocol history](../analysis/locomo-protocol-history-through-v38.md).
 
-> **Amended by D166 (2026-12-02); delivery state in the [plan](../plans/periodic_identity_convergence.md).** Identity convergence
+> **Amended by D166 (2026-12-02); delivered in slice 6 ([plan](../plans/periodic_identity_convergence.md)).** Identity convergence
 > leaves the ingestion stages and becomes a periodic job whose merges change stored
-> identity when auto-merge is on. The next protocol identity after `full-v47` runs
-> with auto-merge on and adds the identity settlement step in
-> [§5.1](#51-identity-settlement-d166); `full-v47` stays the executable protocol until
-> that identity exists. When it lands is in the [plan](../plans/periodic_identity_convergence.md). Contract:
+> identity when auto-merge is on. `RS-LoCoMo-Full-v48` (`full-v48`), the protocol
+> identity after `full-v47`, runs with auto-merge on and adds the identity
+> settlement step in [§5.1](#51-identity-settlement-d166). Contract:
 > [periodic identity convergence](periodic_identity_convergence_design.md).
 
 ## 1. Acceptance boundary
@@ -41,7 +40,7 @@ and spend ceiling.
 ## 2. Fixed protocol
 
 ```text
-protocol                 RS-LoCoMo-Full-v47 (full-v47)
+protocol                 RS-LoCoMo-Full-v48 (full-v48)
 dataset commit           3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376
 dataset SHA-256           79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4
 categories               1, 2, 3, 4
@@ -254,10 +253,12 @@ Full-v46 inherits the Full-v45 reader, including the PR593 completeness update,
 and adds `desc-prompt-v2` image readings. It requires new visual products;
 ingested representations can differ. The document-adapter format stays at the
 reader-catalog-v45 generation because that wire/rendering format is unchanged.
-Full-v47, the current protocol, keeps Full-v46's models and reader, attests
-per-version corpus markers and frozen ready-folder inventories, and tells the answer
-agent that the P3 mount is a live corpus with frozen run inventories (adapter
-generation `locomo-full-adapter-2026.11-corpus-markers-v47`).
+Full-v47 kept Full-v46's models and reader, attests per-version corpus markers and
+frozen ready-folder inventories, and tells the answer agent that the P3 mount is a
+live corpus with frozen run inventories. Full-v48, the current protocol, keeps all of
+that, pins the current (D163) query surface, and adds D166's identity pins and
+settle step (§5.1; adapter generation
+`locomo-full-adapter-2026.12-identity-settle-v48`).
 
 ## 3. Ingestion mapping
 
@@ -463,7 +464,7 @@ compatibility form. The response contains:
 - every non-secret ingestion/query model binding; and
 - the non-secret `document_binding_generation`, which the protocol pins
   exactly and stores in `run.json` plus the protocol fingerprint. Full-v38
-  through Full-v47 pin `document-t0-v1`; every protocol that includes D167
+  through Full-v48 pin `document-t0-v1`; every protocol that includes D167
   recognition pins `document-t0-v2` (§8.2).
 
 The answer command refuses a false report and checkpoints a true one. The old
@@ -498,8 +499,11 @@ while it is still working. The protocol therefore:
    `remaining` is the object D166 defines once (design §10): the `unparked` and
    `parked` counts of identity check requests;
 3. stores the settlement report (merges, cannot-links, outcomes by kind, the report's
-   `current_guard_refusals` by guard, Jev calls and cost) and its SHA-256 in
-   `run.json`, and repeats the readiness check before answering; and
+   `current_guard_refusals` by guard, Jev calls and cost) and its SHA-256 in the
+   run's checkpoint `state.json` (`run.json` is immutable once prepared), through the
+   harness `settle` command, which refuses a report that is not settled under the
+   pinned identity generation; the answer stage refuses a sample without one, and
+   repeats the readiness check before answering; and
 4. records no explicit decision: the job decides every pair itself (D166 has no
    review queue), and the identity administration operations (list merges, unmerge,
    decide a pair) are neither called by the protocol nor part of the answer catalog
@@ -610,7 +614,7 @@ before any final answer. The first two remain prompt discipline. D99 makes
 only the content-before-`Unknown` rule a harness guard as specified above; the
 harness does not try to judge whether evidence was subjectively “useful.”
 
-Full-v46 (and Full-v47, which inherits it) requires the best-supported answer to each scored question, including
+Full-v46 (and Full-v47 and Full-v48, which inherit it) requires the best-supported answer to each scored question, including
 an inference when the conclusion is not stated verbatim. Prefer direct statements,
 then clear conversational implications, then the most plausible interpretation
 of retrieved clues using ordinary general knowledge. For a relative-date question,
@@ -743,12 +747,12 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 uv run --extra benchmark python -m benchmarks.locomo prepare \
   --dataset /absolute/path/locomo10.json \
   --tier smoke \
-  --protocol full-v47 \
+  --protocol full-v48 \
   --images /private/locomo-image-inputs \
   --output .benchmark-runs/locomo-smoke
 ```
 
-`--protocol` exists only on `prepare`. Execution uses `full-v47`; later stages
+`--protocol` exists only on `prepare`. Execution uses `full-v48`; later stages
 read the immutable current choice from the saved run. Historical protocols are
 read-only and cannot be selected as an execution fallback.
 
@@ -762,6 +766,16 @@ uv run --extra benchmark python -m benchmarks.locomo ingest \
   --max-evaluator-cost-usd 1.00 \
   --execute \
   --confirm-isolated-deployment conv-26
+
+# §5.1: settle identity convergence, then record the settled report.
+docker compose exec -T api remember ops converge-identities \
+  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
+  --until-settled --max-wait-s 1800 > conv-26-settle.json
+uv run --extra benchmark python -m benchmarks.locomo settle \
+  --run .benchmark-runs/locomo-smoke \
+  --sample conv-26 \
+  --report conv-26-settle.json \
+  --execute
 
 docker compose --profile operations run --rm projections
 
@@ -828,10 +842,10 @@ These comparison controls change no ingestion or D56 paid-reuse boundary.
 D167 makes recognition mint when unsure and relies on D166's periodic
 convergence to merge later
 ([analysis](../analysis/conservative_recognition_split_early_merge_late.md#9-locomo-qualification)).
-Full-v47 cannot measure it: Full-v47 pins the pre-D163 query-surface manifest,
-pins `document-t0-v1`, and has no convergence settle step. The qualification
+Full-v47 could not measure it: it pinned the pre-D163 query-surface manifest,
+pinned `document-t0-v1`, and had no convergence settle step. The qualification
 therefore runs under D167's protocol identity: the bump after D166's own
-identity, which keeps D166's pins (the current D163 surface, the settle step of
+identity (`full-v48`), which keeps D166's pins (the current D163 surface, the settle step of
 §5.1 with the convergence job and auto-merge enabled, and the identity
 bindings) and adds D167's recognition identity. D166's identity is never
 scored; its gate is replay qualification. The single paid `conv-42` run for
@@ -950,7 +964,7 @@ fresh prepared run and fresh ingestion rather than resuming over those records.
 - Public readiness is true; current serving-process model bindings are reviewed as
   configuration, not processing-time provenance.
 - Public readiness reports the protocol's pinned `document_binding_generation`
-  (`document-t0-v1` through Full-v47, `document-t0-v2` with D167), and the
+  (`document-t0-v1` through Full-v48, `document-t0-v2` with D167), and the
   checkpointed/fingerprinted value matches.
 - Public surface hash, assured-operation descriptors, live implementation-plan hashes,
   seven open-query names, and the fingerprinted complete answer catalog match.

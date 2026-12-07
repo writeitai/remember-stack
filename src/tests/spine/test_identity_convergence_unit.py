@@ -156,11 +156,11 @@ def test_verdict_key_hash_changes_with_every_component() -> None:
 def test_state_fingerprint_hashing() -> None:
     """State limits and the order rule re-key; thresholds do not."""
     settings = IdentityConvergenceSettings()
-    assert settings.auto_merge_enabled is False  # sequencing rule (slices 1-2)
+    assert settings.auto_merge_enabled is True  # the slice-6 flip
     fingerprint = settings.state_fingerprint()
     assert IdentityConvergenceSettings().state_fingerprint() == fingerprint
     for update in (
-        {"ask_both_orders": True},
+        {"ask_both_orders": False},
         {"aliases_per_entity": 3},
         {"sources_per_entity": 1},
         {"max_chars_per_text": 100},
@@ -174,29 +174,34 @@ def test_state_fingerprint_hashing() -> None:
 
 def test_settings_read_the_identity_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every setting is configurable as REMEMBERSTACK_IDENTITY_*."""
-    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED", "true")
+    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED", "false")
     monkeypatch.setenv("REMEMBERSTACK_IDENTITY_INTERVAL_S", "30")
     monkeypatch.setenv("REMEMBERSTACK_IDENTITY_JEV_RELEASE", "jev-1.15")
     monkeypatch.setenv("REMEMBERSTACK_IDENTITY_GUARDED_MERGE_ACCEPT", "0.99")
     settings = IdentityConvergenceSettings()
-    assert settings.auto_merge_enabled is True
+    assert settings.auto_merge_enabled is False
     assert settings.interval_s == 30.0
     assert settings.jev_release == "jev-1.15"
     assert settings.guarded_merge_accept == 0.99
     bindings = settings.bindings()
     assert bindings["identity_convergence_model"] == "jev-1.15"
     assert bindings["identity_pair_question_version"] == "identity-pair-2026.11a"
-    assert '"auto_merge_enabled":true' in bindings["identity_convergence_settings"]
+    assert '"auto_merge_enabled":false' in bindings["identity_convergence_settings"]
     assert '"guarded_merge_accept":0.99' in bindings["identity_convergence_settings"]
 
 
-def test_slice_two_settings_defaults_and_bounds() -> None:
-    """The pinned release defaults to jev-1.14, auto-merge stays off (a dry
-    run), and the guarded bar is unset until a guarded-stratum record sets it:
-    in (0, 1] when set and never checked against ``merge_threshold``."""
+def test_flip_settings_defaults_and_bounds() -> None:
+    """The slice-6 flip (design §11 items 5 and 6): auto-merge on, both
+    orders asked, ``merge_threshold`` 0.80 and ``different_threshold`` 0.90
+    from the 2026-12-03 record, the pinned release jev-1.14, and the guarded
+    bar unset until a passing guarded-stratum record sets it: in (0, 1] when
+    set and never checked against ``merge_threshold``."""
     settings = IdentityConvergenceSettings()
     assert settings.jev_release == "jev-1.14"
-    assert settings.auto_merge_enabled is False
+    assert settings.auto_merge_enabled is True
+    assert settings.ask_both_orders is True
+    assert settings.merge_threshold == 0.80
+    assert settings.different_threshold == 0.90
     assert settings.guarded_merge_accept is None
     assert (
         IdentityConvergenceSettings(
@@ -267,15 +272,16 @@ def test_invalid_answers_are_failures_never_verdicts(mutate: object) -> None:
 
 
 def test_outcome_table_at_threshold_boundaries() -> None:
-    """Merge at p_same >= 0.95, cannot-link at p_different >= 0.90, else nothing."""
+    """At the shipped defaults: merge at p_same >= 0.80, cannot-link at
+    p_different >= 0.90, else nothing."""
     settings = IdentityConvergenceSettings()
     assert (
-        verdict_outcome(choice="same", p_same=0.95, p_different=0.0, settings=settings)
+        verdict_outcome(choice="same", p_same=0.80, p_different=0.0, settings=settings)
         == "merge_worthy"
     )
     assert (
         verdict_outcome(
-            choice="same", p_same=0.9499, p_different=0.0, settings=settings
+            choice="same", p_same=0.7999, p_different=0.0, settings=settings
         )
         == "no_action"
     )
@@ -350,7 +356,7 @@ def test_generation_hashes_everything_that_changes_how_verdicts_apply() -> None:
     reference = settings.generation()
     assert IdentityConvergenceSettings().generation() == reference
     for update in (
-        {"auto_merge_enabled": True},
+        {"auto_merge_enabled": False},
         {"jev_release": "jev-1.15"},
         {"merge_threshold": 0.96},
         {"different_threshold": 0.91},
@@ -360,7 +366,7 @@ def test_generation_hashes_everything_that_changes_how_verdicts_apply() -> None:
         {"name_candidates": 11},
         {"vector_candidates": 6},
         {"vector_min_similarity": 0.81},
-        {"ask_both_orders": True},
+        {"ask_both_orders": False},
         {"aliases_per_entity": 3},
     ):
         assert settings.model_copy(update=update).generation() != reference, update
@@ -421,11 +427,11 @@ def test_one_failure_code_per_request_and_run() -> None:
 def test_both_orders_combine_conservatively() -> None:
     """Disagreeing orders yield insufficient; probabilities take the smaller value."""
     same = PairAnswer("same", 0.97, 0.01, 0.02, 0.97)
-    weaker = PairAnswer("same", 0.93, 0.02, 0.05, 0.93)
+    weaker = PairAnswer("same", 0.78, 0.02, 0.20, 0.78)
     different = PairAnswer("different", 0.05, 0.92, 0.03, 0.92)
     combined = combine_orders(first=same, second=weaker)
     assert combined.choice == "same"
-    assert combined.p_same == 0.93
+    assert combined.p_same == 0.78  # below the 0.80 default: no merge
     settings = IdentityConvergenceSettings()
     assert (
         verdict_outcome(
@@ -580,18 +586,21 @@ def test_slot_targets_coalesce_within_an_interval() -> None:
     )
 
 
-def test_identity_readiness_bindings_are_a_fixed_target() -> None:
-    """These keys join _model_bindings with the next LoCoMo protocol identity.
+def test_identity_readiness_bindings_are_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§10: the settings, release and question version are readiness
+    bindings, so the LoCoMo Full-v48 identity pins them."""
+    from rememberstack.profiles.selfhost import _model_bindings
 
-    Slice 1 keeps them out of the readiness bindings because adding them
-    would break the frozen full-v47 ingest pin; this pins the exact keys so
-    that later addition cannot silently drop one.
-    """
-    assert set(IdentityConvergenceSettings().bindings()) == {
+    monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "test-key")
+    bindings = IdentityConvergenceSettings().bindings()
+    assert set(bindings) == {
         "identity_convergence_model",
         "identity_pair_question_version",
         "identity_convergence_settings",
     }
+    assert bindings.items() <= _model_bindings().items()
 
 
 _SEEDED_AT = datetime(2026, 12, 6, tzinfo=UTC)
@@ -1532,7 +1541,7 @@ def test_an_unexpected_call_error_is_raised_after_every_call_in_flight_is_metere
         wire_model="typesafe/jev-1.14",
         profile_refresher=None,
         embedding_model="embed",
-        settings=IdentityConvergenceSettings(jev_concurrency=3),
+        settings=IdentityConvergenceSettings(jev_concurrency=3, ask_both_orders=False),
     )
     names = ["Bug", "Anna", "Bella", "Cara", "Dora"]
     ids = {name: uuid4() for name in names}

@@ -221,6 +221,21 @@ pairs without review. Two things change on the upgrade:
   `REMEMBERSTACK_IDENTITY_JEV_RELEASE` in the
   [configuration reference](/docs/reference/configuration#identity-convergence).
 
+### Automatic identity merges on by default
+
+From this release identity convergence merges on its own:
+`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED`,
+`REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` and
+`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` now default to `true`, `true` and
+`0.80`. A deployment that does not set them changes its identity generation on
+the upgrade, so `setup` queues every profiled entity for one check. Because the
+order setting changed, each nominated pair is asked again, in both record
+orders: two Jev calls per pair. Pairs Jev then judges `same` with a probability
+of at least 0.80 in both orders are merged, unless a guard stops them; facts
+from both sides stay visible under the survivor. To keep the dry run, set
+`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` before the upgrade. See
+[merges and reversibility](/docs/concepts/entities#merges-and-reversibility).
+
 ## Several deployments on one PostgreSQL server
 
 The Compose file runs one deployment with its own PostgreSQL. If you run

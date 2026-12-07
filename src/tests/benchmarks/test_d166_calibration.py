@@ -498,10 +498,10 @@ def test_deployment_settings_do_not_change_the_analysis(
     # the order-swap measure and the guarded floor fall back to the default
     fixture.append(_record("bad", "different"))
     rows += _both("bad", _answer("same", 0.99))
-    # eleven swaps fall between an overridden 0.75 and the shipped 0.95
+    # eleven swaps fall between an overridden 0.75 and the shipped 0.80
     swapped = {f"s{i}" for i in range(11)}
     rows = [
-        _row(row["pair_id"], "ba", _answer("same", 0.9))
+        _row(row["pair_id"], "ba", _answer("same", 0.78))
         if row["pair_id"] in swapped and row["order"] == "ba"
         else row
         for row in rows
@@ -510,7 +510,7 @@ def test_deployment_settings_do_not_change_the_analysis(
     def text() -> str:
         report = analyze(fixture=fixture, rows=rows)
         assert report["result"]["merge"].threshold is None
-        assert report["ask_both_orders"] is True  # judged at the shipped 0.95
+        assert report["ask_both_orders"] is True  # judged at the shipped 0.80
         return markdown(report=report, fixture_sha256="f" * 64, answers_sha256="a" * 64)
 
     shipped = text()

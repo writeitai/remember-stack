@@ -75,6 +75,25 @@ MODEL_BINDING_ENVIRONMENT = {
 }
 #: Restored from the optional ``systemone_route`` binding (absent = ``typesafe``).
 SYSTEMONE_ROUTE_VARIABLE = "REMEMBERSTACK_TYPESAFE_ROUTE"
+#: The identity environment Full-v48 pins (``protocol.IDENTITY_ENVIRONMENT``);
+#: Compose forwards it, so a restore keeps it authoritative over parent exports.
+IDENTITY_ENVIRONMENT_VARIABLES = (
+    "REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED",
+    "REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS",
+    "REMEMBERSTACK_IDENTITY_JEV_RELEASE",
+    "REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD",
+    "REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD",
+)
+#: D166 identity bindings (Full-v48 on). They are restored from the execution
+#: profile's identity environment, which the protocol pins with them; a run
+#: without an execution profile predates them.
+PROFILE_ENVIRONMENT_BINDINGS = frozenset(
+    {
+        "identity_convergence_model",
+        "identity_convergence_settings",
+        "identity_pair_question_version",
+    }
+)
 UNSET_MODEL_BINDINGS = {
     "openrouter_embedding_provider": "auto",
     "openrouter_embedding_provider_order": "unset",
@@ -515,6 +534,10 @@ def _runtime_environment(*, run_dir: Path, sample_id: str) -> dict[str, str]:
         environment[SYSTEMONE_ROUTE_VARIABLE] = route
         return environment
 
+    if PROFILE_ENVIRONMENT_BINDINGS & set(bindings):
+        raise StoreBackupError(
+            "saved readiness has identity bindings but run.json has no execution profile"
+        )
     environment: dict[str, str] = dict(backup_environment)
     environment[SYSTEMONE_ROUTE_VARIABLE] = route
     for binding, variable in MODEL_BINDING_ENVIRONMENT.items():
@@ -615,6 +638,7 @@ def _compose_runtime_command(
             "REMEMBERSTACK_IMAGE_DESCRIPTION_MODEL",
             "REMEMBERSTACK_IMAGE_DESCRIPTION_REASONING_EFFORT",
             "REMEMBERSTACK_IMAGE_DESCRIPTION_PROVIDER_ONLY",
+            *IDENTITY_ENVIRONMENT_VARIABLES,
             "REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID",
             "REMEMBERSTACK_BUILD_REVISION",
         )
