@@ -269,7 +269,7 @@ missing/Unknown answer is wrong. Equivalent calendar and relative dates are
 accepted without a fixed date-error tolerance. Luna high still judges; old
 Sol grades are not relabeled. This is a new protocol identity, not a new score.
 
-Full-v47 (and Full-v48) asks the answerer to give its best-supported answer to every scored
+Full-v47 (and Full-v48 and Full-v49) asks the answerer to give its best-supported answer to every scored
 question, including a qualified inference when evidence is indirect. It forbids
 terminal abstentions such as `Unknown`; uncertainty belongs in `likely` or
 `possibly` attached to an actual answer. The prompt still forbids invented source
@@ -362,16 +362,10 @@ instead of surfacing later as per-stage dead-letters.
 
 The stock Compose deployment now includes all eleven continuous E/P1 workers. After ingesting one
 isolated conversation and waiting for them to settle, settle identity convergence and record
-its report ([design §5.1](../../plan/designs/locomo_benchmark_design.md#51-identity-settlement-d166);
-`answer` refuses a sample without it), then publish the aggregate projections once:
+it as in [Identity settlement](#identity-settlement) below (`answer` refuses a sample without
+it), then publish the aggregate projections once:
 
 ```bash
-docker compose exec -T api remember ops converge-identities \
-  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" \
-  --until-settled --max-wait-s 1800 > conv-26-settle.json
-uv run --extra benchmark python -m benchmarks.locomo settle \
-  --run .benchmark-runs/locomo-smoke --sample conv-26 \
-  --report conv-26-settle.json --execute
 docker compose --profile operations run --rm projections
 ```
 

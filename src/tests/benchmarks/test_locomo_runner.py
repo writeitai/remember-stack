@@ -4751,12 +4751,17 @@ def test_settle_requires_the_exact_protocol_readiness(
     monkeypatch.setattr(runner, "_readiness_matches_protocol", lambda **_: False)
     report = tmp_path / "settle.json"
     report.write_bytes(_settle_report())
+    pre, post = _snapshot_files(
+        directory=tmp_path, pre=_identity_snapshot(), post=_identity_snapshot()
+    )
     try:
         with pytest.raises(ExecutionGuardError, match="readiness"):
             settle_sample(
                 run_dir=run_dir,
                 sample_id="conv-test",
                 report_path=report,
+                pre_settle_path=pre,
+                post_settle_path=post,
                 execute=True,
                 client=client,
             )
@@ -4773,11 +4778,16 @@ def test_settle_is_final_once_the_sample_has_answers(
     )
     report = tmp_path / "settle.json"
     report.write_bytes(_settle_report())
+    pre, post = _snapshot_files(
+        directory=tmp_path, pre=_identity_snapshot(), post=_identity_snapshot()
+    )
     try:
         settle_sample(
             run_dir=run_dir,
             sample_id="conv-test",
             report_path=report,
+            pre_settle_path=pre,
+            post_settle_path=post,
             execute=True,
             client=client,
         )
@@ -4797,6 +4807,8 @@ def test_settle_is_final_once_the_sample_has_answers(
                 run_dir=run_dir,
                 sample_id="conv-test",
                 report_path=report,
+                pre_settle_path=pre,
+                post_settle_path=post,
                 execute=True,
                 client=client,
             )
@@ -4831,7 +4843,10 @@ def test_a_stored_unsettled_settlement_is_refused_on_load(
     state = RunState.model_validate_json(path.read_text(encoding="utf-8"))
     raw = _settle_report(**updates)
     state.identity_settlements["conv-test"] = IdentitySettlement(
-        report=json.loads(raw), report_sha256=hashlib.sha256(raw).hexdigest()
+        report=json.loads(raw),
+        report_sha256=hashlib.sha256(raw).hexdigest(),
+        pre_settle=IdentitySnapshot.model_validate(_identity_snapshot()),
+        post_settle=IdentitySnapshot.model_validate(_identity_snapshot()),
     )
     path.write_text(state.model_dump_json(), encoding="utf-8")
     with pytest.raises(BenchmarkRunError, match="unsettled identity settlement"):

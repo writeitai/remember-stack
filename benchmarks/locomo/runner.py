@@ -1906,7 +1906,7 @@ def _validate_state(
         raise BenchmarkRunError(
             "run state settles identity under a protocol without it"
         )
-    # Only Full-v48 settles, so every settlement is under its pinned generation.
+    # Only Full-v49 settles, so every settlement is under its pinned generation.
     pinned = IDENTITY_SETTINGS.generation()
     for settlement in state.identity_settlements.values():
         try:

@@ -44,7 +44,7 @@ and spend ceiling.
 ## 2. Fixed protocol
 
 ```text
-protocol                 RS-LoCoMo-Full-v48 (full-v48)
+protocol                 RS-LoCoMo-Full-v49 (full-v49)
 dataset commit           3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376
 dataset SHA-256           79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4
 categories               1, 2, 3, 4
@@ -259,10 +259,11 @@ ingested representations can differ. The document-adapter format stays at the
 reader-catalog-v45 generation because that wire/rendering format is unchanged.
 Full-v47 kept Full-v46's models and reader, attests per-version corpus markers and
 frozen ready-folder inventories, and tells the answer agent that the P3 mount is a
-live corpus with frozen run inventories. Full-v48, the current protocol, keeps all of
-that, pins the current (D163) query surface, and adds D166's identity pins and
-settle step (§5.1; adapter generation
-`locomo-full-adapter-2026.12-identity-settle-v48`).
+live corpus with frozen run inventories. Full-v48 kept all of that, pinned the
+current (D163) query surface, and added D166's identity pins and settle step
+(§5.1). Full-v49, the current protocol, keeps Full-v48's pins and adds D167's
+recognition identity (§8.2; adapter generation
+`locomo-full-adapter-2026.12-recognition-v49`).
 
 ## 3. Ingestion mapping
 
@@ -620,7 +621,7 @@ before any final answer. The first two remain prompt discipline. D99 makes
 only the content-before-`Unknown` rule a harness guard as specified above; the
 harness does not try to judge whether evidence was subjectively “useful.”
 
-Full-v46 (and Full-v47 and Full-v48, which inherit it) requires the best-supported answer to each scored question, including
+Full-v46 (and Full-v47, Full-v48 and Full-v49, which inherit it) requires the best-supported answer to each scored question, including
 an inference when the conclusion is not stated verbatim. Prefer direct statements,
 then clear conversational implications, then the most plausible interpretation
 of retrieved clues using ordinary general knowledge. For a relative-date question,
