@@ -843,7 +843,9 @@ uvx remember ingest billing-handoff.md --source-kind file --source-ref examples/
 ```
 
 On a fresh deployment, the receipt has
-`created: true`. Substitute its `doc_id` and `version_id` in the next commands:
+`created: true`. Save its `doc_id` and `version_id`.
+
+Substitute the receipt's IDs in the next commands:
 
 ```bash
 uvx remember documents search --doc-id DOC_ID --json
