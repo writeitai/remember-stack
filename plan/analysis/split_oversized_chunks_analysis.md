@@ -171,3 +171,39 @@ hash. Using the live generation as an admission check prevents replay as soon
 as it changes. Using it to reconstruct and stamp the sidecar would also
 compare different block grids. Rebuilding with the archived generation keeps
 the frozen offsets, manifest hash and requests available for comparison.
+
+## Self-host request token cap (2026-12-07)
+
+A self-host evaluation routed `qwen/qwen3-embedding-8b` through OpenRouter to plain `nebius`,
+with fallbacks off. It ran at release v0.22.18 and used count-only E1 batches of 64 chunks. One
+`embed_chunk` item for a large document dead-lettered after four attempts, from 23:24Z to 23:49Z
+on 2026-12-06, and again on two replays. Each attempt logged the adapter's three
+upstream-overload retries (2, 4 and 6 seconds) and then raised
+`OpenRouterProviderError: OpenRouter /embeddings returned 429: transient capacity retries exhausted`.
+The worker classified this as a dependency outage: one-minute and then twenty-minute backoff,
+counted against the attempt limit. A replay at 00:10Z with batch size 16 succeeded.
+
+Probes from the same host and route sent N copies of one synthetic 1,172-token input. Token counts
+are the 200 responses' `usage.prompt_tokens`, or the per-input count times N for refusals.
+
+| Inputs | Tokens | Result |
+|---:|---:|---|
+| 8 | 9,376 | 200 |
+| 16 | 18,752 (after 45 s idle, 20 s apart) | 200 |
+| 24 | ~28,100 | 429 |
+| 32 | ~37,500 | 429 |
+| 64 | ~75,000 | 429 |
+
+A single small input returned 200. Every refusal carried Nebius's rate-limit text through
+OpenRouter: `HTTP 429: You exceeded your rate limits for Qwen/Qwen3-Embedding-8B. Retry the
+request after N sec.` The body has no size or token field, so it cannot be told from ordinary
+throttling. The limit moves over time. Earlier that day, the same route accepted six batches of 64
+chunks for the same documents, averaging about 29.9k tokens per request. A request near 28k tokens
+was refused even after the host was idle, so this behaves like a per-request or per-window token
+cap that one oversized request can never fit. Waiting cannot fix it.
+
+The fix bounds every E1 request by tokens as well as by count. The 16,384-token default sits below
+the smallest refused size and below the 18,752 tokens that passed at the worst observed time. A
+rate-limit 429 keeps the existing outage path: bounded in-call retries, then dependency backoff
+under the ordinary attempt limit (orchestration design). It is not split, because nothing in it
+identifies the input size as the cause.

@@ -532,10 +532,11 @@ def test_d162_requests_stay_within_the_request_token_budget(
 def test_self_host_oversized_request_no_longer_dead_letters(
     rig: _E1Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Plain ``nebius`` routing refuses a request above ~20k tokens with HTTP 429.
+    """Plain ``nebius`` routing refused ~28k-token requests and passed 18,752.
 
-    Count-only batches of 64 chunks hit that refusal on every attempt and the
-    worker reads it as an outage. Token-bounded requests embed every chunk.
+    The refusal is the host's rate-limit 429. Count-only batches of 64 chunks
+    hit it on every attempt and the worker reads it as an outage, so the item
+    dead-letters. Token-bounded requests embed every chunk.
     """
     _large_chunks(rig)
     adapter = OpenRouterModelProvider(
@@ -550,9 +551,11 @@ def test_self_host_oversized_request_no_longer_dead_letters(
         tokens = sum(hosted_embedding_tokens(t) for t in payload["input"])
         request_tokens.append(tokens)
         if tokens > 20_000:
-            return httpx.Response(
-                429, json={"error": {"code": 429, "message": "Provider returned error"}}
+            message = (
+                "HTTP 429: You exceeded your rate limits for "
+                "`Qwen/Qwen3-Embedding-8B`. Retry the request after 2 sec."
             )
+            return httpx.Response(429, json={"error": {"message": message}})
         return httpx.Response(
             200,
             json={

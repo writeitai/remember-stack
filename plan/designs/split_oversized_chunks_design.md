@@ -28,15 +28,17 @@ EMBED_CHUNK therefore splits its ordered provider requests so that each holds at
 tokenizer. Batching changes only which inputs share a request, never an input's text, vector or
 identity.
 
-**Request budget on every binding (amendment, 2026-12-07).** A self-host deployment that routes the same
-model to plain `nebius` was refused with HTTP 429 above about 20k tokens per request. Count-only batches
-of 64 chunks crossed that line, and the worker read the refusal as an outage, so the items backed off and
-dead-lettered. The 429 cannot be told apart from throttling, so the worker does not split on it. Instead,
-EMBED_CHUNK bounds every provider request, on every binding, by `embed_batch_size` inputs and by
+**Request budget on every binding (amendment, 2026-12-07).** A self-host deployment that routed the same
+model to plain `nebius` was refused with HTTP 429 at about 28k tokens per request while 18,752 passed.
+Count-only batches of 64 chunks crossed that line on every attempt. The worker read the refusal as a
+dependency outage, so the item backed off and dead-lettered. The 429 carries the host's rate-limit text
+and no size field, so the worker keeps its outage path and does not split on it. Instead, EMBED_CHUNK
+bounds every provider request, on every binding, by `embed_batch_size` inputs and by
 `REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS` tokens in total (default **16,384**), counted with the pinned
 tokenizer. The count is exact for the default model and an estimate for others. An input above the budget
 is sent on its own. The hosted binding uses the same budget, which is the per-input ceiling, so it
 replaces the 32,768-token constant above.
+[Measurements](../analysis/split_oversized_chunks_analysis.md#self-host-request-token-cap-2026-12-07).
 
 ## 2. Split only failing candidates
 
