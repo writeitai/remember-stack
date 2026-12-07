@@ -66,6 +66,7 @@ class SurfaceCallSite(StrEnum):
     PROFILE_FORGET_RECOVERY = "profile_forget_recovery"
     PROFILE_ARCHIVE = "profile_archive"
     PROFILE_UNARCHIVE = "profile_unarchive"
+    PROFILE_IDENTITY_DECISION = "profile_identity_decision"
     IDENTITY_CONVERGENCE = "identity_convergence"
 
 

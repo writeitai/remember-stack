@@ -32,10 +32,12 @@ from remember.mcp_tools import FORGET_DOCUMENT_TOOL_NAME
 from remember.mcp_tools import handle_archive_tool
 from remember.mcp_tools import handle_document_references_tool
 from remember.mcp_tools import handle_forget_document_tool
+from remember.mcp_tools import handle_identity_tool
 from remember.mcp_tools import handle_memory_write_tool
 from remember.mcp_tools import handle_search_documents_tool
 from remember.mcp_tools import handle_section_history_tool
 from remember.mcp_tools import handle_tag_tool
+from remember.mcp_tools import IDENTITY_TOOL_NAMES
 from remember.mcp_tools import INGEST_TOOL_NAME
 from remember.mcp_tools import invalid_arguments
 from remember.mcp_tools import layer_unavailable
@@ -561,6 +563,10 @@ class OperationMcpServer:
             return handle_tag_tool(
                 name=name, arguments=arguments, backend=self._tag_backend
             )
+        if name in IDENTITY_TOOL_NAMES:
+            # D166 §10.1: the identity tools are served by `remember mcp`
+            # over the HTTP API; this in-process server does not compose them.
+            return handle_identity_tool(name=name, arguments=arguments, backend=None)
         if name in MEMORY_WRITE_TOOL_NAMES:
             return handle_memory_write_tool(
                 name=name,
