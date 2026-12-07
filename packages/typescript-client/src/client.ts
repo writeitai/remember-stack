@@ -599,6 +599,11 @@ export class AccountApi {
     return this.#object({method: 'GET', path: this.#orgPath('billing/status'), signal});
   }
 
+  /** Return a short-lived URL for the organisation's Stripe billing portal. */
+  async createBillingPortalSession({signal}: RequestOptions = {}): Promise<AccountTypes.BillingPortalSession> {
+    return this.#object({method: 'POST', path: this.#orgPath('billing/portal-session'), signal});
+  }
+
   /** Read auto top-up settings and payment method availability. */
   async getAutoTopUp({signal}: RequestOptions = {}): Promise<AccountTypes.AutoTopUpSettings> {
     return this.#object({method: 'GET', path: this.#orgPath('billing/auto-top-up'), signal});

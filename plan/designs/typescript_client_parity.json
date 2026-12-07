@@ -484,6 +484,11 @@
         "returns": "AccountTypes.Organisation",
         "property": false
       },
+      "create_billing_portal_session": {
+        "arguments": "self",
+        "returns": "AccountTypes.BillingPortalSession",
+        "property": false
+      },
       "get_billing_status": {
         "arguments": "self",
         "returns": "AccountTypes.BillingStatus",

@@ -24,6 +24,10 @@ class Organisation(TypedDict):
     slug: str
 
 
+class BillingPortalSession(TypedDict):
+    url: str
+
+
 class AutoTopUpSettings(TypedDict):
     can_enable: bool
     currency: BillingCurrency | None
