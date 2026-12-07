@@ -27,10 +27,11 @@ release. What it serves is on
 ## 0.22.24 (December 2026)
 
 **Conservative recognition (D167).** The resolver now creates a new entity
-unless the evidence for an existing one is strong: a reference with only a
-name always starts a new entity, and one model decision picks among the
-candidates, a new entity or "unsure". Identity convergence merges the
-duplicates this leaves. `setup` switches the deployment to document bindings
+unless the evidence for an existing one is strong. A name repeated in the same
+document keeps its entity. Otherwise, when no candidate has profile evidence
+yet, the resolver starts a new entity without a model call; when one does, a
+single model decision picks among the profiled candidates, a new entity or
+"unsure". Identity convergence merges the duplicates this leaves. `setup` switches the deployment to document bindings
 `document-t0-v2`; you cannot roll back to an earlier release afterwards. See
 [Upgrades](/docs/self-hosting/upgrades#conservative-recognition).
 
@@ -48,6 +49,10 @@ the dry run. See
 request is bounded by `REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS` (default
 16,384) as well as by chunk count, so a provider's request-size or rate limit
 no longer fails large batches.
+
+**Native storage capture operators.** The schema head moves to `p9_74_0095`.
+Install the matching guard and catalog helpers and register the regenerated
+capture profile.
 
 ## 0.22.23 (December 2026)
 
