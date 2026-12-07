@@ -62,6 +62,7 @@ export const accountCommands: Readonly<Record<string, AccountCommand>> = {
   },
   organisation: async (c, _a, machine) => json(await c.getOrganisation(), machine ? undefined : 2),
   'billing status': async (c, _a, machine) => json(await c.getBillingStatus(), machine ? undefined : 2),
+  'billing portal': async (c, _a, machine) => json(await c.createBillingPortalSession(), machine ? undefined : 2),
   'billing auto-top-up': async (c, _a, machine) => json(await c.getAutoTopUp(), machine ? undefined : 2),
   'billing grants': async (c, _a, machine) => json(await c.listCreditGrants(), machine ? undefined : 2),
   'billing ledger': async (c, a, machine) => json(await c.listLedgerEntries({
