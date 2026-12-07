@@ -9486,6 +9486,16 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 > replay, the resolver now refuses to decide. The resolver generation is
 > `resolver-2026.12b`. Everything else in this entry stands.
 
+> **Superseded in part by [D172](#d172-same-name-pairs-their-own-merge-bar-no-hub-guard-one-order-to-refuse) (2026-12-08).**
+> The consequences below accept that "two parts of one referent that each grew
+> past the cap before being linked" stay separate as a guard refusal. The
+> first evaluation showed this is the common case, not a residual: recognition
+> joins an existing same-name entity often enough that a speaker's fragments
+> pass the cap before the merge job compares them. Under D172 two entities
+> with the same canonical name are not subject to the hub guard and merge at
+> their own bar; the residual remains only for two parts that carry different
+> names.
+
 > **Post-merge review fixes and D166 simplification (2026-12-03).** A GPT-6.2
 > sol review of the alignment found six majors, fixed in the designs with the
 > owner's simplicity direction:
@@ -10043,7 +10053,8 @@ and [§3.3.2](plan/designs/entity_identity_and_retrieval_design.md#332-parallel-
 **Status:** accepted 2026-12-08, binding when merged.
 **Date:** 2026-12-08.
 **Amends:** D166 (one merge bar for every pair; the hub guard on every pair;
-both record orders asked for every pair).
+both record orders asked for every pair), D167 (the accepted residual that two
+same-name parts of one referent that both passed the hub cap stay separate).
 
 **Context.** D167 creates a new entity whenever recognition is unsure, and
 relies on D166's periodic job to merge the duplicates later. Release 0.22.24
@@ -10136,8 +10147,10 @@ stored verdicts are applied under the new rules with **no provider call**.
 The verdict key, the state fingerprint (which contains `ask_both_orders`),
 the question version and the pinned Jev release are unchanged: no pair is
 asked again because of this decision. No table, column, index or migration.
-LoCoMo Full-v49 keeps its name and pins the new threshold, because no
-Full-v49 result is published. No extraction, chunking, embedding, normalizer
+LoCoMo Full-v49 keeps its name and pins the new threshold under D171's
+one-time exception (no Full-v49 result is published; an artifact is
+identified by the name together with its protocol fingerprint, which hashes
+the identity pins). No extraction, chunking, embedding, normalizer
 or resolver identity changes; the only new work is the merges themselves and
 the survivor refresh each merge already causes.
 

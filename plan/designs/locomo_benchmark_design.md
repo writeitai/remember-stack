@@ -917,20 +917,22 @@ execution profile holds, is stated beside the protocol name and fingerprint.
 The rule above applies again from here: any later change to these values is a
 new protocol identity.
 
-**A second correction inside Full-v49 (D172).** The same first ingestion showed
-that D166's job, as Full-v49 pinned it, could not join the entities D167 splits:
-1 % of the `same` verdicts between two entities of one name reached the single merge
-bar, and the hub guard refused every pair that did
-([analysis](../analysis/same_name_merge_bar.md)). D172 gives same-name pairs their
-own bar, and the identity environment of §5.1 gains
-`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`, again without a new protocol
-name and for the same reason: no Full-v49 result is published. Nothing can be
-confused by that either: `run.json` fingerprints the repository revision, readiness
-must report exactly the pinned identity bindings, which now include the new value, and
-`settle` accepts a report only under the pinned convergence generation, which contains
-it and the new `IDENTITY_CONVERGENCE_VERSION`. A run prepared on the earlier pins can
-therefore not be resumed, become ready or be settled on these. From here a change to
-an identity pin is a new protocol identity as well.
+**The same exception covers D172.** That first ingestion also showed that
+D166's job, as Full-v49 pinned it, could not join the entities D167 splits:
+1 % of the `same` verdicts between two entities of one name reached the single
+merge bar, and the hub guard refused every pair that did
+([analysis](../analysis/same_name_merge_bar.md)). D172 gives same-name pairs
+their own bar, and the identity environment of §5.1 gains
+`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`. This is the second pin
+that ingestion proved wrong, corrected under the exception above before any
+Full-v49 result exists, not a further exception. What is said there holds for
+it: the protocol fingerprint hashes the identity environment and the identity
+bindings, the new value included, so a run prepared on the earlier pins is
+refused, and `settle` accepts a report only under the pinned convergence
+generation, which contains the value and the new
+`IDENTITY_CONVERGENCE_VERSION`. Wherever a Full-v49 result is reported, its
+`same_name_merge_threshold` is stated with the protocol name. From here a
+change to an identity pin is a new protocol identity too.
 
 **Models and depths.** Ingestion uses the protocol's ingestion bindings
 unchanged except recognition: T4 uses the pinned Jev release instead of the

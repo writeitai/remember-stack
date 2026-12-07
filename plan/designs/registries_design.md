@@ -840,7 +840,10 @@ it never decides anything. (2) *Decide*: for each candidate pair, Jev — the ca
 System One model D126 already uses for fact adjudication — answers one typed question,
 `same`, `different` or `insufficient`, over both entities' names, profile summaries,
 salient facts, source claims and any facts that relate them to each other. The answer
-carries a probability per option. Only `same` above a calibrated threshold can merge;
+carries a probability per option. Only `same` at or above the pair's merge bar can
+merge. The bar is lower for two entities with the same canonical name, where the
+question is whether one name was split, than for two different names, where related
+things are easily mistaken for one (D172; D166 design §8.1).
 `different` above its threshold records a cannot-link that stands while its verdict does
 (threshold met under the same verdict key, both profiles unchanged, both entities active;
 D166 design §2); everything else waits.

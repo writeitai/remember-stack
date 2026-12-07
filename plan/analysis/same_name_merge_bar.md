@@ -184,7 +184,7 @@ orders, all 19 correct, and none of the 11.
 
 For same-name pairs the guard therefore blocks the merges the job exists for
 and has not been seen to stop a wrong one. For pairs of different names
-nothing was measured (store B recorded no guard refusal before it stopped),
+nothing was measured (no guard refusal is among store B's recorded outcomes),
 and the sample shows wrong `same` verdicts there even above 0.80, so the guard
 stays for them.
 
@@ -399,3 +399,9 @@ is the number that would show it.
 - No extraction, chunking, embedding, normalizer or resolver identity changes
   (CLAUDE.md Rule 4): nothing is re-extracted or re-embedded except the
   survivor profile every merge already refreshes.
+- The LoCoMo protocol stays `RS-LoCoMo-Full-v49` and pins the new threshold
+  ([LoCoMo §8.2](../designs/locomo_benchmark_design.md#82-d167-recognition-qualification)).
+  It is the second pin the first `conv-42` ingestion proved wrong, corrected
+  under the exception D171 states there: no Full-v49 result is published, and
+  an artifact is identified by the name together with its protocol
+  fingerprint, which hashes the identity environment and bindings.
