@@ -79,6 +79,9 @@ branches are removed from preparation and execution; no runtime fallback to a
 historical implementation is supplied. Historical run files retain their exact
 models, generations, fingerprints and outcomes and may be inspected or
 summarized against their own recorded identity without becoming executable.
+One exception is stated in [§8.2](#82-d167-recognition-qualification): a
+Full-v49 run that settled before D172 is read with the revision that
+produced it.
 
 The query-surface hash, prompt/schema hashes, repository revision, manifests,
 rendered documents, complete tool-catalog hash and expected component generations
@@ -903,38 +906,39 @@ execute or continue a run compare its recorded pins with the current
 protocol, so a run started on the earlier pin cannot be continued, and two
 Full-v49 runs are comparable only when their fingerprints are equal.
 
-**The exception covers two pins, D171's and D172's, and no more.** That first
-ingestion also showed that D166's job, as Full-v49 pinned it, could not join
-the entities D167 splits: 1 % of the `same` verdicts between two entities of
-one name reached the single merge bar, and the hub guard refused every pair
-that did ([analysis](../analysis/same_name_merge_bar.md)). D172 gives
-same-name pairs their own bar, and the identity environment of §5.1 gains
+**The same exception covers D172's pin, and no more.** The first `conv-42`
+ingestion on Full-v49 also showed that D166's job, as Full-v49 pinned it, did
+not join the entities D167 splits: 1 % of the `same` verdicts in force
+between two entities of one name reached the single merge bar, and the hub
+guard recorded five refusals of pairs between one speaker's entities that did
+([analysis](../analysis/same_name_merge_bar.md)). D172 gives same-name pairs
+their own bar, and the identity environment of §5.1 gains
 `REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`. Both corrections are
 made before any Full-v49 result exists, so the current Full-v49 is one set of
 pins: `resolver-2026.12b`, the identity environment with the new threshold,
 and the convergence generation they give under
-`IDENTITY_CONVERGENCE_VERSION = identity-convergence-2026.12b`. What the
-paragraph above says about `resolver_version` holds for the identity pins,
-with one difference:
-
-- The protocol fingerprint hashes the execution profile, which holds the
-  identity environment and the identity bindings, so a run recorded with the
-  earlier pins cannot be continued.
-- `prepare` checks the local checkout and never talks to a deployment;
-  `ingest` refuses a deployment whose readiness reports other identity
-  bindings; `settle` accepts a report only under the pinned convergence
-  generation.
-- The difference: a run that **settled** under the earlier convergence
-  generation is refused whenever it is loaded, also by the commands that only
-  read a finished run, because a stored settlement is validated against the
-  current generation. No reader for earlier generations is added. The one
-  such run is the 2026-12-07 `conv-42` ingestion; its measurements are
-  recorded in the two analyses, and its artifacts are read with the revision
-  that produced them.
-- A reported Full-v49 result states its `resolver_version` and
-  `same_name_merge_threshold` beside the protocol name and fingerprint.
-
+`IDENTITY_CONVERGENCE_VERSION = identity-convergence-2026.12b`. The paid run
+starts from a revision that holds both: D171's WP-R.8
+([plan](../plans/conservative_recognition.md)) and D172's slice 8
+([plan](../plans/periodic_identity_convergence.md#8-same-name-merge-bar-hub-guard-exemption-and-one-order-refusal-d172)).
 From here a change to any of these pins is a new protocol identity.
+
+The fingerprint hashes the execution profile, which holds the identity
+environment and the identity bindings, so the paragraph above applies to them
+too: a run recorded with the earlier pins cannot be continued. `prepare`
+checks the local checkout and never talks to a deployment; `ingest` refuses a
+deployment whose readiness reports other identity bindings; `settle` accepts
+a report only under the pinned convergence generation.
+
+**A run that settled before D172 is not loaded by the current checkout.** A
+stored settlement is validated against the current convergence generation
+whenever a run is loaded, so such a run is refused by every command, those
+that only summarize a finished run included. This is the exception to §2's
+rule that a historical run can be summarized against its own recorded
+identity, and no reader for earlier generations is added: no result was
+published on those pins. The one such run is the 2026-12-07 `conv-42`
+ingestion; its measurements are recorded in the two analyses, and its
+artifacts are read with the revision that produced them.
 
 **Models and depths.** Ingestion uses the protocol's ingestion bindings
 unchanged except recognition: T4 uses the pinned Jev release instead of the

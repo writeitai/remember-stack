@@ -516,18 +516,21 @@ Nomination is recall-oriented, cheap and indexed. It never decides.
    (the oldest, §8.2 rule 2) could be missing from every other root's candidates.
 
    Oldest first is a **preference, not a guarantee**. What it gives: among roots that
-   tie, each is compared with the ten oldest eligible others, so the pairs spelling
-   nominates among them are the pairs with one of the oldest roots, and those are the
-   roots the star rule merges into. What it does not give:
+   tie, each is compared with the ten oldest others that pass the step 3 filter for
+   it, so the pairs spelling nominates among them are mostly pairs with one of the
+   oldest roots, and those are the roots the star rule merges into. What it does not
+   give:
 
    - Roots of other names that tie through an alias take slots too. Ten older such
      roots keep a younger same-name root out.
    - A root that others nominate, and that has no request of its own, is compared
      with a survivor only when the survivor's own check nominates it (§8.2 rule 2).
-   - By spelling, two roots that are both younger than the ten oldest are not compared
-     with each other. Under the order by id some such pairs were compared, so a merge
-     whose only qualifying pair is between two younger roots is no longer found by
-     spelling. Vector nomination (step 2) is not ordered by age and can still find it.
+   - By spelling, two roots that are both younger than the ten oldest are compared
+     with each other only where the step 3 filter drops one of the ten for that root
+     (a standing cannot-link, a missing profile) and so frees a slot. Under the order
+     by id some such pairs were compared, so a merge whose only qualifying pair is
+     between two younger roots is mostly no longer found by spelling. Vector
+     nomination (step 2) is not ordered by age and can still find it.
      This is accepted: a root that qualifies with nothing among the ten oldest of its
      name is the case §14 leaves as a boundary.
 
@@ -923,17 +926,20 @@ that stores it, and a package versus one release of it. On the calibration fixtu
 none of the 62 constructed pairs of two different things sharing a name was judged
 `same` in either order. The same store showed why one bar is not enough: recognition
 declines to join an existing same-name entity four times in five (D167, by design),
-and about half of the same-name `same` verdicts that should repair this fall below
-0.80; on LoCoMo `conv-42` 99 % did
+and about half of the same-name `same` verdicts that should repair this led to no
+merge (recorded `no_action`, which the evaluation reads as a `p_same` below 0.80);
+on LoCoMo `conv-42` 99 % of those in force were below 0.80
 ([analysis §2](../analysis/same_name_merge_bar.md#2-one-merge-bar-for-two-different-questions)).
 
-One predicate decides the kind and one function gives the bar, at every place that
-turns a verdict into an outcome: the batch that collects merge-worthy pairs, the
-outcomes the apply statement writes (cached rows included), the merge transaction,
-the dry run and the §8.3 query. The batch reads the kind from the roots it loaded;
-the merge transaction reads it from the roots it loads under its locks, and the dry
-run from the roots it reads. Neither checks the verdict against the bar a second
-time, and none is needed: a root's name changes only when a forget renames or retires
+One predicate decides the kind wherever a verdict turns into an outcome: the batch
+that collects merge-worthy pairs, the outcomes the apply statement writes (cached
+rows included), the merge transaction, the dry run and the §8.3 query. One function
+gives the bar, and three of them apply it: the batch, the apply statement's outcomes
+and the §8.3 query. The batch reads the kind from the roots it loaded. The merge
+transaction reads it from the roots it loads under its locks, and the dry run from
+the roots it reads, both only to decide whether the hub guard applies. Neither
+checks the verdict against the bar a second time, and none is needed: a root's name
+changes only when a forget renames or retires
 it, which also clears its profile hash, and both already skip a pair whose profile
 hashes differ from the verdict's (§8.2 step 2, §8.3). A same-name pair below its bar
 waits like any `no_action` pair.
@@ -982,8 +988,12 @@ The merge phase works on the run's merge-worthy pairs with these rules:
 
    **A waiting pair is not carried over to the survivor.** When a root of a waiting
    pair is absorbed, the pair's stored verdict stands for two entities that are no
-   longer two roots. Its row keeps no outcome and is not read again, and no merge is
-   inferred from it (rule 1). What follows is a new comparison, if one of the two
+   longer two roots. Its row keeps the outcome it had and is not read again, and no
+   merge is inferred from it (rule 1). The outcome it had is none for a verdict asked
+   in that run. A cached verdict keeps the one recorded earlier (§8.3): a same-name
+   pair that became merge-worthy under D172 still shows the `no_action` or the `hub`
+   refusal an earlier release gave it. What follows is a new comparison, if one of
+   the two
    nominates the other:
 
    - The survivor is queued by its changed profile and nominates afresh, now holding
@@ -1003,9 +1013,10 @@ The merge phase works on the run's merge-worthy pairs with these rules:
    **More qualifying pairs change the order of merges.** A same-name pair that
    qualifies at its lower bar joins its roots into a component like any other pair.
    With `A` oldest, `(A, B)` a same-name pair at 0.65 and `(B, C)` an other-name pair
-   at 0.86, one run merges `B` into `A`, and `C` is then compared with the survivor
-   afresh; that verdict decides, and it may not qualify, where an earlier release
-   merged `C` with `B` directly. This is the star rule as designed, reached more often.
+   at 0.86, one run merges `B` into `A`. `C` is compared with the survivor afresh
+   only when one of the two nominates the other, as above; that verdict then decides,
+   and it may not qualify, where an earlier release merged `C` with `B` directly.
+   This is the star rule as designed, reached more often.
 
    **Refused anchors do not block the rest.** If the guards refuse *every* qualifying
    pair of the anchor, the anchor and those pairs are removed and the rule is applied
@@ -1063,9 +1074,11 @@ The merge phase works on the run's merge-worthy pairs with these rules:
    verdict, because every later check finds the same two hubs; and once the oldest
    root's pairs are refused, the next-oldest roots become anchors and grow into
    further hubs. On LoCoMo `conv-42` the guard recorded five refusals of same-name
-   pairs judged `same` at 0.83 to 0.86, all between entities of one speaker: four
-   among one speaker's five largest entities and one between two smaller entities of
-   the other.
+   pairs judged `same` at 0.83 to 0.86, all between entities of one speaker, and all
+   between entities the job had itself built by merging: the six entities in those
+   pairs were the survivors of 72 of the run's 78 merges. Groups form from the pairs
+   compared so far, so several roots of one name each become an anchor, and each then
+   spans the documents of everything it absorbed.
 
    **Accepted risk.** No calibration record covers this exemption: §11 item 4's
    guarded stratum could not set `guarded_merge_accept`, and it holds no real
@@ -1104,8 +1117,10 @@ The merge phase works on the run's merge-worthy pairs with these rules:
    that bar is `same_name_merge_threshold`: a `guarded_merge_accept` set below
    `merge_threshold` would merge two large same-name groups on a `p_same` between the
    two bars, which no value could do before D172. This follows from the pair's own bar
-   and is accepted; the stratum that sets the value has to contain such pairs (§11
-   item 4). A refusal is not a cannot-link: when either profile
+   and is accepted. The calibration counts a guarded pair as accepted only at or above
+   both its own merge bar and the candidate value, and reports how many accepted
+   pairs are of this kind; no separate minimum is set for them (§11 item 4). A
+   refusal is not a cannot-link: when either profile
    changes the pair is asked again, and a re-check that reuses the cached verdict
    re-evaluates the guards at no provider call, so a pair whose sides stopped being
    hubs (for example after a forget) merges then. The bar is not in the verdict key and
@@ -1232,10 +1247,13 @@ closure guard would refuse the pair as well. The reseed (§13) checks every prof
 root, and when the pair is nominated the merge phase handles it under the current
 rules. **Residual:** a pair that neither root nominates again (§14) stays reported as
 a `hub` refusal that the current rules no longer make, and the query does not
-re-evaluate it. So a count of current refusals, the LoCoMo gate's included, is exact
-only on a store whose verdicts were all recorded by this release; a store that holds
-release 0.22.24's same-name `hub` rows can over-report. Qualification runs on a fresh
-deployment. "Involves a speaker"
+re-evaluate it. So on a store that holds release 0.22.24's same-name `hub` rows the
+count of current refusals can over-report. Qualification therefore reads it only on
+stores without such rows: a fresh deployment (the LoCoMo run) and the retained
+stores from before D166 (§15). On a store upgraded from release 0.22.24 the count
+is a diagnostic. On any store it is each pair's last recorded refusal, not a fresh
+evaluation: guard facts can change without a profile change (§8.2 rule 5).
+"Involves a speaker"
 joins
 the speaker's closure members to either id.
 
@@ -1492,8 +1510,10 @@ completed (`seeded_at IS NULL`), setup:
 
 An interrupted seed leaves `seeded_at` NULL and runs again at the next setup. Thresholds
 and `auto_merge_enabled` are in the generation but not the verdict key, so enabling
-auto-merge or changing a threshold re-applies cached verdicts with **zero provider
-calls**; a raised `different_threshold` needs no write either, because an automatic link
+auto-merge or changing a threshold re-applies the cached verdict of every pair that
+is nominated again with an unchanged decision state (§6) at **zero provider calls**;
+a pair whose aliases or linking facts changed since is asked, as at any check. A
+raised `different_threshold` needs no write either, because an automatic link
 stops standing when its verdict falls below it (§2). A change of outcome semantics or of nomination order bumps
 `IDENTITY_CONVERGENCE_VERSION` and reseeds once; a new question version or model
 re-asks every nominated pair once (§13).
@@ -1513,7 +1533,8 @@ slice 6) sets `auto_merge_enabled`, `ask_both_orders` and the thresholds to the 
 the owner chose from the latest passing calibration record (§11 item 5); the current
 choice, from the 2026-12-03 record, is `merge_threshold` 0.80, `different_threshold`
 0.90, `guarded_merge_accept` unset and `ask_both_orders` `true`. D172 added
-`same_name_merge_threshold` 0.60 from the 2026-12-07 evaluation (§8.1, §11 item 5).
+`same_name_merge_threshold` 0.60 from the evaluation of release 0.22.24 (§8.1, §11
+item 5).
 
 | Setting | Starting value | Meaning |
 |---|---|---|
@@ -1521,7 +1542,7 @@ choice, from the 2026-12-03 record, is `merge_threshold` 0.80, `different_thresh
 | `ask_both_orders` | `true` | §7.2 order rule: a forward `same` is confirmed in the reverse order before it can merge; any other forward answer is the verdict. Set because the 2026-12-03 calibration record measured 6.95 % order disagreement, above the 2 % tolerance (§11 item 6) |
 | `jev_release` | `jev-1.14` | Pinned Jev release identity asks (§6); never an alias; mapped per route |
 | `merge_threshold` | 0.80 | Merge bar of an other-name pair (§8.1): minimum `p_same` for a merge; the owner's choice from the 2026-12-03 calibration record, well above its passing cutoff of 0.34 (§11 item 5) |
-| `same_name_merge_threshold` | 0.60 | Merge bar of a same-name pair (§2, §8.1), in (0, 1]. Above the record's passing cutoff of 0.34; a provisional starting value chosen from the 2026-12-07 labelled sample, in which same-name `same` verdicts at or above 0.60 held no wrong one, and not yet selected by a calibration record (§11 item 5). It is not validated against `merge_threshold`: set equal to it, every pair has one bar |
+| `same_name_merge_threshold` | 0.60 | Merge bar of a same-name pair (§2, §8.1), in (0, 1]. Above the record's passing cutoff of 0.34; a provisional starting value chosen from a labelled sample of a real store, in which same-name `same` verdicts at or above 0.60 held no wrong one, and not yet selected by a calibration record (§11 item 5). It is not validated against `merge_threshold`: set equal to it, every pair has one bar |
 | `guarded_merge_accept` | unset (NULL) | Minimum `p_same` for a merge a guard refuses (§8.2 rule 5), in (0, 1] when set. Unset, every guard refusal holds; it is set only from a passing guarded-stratum record (§11 item 4). It is not validated against the merge bars: a guard sees only merge-worthy verdicts |
 | `different_threshold` | 0.90 | Minimum `p_different` for a cannot-link, and for an automatic one to keep standing (§2) |
 | `hub_document_cap` | 3 | §8.2 hub guard, other-name pairs only: distinct documents per root, refused only when both roots exceed it |
@@ -1666,10 +1687,17 @@ Thresholds are measured, not assumed:
    each grew established, such as a nickname's and the full name's entity; two
    established entities of different names; two large merged groups of one name and of
    different names). The stratum holds ≥ 200 labelled pairs, ≥ 130 `same` and ≥ 60
-   hard `different`. Choose the smallest value at which the stratum's pairs at or
-   above it number ≥ 125, ≥ 50 of them real pairs from the stores, the Wilson 95 %
+   hard `different`. A pair of the stratum is **accepted** at a candidate value when
+   its `p_same` is at or above both that value and the pair's own merge bar (§8.1),
+   which is what §8.2 rule 5 applies. Choose the smallest value at which the accepted
+   pairs number ≥ 125, ≥ 50 of them real pairs from the stores, the Wilson 95 %
    lower bound on their `same` precision is ≥ 0.97, and no hard negative is among
-   them. Synthetic pairs show the failure classes but not how often real guarded pairs
+   them. The minimums are over the stratum as a whole. A value below
+   `merge_threshold` also accepts same-name closure pairs between the two merge bars
+   (§8.2 rule 5); the record reports how many of the accepted pairs are of that kind,
+   and no separate minimum is set for them. That is an accepted residual: such a
+   value can rest mostly on other-name pairs. Synthetic pairs show the failure
+   classes but not how often real guarded pairs
    look like them, so a value resting mostly on them is not accepted. Without such a
    record the setting stays unset and every guard refusal holds (§8.2 rule 5). The
    2026-12-03 fixture's guarded stratum of 272 pairs set no value; 31 of its pairs
@@ -1693,7 +1721,7 @@ Thresholds are measured, not assumed:
    `same_name_merge_threshold` is 0.60. It is a **provisional starting value** that
    this procedure has not selected: it is above the record's passing cutoff, which
    was fitted on the main stratum of all pairs, and it is chosen from live data
-   rather than from the fixture. On the 2026-12-07 labelled sample of a real store,
+   rather than from the fixture. On a labelled sample of a real store,
    same-name pairs judged `same` at or above 0.60 held 35 right, none wrong and 7
    undecidable of 42, and the one wrong same-name row was below 0.60; on the fixture
    the same-name pairs at or above 0.60 are 75 of 75 correct, with none of its 62
@@ -1717,7 +1745,8 @@ Thresholds are measured, not assumed:
    B are swapped. Above the 2 % tolerance, the release sets `ask_both_orders` (§7.2).
    A merge then needs both orders to choose `same`, and the merge bars are fitted on
    the combined answer; a cannot-link rests on the forward order, and
-   `different_threshold` is fitted on it. The 2026-12-03 record measured 6.95 %. It
+   `different_threshold` is fitted on it. The 2026-12-03 record measured 6.95 % (61
+   of its 878 labelled pairs, at the single-order thresholds before its refit). It
    was fitted when a link also needed both orders, and it keeps both orders of every
    labelled pair, so the current rule replays from it without a call: for the
    recorded answers each pair's eligibility is unchanged, and the forward order alone
@@ -1736,8 +1765,9 @@ registries §10: closure-size distribution, merges and cannot-links per run, sha
 kind, including `guard_merged` and current `guard_refused` pairs by guard.
 
 **Nomination yield, to be measured (D172).** D172 changes the order of equal
-spellings (§5 step 1) and nothing else in nomination, because the 2026-12-07
-evaluation does not say which nominations pay: on a real store 89 % of the stored
+spellings (§5 step 1) and nothing else in nomination, because the evaluation of
+release 0.22.24 does not say which nominations pay: on a real store 89 % of the
+stored
 pairs were nominated by spelling alone and other-name pairs took 21,448 checks for 37
 applied merges, but the measurements hold no count of `same` verdicts or merges per
 nomination source. The one cut that provably loses no merge on a given set of answers
@@ -1759,10 +1789,13 @@ change it. A merge is counted on the row whose outcome is `merged` or `guard_mer
 These are therefore yields per stored pair, not per call, and a pair asked again
 after a profile change is counted once. The similarity of item 2 is not stored: it is
 recomputed from the two entities' spellings as they are after settling, which a merge
-may have changed, so item 2 is a proxy and is reported as one. That is enough to see
-whether a source or a band produces any `same` at all. A nomination cut, or a change
-to the hub guard for other-name pairs, is a new decision; if it needs exact
-attribution per call, that decision adds the capture.
+may have changed, so item 2 is a proxy and is reported as one. The report is a
+diagnostic: it shows where the stored `same` verdicts and merges are. It does not
+show which source was behind a later reuse of a verdict, and item 4 does not tell a
+pair the candidate limit left out from one whose request was missing or whose
+verdict is out of date. A nomination cut, or a change to the hub guard for
+other-name pairs, is a new decision that says what evidence it needs; if that is
+exact attribution per call, the decision adds the capture.
 
 ## 12. Locking, idempotency and privacy
 
@@ -1926,10 +1959,13 @@ reseed does and does not do:
   of every stored verdict, and none is built: such a pair is compared when one root is
   again among the other's candidates.
 - The new order of equal spellings (§5 step 1) nominates pairs that were never asked,
-  where more than `name_candidates` roots tie. Those cost one call each, and a second
-  after a forward `same`: at most `name_candidates` pairs per root, once.
+  where more eligible candidates tie than `name_candidates` keeps. Those cost one
+  call each, and a second after a forward `same`: at most `name_candidates` pairs
+  per root, once.
 - Each merge refreshes the survivor's profile. When the profile hash changes, as it
-  normally does, the survivor's pairs are asked again, as after any merge.
+  normally does, the survivor's pairs are asked again, as after any merge. When it
+  does not, a pair can still be asked: the survivor now holds the absorbed root's
+  aliases and linking facts, which are part of the decision state (§6).
 - A stored two-order `different` or `insufficient` is reused as it is; it is at least
   as cautious as the forward answer alone.
 
@@ -1982,8 +2018,10 @@ re-embedding and label repair any merge already causes.
 - **Roots of one name are not all compared with each other.** A check compares a root
   with at most `name_candidates` (10) spelling candidates, ties oldest first (§5
   step 1), and five vector neighbours. Among more than eleven roots that tie, spelling
-  compares each with the ten oldest others, so two younger roots meet only through
-  vector nomination or through the oldest roots. Where the ten oldest merge with
+  compares each with the ten oldest others that pass the §5 filter for it, so two
+  younger roots meet only through vector nomination, through the oldest roots, or
+  where a cannot-link or a missing profile freed a slot. Where the ten oldest merge
+  with
   nothing and are not judged `different` either (a cannot-link would free their
   slots), the younger roots are compared with nothing else by spelling. A root whose
   pair with the anchor did not qualify completes its request and is compared with the
@@ -2057,10 +2095,11 @@ whole-settle `max_wait_s` cap.
    with dissimilar names; a spelling held only by an absorbed member); same-closure,
    profile-less and cannot-linked candidates are dropped, including a link recorded
    against a member later absorbed into another root; among twelve profiled roots of
-   one name, each root's spelling candidates are the ten oldest others whatever their
-   entity ids, so every root is compared with the oldest and the two youngest are not
-   nominated for each other by spelling; ten older roots of another name that hold the
-   name as an alias take the ten slots; `EXPLAIN` shows the GIN and HNSW
+   one name with no cannot-link among them, each root's spelling candidates are the
+   ten oldest others whatever their entity ids, so every root is compared with the
+   oldest and the two youngest are not nominated for each other by spelling; ten older
+   roots of another name that hold the name as an alias take the ten slots; `EXPLAIN`
+   shows the GIN and HNSW
    indexes and no sequential scan on `aliases` or `entities`, and a root without a
    neighbour above the floor stops after `vector_candidates + 1` index rows.
 5. **Cache and states.** An equal key makes zero Jev calls; a changed profile hash,
@@ -2107,8 +2146,9 @@ whole-settle `max_wait_s` cap.
    guard refusal and no document count read**, and the same eight under eight
    different names merge nothing; with `A` oldest, `(A, B)` a same-name pair between
    the two bars and `(B, C)` an other-name pair above `merge_threshold`, one run
-   merges `B` into `A`, the `(B, C)` row keeps no outcome, and `C` is asked against the
-   survivor at its next check; the same when only `B` had nominated `(B, C)`, where `C`
+   merges `B` into `A`, the `(B, C)` row keeps the outcome it had (none when asked in
+   that run, the stored one when cached), and `C` is asked against the survivor at its
+   next check; the same when only `B` had nominated `(B, C)`, where `C`
    has no request and is asked when the survivor's check nominates it; a refused
    anchor pair is
    recorded and the next-best applied; in `{A, B, C}` with `(A, B)` refused and `(B, C)`
@@ -2263,7 +2303,10 @@ outcomes by kind (`guard_merged` and `guard_refused` by guard), duplicate curren
 per survivor before and after (the measurement §14's consolidation trigger reads), Jev
 calls and cost. Zero merges of a labelled `different` pair is a hard gate. The hosted
 project's 15 owner-labelled HAC proposals are re-evaluated privately; the 12 wrong pairs
-must not merge (aggregate result only).
+must not merge (aggregate result only). The clones are the stores as retained, from
+before D166, so they hold no verdict an earlier release of the job recorded. A store
+that already ran release 0.22.24 is not a qualification input (the §8.3 residual): a
+replay on one is a diagnostic.
 
 **LoCoMo conv-42.** A new protocol identity runs conv-42 end to end with auto-merge on
 and the settle step (see the [LoCoMo benchmark design](locomo_benchmark_design.md)),

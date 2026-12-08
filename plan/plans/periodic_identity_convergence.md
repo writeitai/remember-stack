@@ -262,6 +262,9 @@ unmerges and decides merges must be reachable before it is the default.
   call budget and spend; report judge accuracy against the previous protocol's conv-42
   result and the settlement report, including whether duplicate or stale facts on
   merged survivors cost answers (the consolidation trigger, design §14).
+- The run starts from a revision that holds D171's WP-R.8
+  ([plan](conservative_recognition.md)) and slice 8 below: Full-v49's current pins
+  include both ([LoCoMo design §8.2](../designs/locomo_benchmark_design.md#82-d167-recognition-qualification)).
 
 ## 8. Same-name merge bar, hub-guard exemption and one-order refusal (D172)
 
@@ -270,10 +273,11 @@ unmerges and decides merges must be reachable before it is the default.
 [analysis](../analysis/same_name_merge_bar.md); design §2 (same-name pair, merge bar),
 §5 step 1, §7.2, §8.1, §8.2 rules 2 to 5, §8.3, §10, §11, §13, §14 and §15.
 
-The 2026-12-07 evaluation of release 0.22.24 showed the job leaving most of the
-duplicates D167 creates in place: on LoCoMo `conv-42` 1 % of same-name `same` verdicts
-reached the 0.80 bar, the hub guard refused every one that did, and fewer than a
-quarter of the pairs among a speaker's entities were compared at all. On a real
+The evaluation of release 0.22.24 showed the job leaving most of the duplicates
+D167 creates in place: on LoCoMo `conv-42` 1 % of the same-name `same` verdicts in
+force reached the 0.80 bar, the hub guard recorded five refusals of pairs between one
+speaker's entities that did, and fewer than a quarter of the pairs among a speaker's
+entities were compared at all. On a real
 document store identity checks became the largest group of provider calls, and at
 least four pairs in five were asked a second time after a first answer that could not
 lead to a merge. One pull request, with no paid run and no migration:
@@ -283,13 +287,15 @@ lead to a merge. One pull request, with no paid run and no migration:
   `generation()` and `bindings()`. `IDENTITY_CONVERGENCE_VERSION` becomes
   `identity-convergence-2026.12b`.
 - **Pair kind.** A same-name pair is two roots with equal, **non-empty**
-  `entities.normalized_name`. One predicate and one function that gives a pair's
-  merge bar are used at every place that turns a verdict into an outcome: the batch
-  that collects merge-worthy pairs, the outcomes passed to the apply statement (cached
-  verdicts included), the merge transaction and the dry run (each from the roots it
-  loads itself; the root loader reads `normalized_name`), and the
-  current-guard-refusals query. The merge transaction and the dry run need no second
-  check of the bar: their existing profile-hash check already skips a renamed root.
+  `entities.normalized_name`. One predicate decides the kind wherever a verdict
+  turns into an outcome: the batch that collects merge-worthy pairs, the outcomes
+  passed to the apply statement (cached verdicts included), the merge transaction and
+  the dry run (each from the roots it loads itself; the root loader reads
+  `normalized_name`), and the current-guard-refusals query. One function gives a
+  pair's merge bar, used by the batch, the apply statement's outcomes and that
+  query. The merge transaction and the dry run read the kind only for the hub guard
+  and need no second check of the bar: their existing profile-hash check already
+  skips a renamed root.
 - **Hub guard.** Not evaluated for a same-name pair, whose documents are not counted;
   the closure guard is unchanged and is the only guard such a pair can record.
 - **Order rule.** With `ask_both_orders`, the reverse order is submitted only after a
@@ -354,11 +360,14 @@ not part of slice 6.
   probabilities spread better. On the 2026-12-03 record, `p_same` reaches 0.90 on
   only 51 of the 237 true `same` pairs the passing cutoff 0.34 merges, so a high
   `merge_threshold` misses most duplicates.
-- The harness then follows D172 (design §11 items 4 to 6): it selects
+- The harness then follows D172 (design §11 items 1 and 3 to 6): it selects
   `same_name_merge_threshold` on same-name pairs and `merge_threshold` on other-name
   pairs, fits `different_threshold` on the forward order, leaves same-name hub-only
   pairs out of the guarded stratum and reports them as their own group, with real
   pairs from a store among them, so that the hub guard's exemption rests on a record.
+  Both the fitter (`benchmarks/d166_calibration/analyze.py`) and the extraction
+  (`extract.py`) change: the extraction classifies a pair's guards from document and
+  member counts alone today, and needs the same-name predicate to build these groups.
 - Recalibrate the new question with harder negatives that resemble real-world data,
   entities that sound alike but are different, added to the fixture. The paid run
   needs explicit authorization of call budget and spend. The owner then chooses the

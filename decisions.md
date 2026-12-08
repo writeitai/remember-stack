@@ -9227,7 +9227,7 @@ amendment.
 > **Superseded in part by [D172](#d172-same-name-pairs-their-own-merge-bar-no-hub-guard-one-order-to-refuse) (2026-12-08).**
 > This entry gives every pair one merge bar, refuses any pair whose two roots
 > are both hubs, and asks both record orders for every pair. The first
-> evaluation on real data (2026-12-07) showed the job could then not join the
+> evaluation on real data showed the job could then not join the
 > duplicates D167 creates. Under D172 two roots with the same canonical name
 > merge at their own bar, `same_name_merge_threshold` (starting 0.60), and are
 > never refused by the hub guard; every other pair keeps `merge_threshold` and
@@ -9481,8 +9481,9 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 > The consequences below accept that "two parts of one referent that each grew
 > past the cap before being linked" stay separate as a guard refusal. The
 > first evaluation showed this is the common case, not a residual: recognition
-> joins an existing same-name entity often enough that a speaker's fragments
-> pass the cap before the merge job compares them. Under D172 two entities
+> joins an existing same-name entity often enough, and the job merges into
+> several entities of one name, so a speaker's entities pass the cap before
+> the merge job compares them with each other. Under D172 two entities
 > with the same canonical name are not subject to the hub guard and merge at
 > their own bar; the residual remains only for two parts that carry different
 > names.
@@ -10006,17 +10007,19 @@ referent that both passed the hub cap stay separate).
 
 **Context.** D167 creates a new entity whenever recognition is unsure, and
 relies on D166's periodic job to merge the duplicates later. Release 0.22.24
-was the first to run both, and was measured on 2026-12-07 on LoCoMo `conv-42`
-(29 documents) and on a private store of 85 documents. The job left most
+was the first to run both, and was measured on LoCoMo `conv-42` (29
+documents, ingested on 2026-12-07) and on a private store of 85 documents. The job left most
 duplicates in place. On `conv-42` the two speakers ended as 37 and 19 entities
 instead of one each: at the end, 827 verdicts between two entities of the
 same name said `same`, with a median `p_same` of 0.65, and 1 % reached the
 0.80 merge bar. The hub guard recorded 5 refusals, all between entities of
-one speaker judged `same` at 0.83 to 0.86, four of them among one speaker's
-five largest entities. Fewer than a quarter of the possible pairs among a
+one speaker judged `same` at 0.83 to 0.86, and all between entities the job
+had itself built: the six entities in those pairs were the survivors of 72
+of the run's 78 merges. Fewer than a quarter of the possible pairs among a
 speaker's entities had a verdict at all. On the private store 670 names
 were shared by 2,010 entities, and about half of the same-name `same`
-verdicts fell below 0.80. The identity checks had also become the largest
+verdicts led to no merge (recorded `no_action`, which the evaluation reads
+as below 0.80). The identity checks had also become the largest
 group of provider calls: 47,853 of 106,876 on the private store (9,709 in the
 release before), with every pair asked in both record orders and four pairs
 in five ending `different`.
@@ -10058,9 +10061,10 @@ was judged `same` in either order, and all 75 same-name pairs at or above
 0.60 are correct. 0.60 is above 0.34, the lowest cutoff the 2026-12-03
 calibration record passed, which D166 sets as the floor for a default; it is
 a provisional starting value that the calibration procedure has not selected.
-On `conv-42` the same-name verdicts fall short of 0.80 where one side has a
-single mention (median 0.64), and their stored `p_different` averages 0.01:
-they show thin evidence, not doubt between two referents.
+On `conv-42` the same-name `same` verdicts between a speaker's entities have
+a median `p_same` of 0.65 where one side is an entity with one mention that
+absorbed nothing and 0.69 otherwise, and their stored `p_different` averages
+0.01: they show little doubt between two referents.
 
 The hub guard was designed on the assumption that a fragment spans one
 document; recognition joins an existing same-name entity about one time in
@@ -10125,18 +10129,21 @@ Costs and effects that are accepted:
   applied; the other entity is then compared with the survivor afresh, and
   that verdict decides.
 - The upgrade's reseed is not free of calls: the new order nominates pairs
-  that were never asked (at most ten per root of a name with more than eleven
-  roots), and a merge normally leads to its survivor's pairs being asked
-  again.
+  that were never asked (at most ten per root, where more eligible
+  candidates tie than the limit keeps), and a merge normally leads to its
+  survivor's pairs being asked again.
 - Oldest first gives up some comparisons. By spelling, two roots that are
-  both younger than the ten oldest of their name are no longer compared with
-  each other, where the order by id compared some of them; a merge whose only
-  qualifying pair is between two such roots is found only through the vector
-  candidates. Older roots of other names that hold the name as an alias take
+  both younger than the ten oldest of their name are mostly no longer
+  compared with each other, where the order by id compared some of them; a
+  merge whose only qualifying pair is between two such roots is found only
+  through the vector candidates or where a cannot-link freed a slot. Older
+  roots of other names that hold the name as an alias take
   slots too.
 - A `guarded_merge_accept` set below `merge_threshold` would merge two large
-  same-name groups on a `p_same` between the two bars. The setting is unset,
-  and a record that sets it must cover such pairs.
+  same-name groups on a `p_same` between the two bars. The setting is unset.
+  The record that sets it counts a pair as accepted only at or above both
+  the pair's own bar and the value, and reports how many accepted pairs are
+  of this kind; no separate minimum is set for them.
 
 What stays split: entities without a published profile, which the job never
 compares; same-name pairs below 0.60 or `insufficient`, until a profile
@@ -10161,8 +10168,10 @@ changed since their verdict, and for pairs of a root whose profile a merge
 changed. A stored verdict whose pair is not nominated is not read. No table, column, index or
 migration. LoCoMo Full-v49 keeps its name and pins the new threshold under
 the one stated exception that also covers D171's pin (no Full-v49 result is
-published; a Full-v49 run is identified by the name together with its
-protocol fingerprint, which hashes the identity pins). No extraction,
+published; the protocol fingerprint hashes the identity pins, so a run
+recorded with the earlier pins cannot be continued, and the current
+checkout does not load a run that settled under the earlier generation).
+No extraction,
 chunking, embedding, normalizer or resolver identity changes; the only new
 work is the merges themselves and the survivor refresh each merge already
 causes.

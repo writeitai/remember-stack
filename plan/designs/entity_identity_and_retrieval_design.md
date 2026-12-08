@@ -1012,7 +1012,8 @@ this section states how it meets recognition and profiles.
   canonical name in the resolver's match form (equal and not empty; D166 design §2),
   which is the pair D167's split-early recognition creates, and `merge_threshold`
   (starting 0.80) otherwise (D172). When
-  both closures are already large, or the names differ and both sides are hubs, the
+  both closures are already large, or the pair is not such a same-name pair and both
+  sides are hubs, the
   pair merges only above a higher, separately calibrated bar (`guarded_merge_accept`,
   unset until that calibration passes) and otherwise stays separate, recorded as a
   guard refusal. Two roots with the same name are never refused for being hubs; no

@@ -910,8 +910,8 @@ profile evidence, T4's calibrated threshold (D167), and convergence's pair verdi
 combined size/connectedness of the two entities (their mention counts + graph degree); it
 is recorded on every merge event. Wrongly merging two *hubs* is the worst case of all; for
 the automatic decision a hub is an entity whose evidence spans many independent documents,
-so when **both** entities are mentioned in more than a few documents (starting 3) and
-their canonical names differ, the pair
+so when **both** entities are mentioned in more than a few documents (starting 3), and
+they are not two entities with the same canonical name as defined below, the pair
 merges only above a higher, separately calibrated bar (`guarded_merge_accept`, unset — so
 no such merge — until its calibration passes) and otherwise stays separate, with the
 refusal recorded (D166). Mention count is not the test, because one long conversation can mention

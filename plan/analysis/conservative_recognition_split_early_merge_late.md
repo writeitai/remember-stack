@@ -17,8 +17,9 @@
 > **Superseded in part by D172 (2026-12-08).** §10 failure 9 and its residual
 > cases assume that a fragment reaches the merge job spanning one document, so
 > that D166's hub guard cannot refuse it. The first `conv-42` ingestion showed
-> fragments of a speaker passing the cap before they were compared, and the
-> guard then refused every qualifying pair between them. Two entities with the
+> entities of a speaker passing the cap before they were compared with each
+> other, and the guard then recorded five refusals of pairs between them that
+> had cleared the merge bar. Two entities with the
 > same canonical name are now exempt from the hub guard and merge at their own
 > bar: [same-name merge bar](same_name_merge_bar.md).
 
