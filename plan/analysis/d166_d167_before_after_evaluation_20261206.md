@@ -37,7 +37,7 @@ Terms used below:
 | Is accuracy not significantly worse? | **It is worse in this comparison.** 173 of 199 correct with the native judge (baseline 182) and 186 of 199 with the Mem0-style judge (baseline 191). The net losses are in multi-hop questions (4 under each judge), open-domain (3 native, 1 Mem0-style) and single-hop (2 native). The baseline is the published 2026-11-16 re-answer over older ingestion, with different documents, answer prompt and query surface, and each side is one answer run. The scores show a decline. They do not show how much of it D166 and D167 caused (§1.2, §2.1). |
 | Is the system much more efficient? | **No.** Billed ingestion spend fell 23 % on conv-42 and 4 % on the brain corpus, while provider calls in the cost ledgers rose 31 % and 29 %. The brain figures are spend incurred up to an unfinished snapshot: identity checks were still open and 36 fact-adjudication rows had failed (§3.2). Fact adjudication got cheaper on both corpora. Recognition got cheaper on the brain corpus and 31 % dearer on conv-42. The additional spend on identity checks took back half to two thirds of what those two tiers saved (§2.2, §3.2). |
 | What changed in identity? | **The tested bad-join patterns no longer match, and entities are now split.** On the brain corpus no entity has more than 16 spellings (before: up to 194), and the five alias patterns that matched 16, 44, 1, 0 and 2 entities before match none. That is a pattern count at an unfinished snapshot, not proof that no wrong join remains. Active entities rose from 1,910 to 7,455, the count observed at that unfinished snapshot. 89 merges had been applied. 659 further `same` verdicts at or above the merge bar, between active entities, had not; on their own they could remove at most 462 entities, a lower bound of 6,993 (§3.2). On conv-42 the two speakers are 37 and 19 active entities after settlement instead of one each (§2.3). |
-| Why are entities split? | **On conv-42 three things add up (§2.3).** Recognition was unsure at Joanna's first decision in at least 19 of 29 documents and minted an entity. In 13 document-and-name pairs the same-document rule did not hold: they minted 99 entities where the rule allows 13. A race between concurrent matches explains it in the one document that was traced. The merge job joined 78 fragments; most verdicts with an unmerged one-mention entity stayed below its 0.80 bar, and its hub guard refused five pairs of survivors that had already absorbed other fragments. **On the brain corpus such pairs are rare** (42), and most of the growth is between entities with different names: merging every same-name group would still leave 6,115 entities, 3.2 times the "before" count (§3.2). |
+| Why are entities split? | **On conv-42 three things add up (§2.3).** Recognition was unsure at Joanna's first decision in at least 19 of 29 documents and minted an entity. In 13 document-and-name pairs the same-document rule did not hold: they minted 99 entities where the rule allows 13. A race between concurrent matches explains it in the one document that was traced. The merge job joined 78 fragments; most verdicts with an unmerged one-mention entity stayed below its 0.80 bar, and its hub guard refused five pairs that map onto survivors which absorbed other fragments during the run. **On the brain corpus such pairs are rare** (42), and most of the growth is between entities with different names: merging every same-name group would still leave 6,115 entities, 3.2 times the "before" count (§3.2). |
 
 The conv-42 run fails the pass criteria the D167 design set for itself (§2.4).
 
@@ -296,15 +296,18 @@ Ten of the 56 surviving speaker entities absorbed others:
 
 The other 46 absorbed nothing. 28 Joanna and 13 Nate entities among them
 have a count of one: these are the unmerged one-mention entities. The other
-five have counts of 31 and 11 (Joanna) and 24, 13 and 4 (Nate). The two kinds
-stay apart for different reasons:
+five have counts of 31 and 11 (Joanna) and 24, 13 and 4 (Nate). Two patterns
+keep them apart:
 
-- **The hub guard keeps the survivors of earlier merges apart.** All five
-  refusals are between two entities that had absorbed others. For Joanna the
-  survivor of 35 merges was refused against the survivors of 7, of 2 and of
-  1, and the survivor of 7 against the survivor of 2. For Nate the survivor
-  of 25 merges was refused against the survivor of 2. Each pair was judged
-  `same` above the merge bar.
+- **The hub guard's refusals map onto survivors that absorbed others.** All
+  five refusal rows map onto pairs of surviving entities that each absorbed
+  other fragments during the run. For Joanna the rows pair the survivor that
+  absorbed 35 with those that absorbed 7, 2 and 1 (own count 35), and the
+  survivor that absorbed 7 with the one that absorbed 2. For Nate the row
+  pairs the survivor that absorbed 25 with the one that absorbed 2. Each
+  row's verdict was `same` above the merge bar. The export does not show
+  whether those merges came before the refusals, or whether the one refusal
+  that is no longer current stood directly between the two survivors.
 - **Unmerged one-mention entities score low.** 1,056 verdicts are between two
   different surviving entities of one speaker: 964 `same` and 92
   `insufficient`. 352 of the `same` verdicts have an unmerged one-mention
@@ -569,10 +572,11 @@ comparable either: an embedding rate limit (§4) stalled one document for
   every such pair was not established (§2.3, §3.2).
   [#789](https://github.com/writeitai/remember-stack/pull/789) proposes the
   fix as D171.
-- **The hub guard keeps the survivors of earlier merges apart (new,
-  "after").** All five refusals on conv-42 are between two entities of one
-  speaker that had each absorbed others, judged `same` at 0.83 to 0.86
-  (§2.3).
+- **The hub guard's refusals map onto survivors that absorbed others (new,
+  "after").** All five refusal rows on conv-42 map onto pairs of surviving
+  entities of one speaker that each absorbed other fragments during the run,
+  with `same` verdicts at 0.83 to 0.86. The export does not show whether
+  those merges came before the refusals (§2.3).
 - **The merge job compares mostly different names (new, "after").** On the
   brain corpus 94 % of the pair verdicts are between entities with different
   names, and 2,455 of 3,786 possible same-name pairs have no verdict (§3.2).
