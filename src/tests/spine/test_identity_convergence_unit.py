@@ -13,6 +13,7 @@ import pytest
 
 from rememberstack.adapters.testing import identity_answer
 from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.identity_convergence import alias_digest
 from rememberstack.spine.identity_convergence import apply_star_rule
 from rememberstack.spine.identity_convergence import backoff_exponent_cap
@@ -25,6 +26,7 @@ from rememberstack.spine.identity_convergence import decision_state_hash
 from rememberstack.spine.identity_convergence import hub_guard_refuses
 from rememberstack.spine.identity_convergence import identity_slot_target
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+from rememberstack.spine.identity_convergence import is_same_name_pair
 from rememberstack.spine.identity_convergence import merge_decision
 from rememberstack.spine.identity_convergence import next_slot
 from rememberstack.spine.identity_convergence import PairAnswer
@@ -271,37 +273,87 @@ def test_invalid_answers_are_failures_never_verdicts(mutate: object) -> None:
         validate_answer(answers=answers)
 
 
-def test_outcome_table_at_threshold_boundaries() -> None:
-    """At the shipped defaults: merge at p_same >= 0.80, cannot-link at
-    p_different >= 0.90, else nothing."""
+@pytest.mark.parametrize(("same_name", "bar"), [(True, 0.60), (False, 0.80)])
+def test_outcome_table_at_threshold_boundaries(same_name: bool, bar: float) -> None:
+    """Each kind has its own inclusive merge bar and the same cannot-link bar."""
     settings = IdentityConvergenceSettings()
     assert (
-        verdict_outcome(choice="same", p_same=0.80, p_different=0.0, settings=settings)
+        verdict_outcome(
+            choice="same",
+            p_same=bar,
+            p_different=0.0,
+            settings=settings,
+            same_name=same_name,
+        )
         == "merge_worthy"
     )
     assert (
         verdict_outcome(
-            choice="same", p_same=0.7999, p_different=0.0, settings=settings
+            choice="same",
+            p_same=math.nextafter(bar, 0.0),
+            p_different=0.0,
+            settings=settings,
+            same_name=same_name,
         )
         == "no_action"
     )
+    assert verdict_outcome(
+        choice="same",
+        p_same=0.70,
+        p_different=0.0,
+        settings=settings,
+        same_name=same_name,
+    ) == ("merge_worthy" if same_name else "no_action")
     assert (
         verdict_outcome(
-            choice="different", p_same=0.0, p_different=0.90, settings=settings
+            choice="different",
+            p_same=0.0,
+            p_different=0.90,
+            settings=settings,
+            same_name=same_name,
         )
         == "different"
     )
     assert (
         verdict_outcome(
-            choice="different", p_same=0.0, p_different=0.8999, settings=settings
+            choice="different",
+            p_same=0.0,
+            p_different=0.8999,
+            settings=settings,
+            same_name=same_name,
         )
         == "no_action"
     )
     assert (
         verdict_outcome(
-            choice="insufficient", p_same=0.99, p_different=0.99, settings=settings
+            choice="insufficient",
+            p_same=0.99,
+            p_different=0.99,
+            settings=settings,
+            same_name=same_name,
         )
         == "no_action"
+    )
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "expected"),
+    [
+        ("Dana", "DANA", True),
+        ("João", "Joao", True),
+        ("  Dana  Lee", "Dana Lee  ", True),
+        ("", "  ", False),
+    ],
+)
+def test_same_name_pair_uses_nonempty_normalized_canonical_names(
+    low: str, high: str, expected: bool
+) -> None:
+    assert (
+        is_same_name_pair(
+            low_name=normalized_lemma(surface=low),
+            high_name=normalized_lemma(surface=high),
+        )
+        is expected
     )
 
 
@@ -314,6 +366,12 @@ def test_merge_phase_outcome_table_at_the_guarded_bar(auto_merge: bool) -> None:
     bar), also when the bar is set below ``merge_threshold``."""
     merged = "merged" if auto_merge else "would_merge"
     guarded = "guard_merged" if auto_merge else "would_merge"
+    assert merge_decision(
+        p_same=0.70,
+        guard_kind="closure",
+        guarded_merge_accept=0.70,
+        auto_merge=auto_merge,
+    ) == (guarded, "closure", 0.70)
     assert merge_decision(
         p_same=0.95, guard_kind=None, guarded_merge_accept=None, auto_merge=auto_merge
     ) == (merged, None, None)
@@ -359,6 +417,7 @@ def test_generation_hashes_everything_that_changes_how_verdicts_apply() -> None:
         {"auto_merge_enabled": False},
         {"jev_release": "jev-1.15"},
         {"merge_threshold": 0.96},
+        {"same_name_merge_threshold": 0.70},
         {"different_threshold": 0.91},
         {"guarded_merge_accept": 0.99},
         {"hub_document_cap": 4},
@@ -379,6 +438,29 @@ def test_generation_hashes_everything_that_changes_how_verdicts_apply() -> None:
         {"max_backoff_s": 60.0},
     ):
         assert settings.model_copy(update=update).generation() == reference, update
+
+
+def test_same_name_bar_is_bound_without_changing_cached_decision_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    variable = "REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD"
+    monkeypatch.delenv(variable, raising=False)
+    defaults = IdentityConvergenceSettings()
+    assert defaults.same_name_merge_threshold == 0.60
+    monkeypatch.setenv(variable, "1")
+    configured = IdentityConvergenceSettings()
+    assert (
+        json.loads(configured.bindings()["identity_convergence_settings"])[
+            "same_name_merge_threshold"
+        ]
+        == 1.0
+    )
+    assert configured.generation() != defaults.generation()
+    assert configured.state_fingerprint() == defaults.state_fingerprint()
+    for invalid in ("0", "1.01"):
+        monkeypatch.setenv(variable, invalid)
+        with pytest.raises(ValidationError, match="same_name_merge_threshold"):
+            IdentityConvergenceSettings()
 
 
 def test_backoff_exponents_clamp_at_the_first_value_reaching_the_cap() -> None:
@@ -439,6 +521,7 @@ def test_both_orders_combine_conservatively() -> None:
             p_same=combined.p_same,
             p_different=combined.p_different,
             settings=settings,
+            same_name=False,
         )
         == "no_action"
     )
@@ -822,16 +905,11 @@ def test_an_interrupted_seed_is_never_settled() -> None:
 
 
 @pytest.mark.parametrize("concurrency", [1, 8])
-def test_the_reverse_order_is_not_asked_after_the_forward_order_failed(
-    concurrency: int,
-) -> None:
-    """§4.2: with both orders, the reverse order of a pair is queued only once
-    its forward answer was collected and valid, at any concurrency: a pair
-    whose forward order failed is asked once, the others twice."""
+def test_reverse_order_is_asked_only_after_valid_forward_same(concurrency: int) -> None:
+    """The forward choice, including a low-scoring same, controls the reverse call."""
     from collections.abc import Mapping
     from typing import Any
     from typing import cast
-    from uuid import uuid4
 
     from sqlalchemy.engine import Engine
 
@@ -843,9 +921,17 @@ def test_the_reverse_order_is_not_asked_after_the_forward_order_failed(
     from rememberstack.spine.identity_convergence import IdentityRunReport
 
     def script(state: Mapping[str, Any]) -> Any:
-        names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
-        if "Bad" in names:
+        first, second = (state[side]["names"][0] for side in ("entity_a", "entity_b"))
+        if first == "Invalid" or first == "Partner" and second == "Reverse failure":
             return ProviderInvalidResponseError("malformed")
+        if first == "Different":
+            return identity_answer(
+                choice="different", p_same=0.01, p_different=0.96, p_insufficient=0.03
+            )
+        if first in {"Same", "Reverse failure"} or second == "Same":
+            return identity_answer(
+                choice="same", p_same=0.55, p_different=0.02, p_insufficient=0.43
+            )
         return identity_answer(
             choice="insufficient", p_same=0.1, p_different=0.1, p_insufficient=0.8
         )
@@ -861,13 +947,21 @@ def test_the_reverse_order_is_not_asked_after_the_forward_order_failed(
             ask_both_orders=True, jev_concurrency=concurrency
         ),
     )
-    names = ["Bad", "Caroline", "Carolina", "Melanie", "Melania"]
-    ids = {name: uuid4() for name in names}
+    names = [
+        "Invalid",
+        "Insufficient",
+        "Different",
+        "Same",
+        "Reverse failure",
+        "Partner",
+    ]
+    ids = {name: UUID(int=index) for index, name in enumerate(names, start=1)}
     roots = {
         ids[name]: _Root(
             entity_id=ids[name],
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
             canonical_name=name,
+            normalized_name=normalized_lemma(surface=name),
             profile_summary="p",
             profile_hash=f"h-{name}",
             profiled=True,
@@ -879,14 +973,7 @@ def test_the_reverse_order_is_not_asked_after_the_forward_order_failed(
     def entity(name: str) -> dict[str, object]:
         return {"names": [name], "profile": "p", "facts": [], "sources": []}
 
-    keys = [
-        canonical_pair(ids[left], ids[right])
-        for left, right in (
-            ("Bad", "Caroline"),
-            ("Caroline", "Carolina"),
-            ("Melanie", "Melania"),
-        )
-    ]
+    keys = [canonical_pair(ids[name], ids["Partner"]) for name in names[:-1]]
     name_of = {value: name for name, value in ids.items()}
     state = _RunState(
         report=IdentityRunReport(),
@@ -909,17 +996,68 @@ def test_the_reverse_order_is_not_asked_after_the_forward_order_failed(
         meter=NoopCostMeter(),
         state=state,
     )
-    bad_calls = [
-        call
+    calls = [
+        (call.state["entity_a"]["names"][0], call.state["entity_b"]["names"][0])
         for call in jev.calls
-        if "Bad"
-        in {call.state["entity_a"]["names"][0], call.state["entity_b"]["names"][0]}
     ]
-    assert len(bad_calls) == 1  # the forward order only
-    assert len(jev.calls) == 5  # 1 + 2 + 2
-    assert set(verdicts) == set(keys[1:])
+    assert sorted(calls) == sorted(
+        [(name, "Partner") for name in names[:-1]]
+        + [("Partner", "Same"), ("Partner", "Reverse failure")]
+    )
+    assert {
+        key: (verdict.answer.choice, verdict.orders_asked)
+        for key, verdict in verdicts.items()
+    } == {keys[1]: ("insufficient", 1), keys[2]: ("different", 1), keys[3]: ("same", 2)}
+    assert verdicts[keys[2]].answer.p_different == 0.96
+    assert verdicts[keys[3]].answer.p_same == 0.55
     assert stop is False and accounting is None
-    assert failures == {keys[0]: "identity_jev_invalid_response"}
+    assert failures == {
+        keys[0]: "identity_jev_invalid_response",
+        keys[4]: "identity_jev_invalid_response",
+    }
+
+
+def test_same_name_pair_evaluates_only_the_closure_guard() -> None:
+    from typing import cast
+    from unittest.mock import Mock
+
+    from sqlalchemy.engine import Connection
+    from sqlalchemy.engine import Engine
+
+    from rememberstack.adapters.testing import RecordingSystemOne
+    from rememberstack.spine.identity_convergence import _GuardFacts
+    from rememberstack.spine.identity_convergence import _Root
+    from rememberstack.spine.identity_convergence import IdentityConvergence
+
+    job = IdentityConvergence(
+        engine=cast(Engine, None),
+        systemone=RecordingSystemOne(script=Mock(side_effect=AssertionError)),
+        wire_model="typesafe/jev-1.14",
+        profile_refresher=None,
+        embedding_model="embed",
+        settings=IdentityConvergenceSettings(max_closure_members=1),
+    )
+    connection = Mock(spec=Connection)
+    roots = [
+        _Root(
+            entity_id=root,
+            created_at=_T0,
+            canonical_name=name,
+            normalized_name=normalized_lemma(surface=name),
+            profile_summary="p",
+            profile_hash="hash",
+            profiled=True,
+            members=members,
+        )
+        for root, name, members in ((_A, "Dána", (_A, _C)), (_B, " dana ", (_B, _D)))
+    ]
+    assert job._guard(  # pyright: ignore[reportPrivateUsage]
+        connection=connection,
+        deployment_id=_DEPLOYMENT,
+        survivor=roots[0],
+        absorbed=roots[1],
+    ) == _GuardFacts(kind="closure", survivor_value=2, absorbed_value=2, cap=1)
+    connection.execute.assert_not_called()
 
 
 def test_the_post_merge_refresh_raises_accounting_stops_on_an_outage_and_logs_others() -> (
@@ -1436,6 +1574,7 @@ def test_a_refused_jev_call_fails_only_its_pair(
             entity_id=ids[name],
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
             canonical_name=name,
+            normalized_name=normalized_lemma(surface=name),
             profile_summary="p",
             profile_hash=f"h-{name}",
             profiled=True,
@@ -1550,6 +1689,7 @@ def test_an_unexpected_call_error_is_raised_after_every_call_in_flight_is_metere
             entity_id=ids[name],
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
             canonical_name=name,
+            normalized_name=normalized_lemma(surface=name),
             profile_summary="p",
             profile_hash=f"h-{name}",
             profiled=True,

@@ -272,6 +272,7 @@ def swap_outcome(
         p_same=answer.p_same,
         p_different=answer.p_different,
         settings=settings,
+        same_name=False,
     )
     if guarded and outcome == "merge_worthy" and guarded_accept is not None:
         return "guard_merged" if answer.p_same >= guarded_accept else "guard_refused"

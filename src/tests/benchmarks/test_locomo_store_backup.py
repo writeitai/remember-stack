@@ -1501,7 +1501,7 @@ def test_shard_runner_settles_identity_before_projections_and_answers() -> None:
 def test_compose_forwards_the_pinned_identity_environment_with_engine_defaults() -> (
     None
 ):
-    """Full-v48's identity environment reaches every app container through
+    """Full-v49's identity environment reaches every app container through
     Compose, defaults to the engine's own, is attested by the shard runner and
     stays authoritative over parent exports on restore."""
     from benchmarks.locomo.protocol import IDENTITY_ENVIRONMENT
@@ -1517,6 +1517,10 @@ def test_compose_forwards_the_pinned_identity_environment_with_engine_defaults()
     )
     assert set(defaults) == set(IDENTITY_ENVIRONMENT)
     assert set(store_backup.IDENTITY_ENVIRONMENT_VARIABLES) == set(IDENTITY_ENVIRONMENT)
+    assert (
+        "REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD"
+        in store_backup.IDENTITY_ENVIRONMENT_VARIABLES
+    )
     engine = IdentityConvergenceSettings.model_construct()
     assert (
         IdentityConvergenceSettings.model_validate(

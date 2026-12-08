@@ -142,12 +142,18 @@ them one pair at a time:
 2. **Nominate a few candidates.** Each queued entity is compared with at most
    15 others: entities with a similar or sound-alike spelling (its merged
    members' spellings included), and entities whose profile embeddings are
-   close. Nomination never decides anything.
+   close. When spelling candidates are equally similar, the oldest come
+   first. If they share a creation time, the job uses their entity IDs.
+   Nomination never decides anything.
 3. **Ask Jev.** For each candidate pair, Jev (the System One model fact
    adjudication uses) answers one question: are the two records the `same`
    referent, `different` referents, or is the evidence `insufficient`? Jev
    sees each record's names, profile, eight salient facts, a few source
-   sentences, and those salient facts that link the two records.
+   sentences, and those salient facts that link the two records. By default,
+   a first answer of `same` prompts a second call with the records reversed.
+   Both answers must say `same` and the lower probability must reach the
+   merge threshold. A first answer of `different` or `insufficient` stands
+   on its own.
 4. **Remember the verdict.** Verdicts are stored per pair together with both
    profiles' content hashes, both records' sets of spellings, the Jev release
    and the question version. A pair is asked again, the next time either record
@@ -162,17 +168,22 @@ them one pair at a time:
      the pair is not nominated again until either entity's profile changes,
      or the threshold, the Jev release, the question or what Jev is shown
      changes.
-   - A confident `same` (probability at least 0.80) is merge-worthy. With
-     automatic merging on, the default, the two entities merge (`merged`)
-     unless a guard stops it (below). With automatic merging off, the pair is
+   - A `same` verdict qualifies to merge at a probability of at least 0.60
+     (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`) when both entities
+     have the same non-empty canonical name after folding case and whitespace
+     and removing accents. Aliases play no part in this comparison. Every
+     other pair qualifies at 0.80 (`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD`).
+     With automatic merging on, the default, the two entities merge
+     (`merged`) unless a guard stops it (below). With automatic merging off, the pair is
      recorded as `would_merge` and nothing merges.
    - Anything else records `no_action` and waits until either entity's
      profile or spellings change.
 
-**Guards.** Two guards protect large, established entities. The hub guard
-stops a merge when both entities, merged members included, are each mentioned
-in more than 3 documents (`REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP`). The closure guard stops it when
-both entities' merged groups already hold more than 50 entities
+**Guards.** The hub guard applies to pairs outside the same-name rule. It
+stops a merge when both entities, including their merged members, are each
+mentioned in more than 3 documents (`REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP`).
+The closure guard applies to every pair. It stops a merge when both
+entities' merged groups already hold more than 50 entities
 (`REMEMBERSTACK_IDENTITY_MAX_CLOSURE_MEMBERS`). A pair a guard stops still
 merges when `REMEMBERSTACK_IDENTITY_GUARDED_MERGE_ACCEPT` is set and the
 pair's probability of `same` reaches it (`guard_merged`; `would_merge` with
@@ -190,14 +201,13 @@ candidate with the highest probability, and the rest wait for a later run.
 <Callout type="note">
 
 Automatic merging is on by default
-(`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true`): a pair Jev judges `same`
-with a probability of at least 0.80 (`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD`),
-asked in both record orders, is merged unless a guard stops it. A merge does
-not compare the two entities' facts with each other, so duplicate facts from
-both sides stay visible under the survivor. The same holds for a merge you
-decide yourself (below). Set the variable to `false` for a dry run: the job
-still asks Jev and records "not the same" links, but records each
-merge-worthy pair as `would_merge` or `guard_refused` and changes no entity.
+(`REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true`): a pair that qualifies as
+described above is merged unless a guard stops it. A merge does not compare
+the two entities' facts with each other, so duplicate facts from both sides
+stay visible under the survivor. The same holds for a merge you decide
+yourself (below). Set the variable to `false` for a dry run: the job still
+asks Jev and records "not the same" links, but records each qualifying pair
+as `would_merge` or `guard_refused` and changes no entity.
 
 </Callout>
 
@@ -210,15 +220,16 @@ ever merging them. The newest explicit decision wins and the job never
 overrides one. See [Entity merges and decisions](/docs/reference/http-api/identity).
 
 **What it costs.** The job runs only when something is queued, and only while
-the facts layer is on. Each newly nominated pair costs two Jev calls, one per
-record order, or one with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS=false`; an
-unchanged pair costs none. In practice the calls follow the profiles that
-change: one ingested document that adds facts about 50 entities asks at most
+the facts layer is on. Each new pair costs one Jev call. By default, a first
+answer of `same` costs one more call to check the reverse order. Set
+`REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS=false` to use only the first order.
+A pair with a matching stored verdict costs no calls. The calls follow the
+profiles that change: one ingested document that adds facts about 50 entities asks at most
 15 questions for each of them the first time, and only the questions whose
 profiles changed afterwards. Changing a setting that decides how pairs are
-nominated, asked or judged makes `setup` check every entity once; Jev is asked
-again only for pairs whose question changed, for example after a change of Jev
-release. The job's calls are metered with
+nominated, asked or judged makes `setup` queue every entity with a profile
+for one check. The job reuses matching verdicts and asks about pairs without
+one, including newly nominated pairs. The job's calls are metered with
 the rest of the pipeline under the `identity_pair_jev` tier.
 See [operating the pipeline](/docs/self-hosting/operating#identity-convergence)
 for running it on demand and reading its state, and

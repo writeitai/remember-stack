@@ -13,6 +13,7 @@ import re
 from typing import Any
 from uuid import UUID
 
+from benchmarks.d166_calibration.analyze import _saved_answer
 from benchmarks.d166_calibration.analyze import AnalysisRefusedError
 from benchmarks.d166_calibration.analyze import analyze
 from benchmarks.d166_calibration.analyze import markdown
@@ -53,12 +54,18 @@ from rememberstack.adapters.testing.systemone import RecordingSystemOne
 from rememberstack.adapters.typesafe import TypeSafeSettings
 from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
 from rememberstack.model import ProviderCallError
+from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.identity_convergence import _swap_state
+from rememberstack.spine.identity_convergence import closure_guard_refuses
+from rememberstack.spine.identity_convergence import combine_orders
+from rememberstack.spine.identity_convergence import hub_guard_refuses
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import identity_question
 from rememberstack.spine.identity_convergence import IDENTITY_STATE_RENDERER_VERSION
 from rememberstack.spine.identity_convergence import IdentityConvergence
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+from rememberstack.spine.identity_convergence import is_same_name_pair
+from rememberstack.spine.identity_convergence import merge_decision
 from rememberstack.spine.identity_convergence import PairAnswer
 from rememberstack.spine.identity_convergence import verdict_outcome
 from rememberstack.spine.profile_refresher import SalientFact
@@ -153,9 +160,98 @@ def _merges(items: list[Scored], value: float) -> list[Scored]:
             p_same=item.answer.p_same,
             p_different=item.answer.p_different,
             settings=settings,
+            same_name=False,
         )
         == "merge_worthy"
     ]
+
+
+def test_d172_replays_the_recorded_answers_without_provider_calls() -> None:
+    settings = IdentityConvergenceSettings(
+        merge_threshold=0.80, same_name_merge_threshold=0.60, different_threshold=0.90
+    )
+    saved = {
+        (row["pair_id"], row["order"]): _saved_answer(row=row)
+        for row in read_jsonl(path=FIXTURE.with_name("answers-2026-12-03.jsonl.gz"))
+    }
+
+    def outcome(answer: PairAnswer, *, same_name: bool) -> str:
+        return verdict_outcome(
+            choice=answer.choice,
+            p_same=answer.p_same,
+            p_different=answer.p_different,
+            settings=settings,
+            same_name=same_name,
+        )
+
+    def can_merge(answer: PairAnswer, *, guard_kind: str | None) -> bool:
+        return (
+            merge_decision(
+                p_same=answer.p_same,
+                guard_kind=guard_kind,
+                guarded_merge_accept=None,
+                auto_merge=True,
+            )[0]
+            == "merged"
+        )
+
+    old_eligible = new_eligible = old_merges = new_merges = 0
+    old_links: list[str] = []
+    new_links: list[str] = []
+    for row in read_jsonl(path=FIXTURE):
+        label = row["label"]
+        if label not in {"same", "different"}:
+            continue
+        pair_id = row["pair_id"]
+        forward, reverse = saved[pair_id, "ab"], saved[pair_id, "ba"]
+        assert forward is not None and reverse is not None, pair_id
+        both = combine_orders(first=forward, second=reverse)
+        selective = both if forward.choice == "same" else forward
+        state = row["states"]["ab"]
+        same_name = is_same_name_pair(
+            low_name=normalized_lemma(surface=state["entity_a"]["names"][0]),
+            high_name=normalized_lemma(surface=state["entity_b"]["names"][0]),
+        )
+        old = outcome(both, same_name=False)
+        new = outcome(selective, same_name=same_name)
+        assert (new == "merge_worthy") == (
+            outcome(both, same_name=same_name) == "merge_worthy"
+        ), pair_id
+        if label == "different":
+            assert outcome(selective, same_name=True) != "merge_worthy", pair_id
+            assert outcome(selective, same_name=False) != "merge_worthy", pair_id
+        hub = closure = False
+        if row["source"]["kind"] != "real_split":
+            low_documents, high_documents = row["closure_documents"]
+            low_members, high_members = row["closure_members"]
+            hub = hub_guard_refuses(
+                survivor_documents=low_documents,
+                absorbed_documents=high_documents,
+                cap=settings.hub_document_cap,
+            )
+            closure = closure_guard_refuses(
+                survivor_members=low_members,
+                absorbed_members=high_members,
+                cap=settings.max_closure_members,
+            )
+        closure_guard = "closure" if closure else None
+        if old == "merge_worthy":
+            old_eligible += 1
+            old_merges += can_merge(both, guard_kind="hub" if hub else closure_guard)
+        if new == "merge_worthy":
+            new_eligible += 1
+            new_merges += can_merge(
+                selective, guard_kind="hub" if hub and not same_name else closure_guard
+            )
+        if old == "different":
+            old_links.append(label)
+        if new == "different":
+            new_links.append(label)
+
+    assert (new_eligible, old_eligible) == (234, 216)
+    assert (new_merges, old_merges) == (145, 112)
+    assert (len(new_links), new_links.count("different")) == (366, 365)
+    assert (len(old_links), old_links.count("different")) == (346, 345)
 
 
 @pytest.mark.parametrize(("accepted", "rejected"), [(0.97004, 0.97001), (0.99, 0.80)])
@@ -820,6 +916,7 @@ def _engine_state() -> dict[str, Any]:
             entity_id=entity_id,
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
             canonical_name=name,
+            normalized_name=normalized_lemma(surface=name),
             profile_summary=f"{name} works as a nurse.",
             profile_hash="hash",
             profiled=True,

@@ -72,7 +72,8 @@ entities it absorbs to the survivor.
   applied, and fewer if a guard refused a pair or a later verdict replaced
   it. The 659 are not split by kind, so between 521 and 578 of them are
   same-name pairs. With the 52 merged, 44 % to 48 % of the same-name `same`
-  verdicts cleared 0.80 on this store, and 52 % ended `no_action`.
+  verdicts were merged or waiting at or above 0.80 on this store, and 52 %
+  ended `no_action`.
 - 20,412 of all 22,898 pairs (89 %) were nominated by spelling alone.
 - The identity checks were 47,853 of the ingestion's 106,876 provider calls.
   The release before made 9,709 identity calls. Identity checks are now the
@@ -350,13 +351,14 @@ to 45 % of those calls.
 
 **Why "chose `same`" and not "can still reach the pair's bar".** A stricter
 rule would skip the second order whenever the first `p_same` is already below
-the pair's merge bar. It could save a little more. On store B 1,490 pairs
-(6.5 % of the pairs, 3.3 % of their calls) ended `same` below 0.80, the one
-bar of that run: 752 other-name and 681 same-name pairs recorded `no_action`,
-and 57 had no outcome yet. Under D172's bars fewer are below their own bar,
-because a same-name pair between 0.60 and 0.80 is not, and only those whose
-first answer was already below it would be spared. It would also make what is asked depend
-on the bars. A verdict stored from one order would then be incomplete whenever
+the pair's merge bar. It could save a little more. On store B at most 1,490
+pairs (6.5 % of the pairs, 3.3 % of their calls) ended `same` below 0.80, the
+one bar of that run: 752 other-name and 681 same-name pairs recorded
+`no_action`, which the evaluation reads as below the bar (§1), and 57 had no
+outcome yet and were below it. Under D172's bars fewer are below their own
+bar, because a same-name pair between 0.60 and 0.80 is not, and only those
+whose first answer was already below it would be spared. It would also make
+what is asked depend on the bars. A verdict stored from one order would then be incomplete whenever
 a bar is lowered later, and the job would have to detect that and ask again.
 With the chosen rule every stored `same` rests on both orders, so a bar can be
 changed and applied to stored verdicts without a call.
@@ -393,9 +395,11 @@ up in one entity. 138 are between 31 pairs of entities that are still apart,
 For 29 of those 31 pairs the store also holds verdicts that were applied,
 between the survivors or entities they absorbed: 5 pairs hold a hub refusal,
 and each of the other 24 holds a `same` at or above 0.60 that ended
-`no_action`. 2 pairs hold nothing else. So on this run the entities that
-stayed apart were mostly compared again, and the merge then failed on the bar
-or on the hub guard. Those two rules (§2, §3) are the main cause.
+`no_action`. 2 pairs hold nothing else. The export has no times, so it does
+not show which verdict came first. It does show that for most of the pairs
+that stayed apart the store holds a verdict that was applied and led to no
+merge, on the bar or on the hub guard. Those two rules (§2, §3) are the main
+cause.
 
 The comparison itself is not guaranteed, though. The survivor is checked
 again because its profile changed. The entity that was left is checked again
