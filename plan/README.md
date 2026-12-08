@@ -77,7 +77,9 @@ existing entity or a new one — start with
 makes recognition split early (mint when unsure, with a calibrated Jev T4)
 and relies on D166's periodic convergence to merge late; see its
 [analysis](analysis/conservative_recognition_split_early_merge_late.md) and
-[delivery order](plans/conservative_recognition.md).
+[delivery order](plans/conservative_recognition.md). The
+[2026-12-07 before/after evaluation](analysis/d166_d167_before_after_evaluation_20261206.md)
+measures both changes on LoCoMo `conv-42` and on a private brain corpus.
 
 For conversational anaphora and question-affirmation resolution across dialogue turns,
 see [D131 cross-turn conversational anaphora extraction](designs/cross_turn_conversational_anaphora_extraction_design.md)
