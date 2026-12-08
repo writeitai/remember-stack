@@ -3285,6 +3285,69 @@ def test_an_unprofiled_default_keeps_the_profiled_entity_inside_the_cut(
         assert _count(database_engine, "entities") == entities_before
 
 
+def test_a_change_outside_the_cut_list_discards_the_answer(
+    database_engine: Engine,
+) -> None:
+    """The document has four entities and T4 is shown two. A merge of the two
+    it was not shown changes the document's entities but not the list, the
+    default or ``search_complete``: the answer is still discarded and a fresh
+    attempt asks again."""
+    provider = FakeModelProvider()
+    names_only = _resolver(engine=database_engine, provider=provider, blocking_limit=1)
+    default = _resolve(names_only, database_engine, "Alex")
+    replay = _resolve(names_only, database_engine, "Alex")
+    profiled = _seed_profiled_entity(
+        engine=database_engine,
+        provider=provider,
+        name="Alex Novak",
+        alias_text="Alex",
+        statement="Alex Novak leads engineering.",
+    )
+    _redecide(database_engine, decision_id=replay.decision_id, entity_id=profiled)
+    with database_engine.begin() as connection:
+        hidden = [
+            _seed_entity(connection=connection, name=name, alias_text="Alex")
+            for name in ("Alex Third", "Alex Fourth")
+        ]
+        for entity_id in hidden:
+            _bind_explicitly(connection=connection, lemma="alex", entity_id=entity_id)
+    entities_before = _count(database_engine, "entities")
+    merged = Event()
+
+    def merge_hidden_then_match(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """During the first call merge the two entities T4 was not shown."""
+        if not merged.is_set():
+            merged.set()
+            with database_engine.begin() as connection:
+                connection.execute(text("SET LOCAL statement_timeout = '3s'"))
+                _merge(
+                    connection=connection,
+                    lemma="alex",
+                    survivor=hidden[0],
+                    absorbed=hidden[1],
+                )
+        return _answer(_handle(state, "Alex Novak"))(state)
+
+    jev = _jev(merge_hidden_then_match)
+    deciding = _resolver(
+        engine=database_engine, provider=provider, systemone=jev, blocking_limit=1
+    )
+    result = _resolve(deciding, database_engine, "Alex")
+    assert result.entity_id == profiled and not result.created
+    stale, fresh = jev.calls
+    assert stale.state["candidates"] == fresh.state["candidates"]
+    assert [item["name"] for item in fresh.state["candidates"]] == [
+        "Alex Novak",
+        "Alex",
+    ]
+    assert default.entity_id != profiled
+    features = _decisions(database_engine)[-1]["features"]
+    assert features["recognition_basis"] == "t4_match"
+    assert features["search_complete"] is False
+    assert features["candidate_count"] == 2
+    assert _count(database_engine, "entities") == entities_before
+
+
 def test_a_merge_during_t4_discards_the_choice_between_two_entities(
     database_engine: Engine,
 ) -> None:
