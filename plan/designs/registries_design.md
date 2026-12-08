@@ -273,8 +273,9 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   through the cascade. With one, it is replayed, whether or not the row's
   anchor is still valid, unless an effective explicit cannot-link separates
   that entity's closure from the closure of another entity bound to the
-  document and name under any contract; the mention then takes the cascade,
-  as before D171. With several, those entities are the candidates (the
+  document and name under any contract; the mention then takes the cascade.
+  That is the released check, now applied to a sole entity whether or not
+  its anchor is valid. With several, those entities are the candidates (the
   default, then those with profile evidence, then the rest, cut at the
   blocking limit but never below two). T4 is asked when one other than the
   default has profile evidence: its confident match is committed, otherwise

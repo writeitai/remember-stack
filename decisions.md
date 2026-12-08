@@ -8309,7 +8309,8 @@ version before measurement, download or any provider call, as an over-limit PDF 
 > keeps its candidate comparison; its document-membership part is that same
 > common check. A peer's decision for the same document and name that leaves
 > the set of entities unchanged, such as a newer anchor for an entity the
-> document already has, is still ignored. Still binding: matches survive
+> document already has, does not discard an outcome; it can move the default
+> that a `document_default` decision then commits. Still binding: matches survive
 > profile, alias and candidate changes and decisions in other documents; no
 > provider call holds a lock; bounded attempts.
 

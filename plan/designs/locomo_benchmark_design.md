@@ -934,7 +934,9 @@ It passes when all of these hold:
    stayed below `guarded_merge_accept`) involves a speaker.
    `guard_merged` pairs (a guard tripped, merged at the stricter bar) are
    reported, not gated; and
-4. the D22 same-name canaries stay at zero false merges.
+4. the D22 same-name canaries stay at zero false merges. A
+   `document_default` assignment (D171) is not a merge; the run reports it
+   in the `recognition_basis` distribution.
 
 The run also reports active entities before and after settle, merges applied,
 guard refusals by kind, the `recognition_basis` distribution, Jev T4 and
