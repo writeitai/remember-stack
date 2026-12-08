@@ -245,9 +245,9 @@ from both sides stay visible under the survivor. To keep the dry run, set
 
 ### Conservative recognition
 
-The release that brings conservative recognition (resolver
-`resolver-2026.12a`, document bindings `document-t0-v2`) needs no extra
-step. Stop the old processes as in step 4 and upgrade as usual. `setup`
+Conservative recognition (resolver `resolver-2026.12b`, document bindings
+`document-t0-v2`) needs no extra upgrade step. Stop the old processes as in
+step 4 and upgrade as usual. `setup`
 carries the reviewer-confirmed bindings over and switches the deployment to
 `document-t0-v2` before any worker starts. If that fails, `setup` logs
 `document_binding_rebuild_failed` and exits with an error; fix the cause and

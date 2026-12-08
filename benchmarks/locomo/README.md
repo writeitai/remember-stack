@@ -13,8 +13,10 @@ It keeps every Full-v48 pin below and adds conservative recognition: readiness
 must report `document_binding_generation = document-t0-v2` and the recognition
 bindings `entity_resolution = jev-1.14` (the Jev release T4 asks, which
 replaces the generative simple-model seat), `resolver_version =
-resolver-2026.12a` and `t4_match_accept = 0.5` (the calibrated threshold of
-[`benchmarks/d167.md`](../d167.md)). The engine pins all three in code:
+resolver-2026.12b` and `t4_match_accept = 0.5` (the calibrated threshold of
+[`benchmarks/d167.md`](../d167.md)). D171 corrected the resolver pin once within
+Full-v49, which gives runs on the corrected pin a different fingerprint. The
+engine pins all three in code:
 `prepare` refuses a checkout whose recognition identity differs, and `ingest`
 refuses a deployment that reports `document-t0-v1` or other recognition
 bindings. The settle step also records identity snapshots just before and

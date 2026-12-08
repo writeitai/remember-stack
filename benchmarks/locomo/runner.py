@@ -307,8 +307,9 @@ def _require_checkout_recognition(*, protocol: LoCoMoProtocol) -> None:
     The engine pins its recognition bindings and document binding generation
     in code, and the run is ingested by a deployment of this revision, so a
     checkout with another resolver version, T4 release, ``t4_match_accept`` or
-    generation could never pass the protocol's readiness check (LoCoMo design
-    §8.2): it needs a new protocol.
+    generation could never pass the protocol's readiness check. D171 corrected
+    Full-v49's resolver pin once. Future changes need a new protocol (LoCoMo
+    design §8.2).
     """
     checkout = {
         "entity_resolution": T4_RELEASE,
