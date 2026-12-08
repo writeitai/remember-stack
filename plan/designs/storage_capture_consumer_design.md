@@ -1,8 +1,6 @@
 # Engine-owned retained-storage captures
 
-**Status: accepted; the managed reference consumer is implemented, except
-[§4.1](#41-a-capture-during-and-after-a-forget) (D173), which is accepted and
-not yet implemented.**
+**Status: accepted; the managed reference consumer is implemented.**
 This is the complete consumer contract. The current integration and its
 functional validation limits are recorded in
 [the implementation documentation](../../docs/development/storage-capture-managed-assembly.md).
