@@ -62,6 +62,12 @@ For the tag registry, caller-assigned tags on documents (`project:…`, `kind:�
 filtering every read — including the context operations — by them, see
 [D156 document tags](designs/document_tags_design.md), its
 [analysis](analysis/document_tags_analysis.md) and [delivery order](plans/document_tags.md).
+[D174](../decisions.md#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication)
+amends D156 §3.4 so T4 recognition, D166 identity convergence and fact
+adjudication read current lineage tags alongside document `source_kind`,
+`title`, `location` and `authors` (excluding `ingest_principals`) while keeping
+E0/E1/E2 reuse keys and tag-write processing cost at zero; see its
+[analysis](analysis/source_metadata_in_adjudication.md).
 Automatic tagging is the unchosen
 [classification rules proposal](proposals/tag_classification_rules.md).
 The families actually shipped for workspaces, and how they serve coding agents, are
@@ -217,6 +223,11 @@ the hub guard, asks the second record order only after a first `same`, and ranks
 equally similar spelling candidates oldest first; its
 evidence and alternatives are in the
 [same-name merge bar analysis](analysis/same_name_merge_bar.md).
+[D174](../decisions.md#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication)
+surfaces bounded document provenance (`source_kind`, `title`, `location`, `tags`,
+`authors`, `date`; excluding `ingest_principals`) to T4 recognition, D166 identity
+convergence and D118/D121/D126 fact adjudication while leaving E2 extraction
+unchanged; see its [analysis](analysis/source_metadata_in_adjudication.md).
 
 For classifying transient S3/object-store failures without re-enabling automatic
 boto retries (`ObjectStoreUnavailableError`, HTTP 503 with retryable structured

@@ -923,6 +923,10 @@ starts from a revision that holds both: D171's WP-R.8
 ([plan](../plans/conservative_recognition.md)) and D172's slice 8
 ([plan](../plans/periodic_identity_convergence.md#8-same-name-merge-bar-hub-guard-exemption-and-one-order-refusal-d172)).
 From here a change to any of these pins is a new protocol identity.
+(In particular, [D174](../../decisions.md#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication)'s
+`resolver-2026.12c`, `recognition-t4-2026.12b`, `identity-convergence-2026.12c`,
+`identity-pair-2026.12a`, and `identity-state-2026.12a` do not modify Full-v49;
+when qualified on LoCoMo they define a new protocol identity.)
 
 The fingerprint hashes the execution profile, which holds the identity
 environment and the identity bindings, so the paragraph above applies to them

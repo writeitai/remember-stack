@@ -11,6 +11,12 @@ context operations, and changes which fact evidence a filtered read returns.
 **Amends:** the [open query space](open_query_space_design.md) §3.1 input
 schemas and operation versions, and §3.2's view catalog; the
 [MCP catalogue](one_key_client_surfaces_design.md) tool list.
+**Amended by D174 (2026-12-08):** §2 and §3.4 below reflect D174's rule that
+downstream model-decided identity and adjudication stages (T4 recognition,
+D166 identity convergence, and D118/D121/D126 fact adjudication) read a
+lineage's current tags as bounded provenance context when they run. Tags still
+never enter E0/E1/E2 reuse keys, and tag writes still cause no version and no
+processing.
 **Composes with:** D140 time scope, D142/D153 eligibility before ranking, D54
 counting by lineage, D56 reuse, and D159 archive and forget.
 
@@ -50,9 +56,11 @@ back to documents inherits them through that trace: a chunk through its
 document, a claim through its occurrences, a fact through its supporting
 claims. The existing `documents` filter gains a `tags` selector and is
 accepted by the context operations as well as by `search` and
-`search_documents`. Tags only select what a read returns. They never change
-what the memory extracts, resolves or believes, and changing them costs no
-processing.
+`search_documents`. On reads, tags select what is returned; on downstream
+adjudication (T4 recognition, D166 identity convergence, and fact adjudication;
+D174), each document's current tags are supplied as bounded provenance context
+when those stages run. Tags never enter E0/E1/E2 reuse keys, and changing them
+costs no processing.
 
 ## 3. Tags
 
@@ -172,20 +180,35 @@ it would duplicate `search_documents` paging inside a write.
 
 Tags on a deleted lineage cannot be changed (`not_found`).
 
-### 3.4 Tags never reach processing
+### 3.4 Tags never enter ingestion reuse keys; tag writes cause no processing (amended by D174)
 
 This is the D56 rule ("a new version costs only its edit") applied to
-tags. Neither tag names, descriptions nor assignments are part of any keyed
-input: not the extraction header, not `extraction_input_hash`, not
-`embedding_text_hash`, not the D80 location header, not the Claimify
-reference window. Creating, renaming, describing, assigning, removing or
-deleting tags therefore causes no conversion, embedding, extraction,
-resolution or adjudication work, and never creates a version. Tag writes
-take effect for the next read.
+tags. Neither tag names, descriptions nor assignments are part of any
+ingestion reuse key: not the E2 extraction header, not `extraction_input_hash`,
+not `reuse_identity_hash`, not `embedding_text_hash`, not the D80 location
+header, not the Claimify reference window, not `entity-profile-v2` profile
+vectors, and not D166's `decision_state_hash`. Creating, renaming, describing,
+assigning, removing or deleting tags therefore causes **no** conversion,
+embedding, extraction, resolution, identity convergence or adjudication work,
+and never creates a version. Tag writes take effect for the next read.
 
-The same separation keeps the memory's content independent of how it is
-labelled. Tagging a document `project:legalit` cannot change a claim
-extracted from it, an entity it mentions, or a fact it supports.
+**Read-time provenance in downstream adjudication (D174).** When the
+model-decided identity and adjudication stages run — T4 entity recognition
+([entity identity §3.2](entity_identity_and_retrieval_design.md#32-same-lemma-two-idsor-one-confidently-selected-candidate)),
+D166 periodic identity convergence
+([§7.1](periodic_identity_convergence_design.md#71-state)), and
+D118/D121/D126 fact adjudication
+([concise evidence](concise_adjudication_inputs_design.md)) — they read each
+source lineage's current tag names (sorted case-insensitively, capped at 16)
+as bounded, untrusted provenance context alongside `source_kind`, `title`,
+`location` and `authors`. Tags attached at ingest therefore help distinguish
+project-scoped referents (such as numbered decisions or local services across
+repositories) without polluting extracted `claim_text` or breaking D56 reuse.
+Because tag writes trigger no processing and do not enter D166's
+`decision_state_hash`, changing tags on an already-processed document does not
+retroactively re-run completed recognition or fact decisions or invalidate
+cached identity pair verdicts; updated tags are seen the next time those
+stages run for an entity or document.
 
 ### 3.5 Archive and forget
 
