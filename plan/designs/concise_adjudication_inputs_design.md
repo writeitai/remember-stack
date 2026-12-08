@@ -1,12 +1,21 @@
 # Concise evidence presentation for ordinary adjudication
 
-**Status:** D121, accepted 2026-09-14; binding when merged.
+**Status:** D121, accepted 2026-09-14; binding current state.
 **Amended by D174 (2026-12-08):** `sources[]` (`S1`, `S2`, …) carries bounded
 document provenance (`source_kind`, `title`, `location`, `tags`, `authors`);
 `PROMPT_RENDERER_VERSION` advances to `concise-handles-3`.
+**Amended by D175 (2026-12-08):** Fact adjudication runs exclusively on the
+Decision API (`SystemOnePort`: `TypeSafeSystemOneClient` + optional
+`OpenAIDecisionsClient` backup via `AvailabilityFallbackSystemOne`). The
+generative prompt path (`fact-prompt-v1`/`fact-prompt-v2`, `fallback_to_prompt`,
+`translator_rejection_note`) is removed; `project_concise_inputs` and
+`translate_prompt_decision` remain the state projector and typed translator for
+`SystemOnePort`.
 **Analysis:** [lean processing evidence](../analysis/lean_processing_contracts.md);
-[source metadata in adjudication](../analysis/source_metadata_in_adjudication.md).
-**Related:** [D120 prompt clarity](processing_prompt_clarity_design.md).
+[source metadata in adjudication](../analysis/source_metadata_in_adjudication.md);
+[decision-API-only adjudication](../analysis/decision_api_only_adjudication.md).
+**Related:** [D120 prompt clarity](processing_prompt_clarity_design.md);
+[D126/D175 System One adjudication](jev_adjudication_design.md).
 
 ## Decision and boundary
 
@@ -132,19 +141,28 @@ and E1 (entity). Build bijective typed mappings from the prepared snapshot's sta
 ordered rows. New-fact handles occupy a separate namespace. Real deployment IDs
 and UUIDs remain internal. These references have no cross-attempt meaning.
 
-Provide a closed model-facing response schema accepting those handles for every
-existing operation, including window witnesses, support moves and contradictions.
-Translate it through the exact prepared attempt's mapping into the existing
-`FactApplicationDecision` and writer. Unknown handles, wrong kinds, ambiguous
-names and unhydrated witness names fail validation; never recover by guessing.
-A reply for another attempt is rejected by that attempt's compare-and-swap and
-input fingerprint, not by the spelling F1.
+Provide the typed Decision API question contract (`match`, `stance`,
+`window_action` `Choice` questions over `SystemOnePort`,
+[System One fact adjudication §3](jev_adjudication_design.md#3-state-construction-and-question-design))
+accepting those attempt-local candidate handles (`F1`, `F2`, … and `NEW`). The
+deterministic translator maps System One's categorical answers into the
+internal `PromptFactDecision` (with streaming single-assertion bounds
+`updates = ()`, `support_moves = ()`, `contradict_with = ()`, and grounded
+single-claim window derivation from `source_world_*` or single-interval
+`source_in_force`), then validates and translates through the exact prepared
+attempt's mapping into `FactApplicationDecision` and `apply_fact_decision.py`,
+which retains its full canonical writer invariants (including multi-fact
+operations if invoked by writer-level or review callers). Unknown handles,
+wrong kinds, ambiguous names, and unhydrated witness names fail validation;
+never recover by guessing. A reply for another attempt is rejected by that
+attempt's compare-and-swap and input fingerprint, not by the spelling F1.
 
 The renderer/response-adapter version (`PROMPT_RENDERER_VERSION`,
 `concise-handles-3` under D174) is included in the prepared-input fingerprint
-(`snapshot_hash`) together with the engine and question identity; D174 keeps
-durable `adjudicator_version` and `active_flush_version()` unchanged so applied
-receipts, reused claims, queued flush work, and pending heads remain
+(`snapshot_hash`) together with the System One question identity
+(`JEV_ADJUDICATOR_VERSION`, retaining the `:jev:` namespace segment); D174 and
+D175 keep durable `adjudicator_version` and `active_flush_version()` unchanged
+so applied receipts, reused claims, queued flush work, and pending heads remain
 compatible. D174 requires **quiescent worker replacement** during rollout (stop
 old fact workers before starting new ones); if old and new workers briefly
 overlap on one head, CAS protects committed facts while repeated attempt
@@ -167,7 +185,9 @@ translated decision under the existing source-existence checks.
 
 The ordinary no-candidate deterministic path continues using internal objects;
 it need not round-trip through model handles. Invalid provider references follow
-the existing failed-decision retry behavior with no partial writes.
+the existing failed-decision retry behavior with no partial writes; because
+there is no generative prompt engine, the prompt translator-retry loop
+(`translator_rejection_note`) is removed (D175).
 
 ## Security, deletion and operational consequences
 
@@ -183,20 +203,30 @@ automatically clears `prepared`, `decision`, `attempt_id`, and `input_hash`
 whenever any referenced source document is forgotten; and during the D159
 hide-to-sweep interval, the `deleted_at IS NULL` check prevents hidden sources'
 metadata from entering any new attempt. Outbound provenance follows the
-deployment's configured provider retention policy (including Jev, prompt,
-account-level Safety Retention, and optional backup paths), URL-valued
+deployment's configured System One retention policy (including System One ZDR,
+account-level Safety Retention settings, and the opt-in `openai_decisions`
+backup when enabled on non-ZDR deployments), URL-valued
 locations (`<scheme>://` and scheme-relative `//`) strip
 credentials/queries/fragments, and provider error diagnostics, validation
-errors, exception chains, logs, and `processing_state.last_error` are
-content-free (status, typed error code, field name/expected constraint, route,
-and request ID only — never raw response bodies or rejected provider output
-values; in-memory `jev_model_unknown` classification runs before redaction) so
-an error or invalid HTTP 200 answer echoing document B's metadata while
-processing document A cannot persist B's data outside forget ownership.
-OpenRouter's opt-in debug capture (`adapters/openrouter.py`) writes raw
-completion content and full responses on accounting failure outside D159's
-sweep, so it must **suppress writing raw completion/response artifacts** (or
-redact all response content) on provenance-carrying adjudication calls.
+errors, exception chains (`__cause__` **and** `__context__`), logs,
+`processing_state.last_error`, and `cost_ledger.model_name` across
+`TypeSafeSystemOneClient`, `OpenAIDecisionsClient`, and `FactAdjudicator` are
+content-free (status, typed error code/flag, field name/expected constraint,
+validated serving model ID, route, and request ID only — never raw response
+bodies, transport exception prose, JSON fragments, or rejected provider output
+values; in-memory `jev_model_unknown` classification populates a typed
+attribute on `ProviderCallError` before redaction, both adapters capture typed
+status/error fields inside `except` and raise the sanitized exception
+**outside** the `except` block so neither `__cause__` nor `__context__` carries
+a raw exception, and both validate `body["model"]` against the
+requested/configured route model via `jev_served_as_requested` / strict
+`typesafe/jev-*` family grammar or configured `backup_model` before persisting
+usage) so an error, invalid HTTP 200 answer, or forged/slug-shaped model field echoing document B's metadata
+while processing document A cannot persist B's data outside forget ownership.
+Because fact adjudication runs exclusively on `SystemOnePort` (D175) and neither
+`TypeSafeSystemOneClient` nor `OpenAIDecisionsClient` calls
+`OpenRouterModelProvider`, OpenRouter's opt-in chat debug capture
+(`adapters/openrouter.py`) is never invoked on fact adjudication calls.
 Because `ingest_principals` is excluded, principal deletion cannot strand
 erasable PII in `fact_applications.prepared`.
 If diagnostic fixtures retain source text, existing deletion and fixture policies
@@ -208,28 +238,32 @@ apply. No new data store, model call, lock spanning inference or scheduler.
   handles. Stale replies fail the existing attempt/CAS/fingerprint checks.
 - Compare semantic field membership before/after projection, including identical
   text in different sources, attributed/withdrawn claims and correction witnesses.
-- Exercise support moves, new handles, explicit date clearing, contradictions,
+- Exercise writer-level (`apply_fact_decision.py`) support moves alongside
+  streaming-adjudication new handles, explicit date clearing, contradictions,
   snapshot changes, source deletion and late provider answers under PostgreSQL,
   including D174 hide-to-sweep tests (a new attempt on a surviving document
   during hide-to-sweep emits bare `{"handle": "S<n>"}` for the hidden source,
   and a late reply to an earlier mixed-source attempt fails revalidation),
   multi-version lineage and unresolved-carrier omission on conflict, URL
   sanitization for both `<scheme>://` and scheme-relative `//` URLs,
-  content-free diagnostics on both HTTP error bodies and invalid HTTP 200
-  answers echoing synthetic source markers on both engines (with OpenRouter
-  debug capture explicitly enabled, exercising both
-  `_capture_invalid_completion` on invalid completion content and
-  `_capture_accounting_failure` on unrecoverable usage accounting separately
-  and asserting neither writes the marker to the capture directory),
+  content-free diagnostics on HTTP error bodies, invalid HTTP 200 answers,
+  malformed and slug-shaped `response.model` values (such as
+  `private-project-42` / `typesafe/private-project-42`), and transport
+  exceptions echoing synthetic source markers across `TypeSafeSystemOneClient`,
+  `OpenAIDecisionsClient`, and `FactAdjudicator` (asserting zero leakage in
+  exception strings, `exc.__cause__` and `exc.__context__` both None or
+  sanitized, `processing_state.last_error` through `workers/base.py`, logs,
+  and `cost_ledger.model_name`, while preserving `jev_model_unknown` 400/404
+  classification),
   per-delivery hash-driven retry cap (3, covering both publish losses and
   `apply()` mismatches, deferring via `defer_fact_stream` even on the final
   ordinary delivery below the ledger's `smallint` ceiling `32767` without
   dead-lettering) under flapping tag writes, overlapping old/new worker rollout
   recovery via `defer_fact_stream` (including on the final ordinary delivery
   below the ledger's `smallint` ceiling `32767`) from repeated attempt
-  replacement without corrupting facts or stranding the head, and maximum-size plus instruction-like metadata tests under the
-  8,000-char aggregate budget through both engines while preserving complete
-  evidence membership.
+  replacement without corrupting facts or stranding the head, and maximum-size
+  plus instruction-like metadata tests under the 8,000-char aggregate budget
+  through `SystemOnePort` while preserving complete evidence membership.
 - Measure complete rendered input plus schema tokens against the full snapshot
   on representative small/large inputs. Label reconstructed fixtures honestly.
 - Run D120 assertion-preservation scenarios. Mock outputs prove translation and

@@ -903,20 +903,21 @@ record. Sources and reasoning:
 
 **Readiness bindings.** Readiness `model_bindings` reports
 `entity_resolution` as the pinned release (`jev-1.14`), plus
-`resolver_version` and `t4_match_accept`. Because recognition always uses
-System One, `systemone_route` is reported whenever it is not `typesafe`,
-whichever fact adjudication engine is selected. `systemone_backup` and its
-settings describe fact adjudication only, because recognition never uses the
-backup (below).
+`resolver_version` and `t4_match_accept`. Because System One serves
+recognition, convergence, and fact adjudication (D175), `systemone_route` is
+reported whenever it is not `typesafe`. `systemone_backup` and its settings
+describe fact adjudication only, because recognition never uses the backup
+(below).
 
-**Profile build.** Recognition is on the ingestion path, so the self-host
-profile validates the primary System One route whichever fact adjudication
-engine is selected (`validate_systemone_routing` over the checked
-`TypeSafeSettings` with no backup: route, zero-data-retention rules and the
-deployment's OpenRouter settings) and refuses to build when it fails, before it
-serves readiness or takes a task; the D166 plan makes the same refusal for the
-identity job. The `openai_decisions` backup and prompt fallback are checked only
-for the `jev` fact engine, because only fact adjudication uses them. The
+**Profile build.** Recognition and fact adjudication are both on the ingestion
+path, so the self-host profile unconditionally validates the System One route
+and backup policy (`validate_systemone_routing` over the checked
+`TypeSafeSettings`: route, zero-data-retention rules, opt-in `openai_decisions`
+backup, and the deployment's OpenRouter settings) and refuses to build when it
+fails, before it serves readiness or takes a task; the D166 plan makes the same
+refusal for the identity job. The opt-in `openai_decisions` backup applies only
+to fact adjudication (never recognition or convergence), and there is no
+generative prompt fallback (D175). The
 `normalize_relations` handler constructs its own primary
 `TypeSafeSystemOneClient` from those checked settings (never the backup
 wrapper), as the identity job does; the route's API key is checked when the

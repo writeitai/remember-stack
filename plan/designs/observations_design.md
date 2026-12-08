@@ -3,6 +3,14 @@
 > **D118 amendment (2026-09-07; effective when merged).** Observations have one mutable world window and contextual identity (§§2–3). Kind/date gates, seed authority and occurrence unions are superseded. Fixed-period historical facts remain believed after their world interval ends.
 > [Authoritative contract and supersession map](mutable_fact_windows_design.md#10-authority-and-supersession-map).
 > Conflicting temporal rules in the historical body below are superseded by that map.
+>
+> **D175 amendment (2026-12-08).** The retired `ObservationAdjudicator`
+> generative pair-verdict ladder (`observation_adjudication.py`) and its legacy
+> `eval/contradiction.py` suite are removed. Observation adjudication runs
+> exclusively through `FactAdjudicator` over `SystemOnePort`
+> ([System One fact adjudication](jev_adjudication_design.md)). The
+> `observations`, `observation_evidence`, and `observation_adjudications` tables
+> and D43's two-layer semantics remain live and unchanged.
 
 > **Binding D98 amendment (2026-08-27).** Relations are the only fact kind
 > mapped as live graph edges over PostgreSQL views. Observations remain
@@ -62,11 +70,30 @@ literal-object arm. (A unified typed table *was* designed and rejected — see �
 - **Doc B** (a 2024 filing): *"Acme's headcount was 500 at year-end 2023; revenue was \$5M for FY2023."*
 - **Doc C** (a 2025 report): *"Acme now employs around 600 people."*
 - **Doc D** (a different 2024 source): *"Acme's FY2023 revenue was \$7M."*
+- **Periodised policy editions** (D140 §8.2): a 2024 fee schedule says *"Acme's standard filing fee is \$50"* (in force from `2024-01-01`), and a 2025 edition updates it to *"\$75"* (in force from `2025-01-01`).
 
-E3 writes three observations on the entity **Acme**: headcount-500 (valid from 2023-12-31),
-revenue-\$5M (FY2023), revenue-\$7M (FY2023); then Doc C adds headcount-600 (2025). We want:
-*"headcount mid-2024?"* → **500**; *"headcount now?"* → **600**; *"FY2023 revenue?"* → **both \$5M and
-\$7M, surfaced as a conflict** (never one silently chosen). That is exactly what the layer delivers.
+On the streaming Decision-API path (`FactAdjudicator`, `updates = ()`,
+`contradict_with = ()`), E3 writes:
+- **Headcount measurements:** O1 ("Acme's headcount was 500", bounded to its
+  reported date `[2023-12-31, 2024-01-01)`, `day`) from Doc B, and O2 ("Acme now
+  employs around 600 people", `valid_from = 2025-01`, `open` as an explicitly
+  ongoing state) as a distinct `NEW` observation from Doc C. Both dated
+  observations stand in history ordered by `valid_from` (a later report does
+  not silently overwrite or cap an earlier reported measurement).
+- **Periodised policy rule (D140 §8.2):** when the 2025 fee schedule takes
+  effect on `2025-01-01`, the 2025 assertion opens a new observation for \$75
+  with `[2025-01-01, open)` via `_jev_new_fact()`, while the 2024 claim's
+  derived `source_in_force` shortens to `[2024-01-01, 2025-01-01)`, making the
+  \$50 fact's `period_basis` stale and queuing `FactWindowReviewer` to close
+  its `valid_until` at `2025-01-01` — so *"fee in mid-2024?"* returns **\$50**
+  and *"fee now?"* returns **\$75**.
+- **FY2023 revenue conflict:** Doc B writes revenue-\$5M (FY2023). When Doc D
+  ("FY2023 revenue was \$7M") arrives, System One either matches the \$5M
+  observation with `stance = contradicts` (attaching Doc D's claim to
+  `observation_evidence` with `stance = 'contradicts'` and incrementing
+  `contradict_count` so both claims surface together) or keeps \$7M as a
+  distinct coexisting observation (`match = NEW` or below `confidence_floor`).
+  In neither case is one figure silently overwritten.
 
 ## 2. What an observation is
 
@@ -98,224 +125,123 @@ one supersedes* is decided by the
 adjudicator (§3), not the schema. (`status` reuses the existing `relation_status` enum — `active` /
 `invalidated` — intentionally, as a common fact-status type shared with relations.)
 
-## 3. Supersession by blocking + adjudication (the heart)
+## 3. Contextual Decision-API adjudication (D118, D121, D126, D175)
 
-This reuses the exact pattern relations use for supersession (D4) — *block cheaply, then adjudicate the
-small residue* — with one change: **block on the resolved entity, not on a typed predicate.**
+Observation adjudication shares the single D118/D121/D126/D175 `FactAdjudicator`
+pipeline with relations — blocked on the resolved canonical entity closure
+(`subject_entity_id`) under `application_block`, with no `RankEmbedCache`
+vector cache and no generative small-to-frontier LLM ladder:
 
-When a claim asserts a value/property about entity *E*:
-
-1. **Block (exact, exhaustive).** Fetch *E*'s **live** observations: `WHERE subject_entity_id = E AND
-   invalidated_at IS NULL`. Indexed; most entities have few observations, so this is cheap and — this is
-   the key property — **exhaustive for that entity**. Nothing about *E* can be missed.
-2. **Narrow (only for hubs).** If *E* has many observations, rank them by **embedding similarity** to the
-   new statement over open observation **statements** (versioned write-path vector cache; ordering
-   only — not P1 membership) to choose *which to compare first*. This is an ordering optimization,
-   not a membership filter: the entity block already makes **all** of *E*'s live observations
-   *available* (an exact key — no clustering can hide one). Crucially, because `supersede` requires a
-   **positive** match (step 3), a prior that top-k ranking happens to skip yields at worst a
-   *duplicate coexisting observation* to reconcile later — **never** a wrong supersede. (Contrast pure
-   clustering, where a mis-clustered prior is invisible and silently duplicated.) P1 fact
-   vectors remain a separate retrieval projection and are not required at write time.
-3. **Adjudicate (cheap-first cascade, D4).** Every outcome below first requires a **positive match on the
-   same thing** — the adjudicator reading both `statement`s and judging *same property* (and, for a
-   period figure, *same reporting period* and *compatible value*) **semantically**, exactly the way it
-   judges "same property". There is no typed period/value column to lean on; "FY2023" vs "fiscal 2023"
-   is an LLM equivalence call, just like "headcount" vs "staff count". Then:
-   - **evidence** — same property, same value, overlapping validity → don't insert a row; add evidence to
-     the existing observation and bump `evidence_count`. Collapse is **adjudicated (best-effort)**.
-   - **supersede** — same property, an **effective state** (headcount/balance/status), value *changed*
-     over time → **cap** the prior observation's `valid_until` at the new `valid_from` and insert the new
-     one. The prior stays *true for its window* (`invalidated_at` stays NULL). (Headcount 500 → 600.)
-   - **contradict / coexist** — same property **and** same reporting period, *incompatible* value → both
-     stand, with a shared `contradiction_group`; the recipe surfaces both, the system never picks. (FY2023
-     *revenue* \$5M vs \$7M conflict; FY2023 *revenue* vs FY2023 *profit* do **not** — different property;
-     FY2023 vs Q1-2023 do **not** — different period.)
-   - **new** — a different property, period, or thing → insert independently, no interaction.
-
-   *(The D55 `retract` path — a living document withdrawing a fact's sole support — routes
-   through this same state-vs-measurement judgment: a withdrawn **state** observation gets its
-   `valid_until` capped; a withdrawn **measurement** gets `invalidated_at` instead, because the
-   no-cap rule below holds even under retraction — the figure stays true of its period; what
-   ends is the belief. Recorded as `retracted_source_removal`.)*
-
-   **The no-cap rule (D43).** A `supersede` (capping `valid_until`) applies **only** to a *changing
-   effective state*. A **measurement / fixed-period figure** ("FY2023 revenue") is **never** capped on
-   valid-time — it does not stop being true at period-end; its window stays open, and a conflicting
-   same-period figure goes to *contradict/coexist*, never *supersede*. The adjudicator decides
-   state-vs-measurement from the `statement` (semantic), not from a typed column. This is the rule that
-   replaces the dropped `about_period` columns: rather than recording the period structurally, the
-   system simply never caps a period figure and lets same-period conflicts coexist.
-
-   **Temporal compatibility — the deterministic rung (D106).** Before any model call, the
-   adjudicator reads what the claim already knows about *when*: its D41 `claim_valid_kind` and
-   resolved window. A claim that describes a **datable event** (`event_time` — a win, a visit, a
-   purchase; the extractor resolved "last Saturday" to a calendar day) is compared to the
-   candidate's own event window, which is the span of the event-time claims supporting it.
-   A resolved start with no end is a D41 *open* interval and stays unbounded (it overlaps every later
-   window). Then:
-   - **both dated events, disjoint windows → `evidence` and `supersede` are forbidden.** Two things
-     that happened on different days are different occurrences — *unless* two sources are disagreeing
-     about the date of one named occurrence ("the Valorant final on Friday" vs "…on Saturday"), which
-     only the date-aware model can tell. So the pair is still judged, but may only `contradict` (both
-     stand, grouped) or stay `new`; an `evidence` or `supersede` verdict is coerced to `new` and
-     recorded with its reason. This holds even when the wording is byte-identical — "won a tournament
-     last week" said in January and again in October is two wins, not one re-asserted — and identical
-     text is then kept apart *without* a verdict (the exact-statement shortcut obeys the same rule).
-   - **one dated event, one undated statement → `evidence` is forbidden.** The pair may still be
-     judged for supersede/contradict (a dated resignation can end a "is CEO" state), but a verdict
-     of `evidence` is coerced to `new` and recorded with its reason; identical text is again kept
-     apart without a verdict. A specific dated event is never a re-assertion of a vaguer statement
-     ("has been winning a few tournaments"), and a summary never re-asserts a specific event — both
-     stand.
-   - **both undated, or both dated with overlapping windows → the ladder as before.** A re-mention
-     of the *same* event (same resolved date, or a year-level and a day-level window for one
-     occurrence) still collapses as evidence; headcounts, revenues and stances are untouched.
-   The verdict prompt shows, for each statement, when the source *said it* and what world-time it *is
-   about* (the resolved window of any D41 kind, not only events), and defines both, so the model
-   judges with the timelines in front of it rather than two bare strings. Within one batch a block row
-   that absorbs evidence widens its in-memory windows, so a later overlapping claim is not split off
-   as a different occurrence. Every adjudication record carries the coercions that preceded it. The
-   rung is the "deterministic value/period compare" step the cascade below always named; it is what
-   keeps recurring same-shaped events countable — the failure it closes is recorded in
-   `plan/analysis/locomo_conv42_recurring_event_adjudication.md`.
-4. **Fail safe — a binding adjudicator contract (not just a hope).** This is the honest core of the
-   untyped design: "never silently resolve" is **policy enforced in E3 + eval**, not a schema invariant.
-   The binding rules:
-   - A **`supersede`** (capping a prior `valid_until`) is permitted **only** against a *positively
-     matched* prior whose adjudicator margin clears an explicit threshold, **and every cap writes an
-     `observation_adjudications` reason row.** No silent caps.
-   - Below threshold, or on any *incomplete* comparison, the outcome **must** be `coexist`/`new` —
-     never `supersede`. Coexisting is always safe (both surfaced); a wrong-but-confident supersede is
-     the one forbidden outcome, and these rules make the *failure mode* a duplicate, not an overwrite.
-   - A **contradiction precision/recall eval gate** on the golden set is an **acceptance criterion** for
-     shipping the adjudicator (this is the E2/E3 eval harness flagged as unowned in `questions.md` — it
-     becomes load-bearing here).
-   That contract — not the DDL — is how "contradictions are surfaced, never silently resolved"
-   (requirements_v3) is honored without a typed schema gate. The design does not pretend the DB
-   guarantees it.
+1. **Block and nominate (`fact_application_inputs.py`, D118, D123).** Under the
+   entity's canonical closure (`subject_entity_id = ANY(:members)` and
+   `invalidated_at IS NULL`), nominate a bounded candidate set: exact statement
+   matches first, then PostgreSQL full-text relevance (`to_tsvector`/`ts_rank_cd`),
+   unioned with up to 8 shared-context candidates from D123 context bindings.
+   Completed historical facts remain candidates so date corrections can attach
+   to them; dates are never hard identity vetoes.
+2. **Short-circuit empty candidates (0 network calls).** When an entity has no
+   candidate observations yet:
+   - undated attempts short-circuit in `prepare()` to `_sole_new_fact`
+     (`method="novelty_gate"`), creating a new observation immediately;
+   - periodised attempts (D140 §8.2) short-circuit locally in `_adjudicate_jev()`
+     via `_jev_new_fact()`, dating a single-interval undated claim and
+     recording `period_basis`.
+3. **Adjudicate via Decision API (`SystemOnePort`, D126, D175).** When
+   candidates exist, `FactAdjudicator` projects the locked snapshot into
+   attempt-local handles (D121, D174 bounded source provenance) and dispatches
+   three parallel typed `Choice` questions (`match`, `stance`, `window_action`)
+   over `SystemOnePort` (`TypeSafeSystemOneClient` primary, plus opt-in
+   `OpenAIDecisionsClient` availability backup via `AvailabilityFallbackSystemOne`
+   on non-ZDR deployments):
+   - **`match = F<n>` (`stance = supports`, confidence $\ge$ `confidence_floor`):**
+     attach evidence to the existing observation (`observation_evidence`),
+     optionally revising or clearing its single mutable world window (`window_action`).
+   - **`match = F<n>` (`stance = contradicts`, confidence $\ge$ `confidence_floor`):**
+     attach contrary evidence to the matched observation so incompatible
+     testimony stays attributable and inspectable without silent overwrite.
+   - **`match = NEW` or `confidence < confidence_floor` (0.75):** fail-safe to
+     creating a distinct coexisting observation (`coexist` / new identity).
+     Sub-floor confidence never merges or overwrites an existing fact.
+   - Streaming placement is single-assertion (`updates = ()`, `support_moves = ()`,
+     `contradict_with = ()`). When a later versioned document changes declared
+     in-force periods (D140 §8.2), `FactWindowReviewer` (`REVIEW_FACT_WINDOWS`,
+     generative on `ModelProviderPort`) reviews stale `period_basis` facts to
+     cap or revise their windows.
+4. **Atomic commit and audit transcript (`apply_fact_decision.py`).** After
+   inference completes outside locks, `FactAdjudicator.apply()` re-acquires
+   locks, re-reads the snapshot and `snapshot_hash()`, and atomically commits
+   the observation row, `observation_evidence`, `fact_applications` receipt,
+   and an append-only `observation_adjudications` reason row (including
+   before/after windows when changed). Every retry with a completed receipt
+   returns the recorded result without re-calling System One.
+5. **Qualification contract (supersedes D43's bare-pair eval gate, D175).**
+   "Never silently resolve" remains enforced by `FactAdjudicator`'s
+   `confidence_floor` coexistence invariant, persisted `observation_adjudications`
+   reason rows, and writer invariants — not by a typed schema gate. D43's legacy
+   bare-pair contradiction suite (`eval/contradiction.py` over
+   `ObservationAdjudicator.judge_statements()`) is superseded and removed by
+   D175; live observation adjudication is qualified by `FactAdjudicator` and
+   `apply_fact_decision` unit/PostgreSQL integration tests
+   (`test_jev_adjudication.py`, `test_observation_adjudication.py`,
+   `test_fact_application_writer.py`), D120 assertion-preservation scenarios,
+   and LoCoMo regression benchmarks.
 
 ### Worked examples
 
-**Supersede — a changing headcount.**
+**Distinct changing states — headcount 500 → 600.**
 
 | step | what happens |
 |---|---|
-| Doc B → "headcount 500 (year-end 2023)" | block on Acme: none match → insert **O1** (`statement`="Acme headcount 500", `valid_from`=2023-12-31 normalized from "year-end 2023", open). Headcount is a *changing state*. |
-| Doc C → "≈600" (2025) | block on Acme finds O1; positive same-property match, an effective state, later value → **cap O1** (`valid_until` ≈ 2025-01, normalized from the report date), insert **O2** ("…600", open). An `observation_adjudications` row records `outcome=supersede` with its reason. |
-| query *"headcount mid-2024?"* | `subject=Acme ∧ semantic≈headcount ∧ valid_from ≤ t < valid_until ∧ invalidated_at IS NULL` → **O1 = 500**. |
+| Doc B → "headcount 500 (year-end 2023)" | No candidates on Acme → `_sole_new_fact` inserts **O1** (`statement`="Acme headcount 500", `[2023-12-31, 2024-01-01)`, `day`) with 0 model calls. |
+| Doc C → "now employs ≈600" (2025) | Candidate nomination surfaces O1; System One classifies the ongoing 600 statement as `NEW` (distinct proposition/value) → inserts **O2** (`statement`="Acme headcount 600", `valid_from`=2025-01, `open`). Both rows and their `observation_adjudications` receipts persist. |
+| Periodised fee amendment (D140 §8.2) | When the 2025 fee schedule (`$75`, in force from `2025-01-01`) ends the 2024 edition's derived `source_in_force`, `FactWindowReviewer` closes the `$50` fee observation's `valid_until` to `2025-01-01` and writes an `observation_adjudications` row with before/after bounds. |
 
-(`valid_from`/`valid_until` are normalized from the source's temporal language — "year-end 2023", "as
-of", "now" → the report date — via the claim's D41 asserted validity, not from ingestion time.)
+**Both-stand — conflicting FY2023 revenue.** Doc B "FY2023 revenue \$5M" and
+Doc D "FY2023 revenue \$7M" are adjudicated over System One: either the
+contrary statement attaches with `stance = contradicts` on the same observation
+(both claims preserved in `observation_evidence` with `contradict_count`
+incremented) or, below `confidence_floor` / on distinct statements, both stand
+as coexisting observations. Neither silently overwrites the other.
 
-**Both-stand — conflicting FY2023 revenue.** Doc B "FY2023 revenue \$5M" and Doc D "FY2023 revenue \$7M"
-each become an observation whose `statement` carries the value *and* the period. The adjudicator reads
-both and judges same-entity + **same property (revenue)** + **same period (FY2023)** + incompatible value
-→ and, by the **no-cap rule**, a fixed-period figure is never superseded → **contradiction**: both kept
-with open windows and a shared `contradiction_group`; the recipe returns both. No typed
-period/`measurement_period`/`cardinality` column was needed — the period match is the same kind of
-semantic judgment as the property match. Correctly **not** a conflict: FY2023 *revenue* vs FY2023
-*profit* (different property), or FY2023 vs Q1-2023 revenue (different period) — both coexist.
+**Distinct recurring events — seven tournament wins.** Each dated event claim
+carries its resolved D41 world date and source metadata (`sources[]`, D174) in
+the D121 concise state. System One evaluates proposition and occurrence
+equivalence over the full state (including dates and provenance) and classifies
+distinct occurrences as `NEW` while attaching true re-mentions of the same win
+with `stance = supports`.
 
-**No recall hole.** Suppose Acme has 40 observations. A new headcount claim blocks on Acme (all 40 found,
-exact), then semantic-ranks to compare against the existing *headcount* one first. Even if the semantic
-rank were poor, the prior headcount is still *in the candidate set* (the entity block is exhaustive) — at
-worst the adjudicator spends a bit more. Contrast a pure semantic-cluster approach, where a mis-clustered
-prior headcount would be **invisible** and silently duplicated. Anchoring to the resolved entity is what
-buys this.
+### Observation immutability and mutable windows (D118)
 
-**Distinct events — seven tournament wins (D106).** A conversation reports, months apart, "I won
-my first tournament last week", "won my second tournament last week", "won another regional
-tournament", "won my fourth tournament on Friday", "won an international tournament yesterday",
-"won a really big tournament last week", "won the Valorant final last Saturday". Every claim is a
-dated event (`event_time`, day precision, all seven windows disjoint). Without the temporal rung a
-small model reading only the two strings judged October's "won a really big tournament last week"
-to be `evidence` for January's "won his first tournament last week" — both say "last week" — and
-folded the international and Valorant wins into "has been winning a few tournaments"; the entity
-ended with four win facts and a count question answered "at least five" against seven. With the
-rung: each new win is still judged against the similar earlier wins and the undated summary, but
-with both timelines in the prompt, and whatever the model answers, an `evidence` or `supersede`
-verdict against a disjoint-window win — or an `evidence` verdict against the summary — is coerced to
-`new` and recorded → **seven observations, one summary**. A second mention of the *same* win (same
-resolved day) still collapses as evidence onto it, and two sources disagreeing about *which* day one
-named final was won may `contradict`, so both stand grouped.
+An observation's `statement` is immutable; its single chosen world-time window
+(`valid_from`, `valid_until`, `valid_precision`) is mutable through grounded
+adjudication decisions (D118):
 
-### Supersession appends — an observation is a time-slice, never an in-place edit
+- **Never changes:** `statement` (except D159 forget rewriting a shared
+  observation's statement from a surviving supporter).
+- **Can change:** the single world-time window (`valid_from` / `valid_until` /
+  `valid_precision` via explicit grounded replacement), `invalidated_at` (on
+  retraction/lifecycle), `evidence_count` / `contradict_count` / `confidence`,
+  and `contradiction_group`.
+- **`status='active'` ≠ "holds right now".** `status` mirrors `invalidated_at`
+  (belief-time). Completed historical facts keep `invalidated_at IS NULL`;
+  world-time queries explicitly choose `current`, `at`, `overlap`, or `history`
+  ([mutable fact windows §5](mutable_fact_windows_design.md#5-retrieval-and-understandable-answers)).
 
-An observation is **a time-slice of belief, not a mutable current-state record.** Supersession does two
-things, *neither of which touches the old `statement`*: it (1) **caps** the prior observation's
-`valid_until` (to the successor's `valid_from`) and (2) **inserts a new row** for the new value. The old
-row persists, `statement` intact:
+### How observation writes run today
 
-| | id | statement | valid_from | valid_until | invalidated_at | status |
-|---|---|---|---|---|---|---|
-| after Doc B | O1 | "Acme headcount 500" | 2023-12-31 | NULL | NULL | active |
-| after Doc C supersedes | O1 | "Acme headcount 500" *(unchanged)* | 2023-12-31 | **2025-01 (capped)** | NULL | active |
-|  | O2 | "Acme headcount 600" | 2025-01 | NULL | NULL | active |
-
-- **The "current state" is a query, not a row.** The live value is `valid_until IS NULL` (or covering
-  `now`) `AND invalidated_at IS NULL` (→ O2 = 600); the history is the *set* of rows (→ "headcount in
-  2024?" = O1 = 500). Overwriting O1's statement would destroy that history — the whole reason
-  supersession appends rather than rewrites (same as relations, D3, and the immutable-claims principle).
-- **`status='active'` ≠ "current value".** `status` only mirrors `invalidated_at` — *"do we still
-  believe this was true?"*. O1 stays `active` after being superseded, because we still believe Acme had
-  500 *then* (it *ended*, it wasn't *wrong*). "Is it the value now?" is the valid-time question; "was it
-  ever retracted as a mistake?" is `status`/`invalidated_at`.
-- **Never changes:** `statement` and the identity it carries. **Can change:** `valid_until` (the cap),
-  `invalidated_at` (only on learning it was *wrong*, not merely ended), the cached
-  `evidence_count`/`contradict_count`/`confidence`, `contradiction_group`. A *correction* to a value is a
-  **new** observation (or invalidate + new), not an edit. (By the no-cap rule, a fixed-period figure is
-  never even capped — a conflicting figure becomes a second coexisting row.)
-
-### The add-observation worker, cheapest-first
-
-Governing principle (from D4): **write-side LLM cost scales with *ambiguity*, not volume** — most writes
-resolve with zero LLM calls; only the ambiguous residue escalates. The worker arrives with upstream work
-already done in the E2/E3 extraction call — **don't redo it**: the **subject entity resolved** (the ER
-T0–T4 cascade), the `statement`, the **asserted validity** (D41), the routing decision (single-entity
-value → observation), and often the claim's embedding (E2 embeds claims for P1).
-
-1. **Block (indexed, no LLM).** Fetch the entity's live observations via the `ix_observations_block`
-   partial index (`subject_entity_id` + `invalidated_at IS NULL`). One lookup; few rows for most
-   entities — the exact, exhaustive candidate set.
-2. **Novelty gate (cheap signals, no LLM — most volume exits here).**
-   - **zero candidates** → **new**: insert + link evidence.
-   - **exact / near-exact** match (same property + value + overlapping window, via precomputed-embedding
-     or lexical compare) → **evidence**: add an `observation_evidence` row, bump `evidence_count`, **no
-     new observation**. *(The "200 docs say the same thing" corpus-redundancy case — the biggest saver.)*
-   - **clear novelty** (similarity below a low, golden-tuned threshold) → **new**: insert + link.
-   - For a **hub entity**, the same vector step top-k ranks *which* candidates to compare (cheap math); a
-     skipped far candidate costs at most a duplicate row, never a wrong supersede.
-3. **Adjudicate the residue only (cheap → frontier).** Only similar-but-not-identical candidates escalate
-   the D4 cascade: the deterministic temporal-compatibility compare (§3 step 3, D106 — it bounds which
-   verdicts a pair may take, and decides identical text alone) → small model → frontier LLM for the
-   survivors. The
-   adjudicator decides same-property (+ same-period for a figure) and the outcome under the no-cap rule
-   (state → supersede; measurement → contradict/coexist; same value → evidence; else new), and **fails
-   safe to coexist** below the supersede margin.
-4. **Write (one transaction).** Apply the outcome — an evidence row; or cap + new observation +
-   `observation_adjudications` reason (supersede); or new observation + shared `contradiction_group` +
-   adjudication (contradict); or new (new). The `(observation_id, claim_id)` PK makes retries no-ops.
-5. **Label + embed (batched/deferred).** Reuse `statement` as the label where possible (no extra call);
-   batch the embeddings that *future* blocking will compare against.
-
-**Where each write lands (the cost ladder):**
-
-| case | frequency | cost |
-|---|---|---|
-| entity has no live observations (first mention) | high | **0 LLM** — insert |
-| exact / near-exact re-assertion (corpus redundancy) | **highest** | **0 LLM** — evidence-collapse |
-| clearly novel | high | **0 LLM** — insert |
-| similar-but-not-identical | low | deterministic → small model |
-| genuinely ambiguous | lowest | frontier LLM |
-
-**Cost levers:** the block is one indexed lookup, not a scan; the two no-LLM exits (first-mention and
-exact-duplicate) absorb the bulk of volume; precomputed embeddings drive the novelty gate and hub
-narrowing; upstream work (entity, embedding, asserted validity) is reused; claims are **batched per
-entity** (a doc naming Acme 5× → one block fetch + batched adjudication); and the
-`observation_adjudications` log makes decisions **replayable on rebuild** instead of re-calling the LLM
-(D7). It is deliberately the *same* cascade and thresholds as relation supersession (D4) — blocked on the
-resolved entity instead of `(subject, predicate)` — so it's one engine shared across both layers.
+1. **Normalize & stage (`NormalizeRelationsHandler`):** E3 normalizes each
+   claim into relation and observation assertions, resolves entities (T0–T4),
+   and stages durable `fact_applications` rows under `OBSERVATION_APPLICATION_VERSION_JEV`.
+2. **Entity flush (`AdjudicateObservationsHandler` → `FactAdjudicator.drain()`):**
+   Drains the canonical entity's admitted stream in deterministic source order.
+   For each head: `prepare()` locks and snapshots nominated candidates;
+   inference runs outside locks (0 network calls on empty candidates, else one
+   `SystemOnePort.evaluate()` call); `publish_decision()` records the
+   translated decision via CAS; `apply()` revalidates `snapshot_hash()` and
+   commits the observation, `observation_evidence`, `fact_applications` receipt,
+   and `observation_adjudications` row atomically.
+3. **Label & embed (`P1`):** Projects clean observation statements (D129) to P1
+   vectors asynchronously for retrieval — never required on the E3 write path.
 
 ## 4. Why no typing (the honest rationale)
 
@@ -326,18 +252,18 @@ was designed and **rejected** (preserved in a closed PR, not on main). The reaso
 - **The attribute space is not enumerable.** Trying to register every property a source might assert
   about an entity fragments exactly like free-text predicates would, and forces extra LLM typing calls
   whose output is brittle.
-- **The typing existed only to make literal supersession *schema-enforced*.** If supersession is
-  *adjudicated* (as relations always have been), none of `value_domain`/`unit_dimension`/`cardinality`
-  is needed — the adjudicator decides value-equality and supersede-vs-coexist at comparison time, on the
-  same LLM call it already makes.
+- **The typing existed only to make literal supersession *schema-enforced*.** If proposition
+  matching and conflict handling are *adjudicated* (as relations always have been), none of
+  `value_domain`/`unit_dimension`/`cardinality` is needed — `FactAdjudicator` decides equivalence
+  and contradiction at comparison time via `SystemOnePort` (D126, D175).
 - **Merging graph and non-graph facts under one polymorphic table** is a heavy mental model (an
   entity-object arm XOR a literal-object arm, multiple exclusion constraints, registry-locking triggers)
   for no truth-level benefit, since the two are disjoint (§1).
 
-What we give up by going untyped is real and named in §7: value-equality and supersede-vs-coexist become
-**adjudicator judgments + an eval gate**, not schema invariants. For a *memory* system (not a financial
-ledger), dexterity and a simple mental model are worth that trade — and the fail-safe-to-coexist default
-keeps the one hard guarantee intact.
+What we give up by going untyped is real and named in §7: proposition equivalence and conflict
+handling are **adjudicator judgments backed by integration tests and LoCoMo regression benchmarks**,
+not schema invariants. For a *memory* system (not a financial ledger), dexterity and a simple mental
+model are worth that trade — and the fail-safe-to-coexist default keeps the one hard guarantee intact.
 
 ## 5. Retrieval — through the projections
 
@@ -351,8 +277,12 @@ Observations are **storage**; queries go through projections (D9), exactly like 
 - **as-of** — the same bi-temporal filter as relations: valid-time (`valid_from ≤ t < valid_until`) for
   "what was true at T", transaction-time (`ingested_at ≤ t < COALESCE(invalidated_at, ∞)`) for "what did
   we believe at T". A **period** query ("FY2023 revenue?") is a *semantic* lookup over `statement`
-  (Acme + revenue + FY2023), not a structured-column filter — and because a period figure is never
-  capped, both conflicting `contradiction_group` members come back (both surfaced).
+  (Acme + revenue + FY2023), not a structured-column filter: conflicting testimony surfaces either
+  through the matched observation's `observation_evidence` (`stance = 'contradicts'`,
+  `contradict_count > 0`, where both the supporting \$5M claim and contradicting \$7M claim are
+  returned) or as coexisting observations (streaming Jev leaves `contradict_with = ()`, while
+  `contradiction_group` remains available in `apply_fact_decision.py` for writer-level/review
+  grouping).
 
 The cost of untyped storage shows up here: a query for a *specific* property or value is **semantic**
 (over `statement`/label), not an exact typed-key or numeric-column lookup. That is what P1 is built
@@ -370,8 +300,9 @@ Full DDL in `postgres_schema_design.md` §9.A. Three tables, mirroring the relat
   **no structured value/period columns, no typed EXCLUDE, no attribute FK.**
 - **`observation_evidence`** — many-to-many join to claims (`HASH(observation_id)`, PK
   `(observation_id, claim_id)` = evidence-once); where corpus redundancy collapses into `evidence_count`.
-- **`observation_adjudications`** — the append-only "why" transcript (supersede / contradict / merge),
-  by cascade rung, so the non-deterministic adjudication is replayable on rebuild (D7).
+- **`observation_adjudications`** — the append-only "why" transcript (attach / create / contradict /
+  update / noop, with before/after windows when changed), so adjudication history stays auditable
+  and replayable on rebuild (D7).
 
 ## 7. Consequences, residuals, and what to measure
 
@@ -381,22 +312,22 @@ are disjoint so they cannot drift); asserted-validity feeds but never overrides 
 (D41).
 
 **Residuals — measure before locking (thresholds are starting points, not constants):**
-1. **Supersede-vs-coexist is an adjudicator judgment, not a schema gate.** A confident-but-wrong
-   `supersede` could silently resolve a conflict that should both-stand — the design does **not** pretend
-   the DB prevents this. The safeguard is the **binding adjudicator contract of §3.4** (supersede only on
-   a positively-matched prior above an explicit margin, with a persisted reason; else coexist) plus a
-   contradiction **precision/recall eval gate** that is an **acceptance criterion** for shipping the
-   adjudicator (the E2/E3 eval harness — `questions.md` flags it as unowned; this design makes it
-   load-bearing and gives it an owner). This is the single biggest correctness risk and the price of
-   dropping the typed gate; it fails toward *duplicate coexisting rows*, never silent overwrite.
-2. **Adjudication cost.** Each value-claim does an entity block (cheap, indexed) + occasional semantic
-   narrowing + an adjudication call — comparable to relation supersession. Load-test the per-write cost
-   and the hub-entity tail (entities with many observations) at corpus scale.
-3. **Specific-property and same-period matching are both semantic.** With no typed property/period
-   column, "is this the same property?" and "is this the same reporting period?" are LLM judgments
-   (e.g. "fiscal 2023" ≡ "FY2023"). Measure this on the contradiction golden set; if same-period recall
-   proves weak, the additive fallback is an optional canonical period field — not a governed vocabulary.
-   No cross-entity numeric range scan is supported (no structured `value`); see §5.
+1. **Proposition match and conflict handling are adjudicator judgments, not a schema gate.**
+   The safeguard is `FactAdjudicator`'s `confidence_floor` coexistence
+   invariant (`0.75`, failing safe to a distinct new observation below the
+   floor) plus persisted `observation_adjudications` reason rows, qualified by
+   `FactAdjudicator` / `apply_fact_decision` unit and PostgreSQL integration
+   tests, D120 assertion-preservation scenarios, and LoCoMo regression
+   benchmarks (D43's legacy bare-pair `eval/contradiction.py` suite is
+   superseded and removed by D175).
+2. **Adjudication cost.** Each non-empty-candidate observation write runs one
+   bounded candidate nomination query and one `SystemOnePort.evaluate()` call
+   (empty-candidate entities short-circuit with 0 network calls). Monitor
+   hub-entity candidate truncation (`potentially_truncated`) at corpus scale.
+3. **Specific-property and same-period matching are semantic.** With no typed
+   property/period column, equivalence ("fiscal 2023" ≡ "FY2023") is decided by
+   System One over the D121 concise state. No cross-entity numeric range scan
+   is supported (no structured `value`); see §5.
 4. **Observation volume vs. relations.** Size `observations`/`observation_evidence` against full
    extraction; decide partitioning by the same logic as `relation_evidence` (`HASH` by id).
 
