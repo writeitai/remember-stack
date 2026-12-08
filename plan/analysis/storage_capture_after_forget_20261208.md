@@ -20,10 +20,10 @@ forget statement involved are the same in every release that has both.
 
 A forget retires the `content_objects` row of an original that no surviving
 version uses (`_RETIRE_ORIGINALS` in `spine/forget.py`). It sets `purged_at`,
-clears `mime` and `byte_size`, and rewrites `raw_uri` to
-`forgotten/<content hash>`. Nothing is ever stored under `forgotten/`. The
-value only replaces the old key, which could contain the document's ID and
-file extension.
+sets `mime` to `application/x-forgotten`, clears `byte_size` and rewrites
+`raw_uri` to `forgotten/<content hash>`. Nothing is ever stored under
+`forgotten/`. The value only replaces the old key, which could contain the
+document's ID and file extension.
 
 The capture's reference catalog (`spine/storage_capture_catalog.py`) seeds
 one raw reference per `content_objects` row and does not look at `purged_at`.
@@ -159,11 +159,11 @@ between refuses with `capture_native_reference_unmatched`.
 ## 6. What the receiver needs
 
 Nothing. A capture states what is stored at its cut; it is not a list of
-changes. A purged original is absent from the reference members and its bytes
-are absent from `canonical_object`. A forget neither changes nor removes a
-committed outcome row, so its terminal member keeps its identity and receipt
-digest, and the receiver matches it to the receipt it holds. No member kind,
-field, contract or digest domain changes.
+changes. A retired original is absent from the reference members and its
+bytes are absent from `canonical_object`. A forget neither changes nor
+removes a committed outcome row, so its terminal member keeps its identity
+and receipt digest, and the receiver matches it to the receipt it holds. No
+member kind, field, contract or digest domain changes.
 
 No native class is added or renamed, so the rules of the classification and
 mapping documents are the same. Their digests change, because the

@@ -270,7 +270,7 @@ transaction these rows are left:
 
 | Native source | After the sweep's transaction | Capture seed |
 | --- | --- | --- |
-| `content_objects` | Unchanged while a surviving version uses the content. Otherwise the row is *retired*: `purged_at` is set, `mime` and `byte_size` are cleared and `raw_uri` becomes `forgotten/<content hash>`. The row stays because a later ingest of the same bytes locks it. | Not a reference when retired (below). |
+| `content_objects` | Unchanged while a surviving version uses the content. Otherwise the row is *retired*: `purged_at` is set, `mime` becomes `application/x-forgotten`, `byte_size` is cleared and `raw_uri` becomes `forgotten/<content hash>`. The row stays because a later ingest of the same bytes locks it. | Not a reference when retired (below). |
 | `document_representations`: its five locators, and the source map and derived assets named in its conversion manifest | Deleted with the document's versions. | None. The capture opens a conversion manifest only through a seeded `conversion_uri`, so it never reads a forgotten one. |
 | `document_structure_generations`, `document_reference_generations` | Deleted. | None. |
 | `documents`: corpus paths and the served reading | Deleted. | None. |
@@ -325,7 +325,7 @@ nothing repairs that cut, and the next cut is taken. A forget does not wait
 for a capture, and a capture does not wait for a forget.
 
 **Rule 3. A capture says nothing to its receiver about a forget.** A capture
-states what is stored at its cut. It is not a list of changes. A purged
+states what is stored at its cut. It is not a list of changes. A retired
 original is absent from the reference members and its bytes are absent from
 `canonical_object`. A forget neither changes nor removes a committed outcome
 row, so the terminal member of the forgotten version's ingest keeps its
@@ -532,11 +532,14 @@ scope/key/link/version/alias mismatches; complete empty and multi-page sets;
 staging/failed/card/no-op/forget paths; exact committed-set holes; duplicate/
 lost ACK and persistence failure; current authority/expiry; deletion during
 extraction; and fixed ordinary LOGIN authority without owner credentials.
-The forget path is a real forget, not a soft-deleted row (§4.1). A capture
-after the forget completes is complete. A capture after the sweep's
-transaction, while the document's objects are still stored, is complete and
-puts those objects in no component. Removing an object that a live row names
-still refuses, and so does a retired original that a surviving version uses.
+The forget path is a real forget, not a soft-deleted row (§4.1). The
+forgotten document has a structure sidecar, a supplied reference body and a
+direct upload whose id is not 32 characters long. A capture after the forget
+completes is complete. A capture after the sweep's transaction, while the
+document's objects are still stored, is complete and puts those objects in no
+component. An original that the forgotten document shares with a surviving
+document stays a reference. Removing an object that a live row names still
+refuses, and so does a retired original that a surviving version uses.
 Retain two-version/provider-call D56 tests; no content or paid reuse key changes.
 
 Managed deployment requires the matching accepted UMC D55/D102 measurement and
