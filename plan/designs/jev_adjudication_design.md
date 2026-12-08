@@ -556,9 +556,12 @@ hash-driven retries on one head — covering **both** hash-driven publication
 losses (retries before reaching `apply()`) and `apply()` `input_hash`
 mismatches — to **3 per delivery** (starting point), after which it defers the
 flush via `defer_fact_stream` (rescheduling the flush while preserving its
-attempt identity and retry allowance, so flapping tag writes or transient
-overlap keep the flush runnable rather than dead-lettering even on the final
-delivery). No extraction, chunking, embedding, normalizer or schema migration
+attempt identity and retry allowance on ordinary deliveries, including the
+final ordinary delivery, up to the work ledger's existing `smallint` ceiling
+`max_attempts = 32767` in `work_ledger.py:2810`; at
+`attempts = max_attempts = 32767` the row cannot be claimed again because
+`attempts < max_attempts`, an existing ledger-wide deferral boundary outside
+D174). No extraction, chunking, embedding, normalizer or schema migration
 changes.
 
 All engine-aware pipeline components derive versions from single helper authorities
@@ -622,9 +625,8 @@ the `f"{PROMPT_RENDERER_VERSION}:{engine}:{question_identity}"` branch so
 pre-D174 unapplied attempts are cleanly re-prepared without bumping durable
 `adjudicator_version`. Both `prepare()` and `apply()` compute `snapshot_hash`
 over the **budgeted** provenance projection (so tag edits leave `input_hash`
-unchanged whenever the final budgeted provenance projection is unchanged, such
-as description-only edits or edits whose resulting budgeted tag list is
-identical) with the exact same arguments:
+unchanged whenever the entire final budgeted provenance projection is
+unchanged, such as description-only edits) with the exact same arguments:
 ```python
 expected_hash = snapshot_hash(
     snapshot=snapshot,
@@ -743,10 +745,11 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
      usage accounting) and asserting neither writes the marker to the capture
      directory — per-delivery hash-driven retry cap (3, covering both publish
      losses and `apply()` mismatches, deferring via `defer_fact_stream` even on
-     the final delivery without dead-lettering) under flapping tag writes, and
-     rollout tests covering pending/reused `fact_applications` and overlapping
-     old/new workers recovering cleanly via `defer_fact_stream` (including on
-     the final delivery) from repeated attempt replacement without corrupting
+     the final ordinary delivery below the ledger's `smallint` ceiling `32767`
+     without dead-lettering) under flapping tag writes, and rollout tests
+     covering pending/reused `fact_applications` and overlapping old/new
+     workers recovering cleanly via `defer_fact_stream` (including on the final
+     ordinary delivery) from repeated attempt replacement without corrupting
      facts or stranding the head under unchanged `adjudicator_version` /
      `active_flush_version()`.
 2. **Regression benchmarks:**

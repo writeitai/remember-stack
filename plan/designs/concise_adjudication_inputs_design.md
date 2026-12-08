@@ -104,9 +104,8 @@ from the end of each list to empty, (3) drop `title`, (4) drop `location`
 (and, if needed at extreme source counts, `source_kind`), preserving bare
 handles and complete evidence membership. Both `prepare()` and `apply()`
 compute `snapshot_hash()` over this **budgeted** provenance projection, so tag
-edits leave `input_hash` unchanged whenever the final budgeted provenance
-projection is unchanged (for example, description-only edits or edits whose
-resulting budgeted tag list is identical).
+edits leave `input_hash` unchanged whenever the entire final budgeted
+provenance projection is unchanged (for example, description-only edits).
 
 This projection adds no context-only or opposite-plane
 fact payload: D123 does not produce one, and the prepared snapshot contains only
@@ -153,8 +152,11 @@ replacement (`prepare()` / publish loss retry) can occur until only one worker
 version remains. `FactAdjudicator.drain()` caps consecutive hash-driven retries
 per head (covering **both** publication losses before `apply()` and `apply()`
 hash mismatches) at **3 per delivery**, deferring via `defer_fact_stream`
-(preserving attempt identity and retry allowance so the flush stays runnable
-rather than dead-lettering even on the final delivery). No new registry is
+(preserving attempt identity and retry allowance on ordinary deliveries,
+including the final ordinary delivery, up to the work ledger's existing
+`smallint` ceiling `max_attempts = 32767`, where
+`attempts = max_attempts = 32767` cannot be claimed again — an existing
+ledger-wide deferral boundary outside D174). No new registry is
 required. Deterministically
 rebuild mappings from frozen inputs, or store them as part of the same prepared
 payload if necessary; no independently mutable mapping table or second content
@@ -221,12 +223,13 @@ apply. No new data store, model call, lock spanning inference or scheduler.
   and asserting neither writes the marker to the capture directory),
   per-delivery hash-driven retry cap (3, covering both publish losses and
   `apply()` mismatches, deferring via `defer_fact_stream` even on the final
-  delivery without dead-lettering) under flapping tag writes, overlapping
-  old/new worker rollout recovery via `defer_fact_stream` (including on the
-  final delivery) from repeated attempt replacement without corrupting facts or
-  stranding the head, and maximum-size plus instruction-like metadata tests
-  under the 8,000-char aggregate budget through both engines while preserving
-  complete evidence membership.
+  ordinary delivery below the ledger's `smallint` ceiling `32767` without
+  dead-lettering) under flapping tag writes, overlapping old/new worker rollout
+  recovery via `defer_fact_stream` (including on the final ordinary delivery)
+  from repeated attempt replacement without corrupting facts or stranding the
+  head, and maximum-size plus instruction-like metadata tests under the
+  8,000-char aggregate budget through both engines while preserving complete
+  evidence membership.
 - Measure complete rendered input plus schema tokens against the full snapshot
   on representative small/large inputs. Label reconstructed fixtures honestly.
 - Run D120 assertion-preservation scenarios. Mock outputs prove translation and

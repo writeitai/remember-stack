@@ -10486,8 +10486,10 @@ or fact adjudication.
      consecutive hash-driven retries — covering **both** publish losses before
      `apply()` and `apply()` hash mismatches — at **3 per head per delivery**,
      deferring via `defer_fact_stream` (preserving attempt identity and retry
-     allowance so the flush stays runnable rather than dead-lettering even on
-     the final delivery). D159 forget's `_CLEAR_APPLICATION_INPUTS` scrubs
+     allowance on ordinary deliveries, including the final ordinary delivery,
+     up to the work ledger's existing `smallint` ceiling `max_attempts = 32767`,
+     where `attempts = max_attempts = 32767` cannot be claimed again — an
+     existing ledger-wide deferral ceiling outside D174). D159 forget's `_CLEAR_APPLICATION_INPUTS` scrubs
      `prepared` automatically with no new forget SQL.
    - **E2 extraction (`workers/e2.py`, `workers/e1.py`) — deliberate non-goal:**
      `_header_text`, `_undated_header_facts`, `extraction_input_hash`,
@@ -10508,9 +10510,8 @@ or fact adjudication.
    the final budgeted provenance projection triggers a hash-driven retry,
    capped at 3 consecutive retries per head per delivery across publish losses
    and `apply()` mismatches before deferring via `defer_fact_stream`; tag
-   edits leave `input_hash` unchanged whenever the final budgeted provenance
-   projection is unchanged, such as description-only edits or edits whose
-   resulting budgeted tag list is identical).
+   edits leave `input_hash` unchanged whenever the entire final budgeted
+   provenance projection is unchanged, such as description-only edits).
 5. **Mandatory D22 calibration before shipping thresholded stages.** Fresh
    calibration records in `benchmarks/d167.md` (`recognition-t4-2026.12b`) and
    `benchmarks/d166.md` (`identity-pair-2026.12a`, `identity-state-2026.12a`),

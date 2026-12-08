@@ -218,11 +218,13 @@ provenance projection). A tag write visible before that read that changes the
 final budgeted provenance projection on an unapplied in-flight attempt triggers
 a hash-driven retry (capped at **3 consecutive retries per head per delivery**
 across both publish losses and `apply()` hash mismatches, deferring via
-`defer_fact_stream` so the flush stays runnable without dead-lettering even on
-the final delivery). Tag edits leave `input_hash` unchanged whenever the final
+`defer_fact_stream` on ordinary deliveries — including the final ordinary
+delivery — up to the work ledger's existing `smallint` ceiling
+`max_attempts = 32767`, an existing ledger-wide deferral boundary outside
+D174). Tag edits leave `input_hash` unchanged whenever the entire final
 budgeted provenance projection is unchanged (for example, description-only
-edits or edits whose resulting budgeted tag list is identical), and tag writes
-committed after `apply()` commits leave settled facts untouched.
+edits), and tag writes committed after `apply()` commits leave settled facts
+untouched.
 
 ### 3.5 Archive and forget
 
