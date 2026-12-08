@@ -335,8 +335,9 @@ class DocumentBindingRebuilder:
         Keys are the derived ones, alias-expanded for coordinate-less
         decisions, so a row under another lemma never stands in for a missing
         one; a row above ``document-t0-v1`` must hold no v1 anchor. Anchors are
-        not compared with a recomputed winner: replay re-validates its anchor
-        before use (rule 1), so a wrong one can only refuse replay.
+        not compared with a recomputed winner: the resolver validates an
+        anchor before use (§3.1.2), and an invalid one only loses its
+        citation and its place in the default order.
         """
         with self._engine.connect() as connection:
             expected = binding_rows(

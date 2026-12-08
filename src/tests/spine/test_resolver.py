@@ -1,4 +1,4 @@
-"""D167 conservative recognition over real PostgreSQL (identity design §3, §11)."""
+"""D167 and D171 recognition over PostgreSQL (identity design §3, §11)."""
 
 from collections.abc import Callable
 from collections.abc import Iterator
@@ -50,6 +50,7 @@ from rememberstack.model import RecognitionCoordinate
 from rememberstack.model import RecognitionJevRefusedError
 from rememberstack.model import RecognitionJevUnavailableError
 from rememberstack.model import ResolutionThresholds
+from rememberstack.model import ResolvedEntity
 from rememberstack.model import ResolverConfig
 from rememberstack.model import T4_MATCH_ACCEPT
 from rememberstack.model.processing import NonRetryableHandlerError
@@ -327,11 +328,18 @@ def _seed_entity(
 
 
 def _seed_profiled_entity(
-    *, engine: Engine, provider: FakeModelProvider, name: str, statement: str
+    *,
+    engine: Engine,
+    provider: FakeModelProvider,
+    name: str,
+    statement: str,
+    alias_text: str | None = None,
 ) -> UUID:
     """Insert one active alias plus fact and build its current profile."""
     with engine.begin() as connection:
-        entity_id = _seed_entity(connection=connection, name=name)
+        entity_id = _seed_entity(
+            connection=connection, name=name, alias_text=alias_text
+        )
         connection.execute(
             text(
                 "INSERT INTO observations (observation_id, deployment_id,"
@@ -531,10 +539,10 @@ def test_document_anchor_does_not_cross_documents_or_fuzzy_spellings(
     ]
 
 
-def test_two_counted_rows_refuse_replay_and_a_v1_row_does_not(
+def test_v1_history_replays_and_a_second_counted_row_uses_the_default(
     database_engine: Engine,
 ) -> None:
-    """Rule 1 counts only v2/explicit rows; a plain v1 row is history."""
+    """Only v2 and explicit rows contribute entities to the document."""
     resolver = _resolver(engine=database_engine)
     anchored = _resolve(resolver, database_engine, "Alex")
     with database_engine.begin() as connection:
@@ -560,12 +568,12 @@ def test_two_counted_rows_refuse_replay_and_a_v1_row_does_not(
             ),
             {"entity": other},
         )
-    refused = _resolve(resolver, database_engine, "Alex")
-    assert refused.created
+    defaulted = _resolve(resolver, database_engine, "Alex")
+    assert defaulted.entity_id == anchored.entity_id and not defaulted.created
     assert _bases(database_engine) == [
         "mint_no_candidates",
         "document_replay",
-        "mint_names_only",
+        "document_default",
     ]
 
 
@@ -609,14 +617,51 @@ def test_explicit_cannot_link_across_closures_refuses_replay(
     assert _bases(database_engine)[-2:] == ["document_replay", "mint_names_only"]
 
 
-def test_v1_superseded_and_unready_anchors_never_replay(
+def test_explicit_separation_holds_for_a_sole_entity_without_a_valid_anchor(
     database_engine: Engine,
 ) -> None:
-    """Only a current v2 anchor under a v2 deployment authorizes replay."""
+    """The separation check does not depend on the sole entity's anchor."""
+    resolver = _resolver(engine=database_engine)
+    anchored = _resolve(resolver, database_engine, "Jan")
+    _redecide(
+        database_engine, decision_id=anchored.decision_id, entity_id=anchored.entity_id
+    )
+    with database_engine.begin() as connection:
+        other = _seed_entity(connection=connection, name="Jan B", alias_text="Jan")
+        connection.execute(
+            text(
+                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+                " canonical_lemma, entity_id) VALUES (:d, :doc, 'jan', :entity)"
+            ),
+            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "entity": other},
+        )
+    replayed = _resolve(resolver, database_engine, "Jan")
+    assert replayed.entity_id == anchored.entity_id and not replayed.created
+    assert "source_decision_id" not in _decisions(database_engine)[-1]["features"]
+    with database_engine.begin() as connection:
+        upsert_explicit_cannot_link_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            entity_a=anchored.entity_id,
+            entity_b=other,
+            reason="keep_apart",
+        )
+    refused = _resolve(resolver, database_engine, "Jan")
+    assert refused.created
+    assert [
+        row["features"]["recognition_basis"] for row in _decisions(database_engine)[-2:]
+    ] == ["document_replay", "mint_names_only"]
+
+
+def test_v1_and_unready_bindings_do_not_replay_but_a_superseded_anchor_does(
+    database_engine: Engine,
+) -> None:
+    """Counted membership at v2 is enough when its anchor is superseded."""
     resolver = _resolver(engine=database_engine)
     _resolve(resolver, database_engine, "Morgan")
 
     def morgan_replays() -> bool:
+        """Check reuse when the registry has only names for Morgan."""
         before = _count(database_engine, "entities")
         _resolve(resolver, database_engine, "Morgan")
         return _count(database_engine, "entities") == before
@@ -633,7 +678,7 @@ def test_v1_superseded_and_unready_anchors_never_replay(
     with database_engine.begin() as connection:
         connection.execute(text("DELETE FROM document_entity_bindings"))
     morgan_doc = _new_document(database_engine)
-    _resolve(resolver, database_engine, "Morgan", doc_id=morgan_doc)
+    anchored = _resolve(resolver, database_engine, "Morgan", doc_id=morgan_doc)
     with database_engine.begin() as connection:
         connection.execute(
             text(
@@ -644,8 +689,10 @@ def test_v1_superseded_and_unready_anchors_never_replay(
             {"replacement": uuid4(), "doc": morgan_doc},
         )
     before = _count(database_engine, "entities")
-    _resolve(resolver, database_engine, "Morgan", doc_id=morgan_doc)
-    assert _count(database_engine, "entities") == before + 1
+    replayed = _resolve(resolver, database_engine, "Morgan", doc_id=morgan_doc)
+    assert replayed.entity_id == anchored.entity_id and not replayed.created
+    assert _count(database_engine, "entities") == before
+    assert _bases(database_engine)[-1] == "document_replay"
 
     for generation in ("document-t0-v1", None):
         ready_doc = _new_document(database_engine)
@@ -667,10 +714,10 @@ def test_v1_superseded_and_unready_anchors_never_replay(
             )
 
 
-def test_an_anchor_whose_testimony_was_removed_never_replays(
+def test_a_counted_row_replays_without_citing_removed_testimony(
     database_engine: Engine,
 ) -> None:
-    """A version removal withdrew the anchor's claim after it committed."""
+    """A stale anchor remains in the projection but its source is never cited."""
     resolver = _resolver(engine=database_engine)
     anchored = _resolve(resolver, database_engine, "Morgan")
     with database_engine.begin() as connection:
@@ -684,8 +731,11 @@ def test_an_anchor_whose_testimony_was_removed_never_replays(
         )
         _live_version(connection=connection, doc_id=_DOC_ID)
     later = _resolve(resolver, database_engine, "Morgan")
-    assert later.created and later.entity_id != anchored.entity_id
-    assert _bases(database_engine) == ["mint_no_candidates", "mint_names_only"]
+    assert later.entity_id == anchored.entity_id and not later.created
+    assert _bases(database_engine) == ["mint_no_candidates", "document_replay"]
+    decision = _decisions(database_engine)[-1]
+    assert "source_decision_id" not in decision["features"]
+    assert decision["confidence"] == 1.0
 
 
 # ── T3 and the Jev T4 Choice (§3.2) ──────────────────────────────────────
@@ -919,6 +969,15 @@ def test_sole_profiled_candidate_can_t3_accept(database_engine: Engine) -> None:
     decision = _decisions(database_engine)[-1]
     assert (decision["method"], decision["features"]["blocking_tier"]) == ("T3", "T0")
     assert decision["features"]["recognition_basis"] == "t3_match"
+
+    embedded = len(provider.embedded_texts)
+    again = _resolve(resolver, database_engine, "James Bell")
+    assert again.entity_id == james and not again.created
+    replay = _decisions(database_engine)[-1]
+    assert replay["features"]["recognition_basis"] == "document_replay"
+    assert replay["features"]["source_decision_id"] == str(repeat.decision_id)
+    assert replay["confidence"] == decision["confidence"]
+    assert jev.calls == [] and len(provider.embedded_texts) == embedded
 
 
 def test_several_profiled_candidates_require_t4_in_score_order(
@@ -1363,29 +1422,30 @@ def test_t4_provider_call_does_not_hold_the_lemma_lock(database_engine: Engine) 
     assert lock_was_free is True
 
 
-def test_document_anchor_arriving_during_t4_preserves_completed_match(
+def test_first_document_decision_arriving_during_t4_wins_over_completed_match(
     database_engine: Engine,
 ) -> None:
-    """D151: a peer anchor does not erase an independently completed T4 match."""
+    """A peer's first entity for the name wins while a T4 match is in flight."""
     caroline = _profiled_caroline(database_engine)
-    peer = _resolver(engine=database_engine)
+    peer = _resolver(engine=database_engine, systemone=_jev(_answer("NEW")))
     calls = 0
+    peer_entities: list[UUID] = []
 
-    def anchor_during_provider(state: Mapping[str, Any]) -> ScriptedAnswer:
+    def decide_during_provider(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Commit a peer mint before the outer match returns."""
         nonlocal calls
         calls += 1
         if calls == 1:
-            _resolve(peer, database_engine, "Caroline")
+            peer_entities.append(_resolve(peer, database_engine, "Caroline").entity_id)
         return _match_first(state)
 
-    outer = _resolver(engine=database_engine, systemone=_jev(anchor_during_provider))
+    outer = _resolver(engine=database_engine, systemone=_jev(decide_during_provider))
     resolved = _resolve(outer, database_engine, "Caroline")
-    assert resolved.entity_id == caroline
+    assert [resolved.entity_id] == peer_entities
+    assert resolved.entity_id != caroline and not resolved.created
     assert calls == 1
-    assert [row["method"] for row in _decisions(database_engine)] == [
-        "T4_small",
-        "T4_small",
-    ]
+    assert _bases(database_engine) == ["t4_new", "document_replay"]
+    assert [row["method"] for row in _decisions(database_engine)] == ["T4_small", "T0"]
 
 
 def test_new_candidate_does_not_repeat_completed_existing_match(
@@ -1410,7 +1470,7 @@ def test_new_candidate_does_not_repeat_completed_existing_match(
     assert calls == 1
     assert features["candidate_count"] == 1
     assert features["selected_entity_id"] == str(caroline)
-    assert features["commit_policy"] == "snapshot-match-membership-mint-v1"
+    assert features["commit_policy"] == "document-pair-v1"
     assert len(features["input_snapshot_sha256"]) == 64
 
 
@@ -1540,6 +1600,149 @@ def test_parallel_new_decisions_recheck_concurrently_created_identity(
     assert len({original, *(result.entity_id for result in results)}) == 3
 
 
+def _handle(state: Mapping[str, Any], name: str) -> str:
+    """The handle T4 was shown for the selectable candidate called ``name``."""
+    return next(
+        candidate["handle"]
+        for candidate in state["candidates"]
+        if candidate["name"] == name
+    )
+
+
+def _overlapping_joanna_mentions(
+    *, engine: Engine, script: Script, first_commit: Event | None = None
+) -> tuple[dict[str, UUID], list[ResolvedEntity]]:
+    """Resolve two mentions of a new name in one document at the same time.
+
+    Petra and Morgan already answer to "Joanna" in the registry. Both T4
+    calls are held until each mention has read that the document has no
+    entity for the name yet. ``first_commit`` is set when the mention whose
+    claim names Petra has committed, so a script can hold the other answer
+    until then.
+    """
+    provider = FakeModelProvider()
+    existing = {
+        name: _seed_profiled_entity(
+            engine=engine,
+            provider=provider,
+            name=name,
+            alias_text="Joanna",
+            statement=f"{name} chaired the committee.",
+        )
+        for name in ("Petra", "Morgan")
+    }
+    claims = [
+        _claim(engine, claim_text=f"Joanna greeted {name}.")
+        for name in ("Petra", "Morgan")
+    ]
+    both_deciding = Barrier(2)
+
+    def overlap(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Release the model answers only after both mentions read the pair."""
+        both_deciding.wait(timeout=20)
+        return script(state)
+
+    jev = _jev(overlap)
+    resolver = _resolver(engine=engine, provider=provider, systemone=jev)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(
+                resolver.resolve,
+                deployment_id=_DEPLOYMENT_ID,
+                reference=EntityRef(name="Joanna"),
+                claim=claim,
+            )
+            for claim in claims
+        ]
+        if first_commit is not None:
+            futures[0].add_done_callback(lambda _: first_commit.set())
+        results = [future.result(timeout=30) for future in futures]
+    assert len(jev.calls) == 2
+    return existing, results
+
+
+def test_concurrent_same_document_matches_commit_one_entity(
+    database_engine: Engine,
+) -> None:
+    """Two different confident matches leave one match and one replay."""
+
+    def different_matches(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Each mention matches the person its own claim names."""
+        name = "Petra" if "Petra" in state["mention"]["claim"] else "Morgan"
+        return _answer(_handle(state, name))(state)
+
+    existing, (first, second) = _overlapping_joanna_mentions(
+        engine=database_engine, script=different_matches
+    )
+    assert first.entity_id == second.entity_id
+    assert first.entity_id in existing.values()
+    assert not first.created and not second.created
+    assert _count(database_engine, "entities") == len(existing)
+    assert {row[:4] for row in _binding_rows(database_engine)} == {
+        (_DOC_ID, "joanna", first.entity_id, "document-t0-v2")
+    }
+    assert _bases(database_engine) == ["t4_match", "document_replay"]
+    assert {row["entity_id"] for row in _decisions(database_engine)} == {
+        first.entity_id
+    }
+
+
+@pytest.mark.parametrize(
+    ("choice", "basis"), [("UNSURE", "t4_unsure"), ("NEW", "t4_new")]
+)
+def test_concurrent_same_document_mints_create_one_entity(
+    database_engine: Engine, choice: str, basis: str
+) -> None:
+    """Two answers that would each mint leave one new entity and one replay."""
+    existing, (first, second) = _overlapping_joanna_mentions(
+        engine=database_engine, script=_answer(choice)
+    )
+    assert first.entity_id == second.entity_id
+    assert first.entity_id not in existing.values()
+    assert sorted((first.created, second.created)) == [False, True]
+    assert _count(database_engine, "entities") == len(existing) + 1
+    assert {row[:4] for row in _binding_rows(database_engine)} == {
+        (_DOC_ID, "joanna", first.entity_id, "document-t0-v2")
+    }
+    assert _bases(database_engine) == [basis, "document_replay"]
+    assert {row["entity_id"] for row in _decisions(database_engine)} == {
+        first.entity_id
+    }
+
+
+@pytest.mark.parametrize("late_choice", ["Morgan", "UNSURE", "NEW"])
+def test_a_first_decision_committed_during_t4_discards_the_late_answer(
+    database_engine: Engine, late_choice: str
+) -> None:
+    """The first mention matches Petra and commits while the second mention's
+    answer is still held. That match creates no entity, so the registry's
+    candidates stay the same and only the document check can discard the
+    late answer, whether it is a match to Morgan or would mint."""
+    committed = Event()
+
+    def answers(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Answer for Petra at once and hold the other answer until it commits."""
+        if "Petra" in state["mention"]["claim"]:
+            return _answer(_handle(state, "Petra"))(state)
+        assert committed.wait(timeout=20)
+        choice = _handle(state, "Morgan") if late_choice == "Morgan" else late_choice
+        return _answer(choice)(state)
+
+    existing, (first, late) = _overlapping_joanna_mentions(
+        engine=database_engine, script=answers, first_commit=committed
+    )
+    assert first.entity_id == late.entity_id == existing["Petra"]
+    assert not first.created and not late.created
+    assert _count(database_engine, "entities") == len(existing)
+    assert {row[:4] for row in _binding_rows(database_engine)} == {
+        (_DOC_ID, "joanna", existing["Petra"], "document-t0-v2")
+    }
+    assert _bases(database_engine) == ["t4_match", "document_replay"]
+    replay = _decisions(database_engine)[-1]
+    assert replay["decision_id"] == late.decision_id and replay["method"] == "T0"
+    assert replay["features"]["source_decision_id"] == str(first.decision_id)
+
+
 def test_profile_change_does_not_repeat_new_entity_decision(
     database_engine: Engine,
 ) -> None:
@@ -1611,6 +1814,41 @@ def test_match_follows_merge_completed_during_inference(
     assert features["committed_entity_id"] == str(survivor)
 
 
+def test_document_entity_replays_to_its_merge_survivor(database_engine: Engine) -> None:
+    """A counted row follows the merge and still supplies its valid anchor."""
+    provider = FakeModelProvider()
+    jev = _jev()
+    resolver = _resolver(engine=database_engine, provider=provider, systemone=jev)
+    absorbed = _resolve(resolver, database_engine, "Caroline")
+    with database_engine.begin() as connection:
+        survivor = _seed_entity(connection=connection, name="Joanna")
+        apply_merge(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            survivor_id=survivor,
+            absorbed_id=absorbed.entity_id,
+            trigger_lemmas=["caroline"],
+            evidence={"test": "same entity after review"},
+            blast_radius=1,
+            decided_by="human",
+        )
+    assert {row[2] for row in _binding_rows(database_engine)} == {absorbed.entity_id}
+
+    for _ in range(2):
+        replayed = _resolve(resolver, database_engine, "Caroline")
+        assert replayed.entity_id == survivor and not replayed.created
+        assert _decisions(database_engine)[-1]["features"]["source_decision_id"] == str(
+            absorbed.decision_id
+        )
+    assert _bases(database_engine) == [
+        "mint_no_candidates",
+        "document_replay",
+        "document_replay",
+    ]
+    assert _count(database_engine, "entities") == 2
+    assert not jev.calls and not provider.embedded_texts
+
+
 def test_retired_match_target_requires_fresh_resolution(
     database_engine: Engine,
 ) -> None:
@@ -1632,6 +1870,32 @@ def test_retired_match_target_requires_fresh_resolution(
     assert result.entity_id != original and result.created
     assert len(jev.calls) == 1
     assert _bases(database_engine) == ["mint_no_candidates"]
+
+
+def test_a_retired_document_entity_gives_the_name_a_first_decision(
+    database_engine: Engine,
+) -> None:
+    """A counted row whose entity was retired leads to no entity, so the next
+    mention takes the ordinary cascade and later mentions replay its entity."""
+    resolver = _resolver(engine=database_engine)
+    retired = _resolve(resolver, database_engine, "Morgan")
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE entities SET status='retired' WHERE entity_id=:id"),
+            {"id": retired.entity_id},
+        )
+    fresh = _resolve(resolver, database_engine, "Morgan")
+    assert fresh.created and fresh.entity_id != retired.entity_id
+    replayed = _resolve(resolver, database_engine, "Morgan")
+    assert replayed.entity_id == fresh.entity_id and not replayed.created
+    assert _bases(database_engine) == [
+        "mint_no_candidates",
+        "mint_no_candidates",
+        "document_replay",
+    ]
+    assert _decisions(database_engine)[-1]["features"]["source_decision_id"] == str(
+        fresh.decision_id
+    )
 
 
 def test_a_source_removed_during_inference_publishes_nothing(
@@ -2466,7 +2730,7 @@ def test_unarchive_restores_a_coordinate_less_explicit_conflict(
 ) -> None:
     """A pre-D102 explicit decision has no coordinate, so the trigger writes no
     row for it; the unarchive rebuild expands it over its entity's aliases, so
-    the conflict it records still refuses replay."""
+    later mentions still choose among the restored entities."""
     from rememberstack.spine import LifecycleCatalog
 
     resolver = _resolver(engine=database_engine)
@@ -2495,10 +2759,12 @@ def test_unarchive_restores_a_coordinate_less_explicit_conflict(
     lifecycle.clear_archived(deployment_id=_DEPLOYMENT_ID, doc_id=_DOC_ID)
     rows = {(row[1], row[2]): row[3] for row in _binding_rows(database_engine)}
     assert rows == {("petra", petra): "document-t0-v2", ("petra", other): "explicit"}
-    assert _resolve(resolver, database_engine, "Petra").entity_id not in (
-        petra,
-        other,
-    )  # two counted rows: recognized again (names only, so a mint), no replay
+    result = _resolve(resolver, database_engine, "Petra")
+    assert result.entity_id == petra and not result.created
+    assert (
+        _decisions(database_engine)[-1]["features"]["recognition_basis"]
+        == "document_default"
+    )
 
 
 def test_a_changed_upload_to_an_archived_lineage_restores_its_conflict(
@@ -2506,7 +2772,7 @@ def test_a_changed_upload_to_an_archived_lineage_restores_its_conflict(
 ) -> None:
     """New bytes unarchive a lineage in the upload's transaction, which also
     restores its bindings from the retained versions, so a recorded same-name
-    conflict still refuses replay for the new version's mentions."""
+    conflict still limits recognition to those entities."""
     from rememberstack.model import UploadRecord
     from rememberstack.spine import DocumentCatalog
     from rememberstack.spine import LifecycleCatalog
@@ -2546,7 +2812,12 @@ def test_a_changed_upload_to_an_archived_lineage_restores_its_conflict(
     )
     assert upload.created
     assert _binding_rows(database_engine) == recorded
-    assert _resolve(resolver, database_engine, "Alex").entity_id not in (alex, other)
+    result = _resolve(resolver, database_engine, "Alex")
+    assert result.entity_id == alex and not result.created
+    assert (
+        _decisions(database_engine)[-1]["features"]["recognition_basis"]
+        == "document_default"
+    )
 
 
 def test_a_committed_decision_lookup_skips_older_partitions(
@@ -2763,7 +3034,7 @@ def test_version_removal_rebuilds_bindings_and_keeps_the_conflict(
 ) -> None:
     """Removing a version recomputes the lineage's rows inside its tombstone
     transaction: rows only its claims testified go, every live contract stays,
-    so an explicit conflict still refuses replay."""
+    so a later mention is placed on one of the surviving entities."""
     from rememberstack.spine import LifecycleCatalog
 
     resolver = _resolver(engine=database_engine)
@@ -2794,8 +3065,552 @@ def test_version_removal_rebuilds_bindings_and_keeps_the_conflict(
         ("alex", alex.entity_id): "document-t0-v2",
         ("alex", other): "explicit",
     }
-    refused = _resolve(resolver, database_engine, "Alex")
-    assert refused.created
+    result = _resolve(resolver, database_engine, "Alex")
+    assert result.entity_id == alex.entity_id and not result.created
+    assert (
+        _decisions(database_engine)[-1]["features"]["recognition_basis"]
+        == "document_default"
+    )
+
+
+def test_several_document_entities_are_chosen_between_without_minting(
+    database_engine: Engine,
+) -> None:
+    """Keep the original candidate audit and use the latest default when unsure."""
+    provider = FakeModelProvider()
+    alex = _seed_profiled_entity(
+        engine=database_engine,
+        provider=provider,
+        name="Alex",
+        statement="Alex leads engineering.",
+    )
+    morgan = _seed_profiled_entity(
+        engine=database_engine,
+        provider=provider,
+        name="Morgan",
+        statement="Morgan leads the finance team.",
+    )
+    resolver = _resolver(engine=database_engine, provider=provider, blocking_limit=1)
+    anchor = _resolve(resolver, database_engine, "Alex")
+    assert anchor.entity_id == alex and not anchor.created
+    replay = _resolve(resolver, database_engine, "Alex")
+    _redecide(database_engine, decision_id=replay.decision_id, entity_id=morgan)
+    bindings = _binding_rows(database_engine)
+    assert {row[2] for row in bindings} == {alex, morgan}
+    _seed_profiled_entity(
+        engine=database_engine,
+        provider=provider,
+        name="Petra",
+        alias_text="Alex",
+        statement="Petra chairs the committee.",
+    )
+    entities_before = _count(database_engine, "entities")
+
+    for choice, probability, model_basis in (
+        ("UNSURE", 0.95, "t4_unsure"),
+        ("NEW", 0.95, "t4_new"),
+        ("C1", T4_MATCH_ACCEPT - 0.05, "t4_unsure"),
+    ):
+        jev = _jev(_answer(choice, probability))
+        compared = _resolver(
+            engine=database_engine, provider=provider, systemone=jev, blocking_limit=1
+        )
+        result = _resolve(compared, database_engine, "Alex")
+        assert result.entity_id == alex and not result.created
+        [call] = jev.calls
+        assert {candidate["name"] for candidate in call.state["candidates"]} == {
+            "Alex",
+            "Morgan",
+        }
+        decision = _decisions(database_engine)[-1]
+        assert decision["method"] == "T0" and decision["confidence"] == 0.0
+        features = decision["features"]
+        assert features["recognition_basis"] == "document_default"
+        assert features["source_decision_id"] == str(anchor.decision_id)
+        assert features["model_basis"] == model_basis
+        assert features["t4"]["choice"] == choice
+        assert features["t4"]["probabilities"][choice] == probability
+        assert set(features["t4"]["handles"].values()) == {str(alex), str(morgan)}
+        assert features["search_complete"] and features["candidate_count"] == 2
+        assert features["t3_outcome"] == "multiple_candidates"
+        assert {item["entity_id"] for item in features["candidates"]} == {
+            str(alex),
+            str(morgan),
+        }
+        assert all(
+            item["blocking_tier"] == "T0"
+            and item["selectable"]
+            and item["t3_gate"] == "scored"
+            for item in features["candidates"]
+        )
+        assert features["commit_policy"] == "document-pair-v1"
+        assert len(features["input_snapshot_sha256"]) == 64
+        assert (
+            "selected_entity_id" not in features
+            and "committed_entity_id" not in features
+        )
+        assert _binding_rows(database_engine) == bindings
+        assert _count(database_engine, "entities") == entities_before
+
+    def pick_morgan(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Pick the explicitly bound entity even though it has no Alex alias yet."""
+        handle = next(c["handle"] for c in state["candidates"] if c["name"] == "Morgan")
+        return _answer(handle)(state)
+
+    match_jev = _jev(pick_morgan)
+    matching = _resolver(
+        engine=database_engine, provider=provider, systemone=match_jev, blocking_limit=1
+    )
+
+    def new_default_during_t4(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Confirm Morgan while the other attempt still has Alex as its default."""
+        matched = _resolve(matching, database_engine, "Alex")
+        assert matched.entity_id == morgan and not matched.created
+        return _answer("UNSURE")(state)
+
+    jev = _jev(new_default_during_t4)
+    compared = _resolver(
+        engine=database_engine, provider=provider, systemone=jev, blocking_limit=1
+    )
+    result = _resolve(compared, database_engine, "Alex")
+    assert result.entity_id == morgan and not result.created
+    assert len(match_jev.calls) == len(jev.calls) == 1
+    matched, default_decision = _decisions(database_engine)[-2:]
+    assert matched["method"] == "T4_small"
+    assert float(matched["confidence"]) == pytest.approx(0.95)
+    features = matched["features"]
+    assert features["recognition_basis"] == "t4_match"
+    assert (
+        features["selected_entity_id"] == features["committed_entity_id"] == str(morgan)
+    )
+    assert default_decision["features"]["recognition_basis"] == "document_default"
+    assert default_decision["features"]["source_decision_id"] == str(
+        matched["decision_id"]
+    )
+    assert _count(database_engine, "entities") == entities_before
+
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("DELETE FROM observations WHERE subject_entity_id = :entity"),
+            {"entity": alex},
+        )
+    bindings = _binding_rows(database_engine)
+    provider = FakeModelProvider()
+    jev = _jev()
+    provider_free = _resolver(
+        engine=database_engine, provider=provider, systemone=jev, blocking_limit=1
+    )
+    defaulted = _resolve(provider_free, database_engine, "Alex")
+    assert defaulted.entity_id == morgan and not defaulted.created
+    assert not jev.calls and not provider.embedded_texts
+    decision = _decisions(database_engine)[-1]
+    assert decision["method"] == "T0" and decision["confidence"] == 0.0
+    features = decision["features"]
+    assert features["recognition_basis"] == "document_default"
+    assert features["source_decision_id"] == str(matched["decision_id"])
+    assert features["search_complete"] and features["candidate_count"] == 2
+    assert features["t3_outcome"] == "multiple_candidates"
+    assert [item["entity_id"] for item in features["candidates"]] == [
+        str(morgan),
+        str(alex),
+    ]
+    assert [item["selectable"] for item in features["candidates"]] == [True, False]
+    assert "t4" not in features and "model_basis" not in features
+    assert _binding_rows(database_engine) == bindings
+    assert _count(database_engine, "entities") == entities_before
+
+
+def _bind_explicitly(*, connection: Connection, lemma: str, entity_id: UUID) -> None:
+    """Give the test document an explicit binding row for ``lemma``."""
+    connection.execute(
+        text(
+            "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+            " canonical_lemma, entity_id, recorded_contract)"
+            " VALUES (:d, :doc, :lemma, :entity, 'explicit')"
+        ),
+        {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "lemma": lemma, "entity": entity_id},
+    )
+
+
+def _merge(
+    *, connection: Connection, lemma: str, survivor: UUID, absorbed: UUID
+) -> None:
+    """Merge ``absorbed`` into ``survivor`` as a reviewer would."""
+    apply_merge(
+        connection=connection,
+        deployment_id=_DEPLOYMENT_ID,
+        survivor_id=survivor,
+        absorbed_id=absorbed,
+        trigger_lemmas=[lemma],
+        evidence={"test": "same entity after review"},
+        blast_radius=1,
+        decided_by="human",
+    )
+
+
+def test_the_document_entities_are_the_live_roots_of_every_counted_row(
+    database_engine: Engine,
+) -> None:
+    """Rows of merged entities count as their survivor, and no row is skipped:
+    the two lowest rows lead to one survivor and a third row is its own root,
+    so the document has two entities; after a third merge it has one."""
+    provider = FakeModelProvider()
+    jev = _jev()
+    resolver = _resolver(engine=database_engine, provider=provider, systemone=jev)
+    with database_engine.begin() as connection:
+        survivor = _seed_entity(connection=connection, name="Joanna")
+        first, second, third = sorted(
+            _seed_entity(
+                connection=connection, name=f"Joanna {number}", alias_text="Joanna"
+            )
+            for number in range(3)
+        )
+        for entity_id in (first, second, third):
+            _bind_explicitly(connection=connection, lemma="joanna", entity_id=entity_id)
+        for absorbed in (first, second):
+            _merge(
+                connection=connection,
+                lemma="joanna",
+                survivor=survivor,
+                absorbed=absorbed,
+            )
+    entities_before = _count(database_engine, "entities")
+
+    defaulted = _resolve(resolver, database_engine, "Joanna")
+    assert defaulted.entity_id == min(survivor, third) and not defaulted.created
+    decision = _decisions(database_engine)[-1]
+    assert decision["features"]["recognition_basis"] == "document_default"
+    assert "source_decision_id" not in decision["features"]
+    assert {item["entity_id"] for item in decision["features"]["candidates"]} == {
+        str(survivor),
+        str(third),
+    }
+
+    with database_engine.begin() as connection:
+        _merge(connection=connection, lemma="joanna", survivor=survivor, absorbed=third)
+    replayed = _resolve(resolver, database_engine, "Joanna")
+    assert replayed.entity_id == survivor and not replayed.created
+    decision = _decisions(database_engine)[-1]
+    assert decision["features"]["recognition_basis"] == "document_replay"
+    assert decision["confidence"] == 1.0
+    assert _count(database_engine, "entities") == entities_before
+    assert not jev.calls and not provider.embedded_texts
+
+
+def test_an_unprofiled_default_keeps_the_profiled_entity_inside_the_cut(
+    database_engine: Engine,
+) -> None:
+    """With ``blocking_limit`` 1 the list is still two entities: the default
+    and the only one with profile evidence, ahead of a lower id without any.
+    T4 is asked, and its confident match to the profiled entity is committed."""
+    provider = FakeModelProvider()
+    names_only = _resolver(engine=database_engine, provider=provider, blocking_limit=1)
+    default = _resolve(names_only, database_engine, "Alex")
+    replay = _resolve(names_only, database_engine, "Alex")
+    profiled = _seed_profiled_entity(
+        engine=database_engine,
+        provider=provider,
+        name="Alex Novak",
+        alias_text="Alex",
+        statement="Alex Novak leads engineering.",
+    )
+    _redecide(database_engine, decision_id=replay.decision_id, entity_id=profiled)
+    unprofiled = UUID(int=profiled.int - 1)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                " normalized_name) VALUES (:entity, :d, 'Alex Third', 'alex third')"
+            ),
+            {"entity": unprofiled, "d": _DEPLOYMENT_ID},
+        )
+        _bind_explicitly(connection=connection, lemma="alex", entity_id=unprofiled)
+    entities_before = _count(database_engine, "entities")
+
+    def pick_profiled(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Confidently choose the only selectable candidate."""
+        return _answer(_handle(state, "Alex Novak"))(state)
+
+    for script, expected, basis in (
+        (_answer("UNSURE"), default.entity_id, "document_default"),
+        (pick_profiled, profiled, "t4_match"),
+    ):
+        jev = _jev(script)
+        deciding = _resolver(
+            engine=database_engine, provider=provider, systemone=jev, blocking_limit=1
+        )
+        result = _resolve(deciding, database_engine, "Alex")
+        assert result.entity_id == expected and not result.created
+        [call] = jev.calls
+        assert [item["name"] for item in call.state["candidates"]] == [
+            "Alex Novak",
+            "Alex",
+        ]
+        features = _decisions(database_engine)[-1]["features"]
+        assert features["recognition_basis"] == basis
+        assert features["search_complete"] is False
+        assert features["candidate_count"] == 2
+        assert {
+            item["entity_id"]: item["selectable"] for item in features["candidates"]
+        } == {str(default.entity_id): False, str(profiled): True}
+        assert _count(database_engine, "entities") == entities_before
+
+
+def test_replay_and_a_provider_free_default_stay_in_the_first_transaction(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither reaches the unlocked path or reads the document's entities twice."""
+    resolver = _resolver(engine=database_engine)
+    reads = 0
+    read_pair = getattr(resolver, "_document_pair")  # noqa: B009 - private by design
+
+    def counted_read(**arguments: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        return read_pair(**arguments)
+
+    def unlocked_path(**_: object) -> None:
+        raise AssertionError("a provider-free decision left the first transaction")
+
+    monkeypatch.setattr(resolver, "_document_pair", counted_read)
+    monkeypatch.setattr(resolver, "_decide", unlocked_path)
+    first = _resolve(resolver, database_engine, "Alex")
+    replay = _resolve(resolver, database_engine, "Alex")
+    with database_engine.begin() as connection:
+        other = _seed_entity(
+            connection=connection, name="Alex Other", alias_text="Alex"
+        )
+        _bind_explicitly(connection=connection, lemma="alex", entity_id=other)
+    defaulted = _resolve(resolver, database_engine, "Alex")
+    assert replay.entity_id == defaulted.entity_id == first.entity_id
+    assert _bases(database_engine) == [
+        "mint_no_candidates",
+        "document_replay",
+        "document_default",
+    ]
+    assert reads == 3
+
+
+def test_a_binding_generation_change_during_t4_discards_the_outcome(
+    database_engine: Engine,
+) -> None:
+    """The generation read at commit differs from the attempt's, so it retries."""
+    caroline = _profiled_caroline(database_engine)
+    cleared = Event()
+
+    def clear_generation_then_match(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Unset the binding generation during the first call only."""
+        if not cleared.is_set():
+            cleared.set()
+            with database_engine.begin() as connection:
+                connection.execute(
+                    text("UPDATE deployments SET document_binding_generation = NULL")
+                )
+        return _match_first(state)
+
+    jev = _jev(clear_generation_then_match)
+    result = _resolve(
+        _resolver(engine=database_engine, systemone=jev), database_engine, "Caroline"
+    )
+    assert result.entity_id == caroline and not result.created
+    assert len(jev.calls) == 2
+    assert _bases(database_engine) == ["t4_match"]
+
+
+def test_a_separation_that_ends_during_t4_discards_the_outcome(
+    database_engine: Engine,
+) -> None:
+    """A separated sole entity sends the mention to the cascade. When the
+    cannot-link is retired while T4 decides, the document's entities are the
+    same but the separation is not: the answer is discarded and the mention
+    replays the sole entity."""
+    caroline = _profiled_caroline(database_engine)
+    resolver = _resolver(engine=database_engine)
+    anchor = _resolve(resolver, database_engine, "Caroline")
+    assert anchor.entity_id == caroline
+    with database_engine.begin() as connection:
+        other = _seed_entity(
+            connection=connection, name="Caroline B", alias_text="Caroline"
+        )
+        connection.execute(
+            text(
+                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+                " canonical_lemma, entity_id) VALUES (:d, :doc, 'caroline', :entity)"
+            ),
+            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "entity": other},
+        )
+        upsert_explicit_cannot_link_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            entity_a=caroline,
+            entity_b=other,
+            reason="keep_apart",
+        )
+
+    def retire_link_then_answer_new(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Retire the cannot-link, then give an answer that would mint."""
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE resolution_exclusions SET is_effective = false,"
+                    " retired_at = now(), retired_by_decision_id = gen_random_uuid()"
+                )
+            )
+        return _answer("NEW")(state)
+
+    jev = _jev(retire_link_then_answer_new)
+    entities_before = _count(database_engine, "entities")
+    result = _resolve(
+        _resolver(engine=database_engine, systemone=jev), database_engine, "Caroline"
+    )
+    assert result.entity_id == caroline and not result.created
+    assert len(jev.calls) == 1
+    assert _bases(database_engine)[-1] == "document_replay"
+    assert _count(database_engine, "entities") == entities_before
+
+
+def test_a_change_outside_the_cut_list_discards_the_answer(
+    database_engine: Engine,
+) -> None:
+    """The document has four entities and T4 is shown two. A merge of the two
+    it was not shown changes the document's entities but not the list, the
+    default or ``search_complete``: the answer is still discarded and a fresh
+    attempt asks again."""
+    provider = FakeModelProvider()
+    names_only = _resolver(engine=database_engine, provider=provider, blocking_limit=1)
+    default = _resolve(names_only, database_engine, "Alex")
+    replay = _resolve(names_only, database_engine, "Alex")
+    profiled = _seed_profiled_entity(
+        engine=database_engine,
+        provider=provider,
+        name="Alex Novak",
+        alias_text="Alex",
+        statement="Alex Novak leads engineering.",
+    )
+    _redecide(database_engine, decision_id=replay.decision_id, entity_id=profiled)
+    with database_engine.begin() as connection:
+        hidden = [
+            _seed_entity(connection=connection, name=name, alias_text="Alex")
+            for name in ("Alex Third", "Alex Fourth")
+        ]
+        for entity_id in hidden:
+            _bind_explicitly(connection=connection, lemma="alex", entity_id=entity_id)
+    entities_before = _count(database_engine, "entities")
+    merged = Event()
+
+    def merge_hidden_then_match(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """During the first call merge the two entities T4 was not shown."""
+        if not merged.is_set():
+            merged.set()
+            with database_engine.begin() as connection:
+                connection.execute(text("SET LOCAL statement_timeout = '3s'"))
+                _merge(
+                    connection=connection,
+                    lemma="alex",
+                    survivor=hidden[0],
+                    absorbed=hidden[1],
+                )
+        return _answer(_handle(state, "Alex Novak"))(state)
+
+    jev = _jev(merge_hidden_then_match)
+    deciding = _resolver(
+        engine=database_engine, provider=provider, systemone=jev, blocking_limit=1
+    )
+    result = _resolve(deciding, database_engine, "Alex")
+    assert result.entity_id == profiled and not result.created
+    stale, fresh = jev.calls
+    assert stale.state["candidates"] == fresh.state["candidates"]
+    assert [item["name"] for item in fresh.state["candidates"]] == [
+        "Alex Novak",
+        "Alex",
+    ]
+    assert default.entity_id != profiled
+    features = _decisions(database_engine)[-1]["features"]
+    assert features["recognition_basis"] == "t4_match"
+    assert features["search_complete"] is False
+    assert features["candidate_count"] == 2
+    assert _count(database_engine, "entities") == entities_before
+
+
+def test_a_merge_during_t4_discards_the_choice_between_two_entities(
+    database_engine: Engine,
+) -> None:
+    """The document's two entities become one while T4 decides between them:
+    the answer is discarded and the mention replays the survivor."""
+    provider = FakeModelProvider()
+    alex = _seed_profiled_entity(
+        engine=database_engine,
+        provider=provider,
+        name="Alex",
+        statement="Alex leads engineering.",
+    )
+    morgan = _seed_profiled_entity(
+        engine=database_engine,
+        provider=provider,
+        name="Morgan",
+        statement="Morgan leads the finance team.",
+    )
+    resolver = _resolver(engine=database_engine, provider=provider)
+    anchor = _resolve(resolver, database_engine, "Alex")
+    assert anchor.entity_id == alex
+    replay = _resolve(resolver, database_engine, "Alex")
+    _redecide(database_engine, decision_id=replay.decision_id, entity_id=morgan)
+
+    def merge_during_t4(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Merge Morgan into Alex, then confidently choose Morgan."""
+        with database_engine.begin() as connection:
+            connection.execute(text("SET LOCAL statement_timeout = '3s'"))
+            _merge(connection=connection, lemma="alex", survivor=alex, absorbed=morgan)
+        return _answer(_handle(state, "Morgan"))(state)
+
+    jev = _jev(merge_during_t4)
+    deciding = _resolver(engine=database_engine, provider=provider, systemone=jev)
+    result = _resolve(deciding, database_engine, "Alex")
+    assert result.entity_id == alex and not result.created
+    assert len(jev.calls) == 1
+    decision = _decisions(database_engine)[-1]
+    assert decision["features"]["recognition_basis"] == "document_replay"
+    assert decision["features"]["source_decision_id"] == str(anchor.decision_id)
+
+
+@pytest.mark.parametrize("anchor_lost", ["superseded", "version_removed"])
+def test_a_sole_counted_binding_without_a_valid_anchor_replays(
+    database_engine: Engine, anchor_lost: str
+) -> None:
+    """One entity survives both supersession and the live-lineage rebuild."""
+    from rememberstack.spine import LifecycleCatalog
+
+    jev = _jev()
+    provider = FakeModelProvider()
+    resolver = _resolver(engine=database_engine, provider=provider, systemone=jev)
+    anchored = _resolve(resolver, database_engine, "Morgan")
+    if anchor_lost == "superseded":
+        _redecide(
+            database_engine,
+            decision_id=anchored.decision_id,
+            entity_id=anchored.entity_id,
+        )
+    else:
+        with database_engine.begin() as connection:
+            removed = connection.execute(
+                text("SELECT current_version_id FROM documents WHERE doc_id = :doc"),
+                {"doc": _DOC_ID},
+            ).scalar_one()
+            _live_version(connection=connection, doc_id=_DOC_ID)
+        carried = _resolve(resolver, database_engine, "Morgan")
+        assert carried.entity_id == anchored.entity_id and not carried.created
+        LifecycleCatalog(engine=database_engine).delete_version(version_id=removed)
+        [binding] = _binding_rows(database_engine)
+        assert binding[4:] == (None, None)
+
+    replay = _resolve(resolver, database_engine, "Morgan")
+    assert replay.entity_id == anchored.entity_id and not replay.created
+    decision = _decisions(database_engine)[-1]
+    assert decision["method"] == "T0" and decision["confidence"] == 1.0
+    assert decision["features"]["recognition_basis"] == "document_replay"
+    assert "source_decision_id" not in decision["features"]
+    assert _count(database_engine, "entities") == 1
+    assert not jev.calls and not provider.embedded_texts
 
 
 def test_d167_calibration_snapshots_are_what_production_blocking_shows(

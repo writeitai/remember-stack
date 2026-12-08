@@ -82,14 +82,14 @@ IDENTITY_SETTINGS: Final = IdentityConvergenceSettings.model_construct(
 RECOGNITION_BINDINGS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "entity_resolution": "jev-1.14",
-        "resolver_version": "resolver-2026.12a",
+        "resolver_version": "resolver-2026.12b",
         "t4_match_accept": "0.5",
     }
 )
 """D167's recognition identity as readiness reports it (LoCoMo design §8.2): the
 pinned Jev release T4 asks, the resolver version and the calibrated T4
-threshold (``benchmarks/d167.md``). The engine pins all three in code, so a
-change to any of them needs a new protocol."""
+threshold (``benchmarks/d167.md``). D171 corrected Full-v49's resolver pin once.
+The engine pins all three in code, so future changes need a new protocol."""
 EXPECTED_PIPELINE_STAGES: Final = (
     "convert",
     "structure",

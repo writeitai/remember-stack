@@ -458,8 +458,8 @@ consequence, and none is answered with more mechanism here.
    - *Archive* clears the document's rows, and work in flight finishes
      (D159). A mention resolved afterwards reads an empty pair and makes a
      first decision. The archive's reconcile work and its cycle's
-     finalization clear the rows again while the document is archived, and
-     each clear allows one more first decision. Unarchive rebuilds the rows
+     finalization, when they run for the document, clear the rows again
+     while it is archived, and each clear allows one more first decision. Unarchive rebuilds the rows
      from the retained decisions whose claims its live versions carry, so
      the pair can then hold the entity it had before and those late ones.
    - *Version removal* replaces the document's rows from the surviving
@@ -483,8 +483,9 @@ consequence, and none is answered with more mechanism here.
    Consequence: that mention stays on a retired entity, which no merge
    repairs, because D166 merges active entities only. Its row gives the pair
    no entity. If the pair has no other entity, its next mention makes a
-   first decision, and the document's mentions of the name are then split
-   between the retired entity and a new one. A retry of the same reference
+   first decision, which can match an existing entity or mint, and the
+   document's mentions of the name are then split between the retired entity
+   and that one. A retry of the same reference
    still returns the stored decision (§3.3.4).
 2. **An explicit decision for withdrawn testimony.** Explicit decisions are
    not recognition and are written without a carriage check. An unmerge
@@ -516,11 +517,12 @@ consequence, and none is answered with more mechanism here.
    decision in the document, which leaves the restored entity's row at v1.
    Consequence: that cascade can give the pair one more entity, an existing
    one by a match or a new one by a mint. While the pair then has several
-   entities, case 3 applies and nothing more is added. If a later merge
-   reduces the pair to the separated entity again while the other row and
-   the cannot-link remain, the case recurs. Until then each mention of the
-   name pays one recognition. A pair that already has several entities is
-   decided by case 3 whatever cannot-links exist.
+   entities, case 3 applies and nothing more is added. While the pair stays
+   on that sole separated entity, each mention of the name pays one
+   recognition. If a later merge reduces the pair to the separated entity
+   again while the other row and the cannot-link remain, the case recurs. A
+   pair that already has several entities is decided by case 3 whatever
+   cannot-links exist.
 4. **The binding generation.** Unchanged: the pair is read only at binding
    generation `document-t0-v2`. At any other value (a deployment that enters
    setup unset or at `document-t0-v1`, or one cleared for a repair) the read
@@ -1316,9 +1318,14 @@ for a recorded split still asserts that the two ids stay two. It does not
 assert where a later mention of the name goes, because `judge_pair` takes no
 document state. A mention that the model cannot place goes to the document's
 default (`document_default`, §3.1.2). A wrong default is a wrong assignment
-inside one document, not a merge; it is counted with the false replays in the
-D102 diagnostic. That a mention whose evidence identifies one of the two is
-committed to that one is asserted by the resolver's tests (§11). A
+inside one document, not a merge. It is counted with the false replays in the
+D102 diagnostic, which is a different measure from the zero-false-merge gates
+here and in [LoCoMo §8.2](locomo_benchmark_design.md#82-d167-recognition-qualification):
+those count merges, and a default merges nothing. A mention whose evidence
+does identify one of the two must be committed to that one, also when it is
+not the default. The resolver's tests assert it (§11): with both entities
+selectable and distinct profile evidence, T4's confident match to the entity
+that is not the default is committed to it. A
 same-lemma golden pair may exercise T3 only when both stored contexts
 provide distinguishing evidence; an empty-evidence pair skips unsafe
 name-only cosine and mints under the names-only rule. Activating D95 T0 requires a recorded
@@ -1778,7 +1785,9 @@ generations are abandoned, not dual-run. Sequencing:
   committed), the replay records no source decision id and confidence 1.0.
   With a v2 row for A and only a `document-t0-v1` row for B in the document,
   a later exact mention replays to A when no explicit cannot-link separates
-  their closures, and takes the cascade when one does.
+  their closures, and takes the cascade when one does, whether or not A's
+  anchor is valid. When that cannot-link is retired while T4 decides, the
+  outcome is discarded and the mention replays A.
 - Two mentions of one new name in one document, resolved at the same time,
   leave one entity for the pair (D171). Two profiled entities A and B carry
   the name before the test starts and the winner creates none, so the global
@@ -1808,9 +1817,17 @@ generations are abandoned, not dual-run. Sequencing:
   entity is committed. When a peer's confident match moves the default while
   a T4 answer is in flight and the set of entities is unchanged, an `UNSURE`
   answer commits the new default without another call.
+- Father and son in one document, both recorded and both with profile
+  evidence: a mention whose claim identifies the one that is not the default
+  is committed to it by T4's confident match, and the two ids stay two.
 - A merge that turns a document's two entities for a name into one while T4
   decides between them discards the answer; the next attempt replays the
   survivor with no further provider call.
+- The commit check compares the document's whole set of entities, not the
+  list T4 was shown. With four entities and a list of two, a merge of the two
+  entities that are not on the list while T4 decides leaves the shown
+  candidates, the default and `search_complete=false` as they were; the
+  answer is still discarded, and a fresh attempt asks again and commits.
 - The pair is read without a row limit: two counted rows of merged entities
   that lead to one survivor, and a third row of an active entity that sorts
   after them, give the pair two entities. Counted rows that all lead to one
@@ -1854,10 +1871,12 @@ generations are abandoned, not dual-run. Sequencing:
   identifying evidence above the threshold matches. Explicit father/son and same-name-colleague evidence
   yields `NEW`. "decision 12" never matches a "decision 13" candidate on name
   similarity.
-- At most one System One call occurs per inference attempt, exactly one per
-  committed T4 decision and none for names-only, candidate-free or replayed
-  decisions; a `document_default` decision makes at most one. An attempt
-  that the document check discards has paid its call. There is no generative
+- Each inference attempt makes at most one System One call. The attempt
+  that commits a T4 decision made exactly one; the attempt that commits a
+  names-only, candidate-free or replayed decision made none; the attempt
+  that commits a `document_default` made at most one. An attempt that the
+  document check discards has paid its call, so a replay or a default can
+  follow a paid attempt of the same mention. There is no generative
   T4 call, no frontier call and no provisional mint.
 - An answer naming an unsupplied or unselectable handle, a distribution with
   missing or extra options, a non-finite or out-of-range probability, a sum
@@ -1948,8 +1967,9 @@ generations are abandoned, not dual-run. Sequencing:
 - Candidate truncation records `search_complete=false` while still producing
   one decision; it does not create a separate authority state.
 - Resolver provider calls occur with no lemma-lock transaction open. A
-  profile or alias change before commit repeats nothing; a changed candidate
-  set repeats only a new-entity decision; a change of the document's
+  profile change before commit repeats nothing. A changed candidate set, which
+  a new alias can cause, repeats only a new-entity decision. A change of the
+  document's
   entities for the name, of the binding generation or of a sole entity's
   explicit separation repeats any outcome reached outside the lock (§3.3.2).
   Exhausted in-call retries enter ordinary work-ledger backoff and remain
