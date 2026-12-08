@@ -6494,6 +6494,12 @@ wrong assignment was already highly confident.
 
 ## D121. Present concise evidence while retaining full database validation
 
+> **Amended by [D174](#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication) (2026-12-08).**
+> `sources[]` (`S1`, `S2`, …) carries bounded document provenance
+> (`source_kind`, `title`, `location`, `tags`, `authors`; excluding
+> `ingest_principals`) rather than bare handles, and `PROMPT_RENDERER_VERSION`
+> advances to `concise-handles-3`.
+
 **Status:** accepted 2026-09-14, binding when merged. Deterministically project
 the prepared adjudication snapshot into complete semantic evidence with short
 attempt-local handles and factored repeated text. Translate a closed model-facing
@@ -6605,6 +6611,21 @@ through the same port, routing and ZDR rules, with the primary Jev client
 only: the optional `openai_decisions` backup applies to fact adjudication, never
 to recognition. The profile therefore validates System One routing whichever
 fact engine is selected.
+
+> **Amended by [D174](#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication) (2026-12-08).**
+> Fact adjudication `sources[]` carries bounded document provenance
+> (`source_kind`, `title`, `location` with URL sanitization for `<scheme>://`
+> and scheme-relative `//`, `tags`, `authors`; tombstoned sources retain bare
+> `{"handle": "S<n>"}` handles, excluding `ingest_principals`, 8,000-char
+> aggregate budget), `match` and prompt instructions explain cross-source
+> provenance, provider and validation diagnostics are content-free, `drain()`
+> caps consecutive hash-driven retries (covering both publication losses and
+> `apply()` hash mismatches) at 3 per head per delivery before deferring via
+> `defer_fact_stream`, and the **attempt** contract advances
+> (`concise-handles-3`, `jev-adjudicator-2026.12a:choice-match-4`,
+> `fact-prompt-v2`) while durable `adjudicator_version` and
+> `active_flush_version()` stay unchanged so applied receipts, reused claims,
+> queued flush work, and pending heads remain compatible.
 
 **Default-engine amendment, 2026-11-25 (owner):** Jev is the default fact
 adjudication engine and OpenRouter is its default route
@@ -8698,6 +8719,25 @@ identified inside those entries. D147's context/work/portable-store seams are re
 
 ## D156. Caller tags on documents; filter every grain through their documents
 
+> **Superseded in part by [D174](#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication) (2026-12-08).**
+> Item 3 below states that tags "never reach processing" and cannot change
+> entity resolution or fact adjudication. Under D174, T4 entity recognition,
+> D166 periodic identity convergence (on cache misses) and D118/D121/D126 fact
+> adjudication read each source lineage's current tag names (sorted
+> case-insensitively, capped at 16 within the stage's aggregate provenance
+> budget) as untrusted provenance context when those stages run. The D56 reuse
+> half of item 3 remains binding: tags never enter E0/E1/E2 reuse keys,
+> headers, embeddings or D166's `decision_state_hash`, and tag writes still
+> create no version, enqueue zero background jobs, and never re-run completed
+> recognitions, cached D166 pair verdicts or applied facts (both `prepare()`
+> and `apply()` hash the budgeted provenance projection; a tag write visible
+> before that read in an unapplied in-flight fact attempt that changes the
+> final budgeted provenance projection triggers a hash-driven retry, capped at
+> 3 per head per delivery across publish losses and `apply()` mismatches before
+> deferring via `defer_fact_stream`; D156 design §3.4). Everything else in
+> this entry (registry, lineage assignments, filters, contradiction disclosure,
+> honest empties) stands.
+
 **Status:** accepted design (owner direction and GPT 6.1 sol review
 dispositions 2026-11-13); implementation is separate. **Date:** 2026-11-13.
 
@@ -9256,6 +9296,18 @@ amendment.
 >
 > Everything else in this entry stands.
 
+> **Amended by [D174](#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication) (2026-12-08).**
+> `sources[]` per entity carries bounded document provenance (`source_kind`,
+> `title`, `location`, `tags`, `authors`, `date`; excluding
+> `ingest_principals`) instead of only `{claim, document, date}`, and
+> `identity_question` adds cross-source provenance rules.
+> `IDENTITY_STATE_RENDERER_VERSION` (`identity-state-2026.12a`),
+> `IDENTITY_PAIR_QUESTION_VERSION` (`identity-pair-2026.12a`) and
+> `IDENTITY_CONVERGENCE_VERSION` (`identity-convergence-2026.12c`) advance,
+> triggering a declared one-time paid re-key of nominated pairs and requiring a
+> fresh D22 calibration record. `sources[]` provenance stays ask-time context
+> outside `decision_state_hash`.
+
 > **Amended 2026-12-03 (simplification, owner; binding when merged).** After the
 > post-merge review of the 2026-12-02 amendment found one ordering defect and four
 > major defects in reversible fact consolidation, the owner cut scope. **Fact
@@ -9498,6 +9550,16 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 > with the same canonical name are not subject to the hub guard and merge at
 > their own bar; the residual remains only for two parts that carry different
 > names.
+
+> **Amended by [D174](#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication) (2026-12-08).**
+> T4's state gains `mention.source` and up to 3 distinct live, unarchived
+> `sources` per selectable candidate (`source_kind`, `title`, `location`,
+> `tags`, `authors`, `date`; excluding `ingest_principals`), and T4's
+> instructions add cross-source provenance guidance.
+> `RECOGNITION_QUESTION_VERSION` advances to `recognition-t4-2026.12b` and
+> `RESOLVER_VERSION` to `resolver-2026.12c`, requiring a fresh D22 calibration
+> record before `t4_match_accept` is set. Everything else in this entry (and
+> D171's document-pair rules) stands.
 
 > **Post-merge review fixes and D166 simplification (2026-12-03).** A GPT-6.2
 > sol review of the alignment found six majors, fixed in the designs with the
@@ -10266,3 +10328,275 @@ for every release. The installed catalog function changes, pins `forgets`
 with its other relations, and is reinstalled with the release. No wire
 contract, member kind or digest domain changes. No reuse key, component
 version or ingestion identity changes (CLAUDE.md Rule 4).
+
+## D174. Surface document provenance to entity recognition, identity convergence, and fact adjudication
+
+**Date.** 2026-12-08.
+**Amends.** [D156](#d156-caller-tags-on-documents-filter-every-grain-through-their-documents) (item 3),
+[D166](#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log),
+[D167](#d167-conservative-recognition-split-early-merge-late),
+[D121](#d121-present-concise-evidence-while-retaining-full-database-validation),
+and [D126](#d126-configurable-system-one-jev-fact-adjudication-engine).
+**Design.** [Entity identity §3.2–§3.4, §9, §11](plan/designs/entity_identity_and_retrieval_design.md#32-same-lemma-two-idsor-one-confidently-selected-candidate);
+[periodic identity convergence §6, §7.1–§7.2, §11–§15](plan/designs/periodic_identity_convergence_design.md#71-state);
+[concise adjudication inputs](plan/designs/concise_adjudication_inputs_design.md);
+[Jev fact adjudication §3, §5, §7](plan/designs/jev_adjudication_design.md#3-state-construction-and-question-design);
+[document tags §2, §3.4](plan/designs/document_tags_design.md#34-tags-never-enter-ingestion-reuse-keys-tag-writes-cause-no-processing-amended-by-d174);
+[registries](plan/designs/registries_design.md);
+[LoCoMo §8.2](plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification).
+**Analysis.** [Source metadata in adjudication](plan/analysis/source_metadata_in_adjudication.md).
+
+**Context.** PostgreSQL already stores rich document provenance across
+`documents` (`source_kind`, `source_ref`, `source_uri`, `title`),
+`document_metadata` (`source_path`, `file_name`, `title`), `document_people`
+(`role = 'author'`), and `document_tags`/`tags`, yet model-decided identity and
+adjudication stages barely see it: T4 entity recognition receives zero document
+metadata on either the mention or its candidates; D166 identity convergence
+passes only `{claim, document: title, date}`; and D121/D126 fact adjudication
+passes bare source handles `[{"handle": "S1"}, ...]`. When one deployment
+ingests multiple repositories or containers (for example
+`repo-a:design/decisions.md` and `repo-b:design/decisions.md`, tagged
+`project:repo-a` and `project:repo-b`), both files share basename `decisions.md`
+and fallback title `decisions`, so local or project-scoped referents (`D12`,
+`API`, `worker`) cannot be reliably distinguished during recognition, merging,
+or fact adjudication.
+
+**Decision.**
+
+1. **One canonical, bounded document provenance shape.** All three downstream
+   stages load and format document provenance through one shared helper for
+   non-tombstoned lineages (`documents.deleted_at IS NULL`) and non-tombstoned
+   versions (`document_versions.deleted_at IS NULL`), with deterministic
+   ordering, control-character collapsing, URL sanitization, strict per-field
+   and per-request caps, and omission of empty optional fields:
+   - `source_kind`: `documents.source_kind` (max 64 chars).
+   - `title`: first non-blank of `(document_metadata.title, documents.title)`
+     (max 200 chars; omitted when absent).
+   - `location`: first non-blank of (a) `document_metadata.source_path`, (b)
+     `documents.source_ref` **only when `documents.source_kind != 'upload'`**
+     (one-shot uploads store a 64-char SHA-256 `content_hash` in `source_ref`),
+     (c) `documents.source_uri`, (d) `document_metadata.file_name`, with
+     **URL sanitization** (if `<scheme>://` authority **or** scheme-relative
+     `//<authority>` prefix, strip userinfo, query string, and fragment before
+     clipping), max 256 chars; omitted when absent.
+   - `tags`: distinct `tags.name` rows for `doc_id` from `document_tags`,
+     sorted by `(lower(name), name)`, capped at 16 (each max 128 chars; omitted
+     when empty).
+   - `authors`: distinct formatted strings from `document_people`
+     (`role = 'author'`) on the resolved carrying version, ordered by
+     `ordinal ASC` (`"{display_name} <{address}>"` when both are non-blank and
+     distinct, else whichever is present), capped at 5 (each max 128 chars;
+     omitted when empty).
+   **Visible carrying version.** For each claim, version-level metadata
+   (`document_metadata`, `document_people`) resolves from its origin chunk
+   (`chunks.version_id`) when that version is live and visible
+   (`document_versions.deleted_at IS NULL`, ready current representation), else
+   a deterministically selected eligible carrying occurrence in `chunk_claims`
+   (`document_versions.deleted_at IS NULL`, ready current representation,
+   ordered by `version_no DESC, version_id DESC LIMIT 1`). Never fall back to
+   `documents.current_version_id` when a lineage or version is tombstoned.
+   **Aggregate per-request provenance budget.** Total provenance string chars
+   per request are capped at **4,000** in T4 (`mention.source` prioritized
+   first, then `C1`, `C2`, …), **4,000** in D166 (**2,000 per side** for
+   forward/reverse swap symmetry), and **8,000** in fact adjudication (incoming
+   assertion's source prioritized first, then `S1`, `S2`, …). When exceeded,
+   fields trim deterministically from lowest-priority sources backward without
+   dropping any candidate, claim, or `S`-handle: (1) drop `authors`, (2) trim
+   `tags` from the tail to empty, (3) drop `title`, (4) drop `location`, and
+   (5) if still above budget (for example at `blocking_limit = 21` in T4 or
+   extreme source counts in fact adjudication), drop `source_kind`, then `date`
+   and trailing candidate `sources[]` entries in T4 (preserving
+   `mention.source` first and never dropping any candidate itself) so total
+   provenance is strictly within budget for every valid limit.
+2. **Surface `document_people` authors; exclude `ingest_principals`; enforce
+   content-free diagnostics.** `document_people` (`role = 'author'`) is
+   human-readable content provenance already erased by D159 document forget.
+   `ingest_principals` (`kind` and `external_ref`) is **never** surfaced to any
+   model-decided stage: `external_ref` is opaque, erasable caller PII (D101),
+   automated syncs use `api_credential`/`service`, and principal deletion does
+   not run `_CLEAR_APPLICATION_INPUTS` on `fact_applications.prepared`.
+   Outbound provenance follows each stage's configured provider retention
+   policy (System One route/ZDR including account-level Safety Retention
+   settings, optional `openai_decisions` backup, or `ModelProviderPort` in
+   prompt/fallback mode). Provider error exceptions, validation/translation
+   errors, exception chains, warning logs, and persisted
+   `processing_state.last_error` must be **content-free** (status code, typed
+   error code, field name/expected constraint, route, and provider request ID
+   only — never raw HTTP response bodies or rejected provider output values;
+   in-memory `jev_model_unknown` classification runs before redaction), so an
+   upstream error or invalid HTTP 200 answer echoing document B's metadata
+   while processing document A never persists B's data outside forget
+   ownership. OpenRouter's opt-in debug capture (`adapters/openrouter.py`)
+   writes raw completion content and full responses on accounting failure
+   outside D159's sweep, so it must **suppress writing raw completion/response
+   artifacts** (or redact all response content) on provenance-carrying
+   adjudication calls.
+3. **Three model-decided stages updated; E2 extraction unchanged.**
+   - **T4 entity recognition (`recognition_question.py`, `resolver.py`):**
+     adds `mention.source` (with `date` from `claim.asserted_at`) and, for each
+     selectable candidate, up to 3 distinct live, unarchived source documents
+     (`candidates[].sources`, ordered by salient-fact rank, tie-broken by
+     `doc_id`; when multiple salient facts of a candidate cite one `doc_id`,
+     the highest-ranked salient fact's first eligible supporting `claim_id`
+     supplies `date` and carrying version; loaded in one batched query only
+     when T4 runs; no duplicated claim text). T4 instructions frame all
+     provenance fields as untrusted data and state that distinct repositories,
+     projects, workspaces or containers weigh against identity for
+     local/project-scoped names, whereas different files, folders, document
+     kinds or authors within the same project commonly refer to the same
+     entity; shared people, external organizations, shared tools or explicitly
+     cross-referenced items may match across projects; and sharing a project,
+     folder or tag is never proof of identity. `request.state` is never
+     persisted in `resolution_decisions.features`. T3
+     (`entity-profile-v3:dated-history`) is unchanged.
+   - **D166/D172 periodic identity convergence (`identity_convergence.py`):**
+     replaces `{claim, document, date}` in `entity_a.sources[]` /
+     `entity_b.sources[]` with `{claim, source_kind, title, location, tags,
+     authors, date}` (respecting `min(field_cap, max_chars_per_text)` and the
+     2,000-char-per-side budget), updates `identity_question()` instructions
+     with the same container-scoped provenance and untrusted-data framing, and
+     keeps `sources[]` as ask-time context outside `decision_state_hash`.
+     Separates the lightweight `_fact_sources` / `_awaiting_withdrawal`
+     eligibility check (used on cache hits and inside `_merge_pair`'s exclusive
+     identity-epoch lock) from full provenance hydration, which runs **only for
+     cache-miss pairs (`to_ask`)** about to be sent to Jev.
+   - **D118/D121/D126 fact and observation adjudication
+     (`fact_application_inputs.py`, `concise_adjudication.py`,
+     `fact_adjudication.py`):** populates each `S`-handle in
+     `presentation["sources"]` once per distinct live `doc_id` with
+     `{handle, source_kind, title, location, tags, authors}` (lineage-level
+     fields `source_kind` and non-empty `tags` are eligible for emission on
+     live lineages subject to the aggregate provenance budget; version-level
+     fields are omitted whenever any attached claim for that `doc_id` lacks an
+     eligible live carrier — including when zero attached claims resolve to
+     one — or whenever multiple live carrying versions disagree on that field;
+     tombstoned lineages emit bare `{"handle": "S<n>"}` during D159's
+     hide-to-sweep interval), and updates both the Jev `match` and generative
+     prompt instructions to use `sources` as untrusted context. Durable
+     `adjudicator_version` and `active_flush_version()` stay unchanged; only
+     the attempt contract (`PROMPT_RENDERER_VERSION`, `JEV_ADJUDICATOR_VERSION`,
+     prompt question identity) advances inside `snapshot_hash()`, which both
+     `prepare()` and `apply()` compute over the **budgeted** provenance
+     projection. Applied receipts, reused claims, queued flush work, and
+     pending heads remain compatible. D174 requires **quiescent worker
+     replacement** at rollout (stop old fact workers before starting new ones);
+     if old and new workers briefly overlap on one head, CAS protects committed
+     facts while repeated attempt replacement (`prepare()` / publish loss
+     retry) can occur until only one worker version remains. `drain()` caps
+     consecutive hash-driven retries — covering **both** publish losses before
+     `apply()` and `apply()` hash mismatches — at **3 per head per delivery**,
+     deferring via `defer_fact_stream` (preserving attempt identity and retry
+     allowance on ordinary deliveries, including the final ordinary delivery,
+     up to the work ledger's existing `smallint` ceiling `max_attempts = 32767`,
+     where `attempts = max_attempts = 32767` cannot be claimed again — an
+     existing ledger-wide deferral ceiling outside D174). D159 forget's `_CLEAR_APPLICATION_INPUTS` scrubs
+     `prepared` automatically with no new forget SQL.
+   - **E2 extraction (`workers/e2.py`, `workers/e1.py`) — deliberate non-goal:**
+     `_header_text`, `_undated_header_facts`, `extraction_input_hash`,
+     `reuse_identity_hash`, `E2_EXTRACTOR_VERSION`, and the D32 grounding union
+     are unchanged. Adding `source_path`, `source_ref`, or `tags` to E2 would
+     violate D56/D156, hit Rule 4 Known Gap #5 (re-extracting unchanged chunks
+     and shifting `text_origin_at`), and pollute D32 Layer-2 grounding with
+     connector identifiers.
+4. **D156 amendment and tag mutability.** Tags are read as ambient provenance
+   context when T4, D166 (on cache misses), or fact adjudication runs, but
+   still never enter E0/E1/E2 reuse keys or D166's `decision_state_hash`. Tag
+   writes still create no version, enqueue zero background jobs, and never
+   re-run completed recognitions, cached `identity_pair_verdicts`, or
+   already-applied facts (for an unapplied in-flight fact attempt, both
+   `prepare()` and `apply()` compute `snapshot_hash()` over the **budgeted**
+   provenance projection, and the cutoff is that provenance read inside
+   `apply()`'s final locked `application_snapshot()`: a visible tag change to
+   the final budgeted provenance projection triggers a hash-driven retry,
+   capped at 3 consecutive retries per head per delivery across publish losses
+   and `apply()` mismatches before deferring via `defer_fact_stream`; tag
+   edits leave `input_hash` unchanged whenever the entire final budgeted
+   provenance projection is unchanged, such as description-only edits).
+5. **Mandatory D22 calibration before shipping thresholded stages.** Fresh
+   calibration records in `benchmarks/d167.md` (`recognition-t4-2026.12b`) and
+   `benchmarks/d166.md` (`identity-pair-2026.12a`, `identity-state-2026.12a`),
+   extended with four provenance strata — (a) same-container,
+   different-file/path/kind positives, (b) cross-container same-name hard
+   negatives (measured through production routing including T3; because
+   same-lemma negatives are hard canaries in D22, any measured cross-container
+   T3 bypass fails D22's pooled zero-canary gate and **blocks release** of
+   D174's T4 threshold until T3 is adjusted or D22's pooled gate itself is
+   amended by a reviewed design decision), (c) cross-container same-referent
+   positives, and (d) same-container same-name hard negatives — are required
+   to set `t4_match_accept`, `same_name_merge_threshold`, `merge_threshold`,
+   `different_threshold`, `ask_both_orders`, and (if passing)
+   `guarded_merge_accept`.
+
+**Alternatives.** *Send `source_path`, `source_ref`, `source_uri`, and
+`file_name` separately.* Rejected: duplicates paths and leaks opaque upload
+SHA-256 digests and Drive IDs into prompts. *Surface `ingest_principals`.*
+Rejected: opaque erasable PII, false human attribution for `api_credential`,
+and principal deletion does not scrub `fact_applications.prepared`. *Bump
+durable `adjudicator_version` and `active_flush_version()` for fact
+adjudication.* Rejected: strands queued flush units and pending heads, and
+breaks receipt reuse for carried `claim_id`s across versions; versioning only
+the attempt contract inside `snapshot_hash()` isolates pre-cut and post-cut
+attempts cleanly with no schema migration or receipt re-keying, relying on
+standard quiescent worker replacement. *Include provenance/tags in D166
+`decision_state_hash` and queue checks on tag writes.* Rejected: breaks D166
+§6 cache lookup without state rebuild and turns tag edits or renames into
+deployment-wide paid re-asks. *Add `source_path`/`tags` to E2 `_header_text`.*
+Rejected: breaks D56/D140/D156 reuse and pollutes D32 grounding.
+
+**Consequences and stated boundaries.** Cross-container homonyms (`D12`, `API`,
+`worker` across repositories) become distinguishable at recognition,
+convergence, and fact adjudication with no schema migration, zero stranded
+fact work, and zero E0/E1/E2 re-extraction or re-embedding. Stated bounded
+residuals (no speculative machinery added):
+- Post-hoc tag edits (`update_document_tags`, `update_tag`, `delete_tag`) do
+  not invalidate cached `identity_pair_verdicts` or re-run settled T4/fact
+  decisions; for D166, a reseed with the same verdict key still reuses cached
+  answers, so updated tags reach Jev for a pair only on a later cache miss
+  (profile, alias, linking-fact, or verdict-key change).
+- D134 same-byte renames append only to `document_names` and do not update
+  `document_metadata` or `documents.title`, so they remain invisible even on a
+  fresh ask until a new version writes new `document_metadata`.
+- T3 (`entity-profile-v3:dated-history`) remains text-only, so a sole
+  candidate with nearly identical wording (`cosine >= t3_accept`) from another
+  container can still accept without reaching T4 (measured and reported in D22
+  pooled results).
+- In fact adjudication, `S`-handles are lineage-grained (`doc_id`), so when a
+  snapshot spans multiple live carrying versions of one lineage with
+  conflicting version-level metadata, those conflicting version-level fields
+  are omitted rather than misattributed.
+- Multi-repository callers get the full benefit when supplying stable
+  container-qualified `source_ref` (and optional container-qualified
+  `source_path`) plus registered lineage tags at ingest time.
+
+**Identity and reuse boundaries (Rule 4).**
+- **Changed versions:**
+  - Recognition: `RECOGNITION_QUESTION_VERSION = recognition-t4-2026.12b`,
+    `RESOLVER_VERSION = resolver-2026.12c` (newly recognized mentions only;
+    existing `resolution_decisions` and `document-t0-v2` bindings are not
+    rewritten).
+  - Identity convergence: `IDENTITY_STATE_RENDERER_VERSION =
+    identity-state-2026.12a`, `IDENTITY_PAIR_QUESTION_VERSION =
+    identity-pair-2026.12a`, `IDENTITY_CONVERGENCE_VERSION =
+    identity-convergence-2026.12c`. **Declared one-time paid re-key:** setup
+    reseeds every profiled root once and every nominated pair is asked once
+    under the provenance-bearing state and question (no pre-D174 blind verdict
+    is silently reused).
+  - Fact adjudication (attempt-only): `PROMPT_RENDERER_VERSION =
+    concise-handles-3`, `JEV_ADJUDICATOR_VERSION =
+    jev-adjudicator-2026.12a:choice-match-4`, and prompt question identity
+    `fact-prompt-v2` (all inside `snapshot_hash()`). Durable
+    `RELATION_APPLICATION_VERSION*`, `OBSERVATION_APPLICATION_VERSION*`, and
+    `active_flush_version()` are **unchanged**; already-applied facts are not
+    re-adjudicated and pending/queued work drains cleanly.
+- **Unchanged (zero paid re-work):** `E0_CONVERT_VERSION`,
+  `E0_STRUCTURE_VERSION`, `BLOCKIZER_VERSION`, `CHUNKER_VERSION`,
+  `REUSE_IDENTITY_VERSION`, `EXTRACTION_ELIGIBILITY_POLICY_VERSION`,
+  `E2_EXTRACTOR_VERSION`, `REFERENCE_POLICY_VERSION`,
+  `EMBEDDING_INPUT_POLICY_VERSION`, `E1_EMBED_VERSION`,
+  `E3_NORMALIZER_VERSION`, `ENTITY_INPUT_POLICY`
+  (`entity-profile-v3:dated-history`), `document_binding_generation`
+  (`document-t0-v2`), `RELATION_APPLICATION_VERSION*`,
+  `OBSERVATION_APPLICATION_VERSION*`, and `active_flush_version()`. No table,
+  column, index, or migration. LoCoMo Full-v49 stays frozen at D171/D172
+  (including `concise-handles-2` and the fact flush component); D174 defines a
+  new protocol identity when qualified.
