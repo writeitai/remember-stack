@@ -3,6 +3,14 @@
 > **D118 amendment (2026-09-07; effective when merged).** Observations have one mutable world window and contextual identity (§§2–3). Kind/date gates, seed authority and occurrence unions are superseded. Fixed-period historical facts remain believed after their world interval ends.
 > [Authoritative contract and supersession map](mutable_fact_windows_design.md#10-authority-and-supersession-map).
 > Conflicting temporal rules in the historical body below are superseded by that map.
+>
+> **D175 amendment (2026-12-08).** The retired `ObservationAdjudicator`
+> generative pair-verdict ladder (`observation_adjudication.py`) and its legacy
+> `eval/contradiction.py` suite are removed. Observation adjudication runs
+> exclusively through `FactAdjudicator` over `SystemOnePort`
+> ([System One fact adjudication](jev_adjudication_design.md)). The
+> `observations`, `observation_evidence`, and `observation_adjudications` tables
+> and D43's two-layer semantics remain live and unchanged.
 
 > **Binding D98 amendment (2026-08-27).** Relations are the only fact kind
 > mapped as live graph edges over PostgreSQL views. Observations remain

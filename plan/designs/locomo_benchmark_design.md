@@ -60,7 +60,7 @@ categories               1, 2, 3, 4
 ingestion LLM            openai/gpt-6-luna, low reasoning, Flex then standard OpenAI
 visual-description LLM   openai/gpt-6-luna, low reasoning, Flex then standard OpenAI
 OCR                      configured dedicated Mistral OCR lane
-adjudication             jev-latest, confidence floor 0.75, no prompt fallback
+adjudication             jev-latest, confidence floor 0.75, Decision-API-only (D175)
 answer-agent model       openai/gpt-6-luna, high reasoning, temperature 0
 judge model              openai/gpt-6-luna, high reasoning, temperature 0
 judge policy             restored branch core-fact semantic CORRECT/WRONG scorer
@@ -925,12 +925,17 @@ starts from a revision that holds both: D171's WP-R.8
 From here a change to any of these pins is a new protocol identity.
 (Full-v49 also pins fact adjudication's `EXPECTED_PROMPT_RENDERER_VERSION =
 concise-handles-2` and `adjudicate_observations` flush component in
-`benchmarks/locomo/protocol.py`. Accordingly,
+`benchmarks/locomo/protocol.py`. Both the published 94.09% Nov 16, 2026 run and
+Full-v49 already ran Jev exclusively with `fallback_to_prompt=false`, so
+[D175](../../decisions.md#d175-decision-api-only-adjudication)'s removal of the
+legacy prompt engine leaves Full-v49's readiness bindings, component versions,
+and fingerprint unchanged while removing the obsolete environment variables from
+Compose and the next protocol identity. Accordingly,
 [D174](../../decisions.md#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication)'s
 `resolver-2026.12c`, `recognition-t4-2026.12b`, `identity-convergence-2026.12c`,
-`identity-pair-2026.12a`, `identity-state-2026.12a`, `concise-handles-3`,
-`jev-adjudicator-2026.12a:choice-match-4`, and `fact-prompt-v2` do not modify
-Full-v49; when qualified on LoCoMo they define a new protocol identity.)
+`identity-pair-2026.12a`, `identity-state-2026.12a`, `concise-handles-3`, and
+`jev-adjudicator-2026.12a:choice-match-4` do not modify Full-v49; when qualified
+on LoCoMo they define a new protocol identity.)
 
 The fingerprint hashes the execution profile, which holds the identity
 environment and the identity bindings, so the paragraph above applies to them

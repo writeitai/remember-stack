@@ -1116,8 +1116,11 @@ application would ever reach the adjudicator again. A **window review** closes t
   is not applied. Every review — kept or replaced — appends an
   `{relation,observation}_adjudications` row (`outcome` `update` or `noop`, method
   `small_model`, version `fact-window-review-…`) with the before/after window and both bases,
-  and stores the new basis. The review uses the generative adjudication model for both
-  adjudication engines.
+  and stores the new basis. Because window review synthesizes arbitrary
+  canonical UTC bounds rather than choosing among closed candidates, it remains
+  generative on `ModelProviderPort`, using the deployment's E3 generative model
+  (`REMEMBERSTACK_E3_NORMALIZE_MODEL`) and `FactAdjudicationSettings.confidence_floor`
+  (ordinary fact adjudication uses the Decision API exclusively, D175).
 - **Only the window changes.** A fact's label and vector are computed from its statement
   (the vector attests only the label text), never from its window, so a review never clears,
   relabels or re-embeds the fact. Entity profiles render fact windows: a profile lists its

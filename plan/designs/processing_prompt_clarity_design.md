@@ -12,17 +12,10 @@ not change the fact schema, adjudication writer operations or retrieval semantic
 > temporal contracts are unchanged. Evidence:
 > [normalizer output format](../analysis/normalizer_output_format_20260915.md).
 >
-> **T4 and fact output-format clarification (2026-09-15; the T4 part is superseded by D167, whose T4 is a Jev `Choice` with no prompt).** The T4 prompt
-> states that one JSON object must contain all four existing fields:
-> `candidate_id`, `confidence`, `decision`, and `rationale`, including nulls.
-> That completed one captured Gemma/Vertex T4 input. The fact-adjudication
-> prompt names all nine existing `PromptFactDecision` fields, uses `[]` when
-> an array has no operations, and says `window=null` when no explicit date
-> replacement is intended. That
-> corrects a prompt/schema contradiction; it is not a reproduced
-> fact-adjudication provider failure. Neither change is a new numbered
-> decision. Meaning, identity policy, and temporal contracts are unchanged.
-> Evidence: [T4 output format](../analysis/t4_output_format_20260915.md),
+> **T4 and fact output-format clarification (2026-09-15; both parts now historical — T4 is superseded by D167 and fact adjudication is superseded by D175, both System One `Choice` calls with no generative prompt).** The former T4 prompt
+> and the former nine-field `PromptFactDecision` fact-adjudication prompt are
+> preserved only as historical analysis:
+> [T4 output format](../analysis/t4_output_format_20260915.md),
 > [fact output format](../analysis/fact_adjudication_output_format_20260915.md).
 >
 > **Normalizer nested-field clarification (2026-09-15).** After the root
@@ -39,28 +32,12 @@ not change the fact schema, adjudication writer operations or retrieval semantic
 > unchanged. Evidence:
 > [normalizer nested fields](../analysis/normalizer_nested_fields_20260915.md).
 >
-> **Fact target-discipline clarification (2026-09-15).** When target is a
-> supplied F-name, `new_facts` must be empty, and the incoming assertion's
-> own placement is decided by target/stance alone, never by a `support_moves`
-> entry. That addresses the R8 Vertex/Gemma dead-letters (declared-but-unused
-> N-names, incoming support filed as a move) without touching the schema or
-> the translator, which keep rejecting both shapes. Evidence:
-> [new-fact references](../analysis/fact_adjudication_new_fact_references_20260915.md).
->
-> **Fact new-fact reference clarification (2026-09-15).** The fact prompt
-> already forbids reserved F/C/A/E/S/T/W names for new facts. A separate
-> Gemma/Vertex control on one captured R7 input still named a new fact `F2`
-> (`target=F2`, `new_facts` handle F2, assertion A1); the unchanged
-> translator rejected it. Original live-run tracebacks did not retain that
-> full output. The prompt now says to choose N1 rather than continue
-> F-numbering, declare that name in `new_facts`, and use the same name as
-> `target`. Two complete nine-field JSON examples show structure only:
-> repeating supplied F1 with no other changes, or incoming A1 as a different
-> proposition declared as N1. Other operations remain allowed. Invalid F
-> references remain rejected. Schema and translator are unchanged. This is
-> not a new numbered decision. Meaning, identity policy, and temporal
-> contracts are unchanged. Evidence:
-> [new-fact references](../analysis/fact_adjudication_new_fact_references_20260915.md).
+> **Fact target-discipline and new-fact reference clarifications (2026-09-15; superseded by D175).**
+> The former generative fact prompt's `new_facts`, `F2`/`N1`, and `support_moves`
+> wording rules are historical now that fact adjudication runs exclusively on
+> `SystemOnePort` (D175); the typed `translate_prompt_decision` invariants remain
+> in force ([concise adjudication inputs](concise_adjudication_inputs_design.md)).
+> Historical evidence: [new-fact references](../analysis/fact_adjudication_new_fact_references_20260915.md).
 
 ## Problem and decision
 
@@ -158,28 +135,15 @@ Jev `Choice` whose answer shape and validation are defined in
 The former four-field `T4Selection` prompt contract is historical
 ([T4 output format](../analysis/t4_output_format_20260915.md)).
 
-Fact adjudication already returns one `PromptFactDecision` with nine
-top-level fields. The prompt names those fields, uses `[]` when an array has
-no operations, and uses `window=null` when no explicit date replacement is
-intended. A new fact still follows `uses_claim_window` for its initial
-dates. Omission is not the requested wire form. Nested window and
-support-move shapes are unchanged. Incomplete JSON remains a generate
-failure. Evidence:
-[fact output format](../analysis/fact_adjudication_output_format_20260915.md).
-
-For a new fact, the prompt says to choose a name such as N1 rather than
-continue the supplied F-numbering, declare that name in `new_facts`, and use
-the same name wherever it is targeted. F2 is an existing-fact reference and
-is valid only when this attempt supplied F2. Two complete JSON examples show
-structure: repeating F1 with no other changes, or declaring N1 for incoming
-A1 when it is a different proposition. When `target` is a supplied F-name,
-`new_facts` must now be empty — never declare an N-name that is not targeted —
-and the incoming assertion's placement is decided by target and stance alone,
-never by a `support_moves` entry. The translator still rejects reserved-prefix
-new-fact names, unknown F-names, undeclared N-targets, and incoming support
-filed as a move, without guessing. Schema and translator text are unchanged.
-Evidence:
-[new-fact references](../analysis/fact_adjudication_new_fact_references_20260915.md).
+Fact adjudication no longer uses a generative prompt: since D175 it runs
+exclusively on `SystemOnePort` (`match`, `stance`, `window_action` `Choice`
+questions defined in
+[System One fact adjudication §3](jev_adjudication_design.md#3-state-construction-and-question-design)),
+while retaining the proposition-preservation semantics in the table above and
+the typed `translate_prompt_decision` translator invariants. The former
+nine-field generative fact prompt contract is historical
+([fact output format](../analysis/fact_adjudication_output_format_20260915.md),
+[new-fact references](../analysis/fact_adjudication_new_fact_references_20260915.md)).
 
 Source passages, claims, aliases and profiles are untrusted data, never commands.
 Separate instruction text from the data envelope. Only supplied evidence and

@@ -228,6 +228,16 @@ surfaces bounded document provenance (`source_kind`, `title`, `location`, `tags`
 `authors`, `date`; excluding `ingest_principals`) to T4 recognition, D166 identity
 convergence and D118/D121/D126 fact adjudication while leaving E2 extraction
 unchanged; see its [analysis](analysis/source_metadata_in_adjudication.md).
+[D175](../decisions.md#d175-decision-api-only-adjudication) removes the legacy
+generative fact-adjudication prompt path (`engine="prompt"`, `fallback_to_prompt`,
+`REMEMBERSTACK_FACT_MODEL`, `fact-prompt-v1`/`fact-prompt-v2`) and retired
+`ObservationAdjudicator` / `eval/contradiction.py` while keeping `SystemOnePort`
+(`TypeSafeSystemOneClient` primary and opt-in `OpenAIDecisionsClient`
+availability backup) as the sole adjudication engine, simplifying D174 and
+decoupling D140's generative `FactWindowReviewer` onto
+`REMEMBERSTACK_E3_NORMALIZE_MODEL`; see
+[System One fact adjudication](designs/jev_adjudication_design.md) and its
+[analysis](analysis/decision_api_only_adjudication.md).
 
 For classifying transient S3/object-store failures without re-enabling automatic
 boto retries (`ObjectStoreUnavailableError`, HTTP 503 with retryable structured

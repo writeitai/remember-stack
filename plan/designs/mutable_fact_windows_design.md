@@ -1,7 +1,10 @@
 # Mutable facts with one world-time window
 
-**Status:** D118, binding when merged; replaces the temporal fact design in
-D107/D110–D113 as specified in §10. Design acceptance is not runtime acceptance.
+**Status:** D118, binding current state; replaces the temporal fact design in
+D107/D110–D113 as specified in §10. Ordinary streaming fact adjudication runs
+exclusively on `SystemOnePort` ([System One fact adjudication](jev_adjudication_design.md),
+D126/D175), while D140 §8.2 post-hoc window review (`FactWindowReviewer`) stays
+generative on `ModelProviderPort`. Design acceptance is not runtime acceptance.
 **Date:** 2026-09-07.
 **Analysis:** [alternatives and independent audits](../analysis/lean_mutable_fact_windows.md).
 **Delivery:** [temporal work plan](../plans/temporal_clocks.md).
