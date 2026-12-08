@@ -225,9 +225,9 @@ apply. No new data store, model call, lock spanning inference or scheduler.
   `apply()` mismatches, deferring via `defer_fact_stream` even on the final
   ordinary delivery below the ledger's `smallint` ceiling `32767` without
   dead-lettering) under flapping tag writes, overlapping old/new worker rollout
-  recovery via `defer_fact_stream` (including on the final ordinary delivery)
-  from repeated attempt replacement without corrupting facts or stranding the
-  head, and maximum-size plus instruction-like metadata tests under the
+  recovery via `defer_fact_stream` (including on the final ordinary delivery
+  below the ledger's `smallint` ceiling `32767`) from repeated attempt
+  replacement without corrupting facts or stranding the head, and maximum-size plus instruction-like metadata tests under the
   8,000-char aggregate budget through both engines while preserving complete
   evidence membership.
 - Measure complete rendered input plus schema tokens against the full snapshot

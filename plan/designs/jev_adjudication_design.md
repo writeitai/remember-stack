@@ -550,7 +550,8 @@ are untouched. **Worker cutover:** D174 requires **quiescent worker replacement*
 rule (stop old fact workers before starting new ones); if old and new workers
 briefly overlap on one head, CAS protects committed facts while repeated
 attempt replacement (`prepare()` / publish loss retry) can occur until only one
-worker version remains, without corrupting facts or stranding the head.
+worker version remains, without corrupting facts or (below the work ledger's
+existing `smallint` ceiling `max_attempts = 32767`) stranding the head.
 **Per-delivery hash-driven retry cap:** `drain()` bounds consecutive
 hash-driven retries on one head — covering **both** hash-driven publication
 losses (retries before reaching `apply()`) and `apply()` `input_hash`
@@ -749,9 +750,9 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
      without dead-lettering) under flapping tag writes, and rollout tests
      covering pending/reused `fact_applications` and overlapping old/new
      workers recovering cleanly via `defer_fact_stream` (including on the final
-     ordinary delivery) from repeated attempt replacement without corrupting
-     facts or stranding the head under unchanged `adjudicator_version` /
-     `active_flush_version()`.
+     ordinary delivery below the ledger's `smallint` ceiling `32767`) from
+     repeated attempt replacement without corrupting facts or stranding the head
+     under unchanged `adjudicator_version` / `active_flush_version()`.
 2. **Regression benchmarks:**
    - Nate tournament win (`a80e17f7`) vs "fun experience" (`1104873b`): classified as `NEW`.
    - Nate Valorant final win (`58724598`) vs "in the final" (`3add09d3`): classified as `NEW`.
