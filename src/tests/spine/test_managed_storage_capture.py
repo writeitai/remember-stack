@@ -43,6 +43,10 @@ def test_unregistered_sidecars_and_reference_bodies_are_representation_artifacts
         ManagedStorageCaptureUnavailable, match="^capture_writer_class_unknown$"
     ):
         StorageCaptureCatalog._unreferenced_class(role="raw", key=key)
+    with pytest.raises(
+        ManagedStorageCaptureUnavailable, match="^capture_writer_class_unknown$"
+    ):
+        StorageCaptureCatalog._unreferenced_class(role="corpus", key=key)
 
 
 @pytest.mark.parametrize(
@@ -60,6 +64,11 @@ def test_unregistered_sidecars_and_reference_bodies_are_representation_artifacts
         f"{_PREFIX}/references/{_INPUT}.json",
         f"{_PREFIX}/references/{'z' * 64}.ndjson",
         f"{_PREFIX}/references/{'c' * 63}.ndjson",
+        f"{_PREFIX}/references/{'c' * 65}.ndjson",
+        f"{_PREFIX}/references/{'C' * 64}.ndjson",
+        f"{_PREFIX}/references/{_INPUT}xndjson",
+        f"{_PREFIX}/pageindex.json",
+        f"{_REPRESENTATION}/pageindexxjson",
         f"{_DOCUMENT}/{'z' * 64}/references/{_INPUT}.ndjson",
     ],
 )

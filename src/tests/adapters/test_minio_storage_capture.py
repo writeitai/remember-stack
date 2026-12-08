@@ -547,6 +547,7 @@ def test_capture_during_and_after_real_forget(
             record.component: int(record.measured_bytes)
             for record in result.manifest.component_records
         }
+        assert all(expected.values())
         assert {component: totals[component] for component in expected} == expected
 
     with engine.connect() as connection:
