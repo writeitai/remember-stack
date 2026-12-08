@@ -64,6 +64,20 @@ one check, and stored verdicts that still match the pairs it nominates are
 applied under the new rules without a call. See
 [Upgrades](/docs/self-hosting/upgrades#identity-merges-for-entities-that-share-a-name).
 
+**Native storage capture after a forget (D173).** In 0.22.24 a native storage
+capture of a deployment refused with `capture_native_reference_unmatched`
+once a forget had retired an original. A forget retires the record of an
+original that no surviving version uses and rewrites its locator to
+`forgotten/<content hash>`, under which nothing is stored; the capture catalog
+still required that locator as an object. The catalog now skips a retired
+original when no surviving version uses its content. The consumer also
+classifies three artifact keys that can still be present while a forget
+deletes them as unregistered representations: a structure sidecar, its
+pre-D79 location, and a supplied reference body. A missing object of a live
+record, a retired original that a surviving version still uses, and an unknown
+key still refuse. No migration. Native storage capture operators install the
+matching catalog helper and register the regenerated capture profile.
+
 ## 0.22.24 (December 2026)
 
 <Cloud>
