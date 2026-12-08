@@ -1,4 +1,4 @@
-"""Independent D152 resource preimage checks, not native cut qualification."""
+"""Managed storage writer grammar and independent D152 resource preimages."""
 
 from __future__ import annotations
 
@@ -15,6 +15,90 @@ from rememberstack.profiles.managed_storage_capture import _Spool
 from rememberstack.profiles.managed_storage_capture import (
     ManagedStorageCaptureUnavailable,
 )
+from rememberstack.profiles.managed_storage_capture import StorageCaptureCatalog
+
+_DOCUMENT = "00000000-0000-0000-0000-000000000001"
+_PREFIX = f"{_DOCUMENT}/{'a' * 64}"
+_REPRESENTATION = f"{_PREFIX}/00000000-0000-0000-0000-000000000002"
+_GENERATION = "00000000-0000-0000-0000-000000000003"
+_INPUT = "c" * 64
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        f"{_REPRESENTATION}/pageindex.json",
+        f"{_REPRESENTATION}/structure/{_GENERATION}/pageindex.json",
+        f"{_PREFIX}/references/{_INPUT}.ndjson",
+    ],
+)
+def test_unregistered_sidecars_and_reference_bodies_are_representation_artifacts(
+    key: str,
+) -> None:
+    assert (
+        StorageCaptureCatalog._unreferenced_class(role="artifacts", key=key)
+        == "artifacts.unregistered_representation"
+    )
+    with pytest.raises(
+        ManagedStorageCaptureUnavailable, match="^capture_writer_class_unknown$"
+    ):
+        StorageCaptureCatalog._unreferenced_class(role="raw", key=key)
+    with pytest.raises(
+        ManagedStorageCaptureUnavailable, match="^capture_writer_class_unknown$"
+    ):
+        StorageCaptureCatalog._unreferenced_class(role="corpus", key=key)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        f"{_REPRESENTATION}/extra/pageindex.json",
+        f"{_REPRESENTATION}/structure/pageindex.json",
+        f"{_REPRESENTATION}/structure/{_GENERATION}/other.json",
+        f"{_REPRESENTATION}/structure/{_GENERATION}/pageindex.ndjson",
+        f"{_REPRESENTATION}/structure/not-a-uuid/pageindex.json",
+        f"{_REPRESENTATION}/structure/{_GENERATION}/extra/pageindex.json",
+        f"{_REPRESENTATION}/structure/{_GENERATION}/pageindex.json/extra",
+        f"{_REPRESENTATION}/references/{_INPUT}.ndjson",
+        f"{_PREFIX}/references/{_INPUT}/body.ndjson",
+        f"{_PREFIX}/references/{_INPUT}.json",
+        f"{_PREFIX}/references/{'z' * 64}.ndjson",
+        f"{_PREFIX}/references/{'c' * 63}.ndjson",
+        f"{_PREFIX}/references/{'c' * 65}.ndjson",
+        f"{_PREFIX}/references/{'C' * 64}.ndjson",
+        f"{_PREFIX}/references/{_INPUT}xndjson",
+        f"{_PREFIX}/pageindex.json",
+        f"{_REPRESENTATION}/pageindexxjson",
+        f"{_DOCUMENT}/{'z' * 64}/references/{_INPUT}.ndjson",
+    ],
+)
+def test_unregistered_artifact_near_misses_fail_closed(key: str) -> None:
+    with pytest.raises(
+        ManagedStorageCaptureUnavailable, match="^capture_writer_class_unknown$"
+    ):
+        StorageCaptureCatalog._unreferenced_class(role="artifacts", key=key)
+
+
+def test_unregistered_upload_accepts_managed_upload_id() -> None:
+    upload_id = "aZ0_-" * 6 + "aZ"
+    assert (
+        StorageCaptureCatalog._unreferenced_class(
+            role="raw", key=f"uploads/{upload_id}"
+        )
+        == "raw.unregistered_upload"
+    )
+
+
+@pytest.mark.parametrize(
+    "upload_id", ["a" * 31, "a" * 33, "a" * 31 + ".", "a" * 32 + "/child"]
+)
+def test_unregistered_upload_near_misses_fail_closed(upload_id: str) -> None:
+    with pytest.raises(
+        ManagedStorageCaptureUnavailable, match="^capture_writer_class_unknown$"
+    ):
+        StorageCaptureCatalog._unreferenced_class(
+            role="raw", key=f"uploads/{upload_id}"
+        )
 
 
 def test_resource_set_matches_independent_document_and_keeps_zero(

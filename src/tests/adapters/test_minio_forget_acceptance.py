@@ -22,6 +22,7 @@ copied out with ``COPY``, which is the data ``pg_dump`` writes.
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Callable
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -229,7 +230,8 @@ def buckets(minio_settings: MinIOSettings) -> Iterator[_Buckets]:
         ),
     )
     names = {
-        role: f"d159-{role}-{uuid4().hex[:12]}" for role in ("raw", "art", "corpus")
+        role: base64.b32encode(uuid4().bytes).decode().rstrip("=").lower()
+        for role in ("raw", "art", "corpus")
     }
     for name in names.values():
         MinIOObjectStore(bucket=name, client=client).ensure_bucket()
@@ -311,10 +313,11 @@ class _Stack:
         )
         self.converter = Worker(ledger=ledger, registry=registry)
         self.receipts = ControlledReceipts()
+        self.readiness = ControlledReadiness()
         self.meter = ManagedMeterCatalog(
             engine=engine,
             receipts=self.receipts,
-            readiness=cast(PipelineReadinessCatalog, ControlledReadiness()),
+            readiness=cast(PipelineReadinessCatalog, self.readiness),
         )
         self.folder = folder
         self.runner = SyncCycleRunner(
@@ -397,9 +400,9 @@ def _bootstrap(engine: Engine, buckets: _Buckets) -> None:
             slug="forget-acceptance",
             name="Forget acceptance",
             default_language="en",
-            raw_bucket=buckets.names["raw"],
-            artifacts_bucket=buckets.names["art"],
-            corpusfs_bucket=buckets.names["corpus"],
+            raw_bucket="s3://" + buckets.names["raw"],
+            artifacts_bucket="s3://" + buckets.names["art"],
+            corpusfs_bucket="s3://" + buckets.names["corpus"],
         )
     )
 

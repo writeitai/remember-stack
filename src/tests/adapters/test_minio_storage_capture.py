@@ -34,8 +34,11 @@ from rememberstack.core.corpus_export import desired_export_revision
 from rememberstack.core.corpus_export import json_bytes
 from rememberstack.core.corpus_export import READER_PAGE
 from rememberstack.core.storage_capture import capture_request_id
+from rememberstack.core.storage_capture import terminal_receipt_digest
 from rememberstack.model import DeploymentBootstrapInput
+from rememberstack.model import DocumentUpload
 from rememberstack.model import ObjectKey
+from rememberstack.model.storage_capture import StorageCapturePage
 from rememberstack.model.storage_capture import StorageMember
 from rememberstack.profiles.managed_storage_capture import _digest
 from rememberstack.profiles.managed_storage_capture import (
@@ -47,15 +50,24 @@ from rememberstack.profiles.storage_capture_profile import ManagedFilesystemBind
 from rememberstack.profiles.storage_capture_profile import ManagedStorageCaptureProfile
 from rememberstack.profiles.storage_capture_profile import ManagedStoreBindings
 from rememberstack.spine import DeploymentBootstrapper
+from rememberstack.spine import ForgetCatalog
 from rememberstack.spine.corpus_export import CorpusReaderCatalog
 from rememberstack.spine.corpus_publication import CorpusPublicationCatalog
+from rememberstack.spine.references import ReferenceCatalog
 from rememberstack.spine.storage_capture_catalog import install_native_capture_catalog
 from rememberstack.spine.storage_capture_guard import install_native_relation_guard
 from rememberstack.spine.storage_capture_view import NativeStorageCaptureCatalog
 from rememberstack.workers.corpus_publication import CorpusPublisher
+from rememberstack.workers.lane_checkpoints import ObjectStoreLaneCheckpoints
+from tests.adapters.test_minio_forget_acceptance import _bootstrap
+from tests.adapters.test_minio_forget_acceptance import _Buckets
+from tests.adapters.test_minio_forget_acceptance import _DEPLOYMENT_ID
+from tests.adapters.test_minio_forget_acceptance import _Stack
+from tests.adapters.test_minio_forget_acceptance import buckets as buckets
 from tests.adapters.test_minio_object_operations import minio_settings as minio_settings
 from tests.corpus_export_support import authority
 from tests.corpus_export_support import digest
+from tests.spine.test_managed_metering_sql import _due
 from tests.storage_capture_support import CaptureStore
 from tests.storage_capture_support import DiskEvidence
 from tests.storage_capture_support import FIXTURES
@@ -113,6 +125,11 @@ def native_roles(engine: Engine) -> Iterator[NativeRoles]:
                 "GRANT pg_read_all_settings TO {} WITH INHERIT TRUE, SET FALSE"
             ).format(sql.Identifier(definer))
         )
+        assert admin.execute(
+            "SELECT has_table_privilege(%s, 'public.forgets', 'SELECT'),"
+            " has_table_privilege(%s, 'public.forgets', 'SELECT')",
+            (definer, collector),
+        ).fetchone() == (True, False)
         install_native_relation_guard(
             connection=admin, definer_role=definer, collector_role=collector
         )
@@ -179,6 +196,34 @@ class LiveTree:
             identity_key=SecretStr("fixture-only"),
         )
         return catalog, request, provider
+
+
+def _capture_profile(
+    *, deployment_id: UUID, engine: Engine, stores: dict[str, CaptureStore]
+) -> ManagedStorageCaptureProfile:
+    native = ManagedStorageCaptureProfile.model_validate_json(
+        json.dumps(
+            json.loads((FIXTURES / "live_corpus_profile.json").read_bytes())["profile"]
+        )
+    ).native
+    return build_managed_storage_profile(
+        native=native,
+        bindings=ManagedStoreBindings(
+            deployment_id=deployment_id.hex,
+            postgres_database_name=str(engine.url.database),
+            provider_organisation_id="1" * 32,
+            provider_cell_id="cell-1",
+            filesystems=tuple(
+                ManagedFilesystemBinding(
+                    role=role, filesystem_id=stores[role].filesystem
+                )
+                for role in ("artifacts", "corpus", "raw")
+            ),
+        ),
+        managed_runtime_source_digest="6" * 64,
+        provider_profile_digest="a" * 64,
+        provider_clock_profile_digest="b" * 64,
+    )
 
 
 @pytest.fixture
@@ -274,7 +319,7 @@ def live_tree(
                 version_id=UUID(int=2000 + number),
                 representation_id=UUID(int=3000 + number),
                 structure_generation_id=UUID(int=4000 + number),
-                title=("Published", "Updating", "Forgotten", "Stale")[number],
+                title=("Published", "Updating", "Hidden", "Stale")[number],
                 placement_path=None if number == 0 else "Finance/Reports",
             ),
         )
@@ -307,28 +352,8 @@ def live_tree(
         )
     with readers.documents(deployment_id=source.deployment_id) as rows:
         documents = tuple(rows)
-    native = ManagedStorageCaptureProfile.model_validate_json(
-        json.dumps(
-            json.loads((FIXTURES / "live_corpus_profile.json").read_bytes())["profile"]
-        )
-    ).native
-    profile = build_managed_storage_profile(
-        native=native,
-        bindings=ManagedStoreBindings(
-            deployment_id=source.deployment_id.hex,
-            postgres_database_name=str(engine.url.database),
-            provider_organisation_id="1" * 32,
-            provider_cell_id="cell-1",
-            filesystems=tuple(
-                ManagedFilesystemBinding(
-                    role=role, filesystem_id=stores[role].filesystem
-                )
-                for role in ("artifacts", "corpus", "raw")
-            ),
-        ),
-        managed_runtime_source_digest="6" * 64,
-        provider_profile_digest="a" * 64,
-        provider_clock_profile_digest="b" * 64,
+    profile = _capture_profile(
+        deployment_id=source.deployment_id, engine=engine, stores=stores
     )
     try:
         yield LiveTree(
@@ -350,11 +375,246 @@ def _put(state: LiveTree, name: str) -> None:
     )
 
 
+def test_capture_during_and_after_real_forget(
+    native_roles: NativeRoles, buckets: _Buckets, tmp_path: Path
+) -> None:
+    engine = native_roles.engine
+    _bootstrap(engine, buckets)
+    stack = _Stack(
+        engine=engine, buckets=buckets, folder=tmp_path, catalog_engine=engine
+    )
+    target = stack.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="target.md",
+            mime="text/markdown",
+            content=b"# Target\n\nDana Novak works for Acme.\n",
+        ),
+    )
+    shared_bytes = b"# Shared\n\nThe billing migration finishes in March.\n"
+    shared = stack.ingestor.ingest_observed(
+        deployment_id=_DEPLOYMENT_ID,
+        source_kind="intranet",
+        source_ref="shared/forgotten",
+        upload=DocumentUpload(
+            filename="shared.md", mime="text/markdown", content=shared_bytes
+        ),
+        versioning_mode="snapshot",
+        source_modified_at=None,
+        source_version_ref=None,
+        sync_cycle_id=None,
+    )
+    control = stack.ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="control.md", mime="text/markdown", content=shared_bytes
+        ),
+    )
+    assert (
+        shared.doc_id != control.doc_id and shared.content_hash == control.content_hash
+    )
+    ReferenceCatalog(engine=engine, artifact_store=stack.artifacts).set_references(
+        deployment_id=_DEPLOYMENT_ID,
+        doc_id=target.doc_id,
+        version_id=target.version_id,
+        body=b'{"kind":"cites","target":{"source_kind":"upload","source_ref":"policy"}}\n',
+    )
+    stack.process()
+    stack.readiness.ready.update((target.version_id, control.version_id))
+    _due(engine=engine)
+    stack.meter.drain_once()
+    target_receipt = next(
+        receipt
+        for receipt in stack.receipts.outcomes
+        if receipt.document_version_id == str(target.version_id)
+    )
+    assert target_receipt.outcome == "succeeded"
+
+    checkpoint_prefix = f"{target.doc_id}/{target.content_hash}/conversion-checkpoints/"
+    ObjectStoreLaneCheckpoints(
+        object_store=stack.artifacts, prefix=checkpoint_prefix
+    ).save(lane="test-lane", fingerprint="target conversion", payload=b"{}")
+    stores = {
+        "artifacts": CaptureStore(stack.artifacts, buckets.names["art"]),
+        "corpus": CaptureStore(stack.corpus, buckets.names["corpus"]),
+        "raw": CaptureStore(stack.raw, buckets.names["raw"]),
+    }
+    state = LiveTree(
+        native_roles,
+        stores,
+        (),
+        _capture_profile(deployment_id=_DEPLOYMENT_ID, engine=engine, stores=stores),
+        DiskEvidence(tmp_path / "evidence"),
+    )
+    target_corpus = stack.corpus_folder(target.doc_id)
+    shared_corpus = stack.corpus_folder(shared.doc_id)
+    assert target_corpus and shared_corpus and stack.corpus_folder(control.doc_id)
+    raw_keys = tuple(stores["raw"].iter_capture_key_candidates())
+    target_raw = next(key for key in raw_keys if key.startswith(f"{target.doc_id}/"))
+    control_raw = next(key for key in raw_keys if key.startswith(f"{shared.doc_id}/"))
+    artifact_keys = tuple(stores["artifacts"].iter_capture_key_candidates())
+    forgotten_keys = {
+        ("raw", target_raw),
+        *(("corpus", key) for key in (*target_corpus, *shared_corpus)),
+        *(
+            ("artifacts", key)
+            for key in artifact_keys
+            if key.startswith((f"{target.doc_id}/", f"{shared.doc_id}/"))
+        ),
+    }
+    control_keys = {
+        ("raw", control_raw),
+        *(
+            ("artifacts", key)
+            for key in artifact_keys
+            if key.startswith(f"{control.doc_id}/")
+        ),
+    }
+    target_artifacts = [
+        key for key in artifact_keys if key.startswith(f"{target.doc_id}/")
+    ]
+    assert any("/structure/" in key for key in target_artifacts)
+    assert any("/references/" in key for key in target_artifacts)
+    assert any(key.startswith(checkpoint_prefix) for _, key in forgotten_keys)
+    control_blocks = next(
+        key for _, key in control_keys if key.endswith("/blocks.json")
+    )
+
+    forget_ids = (stack.forget(target.doc_id), stack.forget(shared.doc_id))
+    forgets = ForgetCatalog(engine=engine)
+    # Commit the real sweeps' PostgreSQL steps while all objects are still stored.
+    for forget_id in forget_ids:
+        forget = forgets.record(deployment_id=_DEPLOYMENT_ID, forget_id=forget_id)
+        assert forgets.sweep_postgres(forget=forget).removed
+    for completed in (False, True):
+        if completed:
+            for forget_id in forget_ids:
+                stack.settle(forget_id)
+        catalog, request, provider = state.capture()
+        result = catalog.capture_once(request=request)
+        members = [
+            member
+            for body in result.iter_page_bytes()
+            for member in StorageCapturePage.model_validate_json(body).members
+        ]
+        refs = {
+            member.resource_identity for member in members if member.kind == "reference"
+        }
+        assert {provider.keys[key] for key in control_keys} <= refs
+        retired_id = catalog._native_opaque(
+            native_class="content_objects.raw_uri", native_id=target.content_hash
+        )
+        assert all(member.opaque_id != retired_id for member in members)
+        terminal = next(
+            member
+            for member in members
+            if member.kind == "processing_outcome"
+            and member.measurement_id == target_receipt.measurement_id.hex
+        )
+        assert terminal.outcome == "succeeded"
+        assert terminal.opaque_id == target_receipt.measurement_id.hex
+        assert terminal.receipt_digest == terminal_receipt_digest(
+            outcome=target_receipt
+        )
+
+        remaining = forgotten_keys.intersection(provider.keys)
+        assert remaining == (set() if completed else forgotten_keys)
+        remaining_paths = {provider.keys[key] for key in remaining}
+        assert refs.isdisjoint(remaining_paths)
+        observations = {
+            member.resource_evidence_digest: member.purpose
+            for member in members
+            if member.kind == "resource_observation"
+        }
+        key_by_path = {path: key for key, path in provider.keys.items()}
+        expected = {"canonical_object": 0, "p3_origin": 0}
+        for page in provider.pages:
+            for item in page.items:
+                role, key = key_by_path[item.path_id]
+                if (role, key) in remaining:
+                    evidence = _digest(
+                        domain="rememberstack.storage_provider_item.v1", record=item
+                    )
+                    assert observations[evidence] == (
+                        "paid_checkpoint"
+                        if key.startswith(checkpoint_prefix)
+                        else "staging"
+                    )
+                else:
+                    component = "p3_origin" if role == "corpus" else "canonical_object"
+                    expected[component] += int(item.logical_bytes)
+        totals = {
+            record.component: int(record.measured_bytes)
+            for record in result.manifest.component_records
+        }
+        assert all(expected.values())
+        assert {component: totals[component] for component in expected} == expected
+
+    with engine.connect() as connection:
+        row = connection.execute(
+            text(
+                "SELECT purged_at, raw_uri FROM content_objects WHERE content_hash=:hash"
+            ),
+            {"hash": target.content_hash},
+        ).one()
+        assert row.purged_at is not None
+        assert row.raw_uri == f"forgotten/{target.content_hash}"
+        assert connection.execute(
+            text(
+                "SELECT purged_at, raw_uri FROM content_objects WHERE content_hash=:hash"
+            ),
+            {"hash": shared.content_hash},
+        ).one() == (None, control_raw)
+    assert stack.original(control.doc_id) == shared_bytes
+
+    for role, name in (("raw", control_raw), ("artifacts", control_blocks)):
+        store = stores[role].store
+        key = ObjectKey(name)
+        body = store.read_bytes(key=key)
+        storage_class = store.storage_class_of(key=key)
+        assert storage_class in {"cold", "hot"}
+        store.purge_objects(keys=(key,), prefixes=())
+        catalog, request, _ = state.capture()
+        with pytest.raises(
+            ManagedStorageCaptureUnavailable,
+            match="^capture_native_reference_unmatched$",
+        ):
+            catalog.capture_once(request=request)
+        store.write_bytes(key=key, content=body, storage_class=storage_class)
+
+    for role in ("artifacts", "raw"):
+        store = stores[role].store
+        key = ObjectKey("unclassified.bin")
+        store.write_bytes(key=key, content=b"unknown", storage_class="cold")
+        catalog, request, _ = state.capture()
+        with pytest.raises(
+            ManagedStorageCaptureUnavailable, match="^capture_writer_class_unknown$"
+        ):
+            catalog.capture_once(request=request)
+        store.purge_objects(keys=(key,), prefixes=())
+
+    # Model data upgraded from the earlier forget. A surviving lineage still
+    # uses these bytes even though their original was retired and erased.
+    with engine.begin() as connection:
+        connection.execute(
+            text("""UPDATE content_objects SET purged_at=now(),
+                raw_uri='forgotten/' || content_hash, byte_size=NULL,
+                mime='application/x-forgotten' WHERE content_hash=:hash"""),
+            {"hash": control.content_hash},
+        )
+    stack.raw.purge_objects(keys=(ObjectKey(control_raw),), prefixes=())
+    catalog, request, _ = state.capture()
+    with pytest.raises(
+        ManagedStorageCaptureUnavailable, match="^capture_native_reference_unmatched$"
+    ):
+        catalog.capture_once(request=request)
+
+
 def test_live_tree_classes_and_separate_original_quantities(
     live_tree: LiveTree,
 ) -> None:
     state = live_tree
-    published, updating, forgotten, stale = state.documents
+    published, updating, hidden, stale = state.documents
     with state.roles.engine.begin() as connection:
         connection.execute(
             text(
@@ -362,13 +622,13 @@ def test_live_tree_classes_and_separate_original_quantities(
             ),
             {"id": updating.doc_id},
         )
-        # Simulate retained provider copies after a forget/restore: no live
-        # served reading or friendly cleanup path survives in DB authority.
+        # A soft-deleted row has no served reading or recorded folder. Its
+        # original and representation references still exist.
         connection.execute(
             text(
                 "UPDATE documents SET deleted_at=now(), current_version_id=NULL, corpus_paths=NULL WHERE doc_id=:id"
             ),
-            {"id": forgotten.doc_id},
+            {"id": hidden.doc_id},
         )
         # A non-null old marker must fail even if invalidation was omitted.
         connection.execute(
@@ -411,7 +671,7 @@ def test_live_tree_classes_and_separate_original_quantities(
                     or name == extra
                     or any(
                         name.startswith(document.path + "/")
-                        for document in (updating, forgotten, stale)
+                        for document in (updating, hidden, stale)
                     )
                 )
                 assert purpose == ("staging" if excluded else "projection_origin"), name

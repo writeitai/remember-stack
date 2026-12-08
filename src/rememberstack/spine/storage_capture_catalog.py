@@ -149,7 +149,7 @@ BEGIN
       public.documents, public.document_versions, public.document_metadata,
       public.document_sections, public.knowledge_artifacts,
       public.knowledge_compilations, public.knowledge_plan_runs,
-      public.managed_ingest_measurements,
+      public.forgets, public.managed_ingest_measurements,
       public.managed_ingest_outcomes IN ACCESS SHARE MODE NOWAIT;
   ELSE
     IF (SELECT count(*) FROM public.deployments) <> 1
@@ -188,10 +188,17 @@ BEGIN
   ELSIF section = 'references' THEN
     WITH native_references AS (
       SELECT 'content_objects.raw_uri'::text AS native_class,
-        content_hash AS native_id,'raw'::text AS store_role,raw_uri AS locator,
-        'object'::text AS locator_kind,byte_size::text AS recorded_bytes,
-        NULL::text AS native_state,content_hash AS recorded_digest FROM public.content_objects
-        WHERE deployment_id=native_scope
+        o.content_hash AS native_id,'raw'::text AS store_role,o.raw_uri AS locator,
+        'object'::text AS locator_kind,o.byte_size::text AS recorded_bytes,
+        NULL::text AS native_state,o.content_hash AS recorded_digest
+        FROM public.content_objects o
+        WHERE o.deployment_id=native_scope
+          -- Use the same surviving-version test as _RETIRE_ORIGINALS.
+          AND (o.purged_at IS NULL OR EXISTS (
+            SELECT 1 FROM public.document_versions v
+            WHERE v.deployment_id=o.deployment_id AND v.content_hash=o.content_hash
+              AND NOT EXISTS (SELECT 1 FROM public.forgets f
+                              WHERE f.deployment_id=v.deployment_id AND f.doc_id=v.doc_id)))
       UNION ALL
       SELECT 'document_representations.'||u.field,r.representation_id::text,
         'artifacts',u.locator,'object',NULL,r.status,

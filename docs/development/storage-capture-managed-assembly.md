@@ -81,7 +81,7 @@ the fixed authenticated SSH command, without another provider truth parser.
 
 For every selected Project, construct a `ManagedStorageCaptureInput` with
 `request=profile.request(cut_at_unix_us=...)`, `profile`, `collector_connect`,
-`stores` (exact `raw`, `artifacts`, `corpus`, `forget` capabilities),
+`stores` (exact `raw`, `artifacts`, `corpus` capabilities),
 `evidence_store`, `identity_key` (existing meter key) and `provider_grant` (the
 existing finite provider capture grant), all as named arguments. The native
 connection factory opens a fresh idle ordinary collector connection at the
@@ -93,8 +93,8 @@ The profile builder accepts `native: NativeCaptureProfile`,
 `bindings: ManagedStoreBindings`, `managed_runtime_source_digest`,
 `provider_profile_digest`, and `provider_clock_profile_digest`.
 Bindings contain actual deployment UUID32, PostgreSQL database, provider
-organisation UUID32, literal cell, and exactly four distinct filesystem
-bindings in `artifacts`, `corpus`, `forget`, `raw` role order. Load independently
+organisation UUID32, literal cell, and exactly three distinct filesystem
+bindings in `artifacts`, `corpus`, `raw` role order. Load independently
 accepted exact source/schema/image/clock documents and bounds; generating
 these models never establishes their qualification. No native witness or
 persistence fallback is manufactured inside the engine.
@@ -113,6 +113,23 @@ all provider items in both directions, preserving actual zero, failed raw
 originals, excluded exposure and committed terminal members. Unknown ownership,
 unsupported K/link/legacy projection state or missing evidence refuses.
 
+After a forget sweep commits its PostgreSQL transaction, an original drops
+out of the catalog when its row is retired and no surviving version uses its
+content. A version survives for this check when its document has no forget
+record. Shared originals stay referenced. A retired row still used by a
+surviving version requires a match and an absent object refuses the capture.
+Committed ingest outcomes remain terminal members with the same receipt digest.
+
+The forgotten document's unreferenced objects that remain after the transaction
+use the ordinary writer grammar. Raw originals, managed direct uploads with
+32-character IDs, representation files (including both structure sidecar
+layouts and supplied reference bodies), and unreferenced corpus folder files
+are observed as `staging`. Conversion checkpoints are observed as
+`paid_checkpoint`. Neither purpose adds object bytes to a component. Shared
+navigation stays in `p3_origin`. If an object is deleted between the provider's
+cut and the consumer's name or body read, the capture can refuse and the next
+cut is taken. Unknown keys still refuse.
+
 Corpus classification requires the served reading's publication marker to equal
 its current DB-input/default-policy digest and `corpus_paths` to contain exactly
 that desired folder. Known original copies and reader derivatives count in
@@ -121,7 +138,7 @@ there too; incomplete/orphan folders are excluded staging. Unknown corpus keys
 refuse completion. Corpus originals, derivatives and navigation have separate
 native classes using the existing `projection_origin` purpose. Capture reads no
 snapshot registry or mutable corpus manifest. The native guard and reader require
-exact schema head `p9_52_0073`. The historical snapshot relation remains because
+exact schema head `p9_74_0095`. The historical snapshot relation remains because
 `/operations.latest_projections` still reads it; no migration or public API change
 is part of this classification update.
 
@@ -137,7 +154,7 @@ When `writeitai/ultimate-memory-cloud` pins this engine:
 
 - Rebuild the pinned engine/runtime artifacts and update `runtime/engine.lock`.
   Regenerate the native source, expected schema definition/profile and native
-  qualification/profile preimages for `p9_52_0073`, including the new corpus
+  qualification/profile preimages for `p9_74_0095`, including the corpus
   page and `spine/corpus_export.py`'s served selector, plus
   `core/corpus_export.py`'s builder policy, reader-kind registry, original naming
   and revision function and `model/conversion.py`'s asset-name contract. The
@@ -151,13 +168,13 @@ When `writeitai/ultimate-memory-cloud` pins this engine:
   original bytes and identities. This engine fixture's synthetic hashes are
   test inputs and must never be installed as deployment pins.
 - Reinstall **both** `install_native_relation_guard` and
-  `install_native_capture_catalog` on each migrated Project DB under the existing
-  restricted roles. The fixed catalog now pins `documents`, versions, metadata
-  and sections in addition to its previous E0 relations, reads the same served
-  selection as publication, and ignores historical projection rows. Requalify
-  installed function bytes/owners/search paths/ACLs, original-view timing and
-  nonempty live-tree quantities before accepting new chargeable evidence.
-- Keep the existing `raw`, `artifacts`, `corpus`, `forget` store bindings and
+  `install_native_capture_catalog` on each Project DB for the engine release
+  under the existing restricted roles. The fixed catalog pins `forgets` in the
+  same original view as the document versions and content objects. It reads the
+  same served selection as publication and ignores historical projection rows.
+  Requalify installed function bytes/owners/search paths/ACLs, original-view
+  timing and nonempty live-tree quantities before accepting new chargeable evidence.
+- Keep the existing `raw`, `artifacts`, `corpus` store bindings and
   `capture_storage_batch` call. No new store role, runtime callback, corpus
   manifest reader, scheduler or wire purpose/component is required. The three
   new included native classes use `projection_origin`/`p3_origin`; the incomplete
