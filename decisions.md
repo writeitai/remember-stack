@@ -7479,11 +7479,12 @@ tests cover born-digital, scanned and mixed PDFs without a text-layer escape.
 > **D175 refinement (2026-12-08).** With `REMEMBERSTACK_FACT_MODEL` and the
 > generative fact prompt (`_IN_FORCE_GUIDANCE`) removed by
 > [D175](#d175-decision-api-only-adjudication):
-> - Ordinary streaming placement dates single-interval periodised new facts
->   (including the first fact, with 0 network calls) via `_jev_new_fact()` and
->   leaves multi-fact `updates = ()`; when a later edition ends an earlier
->   edition's derived `source_in_force`, stale `period_basis` queues
->   `FactWindowReviewer` to close the earlier fact's window.
+> - Ordinary streaming placement dates single-interval periodised new facts for
+>   the first-fact shortcut (0 network calls) and `NEW` verdicts at or above
+>   `confidence_floor` via `_jev_new_fact()` (sub-floor coexistence leaves
+>   `window = None`), leaving multi-fact `updates = ()`; when a later edition
+>   ends an earlier edition's derived `source_in_force`, stale `period_basis`
+>   queues `FactWindowReviewer` to close the earlier fact's window.
 > - D140 §8.2's post-hoc `FactWindowReviewer` (item 3) stays generative on
 >   `ModelProviderPort` (inheriting the deployment's chat provider and ZDR
 >   routing) and takes its model from `E3Settings.normalize_model`

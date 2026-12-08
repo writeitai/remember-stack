@@ -74,11 +74,12 @@ literal-object arm. (A unified typed table *was* designed and rejected — see �
 
 On the streaming Decision-API path (`FactAdjudicator`, `updates = ()`,
 `contradict_with = ()`), E3 writes:
-- **Headcount measurements:** O1 ("Acme's headcount was 500", `valid_from = 2023-12-31`, open)
-  from Doc B, and O2 ("Acme now employs around 600 people", `valid_from = 2025-01`,
-  open) as a distinct `NEW` observation from Doc C. Both dated observations
-  stand in history ordered by `valid_from` (a later report does not silently
-  overwrite or cap an earlier reported measurement).
+- **Headcount measurements:** O1 ("Acme's headcount was 500", bounded to its
+  reported date `[2023-12-31, 2024-01-01)`, `day`) from Doc B, and O2 ("Acme now
+  employs around 600 people", `valid_from = 2025-01`, `open` as an explicitly
+  ongoing state) as a distinct `NEW` observation from Doc C. Both dated
+  observations stand in history ordered by `valid_from` (a later report does
+  not silently overwrite or cap an earlier reported measurement).
 - **Periodised policy rule (D140 §8.2):** when the 2025 fee schedule takes
   effect on `2025-01-01`, the 2025 assertion opens a new observation for \$75
   with `[2025-01-01, open)` via `_jev_new_fact()`, while the 2024 claim's
@@ -191,9 +192,9 @@ vector cache and no generative small-to-frontier LLM ladder:
 
 | step | what happens |
 |---|---|
-| Doc B → "headcount 500 (year-end 2023)" | No candidates on Acme → `_sole_new_fact` inserts **O1** (`statement`="Acme headcount 500", `valid_from`=2023-12-31, open) with 0 model calls. |
-| Doc C → "≈600" (2025) | Candidate nomination surfaces O1; System One classifies the 600 statement as `NEW` (distinct proposition/value) → inserts **O2** (`statement`="Acme headcount 600", `valid_from`=2025-01, open). Both rows and their `observation_adjudications` receipts persist. |
-| Periodised amendment (D140 §8.2) | When a later edition of a periodised policy/statute ends an earlier edition's in-force window, `FactWindowReviewer` closes O1's `valid_until` to the new edition's start and writes an `observation_adjudications` row with before/after bounds. |
+| Doc B → "headcount 500 (year-end 2023)" | No candidates on Acme → `_sole_new_fact` inserts **O1** (`statement`="Acme headcount 500", `[2023-12-31, 2024-01-01)`, `day`) with 0 model calls. |
+| Doc C → "now employs ≈600" (2025) | Candidate nomination surfaces O1; System One classifies the ongoing 600 statement as `NEW` (distinct proposition/value) → inserts **O2** (`statement`="Acme headcount 600", `valid_from`=2025-01, `open`). Both rows and their `observation_adjudications` receipts persist. |
+| Periodised fee amendment (D140 §8.2) | When the 2025 fee schedule (`$75`, in force from `2025-01-01`) ends the 2024 edition's derived `source_in_force`, `FactWindowReviewer` closes the `$50` fee observation's `valid_until` to `2025-01-01` and writes an `observation_adjudications` row with before/after bounds. |
 
 **Both-stand — conflicting FY2023 revenue.** Doc B "FY2023 revenue \$5M" and
 Doc D "FY2023 revenue \$7M" are adjudicated over System One: either the
