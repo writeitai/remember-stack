@@ -903,8 +903,9 @@ result was published on it. D171's generation `resolver-2026.12b` replaces
 the pin without a new protocol name: a stated exception to the rule above,
 made once. The protocol fingerprint contains the pin, and the commands that
 execute or continue a run compare its recorded pins with the current
-protocol, so a run started on the earlier pin cannot be continued, and two
-Full-v49 runs are comparable only when their fingerprints are equal.
+protocol, so a run started on the earlier pin cannot be continued, and runs
+are pooled under one recorded identity only when their fingerprints are
+equal.
 
 **The same exception covers D172's pin, and no more.** The first `conv-42`
 ingestion on Full-v49 also showed that D166's job, as Full-v49 pinned it, did

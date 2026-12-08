@@ -274,10 +274,11 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   anchor is still valid, unless an effective explicit cannot-link separates
   that entity's closure from the closure of another entity bound to the
   document and name under any contract; the mention then takes the cascade,
-  as before D171. With several, T4 is asked about those entities (the
-  default, then those with profile evidence, cut at the blocking limit but
-  never below two): its confident match is committed, otherwise the
-  document's default (`document_default`), and nothing is minted. A decision
+  as before D171. With several, those entities are the candidates (the
+  default, then those with profile evidence, then the rest, cut at the
+  blocking limit but never below two). T4 is asked when one other than the
+  default has profile evidence: its confident match is committed, otherwise
+  the document's default (`document_default`), and nothing is minted. A decision
   reached outside the lemma lock commits only if those entities are
   unchanged, so concurrent mentions of a new name end on one entity. Each
   row records the contract that last wrote it; `document-t0-v1` rows give a
