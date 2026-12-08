@@ -1,7 +1,5 @@
 """Shared provider-boundary values with no dependency on other application layers."""
 
-from rememberstack.model.adjudication import ObservationOutcome
-from rememberstack.model.adjudication import ObservationVerdict
 from rememberstack.model.adjudication import RelationUpsert
 from rememberstack.model.adjudication import ReviewDecisionError
 from rememberstack.model.adjudication import ReviewItem
@@ -566,8 +564,6 @@ __all__ = (
     "ObservationAssertion",
     "ObservationCandidate",
     "ObservationForEmbedding",
-    "ObservationOutcome",
-    "ObservationVerdict",
     "OperationBundlePlan",
     "OperationStep",
     "OperationalScaleMeasurement",

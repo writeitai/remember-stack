@@ -26,8 +26,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from tests.surfaces.d143_defaults_capture import capture_defaults
 from tests.surfaces.d143_defaults_capture import capture_layers_off
 from tests.surfaces.d143_defaults_capture import render
@@ -35,11 +33,8 @@ from tests.surfaces.d143_defaults_capture import render
 _FIXTURE = Path(__file__).with_name("fixtures") / "d143_defaults.json"
 
 
-def test_unconfigured_defaults_equal_the_pre_d143_capture(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_unconfigured_defaults_equal_the_pre_d143_capture() -> None:
     """§9.1: every captured default is byte-identical to the pre-D143 base."""
-    monkeypatch.delenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE")
     expected = _FIXTURE.read_text(encoding="utf-8")
     current = capture_defaults()
     baseline = json.loads(expected)

@@ -46,16 +46,15 @@ from rememberstack.spine.catalog_contract import EXPECTED_HASH_PARENTS
 from rememberstack.spine.catalog_contract import EXPECTED_RANGE_PARENTS
 from rememberstack.spine.catalog_contract import verify_schema
 from rememberstack.spine.fact_adjudication import FACT_NORMALIZER_VERSION
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
-from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION
+from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION_JEV
 from rememberstack.spine.fact_applications import FactApplicationCatalog
 from rememberstack.spine.lifecycle import LifecycleCatalog
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.surfaces import QueryEngine
 from rememberstack.surfaces.query_engine import INTERACTIVE_HYDRATION_BATCH_SIZE
 from tests.database_reset import reset_database
-from tests.workers.e3_test_doubles import same_fact_application_answer
+from tests.workers.e3_test_doubles import matching_fact_systemone
 
 _EXHAUSTED_ACCOUNT = P1SearchAccount(termination=P1Termination.EXHAUSTED)
 
@@ -731,21 +730,14 @@ def _provider_neutral_batching(
             normalizer_version=FACT_NORMALIZER_VERSION,
             kind="observation",
             ordinal=0,
-            adjudicator_version=OBSERVATION_APPLICATION_VERSION,
+            adjudicator_version=OBSERVATION_APPLICATION_VERSION_JEV,
             subject_entity_id=_BATCH_ENTITY_ID,
             object_entity_id=None,
             version_ids=(version,),
         )
 
-    def answer(prompt: str, type_name: str) -> dict[str, object]:
-        """Explicit fixture judgment for repeated statements in the scale sample."""
-        assert type_name == "PromptFactDecision"
-        return same_fact_application_answer(prompt=prompt)
-
     adjudicator = FactAdjudicator(
-        engine=engine,
-        model_provider=FakeModelProvider(generate_router=answer),
-        settings=FactAdjudicationSettings(),
+        engine=engine, systemone_provider=matching_fact_systemone()
     )
     observation_ids, observation_ms, observation_probe = _measure(
         engine=engine,

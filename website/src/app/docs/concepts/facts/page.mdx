@@ -11,8 +11,8 @@ Claims tell you what each source said. An agent usually needs something
 else: what is true now, how sure the memory is, and what changed. Five
 meeting notes that each say John works on the billing migration should be
 one piece of knowledge with five sources behind it, not five search hits.
-A retro that says he moved to the search team in June should close that
-knowledge, not sit next to it as an equal.
+A retro that repeats the same assertion adds evidence. A corrected date can
+move the fact's window.
 
 A **fact** is that piece of knowledge. RememberStack builds facts from
 claims, attaches every supporting claim as evidence, and revises a fact when
@@ -93,8 +93,7 @@ one decision:
 | **Add** | The assertion is a new proposition. A new fact is created with it as evidence. | `add` |
 | **Confirm** | The assertion repeats an existing fact. The claim is attached as supporting evidence; nothing else changes. | `noop` |
 | **Adjust** | The assertion is the same fact with better dates. The fact's world-time window is replaced, and the decision names the claims that justify the new dates. | `update` |
-| **Supersede** | The assertion is a successor to an existing fact ("moved to the search team"). The earlier fact's window is closed at the successor's start in the world, never at the time the source spoke. | `update` on the earlier fact |
-| **Contradict** | The assertion conflicts with an existing fact. Either the claim attaches to that fact as evidence with stance `contradicts`, or the assertion becomes its own fact and the two are linked in a contradiction group. | `contradict` for facts placed in a group |
+| **Contradict** | The assertion conflicts with a candidate fact. The claim attaches to that fact as evidence with stance `contradicts`. | `noop` when the window stays as it was, `update` when it changes |
 
 Every decision is written to the fact's decision transcript with its
 confidence, method and rationale. You can read it with
@@ -107,7 +106,8 @@ Rules that keep this safe:
   instead of being merged into an existing one. A wrong split is visible and
   cheap to live with; a wrong merge silently destroys a fact.
 - **No candidates, no model call.** When the entity has no facts yet, the
-  assertion becomes a new fact directly.
+  assertion becomes a new fact directly. An assertion with no claim dates
+  can take its window from its source's single declared in-force interval.
 - **Distinct events stay distinct.** Two wins of the same tournament in
   different years are two facts. Equal wording or equal dates do not make
   two assertions the same fact, and different dates do not make them
@@ -115,20 +115,19 @@ Rules that keep this safe:
 - **Corrections move dates, not statements.** A correction from 5 November
   to 6 November keeps the fact and changes its window.
 
-### Two adjudication engines
+### How the decision is made
 
-Self-hosted deployments choose how this decision is made with
-`REMEMBERSTACK_FACT_ADJUDICATION_ENGINE`:
+The System One Decision API returns a candidate match or a new proposition,
+the stance toward a match and an action for its window. TypeSafe AI's Jev
+answers those choices through OpenRouter by default. Self-hosted operators
+can choose the direct TypeSafe route or enable the OpenAI Decisions
+availability backup where zero data retention is off. See
+[Models and providers](/docs/self-hosting/models).
 
-- `jev` (the default) answers with a decision model (TypeSafe AI's
-  System One) that picks from fixed choices (match, stance, window action)
-  instead of writing free text. By default it is served through OpenRouter
-  with your OpenRouter key (`REMEMBERSTACK_TYPESAFE_ROUTE=openrouter`); the
-  direct `typesafe` route uses a TypeSafe API key instead.
-- `prompt` asks a chat model for the same decision as a structured answer.
-
-Both engines go through the same validation, the same confidence floor and
-the same writer. See [Models and providers](/docs/self-hosting/models).
+When an edition changes a declared in-force period, window review can
+revise existing facts based on the updated periods. For example, a new price
+list can introduce a distinct price while the review closes the old price's
+window at the effective date of the new list.
 
 ## Evidence count
 

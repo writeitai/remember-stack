@@ -111,9 +111,8 @@ from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
 from rememberstack.spine.fact_adjudication import active_flush_version
 from rememberstack.spine.fact_adjudication import FACT_NORMALIZER_VERSION
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
-from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION
-from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
+from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION_JEV
+from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION_JEV
 from rememberstack.spine.fact_catalog import FactCatalog
 from rememberstack.spine.forget import ForgetCatalog
 from rememberstack.spine.lifecycle import LifecycleCatalog
@@ -3348,8 +3347,8 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
                 members=[writer.subject],
                 normalizer_version=FACT_NORMALIZER_VERSION,
                 adjudicator_versions=(
-                    RELATION_APPLICATION_VERSION,
-                    OBSERVATION_APPLICATION_VERSION,
+                    RELATION_APPLICATION_VERSION_JEV,
+                    OBSERVATION_APPLICATION_VERSION_JEV,
                 ),
             )
             is None
@@ -3361,8 +3360,8 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
             members=[writer.subject],
             normalizer_version=FACT_NORMALIZER_VERSION,
             adjudicator_versions=(
-                RELATION_APPLICATION_VERSION,
-                OBSERVATION_APPLICATION_VERSION,
+                RELATION_APPLICATION_VERSION_JEV,
+                OBSERVATION_APPLICATION_VERSION_JEV,
             ),
         )
         assert head is not None and head["application_id"] == application_id
@@ -3495,7 +3494,7 @@ def test_historical_flush_respects_funded_head_and_its_admitted_layers(
             target_kind=ProcessingTarget.ENTITY,
             target_id=unit_id,
             stage=stage,
-            component_version=active_flush_version(FactAdjudicationSettings().engine),
+            component_version=active_flush_version(),
             content_hash=historical_version.hex,
             lane=lane,
             max_attempts=1,
@@ -3651,7 +3650,7 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
                 {"id": other_version},
             )
     if legacy_member:
-        flush_version = active_flush_version(FactAdjudicationSettings().engine)
+        flush_version = active_flush_version()
         barriers = []
         for source in (first_version, other_version):
             barrier = EntityObsFlushBarrier(
@@ -3776,8 +3775,8 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
                         members=[writer.subject],
                         normalizer_version=FACT_NORMALIZER_VERSION,
                         adjudicator_versions=(
-                            RELATION_APPLICATION_VERSION,
-                            OBSERVATION_APPLICATION_VERSION,
+                            RELATION_APPLICATION_VERSION_JEV,
+                            OBSERVATION_APPLICATION_VERSION_JEV,
                         ),
                     )
             with database_engine.connect() as connection:
@@ -4794,9 +4793,7 @@ def test_sibling_normalization_finishes_staging_before_fencing_projections(
         content_hash="test",
         lane=ProcessingLane.STEADY,
         normalize_component_version=FACT_NORMALIZER_VERSION,
-        obs_flush_component_version=active_flush_version(
-            FactAdjudicationSettings().engine
-        ),
+        obs_flush_component_version=active_flush_version(),
     )
     normalizer = rig.ledger.enqueue(
         work=EnqueueWork(

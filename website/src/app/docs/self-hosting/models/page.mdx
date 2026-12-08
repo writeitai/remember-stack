@@ -8,11 +8,10 @@ export const metadata = {
 <AppliesTo products={["self-hosted"]} />
 
 RememberStack calls language models to read your documents and an
-embedding model to make them searchable. A self-hosted deployment sends
-every one of those calls through [OpenRouter](https://openrouter.ai) with
-the key in `REMEMBERSTACK_OPENROUTER_API_KEY`, and pays for them on that
-account. This page lists each place a model is used (a *seat*), what it
-does, and the settings that shape the calls.
+embedding model to make them searchable. Self-hosted deployments use
+`REMEMBERSTACK_OPENROUTER_API_KEY` for chat, embeddings and, by default, Jev
+decisions. Calls routed through OpenRouter are billed to that account.
+See the Jev settings below for direct TypeSafe and native OpenAI Decisions.
 
 Retrieval itself calls no language model. A search embeds your query text
 once; the operations, graph and SQL queries then read the database.
@@ -30,8 +29,7 @@ unset.
 | Section role | `REMEMBERSTACK_ROLE_MODEL` | `openai/gpt-6-luna` | Classifies what each section is for, from its title. |
 | Section summary | `REMEMBERSTACK_SUMMARY_MODEL` | `openai/gpt-6-luna` | Writes the short summary of each section. |
 | Claim extraction | `REMEMBERSTACK_E2_EXTRACT_MODEL` | `openai/gpt-6-luna` | Selects the sentences that state something and turns them into claims. Used by both the `extract_claims` and `ground_claims` workers. |
-| Relation normalisation | `REMEMBERSTACK_E3_NORMALIZE_MODEL` | `openai/gpt-6-luna` | Turns claims into relations between entities. |
-| Fact adjudication (`prompt` engine) | `REMEMBERSTACK_FACT_MODEL` | `openai/gpt-6-luna` | Decides whether a new statement confirms, contradicts or replaces a fact the memory holds, when `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE=prompt`. The default `jev` engine uses Jev instead (see below). |
+| Relation and observation normalisation, fact window review | `REMEMBERSTACK_E3_NORMALIZE_MODEL` | `openai/gpt-6-luna` | Proposes relations and observations from claims and reviews existing fact windows when their evidence's in-force periods change. |
 | Embeddings | `REMEMBERSTACK_P1_EMBEDDING_MODEL` | `qwen/qwen3-embedding-8b` | Every vector: chunks, claims, facts, entity profiles, and the query text of each search. |
 
 `GET /deployment` reports the models the running deployment is bound to
@@ -40,35 +38,26 @@ for a check you can run with your client.
 
 ## Fact adjudication
 
-Fact adjudication decides what the memory holds true, so it has two extra
-settings:
+Fact adjudication places each incoming assertion using fixed choices on the
+System One Decision API. TypeSafe AI's Jev answers those choices by default.
+Below `REMEMBERSTACK_FACT_CONFIDENCE_FLOOR` (0.75), the assertion becomes
+its own fact and the existing fact stays as it was.
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` | `jev` | `jev` asks TypeSafe AI's System One model Jev, through OpenRouter by default. `prompt` asks `REMEMBERSTACK_FACT_MODEL` through OpenRouter instead. |
-| `REMEMBERSTACK_FACT_CONFIDENCE_FLOOR` | `0.75` | Below this confidence the adjudicator does not replace or contradict anything: the new statement and the existing fact are both kept. |
-
-The `jev` engine has its own settings. [Entity
-recognition](/docs/concepts/entities#matching-a-mention-at-write-time) and
-[identity convergence](/docs/concepts/entities#merges-and-reversibility) ask
-Jev through the same route, key, address and timeout whichever fact engine is
-selected, so those apply to them even with the `prompt` engine. Because of
-that, the engine checks the route when it starts and refuses to start if
-recognition or identity convergence could not use it (see the key row below, the ZDR rules
-under [Jev through OpenRouter](#jev-through-openrouter), and
-[operating the pipeline](/docs/self-hosting/operating#the-engine-checks-the-route-at-start)):
+[Entity recognition](/docs/concepts/entities#matching-a-mention-at-write-time)
+and [identity convergence](/docs/concepts/entities#merges-and-reversibility)
+use the same primary route, key, address and timeout. The engine
+[checks the route at startup](/docs/self-hosting/operating#the-engine-checks-the-route-at-start).
 
 | Variable | Default |
 |---|---|
 | `REMEMBERSTACK_TYPESAFE_ROUTE` | `openrouter`: Jev is called through OpenRouter with your OpenRouter key (see below). Set `typesafe` to call TypeSafe's own API instead. |
-| `REMEMBERSTACK_TYPESAFE_API_KEY` | none (required on the `typesafe` route whichever fact engine is selected; without it the engine refuses to start there) |
+| `REMEMBERSTACK_TYPESAFE_API_KEY` | unset. A non-blank key is required at startup on the `typesafe` route. |
 | `REMEMBERSTACK_TYPESAFE_MODEL` | `jev-latest`, for fact adjudication only |
 | `REMEMBERSTACK_TYPESAFE_BASE_URL` | `https://api.typesafe.ai/v1` |
 | `REMEMBERSTACK_TYPESAFE_TIMEOUT_S` | `30.0` |
-| `REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` | `false`. When `true`, a failed TypeSafe call falls back to the `prompt` engine instead of failing the work item. |
 
-Entity recognition does not use `REMEMBERSTACK_TYPESAFE_MODEL` either. It
-asks the Jev release its resolver version pins, `jev-1.14`, sent the same way
+Entity recognition asks the Jev release its resolver version pins,
+`jev-1.14`, sent the same way
 on each route as below. Changing that release is a new resolver version, not
 a setting. If the route does not serve it, or is down, claims wait for
 processing and are retried; recognition never falls back to another model,
@@ -87,7 +76,7 @@ the release.
 
 OpenRouter serves a TypeSafe-compatible System One endpoint
 (`POST /api/v1/systemone`). On the default `REMEMBERSTACK_TYPESAFE_ROUTE=openrouter`,
-the `jev` engine calls it with `REMEMBERSTACK_OPENROUTER_API_KEY` and
+the deployment calls it with `REMEMBERSTACK_OPENROUTER_API_KEY` and
 `REMEMBERSTACK_OPENROUTER_BASE_URL`, so Jev spend lands on your OpenRouter
 account and no TypeSafe key is needed. `REMEMBERSTACK_TYPESAFE_BASE_URL` and
 `REMEMBERSTACK_TYPESAFE_API_KEY` are ignored on this route. The recorded cost
@@ -105,11 +94,8 @@ cannot be held to zero data retention, refuses a
 (the default, `https://openrouter.ai/api/v1`, is fine; `provider.zdr` binds
 only OpenRouter), and refuses the OpenAI Decisions backup
 below, because it would send the same content outside OpenRouter; keep
-`REMEMBERSTACK_TYPESAFE_BACKUP=none`. Because recognition and identity
-convergence ask Jev whichever fact engine is selected, the route and base-URL refusals apply with
-the `prompt` engine too: with ZDR on, the engine does not start on the direct
-`typesafe` route or with a base URL outside OpenRouter. Recognition and
-identity convergence never use the backup.
+`REMEMBERSTACK_TYPESAFE_BACKUP=none`. Recognition and identity convergence
+always use the primary Jev route.
 
 The request flag alone does not guarantee strict zero retention. OpenRouter
 combines `zdr: true` with your account's policy (or the policy of the
@@ -195,14 +181,16 @@ documents again.
 
 ## Optional OpenAI Decisions backup for Jev
 
-With the `jev` engine, Jev stays primary. Set
+Fact adjudication can use one availability backup. Set
 `REMEMBERSTACK_TYPESAFE_BACKUP=openai_decisions` and
 `REMEMBERSTACK_OPENAI_DECISIONS_API_KEY` to permit one native Decisions request
 after exhausted connection-establishment, rate-limit (429), or overload (529)
 failures. The default is `none`. The backup uses `gpt-6-luna` on OpenAI's native
 API; OpenRouter credit does not pay for it.
 Outside Compose, `OPENAI_API_KEY` is also accepted. Compose forwards only the
-prefixed credential, so set that variable for container deployments.
+prefixed credential, so set that variable for container deployments. The
+engine validates that the enabled backup has a non-blank key, an HTTPS base
+URL and an explicit price multiplier for a custom endpoint before it starts.
 Native response handling has only been validated with offline mock transports.
 Run a small live API check with your native credential before enabling the backup.
 

@@ -417,7 +417,6 @@ def test_readiness_records_backup_binding_without_credential(
     """Provider/pricing policy is visible, while the native key stays secret."""
     from rememberstack.profiles.selfhost import _model_bindings
 
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "jev")
     monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "offline-test")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
     monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", "do-not-disclose")

@@ -3,23 +3,23 @@
 from datetime import datetime
 from datetime import timezone
 from typing import Literal
+from typing import NoReturn
 from uuid import UUID
 from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from rememberstack.adapters.testing import FakeModelProvider
+from rememberstack.adapters.testing import RecordingSystemOne
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model.fact_application import AssertionKind
 from rememberstack.model.fact_application import FactApplicationDecision
 from rememberstack.model.relations import NormalizationResponse
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine.fact_adjudication import FACT_NORMALIZER_VERSION
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
-from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION
-from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
+from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION_JEV
+from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION_JEV
 from rememberstack.spine.fact_applications import FactApplicationCatalog
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 
@@ -79,10 +79,12 @@ class WriterCase:
                 },
             )
         self.catalog = FactApplicationCatalog(engine=engine)
+
+        def no_inference(_state: object) -> NoReturn:
+            raise AssertionError("unexpected System One call in a writer test")
+
         self.writer = FactAdjudicator(
-            engine=engine,
-            model_provider=FakeModelProvider(),
-            settings=FactAdjudicationSettings(),
+            engine=engine, systemone_provider=RecordingSystemOne(script=no_inference)
         )
 
     def stage(
@@ -188,9 +190,9 @@ class WriterCase:
             normalizer_version=FACT_NORMALIZER_VERSION,
             kind=kind,
             ordinal=0,
-            adjudicator_version=RELATION_APPLICATION_VERSION
+            adjudicator_version=RELATION_APPLICATION_VERSION_JEV
             if kind == "relation"
-            else OBSERVATION_APPLICATION_VERSION,
+            else OBSERVATION_APPLICATION_VERSION_JEV,
             subject_entity_id=self.subject,
             object_entity_id=self.object if kind == "relation" else None,
             version_ids=(self.version,),

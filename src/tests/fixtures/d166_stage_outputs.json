@@ -120,14 +120,14 @@
   ],
   "observation_adjudications": [
    {
-    "adjudicator_version": "obs-adjudicator-2026.09d:concise-handles-5:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1",
+    "adjudicator_version": "obs-adjudicator-2026.09a:jev-choice-match-3",
     "decided_by": "auto",
     "method": "novelty_gate",
     "outcome": "add",
     "statement": "Acme employs Alice Novak as an engineer."
    },
    {
-    "adjudicator_version": "obs-adjudicator-2026.09d:concise-handles-5:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1",
+    "adjudicator_version": "obs-adjudicator-2026.09a:jev-choice-match-3",
     "decided_by": "auto",
     "method": "small_model",
     "outcome": "noop",
@@ -308,14 +308,14 @@
   ],
   "relation_adjudications": [
    {
-    "adjudicator_version": "relation-adjudicator-2026.09d:concise-handles-5:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1",
+    "adjudicator_version": "relation-adjudicator-2026.09a:jev-choice-match-3",
     "decided_by": "auto",
     "method": "novelty_gate",
     "outcome": "add",
     "predicate": "works_for"
    },
    {
-    "adjudicator_version": "relation-adjudicator-2026.09d:concise-handles-5:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1",
+    "adjudicator_version": "relation-adjudicator-2026.09a:jev-choice-match-3",
     "decided_by": "auto",
     "method": "small_model",
     "outcome": "noop",

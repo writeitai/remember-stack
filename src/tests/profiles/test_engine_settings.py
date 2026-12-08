@@ -229,7 +229,6 @@ def test_from_settings_refuses_jev_configs_that_bypass_zdr(
     """
     from rememberstack.adapters.typesafe import ConfigurationError
 
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "jev")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", route)
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", backup)
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_API_KEY", "process-typesafe-key")
@@ -246,7 +245,6 @@ def test_from_settings_reports_the_checked_systemone_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Readiness reports the same System One settings the profile checked."""
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "jev")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
     settings = replace(
@@ -281,7 +279,6 @@ def test_injected_openrouter_provider_supplies_the_retention_policy(
     from rememberstack.adapters import OpenRouterModelProvider
     from rememberstack.adapters.typesafe import ConfigurationError
 
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "jev")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "typesafe")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_API_KEY", "process-typesafe-key")
@@ -330,7 +327,6 @@ def test_jev_refuses_settings_that_differ_from_the_injected_provider(
     from rememberstack.adapters import OpenRouterModelProvider
     from rememberstack.adapters.typesafe import ConfigurationError
 
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "jev")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
     engine = sqlalchemy.create_engine("postgresql+psycopg://unused@127.0.0.1:1/none")
@@ -353,15 +349,14 @@ def test_jev_refuses_settings_that_differ_from_the_injected_provider(
         engine.dispose()
 
 
-@pytest.mark.parametrize("engine_name", ("prompt", "jev"))
 def test_readiness_keeps_its_settings_source_when_settings_are_omitted(
-    monkeypatch: pytest.MonkeyPatch, engine_name: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Omitted settings still report the environment's bindings, as on main.
 
     Jev routing reads the injected provider's settings, but the serialized
     readiness bindings for a profile built without explicit settings keep
-    their historical source in both engine modes.
+    their historical source.
     """
     from unittest.mock import MagicMock
 
@@ -370,7 +365,6 @@ def test_readiness_keeps_its_settings_source_when_settings_are_omitted(
     from rememberstack.adapters import OpenRouterModelProvider
     from rememberstack.profiles.selfhost import _model_bindings
 
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine_name)
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
     monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "env-key")
@@ -397,117 +391,123 @@ def test_readiness_keeps_its_settings_source_when_settings_are_omitted(
     assert bindings["openrouter_max_completion_tokens"] == "32000"
 
 
+@pytest.mark.parametrize("api_key", (None, "  "))
+def test_profile_refuses_enabled_decisions_backup_without_a_native_key(
+    monkeypatch: pytest.MonkeyPatch, api_key: str | None
+) -> None:
+    """A deployment key for the primary route cannot authorize the backup."""
+    from rememberstack.adapters.typesafe import ConfigurationError
+
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", raising=False)
+    monkeypatch.delenv("REMEMBERSTACK_OPENAI_DECISIONS_BASE_URL", raising=False)
+    if api_key is not None:
+        monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", api_key)
+    with pytest.raises(
+        ConfigurationError, match="REMEMBERSTACK_OPENAI_DECISIONS_API_KEY"
+    ):
+        _bare_profile()
+
+
 @pytest.mark.parametrize(
-    ("before", "after"),
-    (
-        ({"ENGINE": "prompt"}, {"ENGINE": "jev"}),
-        ({"ENGINE": "jev"}, {"ENGINE": "prompt"}),
-        (
-            {"ENGINE": "jev", "FALLBACK_TO_PROMPT": "false"},
-            {"ENGINE": "jev", "FALLBACK_TO_PROMPT": "true"},
-        ),
-    ),
+    ("base_url", "error"),
+    [
+        ("http://api.openai.com/v1", "must be HTTPS"),
+        ("https://decisions.example.test/v1", "needs a pricing_multiplier"),
+    ],
 )
-def test_fact_handlers_refuse_settings_changed_after_construction(
-    monkeypatch: pytest.MonkeyPatch, before: dict[str, str], after: dict[str, str]
+def test_profile_refuses_invalid_decisions_backup_endpoint(
+    monkeypatch: pytest.MonkeyPatch, base_url: str, error: str
 ) -> None:
-    """Neither fact handler is built on an engine or fallback never checked.
-
-    The routing and zero-data-retention checks ran against the values read at
-    construction; a later change (prompt to jev, jev to prompt, or turning on
-    the prompt fallback) is refused before any client exists.
-    """
-    from unittest.mock import MagicMock
-
-    import sqlalchemy
-
-    from rememberstack.adapters.typesafe import ConfigurationError
-    from rememberstack.model import PipelineStage
-
-    def apply(values: dict[str, str]) -> None:
-        monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", values["ENGINE"])
-        monkeypatch.setenv(
-            "REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT",
-            values.get("FALLBACK_TO_PROMPT", "false"),
-        )
-
-    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
-    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
-    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_API_KEY", "process-typesafe-key")
-    apply(before)
-    engine = sqlalchemy.create_engine("postgresql+psycopg://unused@127.0.0.1:1/none")
-    try:
-        profile = SelfHostProfile(
-            settings=SelfHostSettings(deployment_id=UUID(int=151)),
-            engine=engine,
-            raw_store=MagicMock(),
-            artifact_store=MagicMock(),
-            corpusfs_store=MagicMock(),
-            model_provider=MagicMock(),
-            model_provider_settings=OpenRouterSettings(api_key="child-key", zdr=True),
-        )
-        apply(after)
-        for stage in (
-            PipelineStage.NORMALIZE_RELATIONS,
-            PipelineStage.ADJUDICATE_OBSERVATIONS,
-        ):
-            with pytest.raises(ConfigurationError, match="changed after this profile"):
-                profile._handler(stage=stage)  # noqa: SLF001
-    finally:
-        engine.dispose()
-
-
-def test_zdr_prompt_fallback_needs_the_deployments_openrouter_provider(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The prompt fallback cannot resend Jev content through another provider."""
-    from unittest.mock import MagicMock
-
-    import sqlalchemy
-
     from rememberstack.adapters.typesafe import ConfigurationError
 
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "jev")
-    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
-    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
-    monkeypatch.setenv("REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT", "true")
-    engine = sqlalchemy.create_engine("postgresql+psycopg://unused@127.0.0.1:1/none")
-    try:
-        with pytest.raises(ConfigurationError, match="FALLBACK_TO_PROMPT"):
-            SelfHostProfile(
-                settings=SelfHostSettings(deployment_id=UUID(int=152)),
-                engine=engine,
-                raw_store=MagicMock(),
-                artifact_store=MagicMock(),
-                corpusfs_store=MagicMock(),
-                model_provider=MagicMock(),
-                model_provider_settings=OpenRouterSettings(
-                    api_key="child-key", zdr=True
-                ),
-            )
-    finally:
-        engine.dispose()
-
-
-def test_readiness_reports_the_checked_fact_settings(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Readiness describes the settings the handlers use, not a later env."""
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "jev")
-    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
-    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
-    settings = replace(
-        _settings(), model_provider=OpenRouterSettings(api_key="child-key", zdr=True)
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
+    monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", "native-key")
+    monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_BASE_URL", base_url)
+    monkeypatch.delenv(
+        "REMEMBERSTACK_OPENAI_DECISIONS_PRICING_MULTIPLIER", raising=False
     )
-    profile = SelfHostProfile.from_settings(settings)
+    with pytest.raises(ConfigurationError, match=error):
+        _bare_profile()
+
+
+def test_fact_handlers_and_readiness_reuse_the_checked_backup_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The profile keeps the backup policy and credential validated at build."""
+    from rememberstack.adapters.systemone import AvailabilityFallbackSystemOne
+
+    monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "offline-test")
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
+    monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", "native-key")
+    monkeypatch.setenv(
+        "REMEMBERSTACK_OPENAI_DECISIONS_BASE_URL", "https://decisions.example.test/v1"
+    )
+    monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_PRICING_MULTIPLIER", "1.1")
+    profile = _bare_profile()
+    monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", "")
+    monkeypatch.setenv(
+        "REMEMBERSTACK_OPENAI_DECISIONS_BASE_URL", "http://invalid.test/v1"
+    )
     try:
-        monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "prompt")
         bindings = profile._model_bindings()  # noqa: SLF001
+        assert bindings["fact_adjudication"] == "jev-latest"
+        assert bindings["systemone_backup"] == "openai_decisions"
+        assert (
+            bindings["systemone_backup_base_url"] == "https://decisions.example.test/v1"
+        )
+        assert bindings["systemone_backup_pricing_multiplier"] == "1.1"
+        provider = profile._jev_systemone_provider()  # noqa: SLF001
+        assert isinstance(provider, AvailabilityFallbackSystemOne)
+        provider._primary.close()  # type: ignore[attr-defined]  # noqa: SLF001
+        provider._backup.close()  # type: ignore[attr-defined]  # noqa: SLF001
     finally:
         profile.close()
 
-    assert bindings["systemone_route"] == "openrouter"
-    assert bindings["fact_adjudication"] == "jev-latest"
+
+def test_window_review_uses_the_e3_model_and_fact_confidence_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reviews use the deployed chat provider and meter successful calls on their tier."""
+    from uuid import uuid4
+
+    from rememberstack.adapters.testing import FakeModelProvider
+    from rememberstack.workers.fact_window_review import FactWindowReviewHandler
+    from tests.workers.e3_test_doubles import RecordingCostMeter
+
+    monkeypatch.setenv("REMEMBERSTACK_E3_NORMALIZE_MODEL", "review-chat-model")
+    monkeypatch.setenv("REMEMBERSTACK_FACT_CONFIDENCE_FLOOR", "0.91")
+    provider = FakeModelProvider(
+        generate_payloads={
+            "PromptWindowReview": {
+                "decision": "keep",
+                "window": None,
+                "confidence": 0.94,
+                "rationale": "The original window still holds.",
+            }
+        }
+    )
+    profile = _bare_profile(model_provider=provider)
+    try:
+        handler = profile._handler(stage=PipelineStage.REVIEW_FACT_WINDOWS)  # noqa: SLF001
+        assert isinstance(handler, FactWindowReviewHandler)
+        reviewer = handler._reviewer  # noqa: SLF001
+        assert reviewer._settings.confidence_floor == 0.91  # noqa: SLF001
+        fact_id = uuid4()
+        meter = RecordingCostMeter()
+        answer = reviewer._infer(  # noqa: SLF001
+            inputs={"digest": "same-input", "presentation": {}},
+            meter=meter,
+            call_key="review",
+            fact_id=fact_id,
+        )
+        assert answer.decision == "keep"
+        (request,) = provider.generated_requests
+        assert request.model == "review-chat-model"
+        assert meter.records == [(f"review:{fact_id}:same-input", "fact_adjudication")]
+    finally:
+        profile.close()
 
 
 def test_setup_fails_when_the_binding_cutover_does_not_verify(
@@ -548,17 +548,14 @@ def test_setup_fails_when_the_binding_cutover_does_not_verify(
     assert later == []  # setup stopped at the cutover
 
 
-@pytest.mark.parametrize("engine", ("jev", "prompt"))
 def test_identity_convergence_uses_the_primary_jev_client_only(
-    monkeypatch: pytest.MonkeyPatch, engine: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """D166 §6, §7.3: identity asks the pinned release through the primary
-    client's wire id whatever the fact engine and the System One model
-    setting, never the backup; the verdict key stores the release name."""
+    client's wire id across System One model settings; the verdict key stores the release name."""
     from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
     from rememberstack.workers import ConvergeIdentitiesHandler
 
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_MODEL", "jev-latest")
@@ -599,7 +596,6 @@ def _bare_profile(**overrides: object) -> SelfHostProfile:
     return SelfHostProfile(**arguments)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("engine", ("prompt", "jev"))
 @pytest.mark.parametrize(
     ("environment", "overrides", "message"),
     (
@@ -642,7 +638,6 @@ def _bare_profile(**overrides: object) -> SelfHostProfile:
 )
 def test_a_deployment_without_a_routable_jev_release_refuses_to_build(
     monkeypatch: pytest.MonkeyPatch,
-    engine: str,
     environment: dict[str, str],
     overrides: dict[str, object],
     message: str,
@@ -652,7 +647,6 @@ def test_a_deployment_without_a_routable_jev_release_refuses_to_build(
     failing its slots."""
     from rememberstack.adapters.typesafe import ConfigurationError
 
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
     monkeypatch.delenv("REMEMBERSTACK_TYPESAFE_API_KEY", raising=False)
     monkeypatch.delenv("TYPESAFE_AI_API_KEY", raising=False)
@@ -669,13 +663,11 @@ def test_a_deployment_without_a_routable_jev_release_refuses_to_build(
         _bare_profile(**overrides)
 
 
-@pytest.mark.parametrize("engine", ("prompt", "jev"))
 def test_the_direct_route_with_its_key_builds_and_maps_the_release(
-    monkeypatch: pytest.MonkeyPatch, engine: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A routable direct TypeSafe configuration still builds; identity asks
     the release's direct wire id."""
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "typesafe")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_API_KEY", "direct-key")
@@ -685,13 +677,12 @@ def test_the_direct_route_with_its_key_builds_and_maps_the_release(
     assert convergence._wire_model == "jev-1.14.0"  # noqa: SLF001
 
 
-@pytest.mark.parametrize("engine", ("prompt", "jev"))
 @pytest.mark.parametrize(
     ("route", "wire_model"),
     (("openrouter", "typesafe/jev-1.14"), ("typesafe", "jev-1.14.0")),
 )
-def test_recognition_asks_the_primary_jev_route_whatever_the_fact_engine(
-    monkeypatch: pytest.MonkeyPatch, engine: str, route: str, wire_model: str
+def test_recognition_asks_the_primary_jev_route_with_a_fact_backup(
+    monkeypatch: pytest.MonkeyPatch, route: str, wire_model: str
 ) -> None:
     """D167 §3.2: T4 is one Jev Choice on the primary client under the pinned
     release's wire id, never the fact engine's backup, and readiness reports
@@ -701,7 +692,6 @@ def test_recognition_asks_the_primary_jev_route_whatever_the_fact_engine(
     from rememberstack.model import T4_MATCH_ACCEPT
     from rememberstack.spine import RESOLVER_VERSION
 
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", engine)
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
     monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", "native-key")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", route)
@@ -719,9 +709,7 @@ def test_recognition_asks_the_primary_jev_route_whatever_the_fact_engine(
     assert bindings["t4_match_accept"] == str(T4_MATCH_ACCEPT)
     assert bindings.get("systemone_route") == (None if route == "typesafe" else route)
     # the backup serves fact adjudication only (§11)
-    assert bindings.get("systemone_backup") == (
-        "openai_decisions" if engine == "jev" else "none"
-    )
+    assert bindings["systemone_backup"] == "openai_decisions"
 
 
 class _VerifiedRoute:
@@ -814,6 +802,10 @@ def test_cost_evidence_accepts_only_custody_carrying_injected_routes(
             )
         with pytest.raises(ConfigurationError, match="instrumented model binding"):
             SelfHostProfile(model_provider=MagicMock(), **common)  # type: ignore[arg-type]
+        monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "openai_decisions")
+        monkeypatch.setenv("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY", "native-key")
+        with pytest.raises(ConfigurationError, match="instrumented Jev route"):
+            SelfHostProfile(model_provider=provider, **common)  # type: ignore[arg-type]
     finally:
         provider._client.close()  # noqa: SLF001
         engine.dispose()

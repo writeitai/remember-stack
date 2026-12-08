@@ -11,9 +11,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import UTC
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -39,12 +41,14 @@ from rememberstack.adapters import PostgresP1Index
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import NoopCostMeter
 from rememberstack.adapters.testing import RecordingProfileRefresher
+from rememberstack.adapters.testing import RecordingSystemOne
 from rememberstack.model import ClaimedWork
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
 from rememberstack.model import ProcessingTarget
 from rememberstack.model import ProviderCallError
+from rememberstack.model import ProviderCallUsage
 from rememberstack.model import RunResultOutcome
 from rememberstack.model import UploadRecord
 from rememberstack.model.relations import NormalizationResponse
@@ -60,15 +64,11 @@ from rememberstack.spine import period_adjudication as period_module
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
 from rememberstack.spine.effective_time import EffectiveTimeCatalog
-from rememberstack.spine.fact_adjudication import _FACT_PROMPT
 from rememberstack.spine.fact_adjudication import FACT_NORMALIZER_VERSION
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
-from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION
 from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION_JEV
 from rememberstack.spine.fact_applications import application_block
 from rememberstack.spine.fact_applications import ApplicationInputChanged
-from rememberstack.spine.fact_applications import canonical_json
 from rememberstack.spine.fact_applications import FactApplicationCatalog
 from rememberstack.spine.fact_window_review import FactWindowReviewer
 from rememberstack.spine.fact_window_review import ReviewDeferred
@@ -90,6 +90,7 @@ from rememberstack.workers.reconcile import DeletionService
 from tests.database_reset import reset_database
 from tests.surfaces.lineage_seed import LiveDocumentLineage
 from tests.surfaces.lineage_seed import seed_live_document_lineage
+from tests.workers.e3_test_doubles import fact_choices
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT = UUID("62000000-0000-0000-0000-0000000e7007")
@@ -130,6 +131,8 @@ class _Rig:
     catalog: FactApplicationCatalog
     provider: FakeModelProvider
     answers: list[Router]
+    systemone: RecordingSystemOne
+    fact_answers: list[Callable[[Mapping[str, Any]], dict[str, Any]]]
 
     def route(self, prompt: str, type_name: str) -> dict[str, object]:
         """Answer with the next canned router (each sees the real prompt)."""
@@ -178,7 +181,7 @@ def rig(database_engine: Engine) -> _Rig:
                 "normalizer": FACT_NORMALIZER_VERSION,
             },
         )
-    answers: list[Router] = []
+    fact_answers: list[Callable[[Mapping[str, Any]], dict[str, Any]]] = []
     rig = _Rig(
         engine=database_engine,
         subject=subject,
@@ -186,7 +189,9 @@ def rig(database_engine: Engine) -> _Rig:
         periods=EffectiveTimeCatalog(engine=database_engine),
         catalog=FactApplicationCatalog(engine=database_engine),
         provider=FakeModelProvider(),
-        answers=answers,
+        answers=[],
+        systemone=RecordingSystemOne(script=lambda state: fact_answers.pop(0)(state)),
+        fact_answers=fact_answers,
     )
     rig.provider = FakeModelProvider(generate_router=rig.route)
     return rig
@@ -275,13 +280,7 @@ def _claim(rig: _Rig, *, doc_id: UUID, body: str, chunks: tuple[UUID, ...]) -> U
     return claim_id
 
 
-def _stage(
-    rig: _Rig,
-    *,
-    claim_id: UUID,
-    statement: str,
-    adjudicator_version: str = OBSERVATION_APPLICATION_VERSION,
-) -> UUID:
+def _stage(rig: _Rig, *, claim_id: UUID, statement: str) -> UUID:
     """Freeze one observation assertion of the claim and stage its application."""
     rig.catalog.publish_normalization(
         deployment_id=_DEPLOYMENT,
@@ -306,22 +305,15 @@ def _stage(
         normalizer_version=FACT_NORMALIZER_VERSION,
         kind="observation",
         ordinal=0,
-        adjudicator_version=adjudicator_version,
+        adjudicator_version=OBSERVATION_APPLICATION_VERSION_JEV,
         subject_entity_id=rig.subject,
         object_entity_id=None,
         version_ids=(rig.unit_version,),
     )
 
 
-def _drain(
-    rig: _Rig, settings: FactAdjudicationSettings | None = None, systemone: Any = None
-) -> tuple[UUID, ...]:
-    return FactAdjudicator(
-        engine=rig.engine,
-        model_provider=rig.provider,
-        settings=settings or FactAdjudicationSettings(),
-        systemone_provider=systemone,
-    ).drain(
+def _drain(rig: _Rig) -> tuple[UUID, ...]:
+    return FactAdjudicator(engine=rig.engine, systemone_provider=rig.systemone).drain(
         deployment_id=_DEPLOYMENT,
         subject_entity_id=rig.subject,
         meter=NoopCostMeter(),
@@ -333,7 +325,7 @@ def _inputs(prompt: str) -> dict[str, Any]:
     return json.loads(prompt.split("INPUT JSON:\n", 1)[1])
 
 
-def _claim_handle(presentation: dict[str, Any], body: str) -> str:
+def _claim_handle(presentation: Mapping[str, Any], body: str) -> str:
     texts = presentation.get("text", {})
     for claim in presentation["claims"]:
         value = claim.get("claim_text") or texts.get(claim.get("claim_text_ref"))
@@ -402,52 +394,18 @@ def _handler(rig: _Rig) -> FactWindowReviewHandler:
     return FactWindowReviewHandler(
         engine=rig.engine,
         reviewer=FactWindowReviewer(
-            engine=rig.engine,
-            model_provider=rig.provider,
-            settings=FactAdjudicationSettings(),
+            engine=rig.engine, model_provider=rig.provider, model="test-window-review"
         ),
     )
 
 
-def _new_fact_answer(*, body: str, window: dict[str, object]) -> Router:
-    """A canned adjudication: the incoming assertion is a new fact with this window."""
-
-    def answer(prompt: str, type_name: str) -> dict[str, object]:
-        assert type_name == "PromptFactDecision"
-        assert "IN-FORCE PERIODS" in prompt
-        presentation = _inputs(prompt)
-        return {
-            "target": "N1",
-            "stance": "supports",
-            "new_facts": [
-                {"handle": "N1", "assertion": presentation["incoming_assertion"]}
-            ],
-            "window": {
-                "window": window,
-                "supporting_claims": [_claim_handle(presentation, body)],
-            },
-            "updates": [],
-            "support_moves": [],
-            "contradict_with": [],
-            "confidence": 0.95,
-            "rationale": "Dated by the periods its text was in force.",
-        }
-
-    return answer
-
-
-def _vat_rig(rig: _Rig) -> dict[str, Any]:
-    """Three editions: 15% in 2015 and 2020, 10% from 2024. Both facts formed.
-
-    The first fact has no candidate to compare with, but its claim carries
-    in-force periods, so it is still adjudicated (a model call): the canned
-    answer dates it 2015-01-01..2024-01-01 from its periods. The second shows
-    the model both claims; the answer records the 10% rate from its edition's
-    start, citing its claim.
-    """
+def _vat_rig(rig: _Rig, *, later_edition: bool = False) -> dict[str, Any]:
+    """Place the rates from three editions: 15% in 2015 and 2020, 10% from 2024."""
     doc_id, editions = _lineage(rig, label="vat-rates", editions=3)
-    for edition, start in zip(editions, (_Y2015, _Y2020, _Y2024), strict=True):
-        _declare(rig, doc_id, edition, start)
+    _declare(rig, doc_id, editions[0], _Y2015)
+    _declare(rig, doc_id, editions[1], _Y2020)
+    if not later_edition:
+        _declare(rig, doc_id, editions[2], _Y2024)
     old = _claim(
         rig,
         doc_id=doc_id,
@@ -457,14 +415,11 @@ def _vat_rig(rig: _Rig) -> dict[str, Any]:
     new = _claim(
         rig, doc_id=doc_id, body="VAT on books is 10%", chunks=(editions[2].chunk_id,)
     )
-    rig.answers.append(
-        _new_fact_answer(body="VAT on books is 15%", window=_window(_Y2015, _Y2024))
-    )
     _stage(rig, claim_id=old, statement="VAT on books is 15%")
     (old_fact,) = _drain(rig)
-    rig.answers.append(
-        _new_fact_answer(body="VAT on books is 10%", window=_window(_Y2024, None))
-    )
+    if later_edition:
+        _declare(rig, doc_id, editions[2], _Y2024)
+    rig.fact_answers.append(lambda _: fact_choices(match="NEW", confidence=0.95))
     _stage(rig, claim_id=new, statement="VAT on books is 10%")
     (new_fact,) = _drain(rig)
     return {
@@ -512,14 +467,11 @@ def test_claim_in_force_union_covers_every_edition_the_text_occurs_in(
     }
 
 
-def test_adjudication_is_shown_in_force_periods_and_applies_the_grounded_windows(
-    rig: _Rig,
-) -> None:
+def test_later_edition_opens_a_new_fact_and_reviews_the_old_window(rig: _Rig) -> None:
     """The VAT example: the 15% fact ends where the 10% edition begins."""
-    vat = _vat_rig(rig)
-    prompt = rig.provider.generated_prompts[-1]
-    assert "IN-FORCE PERIODS" in prompt
-    presentation = _inputs(prompt)
+    vat = _vat_rig(rig, later_edition=True)
+    (placement,) = rig.systemone.calls
+    presentation = placement.state
     by_handle = {claim["handle"]: claim for claim in presentation["claims"]}
     old_claim = by_handle[_claim_handle(presentation, "VAT on books is 15%")]
     new_claim = by_handle[_claim_handle(presentation, "VAT on books is 10%")]
@@ -527,6 +479,16 @@ def test_adjudication_is_shown_in_force_periods_and_applies_the_grounded_windows
         {"from": _Y2015.isoformat(), "until": _Y2024.isoformat()}
     ]
     assert new_claim["source_in_force"] == [{"from": _Y2024.isoformat(), "until": None}]
+    assert _fact(rig, vat["old_fact"])["valid_until"] is None
+    review = _fan_out_review_for(rig, vat["old_fact"])
+    rig.answers.append(
+        _review_answer(
+            decision="replace",
+            window=_window(_Y2015, _Y2024),
+            cite="VAT on books is 15%",
+        )
+    )
+    _handler(rig).handle(work=review, meter=NoopCostMeter())
     old = _fact(rig, vat["old_fact"])
     new = _fact(rig, vat["new_fact"])
     assert (old["valid_from"], old["valid_until"], old["valid_precision"]) == (
@@ -539,6 +501,8 @@ def test_adjudication_is_shown_in_force_periods_and_applies_the_grounded_windows
         None,
         "open",
     )
+    assert old["window_claim_ids"] == [vat["old_claim"]]
+    assert new["window_claim_ids"] == [vat["new_claim"]]
     # both windows were adjudicated against the current periods
     assert old["period_basis"] is not None and new["period_basis"] is not None
     with rig.engine.connect() as connection:
@@ -552,8 +516,8 @@ def test_adjudication_is_shown_in_force_periods_and_applies_the_grounded_windows
     assert current[vat["new_fact"]] == new["period_basis"]
 
 
-def test_undated_adjudication_renders_and_records_exactly_as_before(rig: _Rig) -> None:
-    """No declared periods: no new input keys, the old prompt, no basis, no review jobs."""
+def test_undated_adjudication_has_no_period_inputs_or_review_work(rig: _Rig) -> None:
+    """Without declared periods there are no period inputs, basis or review jobs."""
     doc_id, (edition,) = _lineage(rig, label="memo", editions=1)
     first = _claim(
         rig, doc_id=doc_id, body="Nate likes chess", chunks=(edition.chunk_id,)
@@ -564,28 +528,15 @@ def test_undated_adjudication_renders_and_records_exactly_as_before(rig: _Rig) -
     _stage(rig, claim_id=first, statement="Nate likes chess")
     (fact,) = _drain(rig)
 
-    def answer(prompt: str, type_name: str) -> dict[str, object]:
-        presentation = _inputs(prompt)
-        # the rendering is the unchanged template over unchanged inputs
-        assert prompt == _FACT_PROMPT.format(inputs=canonical_json(presentation))
+    def answer(presentation: Mapping[str, Any]) -> dict[str, Any]:
         assert all("source_in_force" not in claim for claim in presentation["claims"])
-        return {
-            "target": "F1",
-            "stance": "supports",
-            "new_facts": [],
-            "window": None,
-            "updates": [],
-            "support_moves": [],
-            "contradict_with": [],
-            "confidence": 0.9,
-            "rationale": "Same preference.",
-        }
+        return fact_choices(match="F1")
 
-    rig.answers.append(answer)
+    rig.fact_answers.append(answer)
     _stage(rig, claim_id=second, statement="Nate loves chess")
-    _drain(rig)
-    assert len(rig.provider.generated_prompts) == 1  # one model call, as before
-    assert "IN-FORCE PERIODS" not in rig.provider.generated_prompts[0]
+    assert _drain(rig) == (fact,)
+    assert len(rig.systemone.calls) == 1
+    assert rig.provider.generated_prompts == []
     assert _fact(rig, fact)["period_basis"] is None
     with rig.engine.connect() as connection:
         prepared = connection.execute(
@@ -663,9 +614,7 @@ def test_retroactive_correction_reviews_the_window_once(rig: _Rig) -> None:
         )
     )
     reviewer = FactWindowReviewer(
-        engine=rig.engine,
-        model_provider=rig.provider,
-        settings=FactAdjudicationSettings(),
+        engine=rig.engine, model_provider=rig.provider, model="test-window-review"
     )
     for fact_id in (vat["old_fact"], vat["new_fact"]):
         assert (
@@ -748,9 +697,7 @@ def test_clear_and_redeclare_each_review_and_a_kept_window_is_recorded(
 
     rig.answers.append(keep_without_periods)
     reviewer = FactWindowReviewer(
-        engine=rig.engine,
-        model_provider=rig.provider,
-        settings=FactAdjudicationSettings(),
+        engine=rig.engine, model_provider=rig.provider, model="test-window-review"
     )
     assert (
         reviewer.review(
@@ -794,8 +741,7 @@ def test_mixed_dated_and_undated_support_is_disclosed(rig: _Rig) -> None:
     _stage(rig, claim_id=undated_only, statement="Allowance is 45 per day")
     (fact,) = _drain(rig)
 
-    def answer(prompt: str, type_name: str) -> dict[str, object]:
-        presentation = _inputs(prompt)
+    def answer(presentation: Mapping[str, Any]) -> dict[str, Any]:
         handle = _claim_handle(presentation, "Allowance is 45 per day")
         shown = next(c for c in presentation["claims"] if c["handle"] == handle)
         assert shown["source_in_force"] == [{"from": _Y2020.isoformat(), "until": None}]
@@ -804,19 +750,9 @@ def test_mixed_dated_and_undated_support_is_disclosed(rig: _Rig) -> None:
         assert "source_in_force" not in next(
             c for c in presentation["claims"] if c["handle"] == plain
         )
-        return {
-            "target": "F1",
-            "stance": "supports",
-            "new_facts": [],
-            "window": None,
-            "updates": [],
-            "support_moves": [],
-            "contradict_with": [],
-            "confidence": 0.9,
-            "rationale": "Same allowance.",
-        }
+        return fact_choices(match="F1")
 
-    rig.answers.append(answer)
+    rig.fact_answers.append(answer)
     _stage(rig, claim_id=shared, statement="Allowance is 45 per day")
     _drain(rig)
     assert _fact(rig, fact)["period_basis"] is not None
@@ -848,9 +784,7 @@ def test_deleting_the_closing_edition_reviews_the_fact_it_ended(rig: _Rig) -> No
 
 def _review(rig: _Rig, fact_id: UUID) -> str:
     return FactWindowReviewer(
-        engine=rig.engine,
-        model_provider=rig.provider,
-        settings=FactAdjudicationSettings(),
+        engine=rig.engine, model_provider=rig.provider, model="test-window-review"
     ).review(
         deployment_id=_DEPLOYMENT,
         kind="observation",
@@ -868,48 +802,11 @@ def _one_edition_rule(rig: _Rig, *, body: str) -> tuple[UUID, UUID, UUID]:
     return doc_id, edition.version_id, claim
 
 
-def test_first_periodised_fact_is_adjudicated_with_its_periods(rig: _Rig) -> None:
-    """With no candidate fact, periodised evidence still reaches adjudication (R1 P1-1)."""
+def test_jev_first_periodised_fact_is_dated_by_its_single_period(rig: _Rig) -> None:
+    """The first fact is grounded in one in-force interval without provider calls."""
     doc_id, _, claim = _one_edition_rule(rig, body="Allowance is 45 per day")
-    rig.answers.append(
-        _new_fact_answer(body="Allowance is 45 per day", window=_window(_Y2015, None))
-    )
     _stage(rig, claim_id=claim, statement="Allowance is 45 per day")
     (fact,) = _drain(rig)
-    assert len(rig.provider.generated_prompts) == 1
-    row = _fact(rig, fact)
-    assert (row["valid_from"], row["valid_until"], row["valid_precision"]) == (
-        _Y2015,
-        None,
-        "open",
-    )
-    assert row["period_basis"] is not None
-    # the basis matches: a completion review finds nothing to do
-    assert LifecycleCatalog(engine=rig.engine).request_window_review(
-        deployment_id=_DEPLOYMENT, doc_id=doc_id, reason="test"
-    )
-    assert _run_fan_out(rig, _jobs(rig, target_kind="document")[-1]) == []
-
-
-class _NoSystemOne:
-    """A System One provider that must not be called."""
-
-    def evaluate(self, **_: object) -> object:
-        raise AssertionError("the first fact needs no System One call")
-
-
-def test_jev_first_periodised_fact_is_dated_by_its_single_period(rig: _Rig) -> None:
-    """The deterministic engine dates a first fact from one in-force interval."""
-    _, _, claim = _one_edition_rule(rig, body="Allowance is 45 per day")
-    _stage(
-        rig,
-        claim_id=claim,
-        statement="Allowance is 45 per day",
-        adjudicator_version=OBSERVATION_APPLICATION_VERSION_JEV,
-    )
-    (fact,) = _drain(
-        rig, settings=FactAdjudicationSettings(engine="jev"), systemone=_NoSystemOne()
-    )
     row = _fact(rig, fact)
     assert (row["valid_from"], row["valid_until"], row["valid_precision"]) == (
         _Y2015,
@@ -917,7 +814,14 @@ def test_jev_first_periodised_fact_is_dated_by_its_single_period(rig: _Rig) -> N
         "open",
     )
     assert row["window_claim_ids"] == [claim]
+    assert row["period_basis"] is not None
+    assert rig.systemone.calls == []
     assert rig.provider.generated_prompts == []
+    # The basis matches: a completion review finds nothing to do.
+    assert LifecycleCatalog(engine=rig.engine).request_window_review(
+        deployment_id=_DEPLOYMENT, doc_id=doc_id, reason="test"
+    )
+    assert _run_fan_out(rig, _jobs(rig, target_kind="document")[-1]) == []
 
 
 def _ingest(
@@ -1034,9 +938,7 @@ def test_lineage_fan_out_pages_and_continues(rig: _Rig) -> None:
     handler = FactWindowReviewHandler(
         engine=rig.engine,
         reviewer=FactWindowReviewer(
-            engine=rig.engine,
-            model_provider=rig.provider,
-            settings=FactAdjudicationSettings(),
+            engine=rig.engine, model_provider=rig.provider, model="test-window-review"
         ),
         page_size=1,
     )
@@ -1133,9 +1035,7 @@ def test_another_jobs_live_claim_defers_instead_of_paying_or_failing(rig: _Rig) 
     vat = _vat_rig(rig)
     _declare(rig, vat["doc_id"], vat["editions"][2], _MID2023)
     reviewer = FactWindowReviewer(
-        engine=rig.engine,
-        model_provider=rig.provider,
-        settings=FactAdjudicationSettings(),
+        engine=rig.engine, model_provider=rig.provider, model="test-window-review"
     )
     with rig.engine.begin() as connection:
         subject = connection.execute(
@@ -1202,8 +1102,7 @@ def _fan_out_review_for(rig: _Rig, fact_id: UUID) -> ClaimedWork:
 
 
 def test_a_failed_inference_releases_its_claim_so_the_retry_succeeds(rig: _Rig) -> None:
-    """A transient provider failure does not strand the job's own claim (R2 P1-3):
-    through the real worker and ledger, the retry asks again and succeeds."""
+    """A billed failure is recorded once and releases the claim for a retry."""
     vat = _vat_rig(rig)
     registry = HandlerRegistry()
     registry.register(stage=PipelineStage.REVIEW_FACT_WINDOWS, handler=_handler(rig))
@@ -1236,13 +1135,20 @@ def test_a_failed_inference_releases_its_claim_so_the_retry_succeeds(rig: _Rig) 
         body="VAT on books is 15%", window=_window(_Y2015, _MID2023)
     )
     keep = _review_answer(decision="keep", window=None, cite=None)
+    usage = ProviderCallUsage(
+        model_name="test-window-review",
+        tokens_in=180,
+        tokens_out=15,
+        cost_usd=Decimal("0.001"),
+        latency_ms=20,
+    )
 
     def answer(prompt: str, type_name: str) -> dict[str, object]:
         if _inputs(prompt)["fact"]["chosen_from"] != _Y2015.isoformat():
             return keep(prompt, type_name)  # the 10% fact
         if failures["left"]:
             failures["left"] -= 1
-            raise ProviderCallError("upstream 503")
+            raise ProviderCallError("upstream 503", usage=usage)
         return replace(prompt, type_name)
 
     rig.answers.extend((answer, answer, answer))
@@ -1252,6 +1158,25 @@ def test_a_failed_inference_releases_its_claim_so_the_retry_succeeds(rig: _Rig) 
     assert RunResultOutcome.DEAD_LETTERED not in outcomes
     assert len(rig.provider.generated_prompts) == prompts + 3
     assert _fact(rig, vat["old_fact"])["valid_until"] == _MID2023
+    with rig.engine.connect() as connection:
+        failed_receipts = connection.execute(
+            text(
+                "SELECT call_key, tier, model_name, tokens_in, tokens_out, cost_usd"
+                " FROM cost_ledger WHERE deployment_id = :d"
+                " AND stage = 'review_fact_windows' AND outcome = 'provider_error'"
+            ),
+            {"d": _DEPLOYMENT},
+        ).all()
+    assert failed_receipts == [
+        (
+            "provider_failure",
+            "failed_response",
+            usage.model_name,
+            usage.tokens_in,
+            usage.tokens_out,
+            usage.cost_usd,
+        )
+    ]
 
 
 def test_an_answer_citing_an_unsupplied_claim_is_never_replayed(rig: _Rig) -> None:
@@ -1307,12 +1232,6 @@ def test_ordinary_apply_never_certifies_periods_its_decision_did_not_see(
     monkeypatch.setattr(
         adjudication_module, "verified_period_bases_on", correct_then_record
     )
-    rig.answers.append(
-        _new_fact_answer(body="Allowance is 45 per day", window=_window(_Y2015, None))
-    )
-    rig.answers.append(
-        _new_fact_answer(body="Allowance is 45 per day", window=_window(_Y2015, _Y2024))
-    )
     _stage(rig, claim_id=claim, statement="Allowance is 45 per day")
     with pytest.raises(ApplicationInputChanged):
         _drain(rig)
@@ -1327,7 +1246,8 @@ def test_ordinary_apply_never_certifies_periods_its_decision_did_not_see(
     (fact,) = _drain(rig)
     row = _fact(rig, fact)
     assert (row["valid_from"], row["valid_until"]) == (_Y2015, _Y2024)
-    assert "2024-01-01" in rig.provider.generated_prompts[-1].split("INPUT JSON:\n")[1]
+    assert row["window_claim_ids"] == [claim]
+    assert rig.systemone.calls == []
     with rig.engine.connect() as connection:
         current = fact_period_basis_on(
             connection=connection,
@@ -1336,6 +1256,13 @@ def test_ordinary_apply_never_certifies_periods_its_decision_did_not_see(
             fact_ids=(fact,),
         )
     assert row["period_basis"] == current[fact]
+
+
+def _support_earlier_rate(state: Mapping[str, Any]) -> dict[str, Any]:
+    (fact,) = (
+        fact for fact in state["facts"] if fact["chosen_from"] == _Y2015.isoformat()
+    )
+    return fact_choices(match=fact["handle"])
 
 
 def test_ordinary_apply_never_certifies_evidence_periods_it_was_not_shown(
@@ -1364,27 +1291,7 @@ def test_ordinary_apply_never_certifies_evidence_periods_it_was_not_shown(
         adjudication_module, "verified_period_bases_on", correct_then_record
     )
 
-    def support(prompt: str, type_name: str) -> dict[str, object]:
-        assert type_name == "PromptFactDecision"
-        presentation = _inputs(prompt)
-        (fact,) = (
-            fact
-            for fact in presentation["facts"]
-            if fact["chosen_from"] == _Y2015.isoformat()  # the 15% fact
-        )
-        return {
-            "target": fact["handle"],
-            "stance": "supports",
-            "new_facts": [],
-            "window": None,
-            "updates": [],
-            "support_moves": [],
-            "contradict_with": [],
-            "confidence": 0.9,
-            "rationale": "Same rate.",
-        }
-
-    rig.answers.extend((support, support))
+    rig.fact_answers.extend([_support_earlier_rate] * 3)
     _stage(rig, claim_id=memo_claim, statement="VAT on books is 15%")
     with pytest.raises(ApplicationInputChanged):
         _drain(rig)
@@ -1439,12 +1346,6 @@ def test_a_correction_after_final_validation_is_never_certified(
     monkeypatch.setattr(
         adjudication_module, "application_snapshot", snapshot_then_correct
     )
-    rig.answers.append(
-        _new_fact_answer(body="Allowance is 45 per day", window=_window(_Y2015, None))
-    )
-    rig.answers.append(
-        _new_fact_answer(body="Allowance is 45 per day", window=_window(_Y2015, _Y2024))
-    )
     _stage(rig, claim_id=claim, statement="Allowance is 45 per day")
     _drain_through_retries(rig)
     assert corrected["done"]
@@ -1490,26 +1391,7 @@ def test_a_correction_inside_the_watch_is_never_certified(
 
     monkeypatch.setattr(period_module, "read_period_inputs_on", basis_then_correct)
 
-    def support(prompt: str, type_name: str) -> dict[str, object]:
-        assert type_name == "PromptFactDecision"
-        (fact,) = (
-            fact
-            for fact in _inputs(prompt)["facts"]
-            if fact["chosen_from"] == _Y2015.isoformat()  # the 15% fact
-        )
-        return {
-            "target": fact["handle"],
-            "stance": "supports",
-            "new_facts": [],
-            "window": None,
-            "updates": [],
-            "support_moves": [],
-            "contradict_with": [],
-            "confidence": 0.9,
-            "rationale": "Same rate.",
-        }
-
-    rig.answers.extend((support, support, support))
+    rig.fact_answers.extend([_support_earlier_rate] * 3)
     _stage(rig, claim_id=memo_claim, statement="VAT on books is 15%")
     _drain_through_retries(rig)
     assert corrected["done"]

@@ -3,8 +3,8 @@
 One short document runs through the self-host composition of
 ``normalize_relations``, ``adjudicate_observations``,
 ``adjudicate_supersession``, ``reconcile`` and ``label_relation`` (the upstream
-stages it needs are composed the same way), with deterministic fake models and
-the prompt fact engine, so no provider is called. The test proves two things:
+stages it needs are composed the same way) with deterministic chat models and
+System One doubles. The test proves two things:
 
 - those stages issue no neighbourhood gather, attestation or clustering
   statement, and no identity-verdict statement;
@@ -26,8 +26,8 @@ D167 changes recognition on purpose, so its branch replaced only the
 baseline's ``resolution_decisions`` rows with what these stages persist under
 D167 (the same entities, with later mentions recorded as T0
 ``document_replay`` decisions). D171 advances those rows' resolver version to
-``resolver-2026.12b``. Every other table, the convergence count and
-``origin_main_sha`` are still main's.
+``resolver-2026.12b``. D175 updates the fact audit rows to the durable Jev
+versions. The convergence count and ``origin_main_sha`` are still main's.
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
 from tests.t4_test_doubles import matching_systemone
-from tests.workers.e3_test_doubles import same_fact_application_answer
+from tests.workers.e3_test_doubles import matching_fact_systemone
 
 _ROOT = Path(__file__).resolve().parents[3]
 _BASELINE = Path(__file__).resolve().parents[1] / "fixtures" / "d166_stage_outputs.json"
@@ -123,7 +123,6 @@ _PAYLOADS: dict[str, dict[str, object]] = {
     },
     "FactLabelResponse": {"label": "Alice Novak works for Acme."},
     "SupersessionVerdict": {"outcome": "coexist", "confidence": 0.9},
-    "ObservationVerdict": {"outcome": "new", "confidence": 0.9},
 }
 
 _PROFILE_STAGES = (
@@ -174,10 +173,8 @@ def database_engine() -> Iterator[Engine]:
         engine.dispose()
 
 
-def _route(prompt: str, type_name: str) -> dict[str, object]:
-    """Serve the canned payloads, the prompt engine's answer and a T4 match."""
-    if type_name == "PromptFactDecision":
-        return same_fact_application_answer(prompt=prompt)
+def _route(_prompt: str, type_name: str) -> dict[str, object]:
+    """Serve canned generative payloads for the chain."""
     return _PAYLOADS[type_name]
 
 
@@ -422,7 +419,9 @@ def test_profile_stages_persist_main_outputs_without_convergence(
     database_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The composed stages run no convergence SQL and persist main's rows."""
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "prompt")
+    monkeypatch.setattr(
+        SelfHostProfile, "_jev_systemone_provider", lambda _: matching_fact_systemone()
+    )
     snapshot, statements = _run_fixture(database_engine, tmp_path)
     convergence = sum(
         marker in statement

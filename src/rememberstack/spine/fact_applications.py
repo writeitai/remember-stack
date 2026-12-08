@@ -487,9 +487,6 @@ class FactApplicationCatalog:
             )
             if retired_apps:
                 from rememberstack.spine.fact_adjudication import active_flush_version
-                from rememberstack.spine.fact_adjudication import (
-                    FactAdjudicationSettings,
-                )
                 from rememberstack.spine.work_ledger import (
                     retire_managed_application_memberships_on,
                 )
@@ -503,9 +500,7 @@ class FactApplicationCatalog:
                     """),
                     {**params, "retired_apps": list(retired_apps)},
                 ).mappings()
-                component_version = active_flush_version(
-                    FactAdjudicationSettings().engine
-                )
+                component_version = active_flush_version()
                 for retired in retired_sources:
                     retire_managed_application_memberships_on(
                         connection=connection,
@@ -614,23 +609,14 @@ class FactApplicationCatalog:
             return result.scalar_one_or_none() is not None
 
 
-def snapshot_hash(
-    *,
-    snapshot: Mapping[str, Any],
-    engine: str = "prompt",
-    question_identity: str = "fact-prompt-v1",
-) -> str:
+def snapshot_hash(*, snapshot: Mapping[str, Any], question_identity: str) -> str:
     """Fingerprint complete domain inputs plus the projector that will render them.
 
     The renderer version is part of this attempt's identity: a new projector
     cannot reuse a frozen answer, and a retry of the same attempt rebuilds the
     same names from the same frozen rows.
     """
-    renderer_version = (
-        PROMPT_RENDERER_VERSION
-        if engine == "prompt" and question_identity == "fact-prompt-v1"
-        else f"{PROMPT_RENDERER_VERSION}:{engine}:{question_identity}"
-    )
+    renderer_version = f"{PROMPT_RENDERER_VERSION}:jev:{question_identity}"
     return sha256(
         canonical_json(
             {"renderer_version": renderer_version, "snapshot": dict(snapshot)}

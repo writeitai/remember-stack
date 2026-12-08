@@ -501,15 +501,16 @@ unchanged. When Jev runs through OpenRouter, `GET /deployment` reports
 models; documents already processed are not re-run. See
 [Models](/docs/self-hosting/models).
 
-**Action needed (self-hosted)** only if you want the previous models. Set them
-in `.env`: `REMEMBERSTACK_STRUCTURER_MODEL`, `REMEMBERSTACK_E2_EXTRACT_MODEL`,
+In 0.22.1, self-hosted operators could restore the previous models in
+`.env` by setting `REMEMBERSTACK_STRUCTURER_MODEL`, `REMEMBERSTACK_E2_EXTRACT_MODEL`,
 `REMEMBERSTACK_E3_NORMALIZE_MODEL`, `REMEMBERSTACK_OBS_SMALL_MODEL` and
 `REMEMBERSTACK_FACT_MODEL` to `openai/gpt-5.6-luna`;
 `REMEMBERSTACK_SKELETON_CHECK_MODEL`, `REMEMBERSTACK_ROLE_MODEL` and
 `REMEMBERSTACK_SUMMARY_MODEL` to `z-ai/glm-4.7-flash`; and
 `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE=prompt`. A deployment that already
 runs Jev on the direct route must set `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe`
-to keep it.
+to keep it. For current releases, see the
+[Decision API upgrade notes](/docs/self-hosting/upgrades#decision-api-fact-adjudication).
 
 **The CLI covers the whole public API.** New commands include
 `remember readiness VERSION_ID... [--wait]`, `remember graph`, `lookup`,

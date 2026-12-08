@@ -17,6 +17,7 @@ from rememberstack.model import ProcessingTarget
 from rememberstack.ports.profile_refresher import ProfileLockBusyError
 from rememberstack.ports.profile_refresher import ProfileRefreshContendedError
 from rememberstack.spine import work_ledger
+from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION_JEV
 from rememberstack.workers import AdjudicateSupersessionHandler
 from rememberstack.workers import e3
 from rememberstack.workers.base import EntityObsFlushBarrier
@@ -88,7 +89,7 @@ def test_supersession_followup_does_not_adjudicate_twice() -> None:
         target_kind=ProcessingTarget.DOCUMENT_VERSION,
         target_id=uuid4(),
         stage=PipelineStage.ADJUDICATE_SUPERSESSION,
-        component_version=e3.RELATION_APPLICATION_VERSION,
+        component_version=RELATION_APPLICATION_VERSION_JEV,
         content_hash="sha256:retry-proof",
         lane=ProcessingLane.STEADY,
         attempt=1,

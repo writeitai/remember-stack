@@ -46,6 +46,7 @@ from remember.retrieval import MAX_RETRIEVAL_DATABASE_BUDGET_SECONDS
 from rememberstack.adapters import BoundedPostgresReadPool
 from rememberstack.adapters import OpenRouterModelProvider
 from rememberstack.adapters import OpenRouterSettings
+from rememberstack.adapters.openai_decisions import OpenAIDecisionsSettings
 from rememberstack.adapters.selfhost import HashedBearerAuth
 from rememberstack.adapters.selfhost import MinIOObjectStore
 from rememberstack.adapters.selfhost import MinIOSettings
@@ -1037,19 +1038,13 @@ class SelfHostProfile:
         §3.2), for tests that answer them; the client itself, its checked
         route, key, ZDR preferences, wire id and metering stay the profile's.
 
-        The System One settings are read and checked here, whatever the fact
-        engine, because identity convergence and recognition ask Jev on every
-        deployment (D166 §7.3, D167 §3.2): the deployment's OpenRouter settings must resolve (an
-        injected ``OpenRouterModelProvider``'s own settings are the source of
-        truth, explicit ``model_provider_settings`` that differ are refused,
-        and with neither the profile is refused), the primary route must be
-        safe under its ZDR setting, its API key present and the pinned
-        identity release mappable to the route's wire id. When fact
-        adjudication uses Jev the backup is checked too. Any failure stops the
-        profile before it serves readiness or takes a task. Both Jev stages,
-        identity and the readiness bindings reuse the same checked System One
-        settings; the other readiness bindings keep their source (explicit
-        settings, else the environment).
+        Fact adjudication, recognition and identity convergence share the
+        profile's checked primary System One settings. The deployment's
+        OpenRouter settings determine its retention policy. The primary
+        route must honor that policy and have a key, and the pinned Jev
+        releases must map to wire IDs. If enabled, the fact adjudication
+        backup's endpoint, pricing and native key are checked here too.
+        Readiness and handlers reuse the settings checked at construction.
         """
         self._settings = settings
         self._engine = engine
@@ -1081,77 +1076,32 @@ class SelfHostProfile:
         self._corpus_caches = corpus_caches
         self._k_git = k_git
         self._recognition_transport = recognition_transport
-        fact_settings = FactAdjudicationSettings.model_validate({})
-        self._fact_settings = fact_settings
+        self._fact_settings = FactAdjudicationSettings.model_validate({})
         openrouter = _jev_openrouter_settings(
             model_provider=model_provider,
             model_provider_settings=model_provider_settings,
         )
         systemone_settings = TypeSafeSettings.model_validate({})
-        _check_identity_systemone(settings=systemone_settings, openrouter=openrouter)
-        if fact_settings.engine == "jev":
-            validate_systemone_routing(
-                settings=systemone_settings, openrouter=openrouter
+        if (
+            settings.meter_supplier_tariffs is not None
+            and systemone_settings.backup != "none"
+        ):
+            raise ConfigurationError(
+                "provider cost evidence requires an instrumented Jev route"
             )
-            if (
-                openrouter.zdr
-                and fact_settings.fallback_to_prompt
-                and not isinstance(model_provider, OpenRouterModelProvider)
-            ):
-                # The prompt fallback resends the same facts through the
-                # deployment's chat provider; only the OpenRouter provider
-                # built from these settings is known to carry ZDR.
-                raise ConfigurationError(
-                    "REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT=true under"
-                    " REMEMBERSTACK_OPENROUTER_ZDR needs the deployment's"
-                    " OpenRouter model provider, so the fallback stays on"
-                    " zero-data-retention endpoints"
-                )
-            if (
-                settings.meter_supplier_tariffs is not None
-                and systemone_settings.backup != "none"
-            ):
-                raise ConfigurationError(
-                    "provider cost evidence requires an instrumented Jev route"
-                )
+        self._systemone_backup_settings = validate_systemone_routing(
+            settings=systemone_settings, openrouter=openrouter
+        )
+        _check_identity_systemone(settings=systemone_settings, openrouter=openrouter)
         self._systemone_settings = systemone_settings
         self._systemone_openrouter = openrouter
 
-    def _checked_fact_settings(self) -> FactAdjudicationSettings:
-        """The fact-adjudication settings checked when the profile was built.
-
-        The engine and the prompt-fallback flag decide where facts and claims
-        are sent, and the routing and zero-data-retention checks ran against
-        the values read at construction. A process whose environment changed
-        either afterwards is refused instead of building handlers on settings
-        that were never checked.
-        """
-        current = FactAdjudicationSettings()
-        checked = self._fact_settings
-        if (
-            current.engine != checked.engine
-            or current.fallback_to_prompt != checked.fallback_to_prompt
-        ):
-            raise ConfigurationError(
-                "REMEMBERSTACK_FACT_ADJUDICATION_ENGINE or"
-                " REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT changed after this profile"
-                " was built; build a new profile so the routing and"
-                " zero-data-retention checks run"
-            )
-        return checked
-
-    def _jev_systemone_provider(
-        self, *, fact_settings: FactAdjudicationSettings
-    ) -> SystemOnePort | None:
-        """Build Jev's System One client from the settings checked at construction.
-
-        ``fact_settings`` come from :meth:`_checked_fact_settings`, which
-        refuses an engine that changed after the profile was built.
-        """
-        if fact_settings.engine != "jev":
-            return None
+    def _jev_systemone_provider(self) -> SystemOnePort:
+        """Build the fact adjudication client from the checked routing settings."""
         return build_systemone_provider(
-            settings=self._systemone_settings, openrouter=self._systemone_openrouter
+            settings=self._systemone_settings,
+            openrouter=self._systemone_openrouter,
+            backup_settings=self._systemone_backup_settings,
         )
 
     def identity_convergence(self) -> "IdentityConvergence":
@@ -1707,7 +1657,7 @@ class SelfHostProfile:
         return _model_bindings(
             openrouter=self._model_provider_settings,
             systemone=self._systemone_settings,
-            facts=self._fact_settings,
+            backup_settings=self._systemone_backup_settings,
         )
 
     def _managed_meter_scope(self):  # noqa: ANN202
@@ -2131,7 +2081,8 @@ class SelfHostProfile:
                 reviewer=FactWindowReviewer(
                     engine=self._engine,
                     model_provider=self._model_provider,
-                    settings=FactAdjudicationSettings(),
+                    model=E3Settings().normalize_model,
+                    settings=self._fact_settings,
                 ),
             )
         hosted_embedding = isinstance(
@@ -2172,7 +2123,6 @@ class SelfHostProfile:
 
             from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
 
-            fact_settings = self._checked_fact_settings()
             resolver_config = ResolverConfig(resolver_version=RESOLVER_VERSION)
             # D167 §3.2: recognition asks the primary Jev route only; the
             # availability backup is never composed for it.
@@ -2204,11 +2154,8 @@ class SelfHostProfile:
                 facts=facts,
                 observation_adjudicator=FactAdjudicator(
                     engine=self._engine,
-                    model_provider=self._model_provider,
-                    settings=fact_settings,
-                    systemone_provider=self._jev_systemone_provider(
-                        fact_settings=fact_settings
-                    ),
+                    systemone_provider=self._jev_systemone_provider(),
+                    settings=self._fact_settings,
                 ),
                 profile_refresher=profile_refresher,
                 model_provider=self._model_provider,
@@ -2216,16 +2163,12 @@ class SelfHostProfile:
                 chunker_version=chunk_generation,
             )
         if stage is PipelineStage.ADJUDICATE_OBSERVATIONS:
-            fact_settings = self._checked_fact_settings()
             return AdjudicateObservationsHandler(
                 facts=facts,
                 observation_adjudicator=FactAdjudicator(
                     engine=self._engine,
-                    model_provider=self._model_provider,
-                    settings=fact_settings,
-                    systemone_provider=self._jev_systemone_provider(
-                        fact_settings=fact_settings
-                    ),
+                    systemone_provider=self._jev_systemone_provider(),
+                    settings=self._fact_settings,
                 ),
                 profile_refresher=profile_refresher,
                 chunk_catalog=chunks,
@@ -2423,9 +2366,7 @@ def _expected_components() -> dict[PipelineStage, str]:
         PipelineStage.EXTRACT_CLAIMS: E2_EXTRACTOR_VERSION,
         PipelineStage.GROUND_CLAIMS: E2_EXTRACTOR_VERSION,
         PipelineStage.NORMALIZE_RELATIONS: E3_NORMALIZER_VERSION,
-        PipelineStage.ADJUDICATE_OBSERVATIONS: active_flush_version(
-            FactAdjudicationSettings().engine
-        ),
+        PipelineStage.ADJUDICATE_OBSERVATIONS: active_flush_version(),
         PipelineStage.ADJUDICATE_SUPERSESSION: ADJUDICATOR_VERSION,
         PipelineStage.EMBED_CLAIM: P1_EMBED_CLAIMS_VERSION,
         PipelineStage.RECONCILE: RECONCILE_VERSION,
@@ -2649,18 +2590,12 @@ def _check_identity_systemone(
     """Refuse a deployment whose identity job or recognition could not ask Jev.
 
     Identity (D166 §7.3) and recognition's T4 (D167 §3.2) ask the primary
-    route only (the availability backup is never composed for them), so the
-    route must be safe without the backup, carry a non-blank API key (the
-    deployment's OpenRouter key, or on the direct ``typesafe`` route
-    ``TypeSafeSettings.api_key``) and map both pinned releases to wire ids.
-    Checked whatever the facts layer says: recognition always needs it.
+    route only. Require its non-blank API key and map both pinned releases
+    to wire IDs on the validated route.
     """
     from rememberstack.model import T4_RELEASE
     from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 
-    validate_systemone_routing(
-        settings=settings.model_copy(update={"backup": "none"}), openrouter=openrouter
-    )
     if settings.route == "openrouter":
         if not openrouter.api_key.strip():
             raise ConfigurationError(
@@ -2683,14 +2618,13 @@ def _model_bindings(
     *,
     openrouter: OpenRouterSettings | None = None,
     systemone: TypeSafeSettings | None = None,
-    facts: FactAdjudicationSettings | None = None,
+    backup_settings: OpenAIDecisionsSettings | None = None,
 ) -> dict[str, str]:
     """Non-secret provider model identities used by the composed pipeline.
 
     They include the identity convergence settings, release and question
-    version (D166 §10). ``openrouter`` is the deployment's provider settings, and ``systemone``
-    and ``facts`` the profile's checked System One and fact-adjudication
-    settings; without them each is read from the environment.
+    version (D166 §10). A profile supplies its checked System One settings
+    and any configured Decisions backup.
     """
     from rememberstack.model import ResolutionThresholds
     from rememberstack.model import T4_RELEASE
@@ -2709,18 +2643,10 @@ def _model_bindings(
     summaries = SummarySettings.model_validate({})
     e2 = E2Settings.model_validate({})
     e3 = E3Settings.model_validate({})
-    if facts is None:
-        facts = FactAdjudicationSettings.model_validate({})
     p1 = P1Settings.model_validate({})
     if openrouter is None:
         openrouter = OpenRouterSettings.model_validate({})
-    # Recognition's T4 always asks System One (D167), so its route is bound
-    # whatever the facts engine.
     systemone = systemone or TypeSafeSettings.model_validate({})
-    if facts.engine == "jev":
-        fact_adjudication_model = systemone.model
-    else:
-        fact_adjudication_model = facts.model
     bindings = {
         "structure_fallback": structurer.model,
         "skeleton_check": skeleton_check.model,
@@ -2731,8 +2657,8 @@ def _model_bindings(
         "entity_resolution": T4_RELEASE,
         "resolver_version": RESOLVER_VERSION,
         "t4_match_accept": str(ResolutionThresholds().t4_match_accept),
-        "fact_adjudication": fact_adjudication_model,
-        "systemone_backup": "none",
+        "fact_adjudication": systemone.model,
+        "systemone_backup": systemone.backup,
         **dict.fromkeys(
             (
                 "systemone_backup_model",
@@ -2778,23 +2704,18 @@ def _model_bindings(
         # Absent on the direct route, so direct-TypeSafe bindings and
         # benchmark fingerprints stay byte-identical.
         bindings["systemone_route"] = systemone.route
-    if facts.engine == "jev":
-        settings = systemone
-        bindings["systemone_backup"] = settings.backup
-        if settings.backup == "openai_decisions":
-            from rememberstack.adapters.openai_decisions import OpenAIDecisionsSettings
-
-            native = OpenAIDecisionsSettings().model_dump(
-                mode="json", exclude={"api_key"}
-            )
-            bindings.update(
-                {
-                    f"systemone_backup_{name}": str(value)
-                    if value is not None
-                    else "auto"
-                    for name, value in native.items()
-                }
-            )
+    if systemone.backup == "openai_decisions":
+        backup_settings = backup_settings or validate_systemone_routing(
+            settings=systemone, openrouter=openrouter
+        )
+        assert backup_settings is not None
+        native = backup_settings.model_dump(mode="json", exclude={"api_key"})
+        bindings.update(
+            {
+                f"systemone_backup_{name}": str(value) if value is not None else "auto"
+                for name, value in native.items()
+            }
+        )
     # D166 §10: the identity settings, pinned release and question version,
     # so a benchmark protocol pins identity convergence (LoCoMo Full-v48).
     from rememberstack.spine.identity_convergence import IdentityConvergenceSettings

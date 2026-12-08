@@ -91,7 +91,6 @@ src/tests/spine/test_profile_refresher_batch_unit.py
 src/tests/spine/test_entity_eligibility.py
 src/tests/spine/test_jev_adjudication.py
 src/tests/spine/test_query_space_manifest.py
-src/tests/spine/test_rank_embed_cache.py
 src/tests/spine/test_recognition_question.py
 src/tests/spine/test_section_history_rules.py
 src/tests/surfaces/test_adjacent_chunks.py

@@ -6,11 +6,12 @@ against the live spine (D48), every answer carrying the D49 envelope.
 """
 
 from collections.abc import Iterator
+from collections.abc import Mapping
 from datetime import datetime
 from datetime import timedelta
 from datetime import UTC
-import json
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ from sqlalchemy.engine import Engine
 from rememberstack.adapters import PostgresP1Index
 from rememberstack.adapters.selfhost import LocalFSObjectStore
 from rememberstack.adapters.testing import FakeModelProvider
+from rememberstack.adapters.testing import RecordingSystemOne
 from rememberstack.client import MemoryClient
 from rememberstack.core import chunker_version
 from rememberstack.core import ChunkerParams
@@ -54,7 +56,6 @@ from rememberstack.spine import ReviewQueue
 from rememberstack.spine import SupersessionAdjudicator
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.surfaces import build_api
@@ -83,7 +84,7 @@ from tests.surfaces.lineage_seed import seed_entity_mention
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 from tests.t4_test_doubles import matching_systemone
 from tests.t4_test_doubles import T4_WIRE_MODEL
-from tests.workers.e3_test_doubles import same_fact_application_answer
+from tests.workers.e3_test_doubles import fact_choices
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("a0000000-0000-0000-0000-000000000001")
@@ -112,6 +113,9 @@ _PAYLOADS: dict[str, dict[str, object]] = {
                 "claim_text": "Alice Novak joined Acme in 2024.",
                 "source_refs": ["S1"],
                 "entailment_self_verdict": True,
+                "valid_from_iso": "2024-01-01",
+                "valid_precision": "open",
+                "valid_kind": "proposition_validity",
             },
             {
                 "claim_text": "Alice Novak works for Acme.",
@@ -126,6 +130,7 @@ _PAYLOADS: dict[str, dict[str, object]] = {
                 "subject": {"name": "Alice Novak"},
                 "predicate": "works_for",
                 "object": {"name": "Acme"},
+                "uses_claim_window": True,
             }
         ],
         "observations": [
@@ -134,28 +139,20 @@ _PAYLOADS: dict[str, dict[str, object]] = {
     },
     "FactLabelResponse": {"label": "Alice Novak works for Acme."},
     "SupersessionVerdict": {"outcome": "coexist", "confidence": 0.9},
-    "ObservationVerdict": {"outcome": "new", "confidence": 0.9},
 }
 
 
-def _provider_response(prompt: str, type_name: str) -> dict[str, object]:
-    """Serve canned chain payloads and a dynamic valid T4 selection."""
-    if type_name == "PromptFactDecision":
-        answer = same_fact_application_answer(prompt=prompt)
-        inputs = json.loads(prompt.split("INPUT JSON:\n", 1)[1])
-        incoming = next(
-            item
-            for item in inputs["assertions"]
-            if item["handle"] == inputs["incoming_assertion"]
-        )
-        # This retrieval fixture gives the writer an explicit chosen open window;
-        # claim raw-date tests below remain independent of fact interpretation.
-        answer["window"] = {
-            "window": {"valid_from": "2024-01-01T00:00:00Z", "valid_precision": "open"},
-            "supporting_claims": [incoming["claim"]],
-        }
-        return answer
+def _provider_response(_prompt: str, type_name: str) -> dict[str, object]:
+    """Serve the chain's canned generative payloads."""
     return _PAYLOADS[type_name]
+
+
+def _placement(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Ground the repeated employment assertion in the dated fixture claim."""
+    incoming = next(row for row in state["assertions"] if row["incoming"])
+    claim = next(row for row in state["claims"] if row["handle"] == incoming["claim"])
+    action = "use_claim" if claim.get("source_world_precision") == "open" else "keep"
+    return fact_choices(match=state["facts"][0]["handle"], window_action=action)
 
 
 _TABLES = (
@@ -297,9 +294,7 @@ class _ApiRig:
             embedding_model=P1Settings().embedding_model,
         )
         obs_adjudicator = FactAdjudicator(
-            engine=engine,
-            model_provider=self.provider,
-            settings=FactAdjudicationSettings(),
+            engine=engine, systemone_provider=RecordingSystemOne(script=_placement)
         )
         registry.register(
             stage=PipelineStage.NORMALIZE_RELATIONS,

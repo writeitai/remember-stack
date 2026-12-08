@@ -48,7 +48,6 @@ from rememberstack.spine import SupersessionAdjudicator
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
 from rememberstack.spine.entity_registry import normalized_lemma
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import AdjudicateObservationsHandler
@@ -72,7 +71,7 @@ from rememberstack.workers import Worker
 from tests.database_reset import reset_database
 from tests.t4_test_doubles import matching_systemone
 from tests.t4_test_doubles import T4_WIRE_MODEL
-from tests.workers.e3_test_doubles import same_fact_application_answer
+from tests.workers.e3_test_doubles import matching_fact_systemone
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("90000000-0000-0000-0000-000000000001")
@@ -206,7 +205,6 @@ class _E3Rig:
             "NormalizationResponse": _NORMALIZATION_PAYLOAD,
             "FactLabelResponse": {"label": "Alice Novak works for Acme."},
             "SupersessionVerdict": {"outcome": "coexist", "confidence": 0.9},
-            "ObservationVerdict": {"outcome": "new", "confidence": 0.9},
         }
 
         self.normalization_payload: dict[str, object] = _NORMALIZATION_PAYLOAD
@@ -215,8 +213,6 @@ class _E3Rig:
             """Serve canned chain payloads."""
             if type_name == "NormalizationResponse":
                 return self.normalization_payload
-            if type_name == "PromptFactDecision":
-                return same_fact_application_answer(prompt=prompt)
             return payloads[type_name]
 
         self.provider = FakeModelProvider(generate_router=route)
@@ -258,9 +254,7 @@ class _E3Rig:
             ),
             facts=FactCatalog(engine=engine),
             observation_adjudicator=FactAdjudicator(
-                engine=engine,
-                model_provider=self.provider,
-                settings=FactAdjudicationSettings(),
+                engine=engine, systemone_provider=matching_fact_systemone()
             ),
             profile_refresher=profile_refresher,
             model_provider=self.provider,
@@ -326,9 +320,7 @@ class _E3Rig:
             handler=AdjudicateObservationsHandler(
                 facts=FactCatalog(engine=engine),
                 observation_adjudicator=FactAdjudicator(
-                    engine=engine,
-                    model_provider=self.provider,
-                    settings=FactAdjudicationSettings(),
+                    engine=engine, systemone_provider=matching_fact_systemone()
                 ),
                 profile_refresher=profile_refresher,
                 chunk_catalog=chunk_catalog,

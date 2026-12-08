@@ -4,6 +4,8 @@ import logging
 from typing import Any
 from typing import Mapping
 
+from pydantic import ValidationError
+
 from rememberstack.adapters.openai_decisions import OpenAIDecisionsClient
 from rememberstack.adapters.openai_decisions import OpenAIDecisionsSettings
 from rememberstack.adapters.openrouter import OpenRouterSettings
@@ -57,9 +59,12 @@ class AvailabilityFallbackSystemOne:
 
 
 def validate_systemone_routing(
-    *, settings: TypeSafeSettings, openrouter: OpenRouterSettings | None
-) -> None:
-    """Refuse a System One configuration that could break the retention policy.
+    *,
+    settings: TypeSafeSettings,
+    openrouter: OpenRouterSettings | None,
+    backup_settings: OpenAIDecisionsSettings | None = None,
+) -> OpenAIDecisionsSettings | None:
+    """Check retention and return the validated native backup settings if enabled.
 
     Pure and cheap, so a profile can call it when it is built, before any
     task arrives. ``openrouter`` is the deployment's provider settings.
@@ -92,10 +97,33 @@ def validate_systemone_routing(
             "REMEMBERSTACK_TYPESAFE_BACKUP must be none when"
             " REMEMBERSTACK_OPENROUTER_ZDR=true"
         )
+    if settings.backup == "none":
+        return None
+    problems = None
+    if backup_settings is None:
+        try:
+            backup_settings = OpenAIDecisionsSettings()
+        except ValidationError as error:
+            problems = ", ".join(
+                issue["msg"] for issue in error.errors(include_input=False)
+            )
+    if backup_settings is None:
+        raise ConfigurationError(
+            f"Invalid OpenAI Decisions backup settings ({problems})"
+        )
+    if (
+        backup_settings.api_key is None
+        or not backup_settings.api_key.get_secret_value().strip()
+    ):
+        raise ConfigurationError("REMEMBERSTACK_OPENAI_DECISIONS_API_KEY is required")
+    return backup_settings
 
 
 def build_systemone_provider(
-    *, settings: TypeSafeSettings, openrouter: OpenRouterSettings | None = None
+    *,
+    settings: TypeSafeSettings,
+    openrouter: OpenRouterSettings | None = None,
+    backup_settings: OpenAIDecisionsSettings | None = None,
 ) -> SystemOnePort:
     """Keep Jev primary, and fail configuration early when an opted-in key is absent.
 
@@ -104,11 +132,11 @@ def build_systemone_provider(
     deployment pays with its own key. :func:`validate_systemone_routing`
     refuses every combination that could bypass zero data retention.
     """
-    validate_systemone_routing(settings=settings, openrouter=openrouter)
-    if settings.backup == "none":
+    native_settings = validate_systemone_routing(
+        settings=settings, openrouter=openrouter, backup_settings=backup_settings
+    )
+    if native_settings is None:
         return TypeSafeSystemOneClient(settings=settings, openrouter=openrouter)
-    native_settings = OpenAIDecisionsSettings()
-    # Construct the backup first so a missing key cannot leak a primary transport.
     backup = OpenAIDecisionsClient(settings=native_settings)
     try:
         primary = TypeSafeSystemOneClient(settings=settings, openrouter=openrouter)

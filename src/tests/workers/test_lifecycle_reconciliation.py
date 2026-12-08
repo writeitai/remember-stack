@@ -70,7 +70,6 @@ from rememberstack.spine import SupersessionAdjudicator
 from rememberstack.spine import SyncCatalog
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers import AdjudicateObservationsHandler
@@ -100,7 +99,7 @@ from rememberstack.workers import Worker
 from tests.database_reset import reset_database
 from tests.t4_test_doubles import matching_systemone
 from tests.t4_test_doubles import T4_WIRE_MODEL
-from tests.workers.e3_test_doubles import same_fact_application_answer
+from tests.workers.e3_test_doubles import matching_fact_systemone
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("e5000000-0000-0000-0000-000000000001")
@@ -148,8 +147,6 @@ _TABLES = (
 
 def _canned(prompt: str, type_name: str) -> dict[str, object]:
     """Deterministic model behavior for every seat the chain touches."""
-    if type_name == "PromptFactDecision":
-        return same_fact_application_answer(prompt=prompt)
     if type_name == "ContextPrefix":
         return {"prefix": "Sits in the staffing file."}
     if type_name in {"SelectionResponse", "ClaimifyResponse"}:
@@ -199,8 +196,6 @@ def _canned(prompt: str, type_name: str) -> dict[str, object]:
         return {"label": "Alice Novak works for Acme."}
     if type_name == "SupersessionVerdict":
         return {"outcome": "coexist", "confidence": 0.9}
-    if type_name == "ObservationVerdict":
-        return {"outcome": "new", "confidence": 0.9}
     raise AssertionError(f"unexpected response type {type_name}")
 
 
@@ -333,9 +328,7 @@ class _LifecycleRig:
         )
         facts = FactCatalog(engine=engine)
         obs_adjudicator = FactAdjudicator(
-            engine=engine,
-            model_provider=self.provider,
-            settings=FactAdjudicationSettings(),
+            engine=engine, systemone_provider=matching_fact_systemone()
         )
         registry.register(
             stage=PipelineStage.NORMALIZE_RELATIONS,

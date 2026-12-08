@@ -3,6 +3,7 @@
 from datetime import datetime
 from datetime import timezone
 from decimal import Decimal
+from hashlib import sha256
 import json
 from typing import Any
 from typing import Mapping
@@ -21,22 +22,22 @@ from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
-from rememberstack.model.concise_adjudication import PromptFactDecision
 from rememberstack.ports.cost_meter import CostMeterPort
 from rememberstack.ports.systemone import SystemOnePort
 from rememberstack.spine.fact_adjudication import active_adjudicator_versions
 from rememberstack.spine.fact_adjudication import active_flush_version
 from rememberstack.spine.fact_adjudication import active_question_identity
+from rememberstack.spine.fact_adjudication import FACT_FLUSH_VERSION
 from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
 from rememberstack.spine.fact_adjudication import JEV_ADJUDICATOR_VERSION
-from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION
 from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION_JEV
-from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
 from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION_JEV
+from rememberstack.spine.fact_applications import canonical_json
 from rememberstack.spine.fact_applications import PreparedApplication
 from rememberstack.spine.fact_applications import snapshot_hash
 from rememberstack.workers.base import Worker
+from rememberstack.workers.e3 import OBS_FLUSH_VERSION
 
 
 class _MockCostMeter(CostMeterPort):
@@ -54,35 +55,6 @@ class _MockCostMeter(CostMeterPort):
         outcome: str = "ok",
     ) -> None:
         self.records.append((call_key, tier, usage, outcome))
-
-
-class _MockModelProvider:
-    """Test double for generative prompt engine fallback."""
-
-    def __init__(self, response: PromptFactDecision | None = None) -> None:
-        self.calls: list[Any] = []
-        self._response = response or PromptFactDecision(
-            target="F1", confidence=0.95, rationale="Fallback prompt decision"
-        )
-
-    def generate(self, *, request: Any, response_type: type[Any]) -> Any:
-        self.calls.append(request)
-
-        class _Result:
-            def __init__(self, output: Any) -> None:
-                self.output = output
-                self.usage = ProviderCallUsage(
-                    model_name="openai/gpt-5.6-luna",
-                    tokens_in=500,
-                    tokens_out=50,
-                    cost_usd=Decimal("0.005"),
-                    latency_ms=250,
-                )
-
-        return _Result(self._response)
-
-    def embed(self, *, request: Any) -> Any:
-        raise NotImplementedError
 
 
 class _MockSystemOneClient(SystemOnePort):
@@ -233,12 +205,16 @@ def _sample_snapshot(*, with_candidate: bool = True) -> dict[str, Any]:
 # ============================================================================
 
 
-def test_fact_adjudication_defaults_to_jev(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Unconfigured deployments adjudicate facts with Jev and GPT 6 Luna as the prompt model."""
-    monkeypatch.delenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE")
-    settings = FactAdjudicationSettings()
-    assert settings.engine == "jev"
-    assert settings.model == "openai/gpt-6-luna"
+def test_fact_adjudication_settings_ignore_retired_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An old environment cannot select a chat engine or change the confidence floor."""
+    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "prompt")
+    monkeypatch.setenv("REMEMBERSTACK_FACT_MODEL", "old-model")
+    monkeypatch.setenv("REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT", "true")
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_FALLBACK_TO_PROMPT", "true")
+    monkeypatch.setenv("REMEMBERSTACK_FACT_CONFIDENCE_FLOOR", "0.8")
+    assert FactAdjudicationSettings().model_dump() == {"confidence_floor": 0.8}
 
 
 def test_typesafe_settings_defaults() -> None:
@@ -248,7 +224,6 @@ def test_typesafe_settings_defaults() -> None:
     assert settings.model == "jev-latest"
     assert settings.base_url == "https://api.typesafe.ai/v1"
     assert settings.timeout_s == 30.0
-    assert settings.fallback_to_prompt is False
     assert settings.route == "openrouter"
 
 
@@ -281,77 +256,52 @@ def test_typesafe_client_missing_api_key_raises_configuration_error() -> None:
         )
 
 
-def test_fact_adjudicator_startup_validation() -> None:
-    """FactAdjudicator requires systemone_provider when engine='jev'."""
-    settings = FactAdjudicationSettings(engine="jev")
-    with pytest.raises(
-        ValueError,
-        match="systemone_provider must be supplied when fact adjudication engine is 'jev'",
-    ):
+def test_fact_adjudicator_requires_a_system_one_provider() -> None:
+    """Construction fails before any work can be prepared without a provider."""
+    with pytest.raises(TypeError, match="systemone_provider"):
+        FactAdjudicator(engine=None)  # type: ignore[call-arg, arg-type]
+    with pytest.raises(ValueError, match="systemone_provider is required"):
         FactAdjudicator(
             engine=None,  # type: ignore[arg-type]
-            model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-            settings=settings,
-            systemone_provider=None,
+            systemone_provider=None,  # type: ignore[arg-type]
         )
 
-    # With engine="prompt", systemone_provider=None is valid
-    prompt_settings = FactAdjudicationSettings(engine="prompt")
-    # Will construct without ValueError
-    adj = FactAdjudicator(
-        engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=prompt_settings,
-        systemone_provider=None,
+
+def test_generation_identity_helpers_preserve_the_durable_jev_versions() -> None:
+    assert (
+        active_adjudicator_versions()
+        == (
+            "relation-adjudicator-2026.09a:jev-choice-match-3",
+            "obs-adjudicator-2026.09a:jev-choice-match-3",
+        )
+        == (RELATION_APPLICATION_VERSION_JEV, OBSERVATION_APPLICATION_VERSION_JEV)
     )
-    assert adj._settings.engine == "prompt"
-
-
-# ============================================================================
-# 2. Generation Identity and Version Authorities Tests
-# ============================================================================
-
-
-def test_generation_identity_helpers() -> None:
-    """Generation identity authorities return isolated strings per engine."""
-    assert active_adjudicator_versions("jev") == (
-        RELATION_APPLICATION_VERSION_JEV,
-        OBSERVATION_APPLICATION_VERSION_JEV,
-    )
-    assert active_adjudicator_versions("prompt") == (
-        RELATION_APPLICATION_VERSION,
-        OBSERVATION_APPLICATION_VERSION,
+    assert active_question_identity() == "jev-adjudicator-2026.09a:choice-match-3"
+    assert active_question_identity() == JEV_ADJUDICATOR_VERSION
+    assert active_flush_version() == FACT_FLUSH_VERSION == OBS_FLUSH_VERSION
+    assert active_flush_version().endswith(
+        ":" + ":".join(active_adjudicator_versions())
     )
 
-    assert active_question_identity("jev") == JEV_ADJUDICATOR_VERSION
-    assert active_question_identity("prompt") == "fact-prompt-v1"
 
-    jev_flush = active_flush_version("jev")
-    prompt_flush = active_flush_version("prompt")
-    assert RELATION_APPLICATION_VERSION_JEV in jev_flush
-    assert OBSERVATION_APPLICATION_VERSION_JEV in jev_flush
-    assert RELATION_APPLICATION_VERSION in prompt_flush
-    assert OBSERVATION_APPLICATION_VERSION in prompt_flush
-    assert jev_flush != prompt_flush
-
-
-def test_snapshot_hash_engine_isolation_and_backward_compatibility() -> None:
-    """snapshot_hash strictly isolates prompt and Jev attempts while preserving backwards compatibility."""
-    snap = _sample_snapshot()
-
-    # Backwards compatibility: default engine and question_identity produce existing hash
-    hash_default = snapshot_hash(snapshot=snap)
-    hash_explicit_prompt = snapshot_hash(
-        snapshot=snap, engine="prompt", question_identity="fact-prompt-v1"
+def test_snapshot_hash_preserves_the_jev_attempt_fingerprint() -> None:
+    snapshot = _sample_snapshot()
+    expected = sha256(
+        canonical_json(
+            {
+                "renderer_version": "concise-handles-2:jev:jev-adjudicator-2026.09a:choice-match-3",
+                "snapshot": snapshot,
+            }
+        ).encode()
+    ).hexdigest()
+    assert (
+        snapshot_hash(snapshot=snapshot, question_identity=active_question_identity())
+        == expected
     )
-    assert hash_default == hash_explicit_prompt
-
-    # Jev isolation
-    hash_jev = snapshot_hash(
-        snapshot=snap, engine="jev", question_identity=active_question_identity("jev")
+    assert (
+        snapshot_hash(snapshot=snapshot, question_identity="other-questions")
+        != expected
     )
-    assert hash_jev != hash_default
-    assert len(hash_jev) == 64
 
 
 # ============================================================================
@@ -548,8 +498,6 @@ def test_adjudicate_jev_new_proposition() -> None:
     meter = _MockCostMeter()
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev"),
         systemone_provider=mock_client,
     )
     prepared = PreparedApplication(
@@ -596,8 +544,6 @@ def test_adjudicate_jev_matched_candidate_supports() -> None:
     meter = _MockCostMeter()
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev"),
         systemone_provider=mock_client,
     )
     prepared = PreparedApplication(
@@ -639,8 +585,6 @@ def test_adjudicate_jev_matched_candidate_contradicts() -> None:
     meter = _MockCostMeter()
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev"),
         systemone_provider=mock_client,
     )
     prepared = PreparedApplication(
@@ -678,8 +622,6 @@ def test_adjudicate_jev_window_action_clear() -> None:
     )
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev"),
         systemone_provider=mock_client,
     )
     prepared = PreparedApplication(
@@ -717,8 +659,6 @@ def test_adjudicate_jev_window_action_use_claim() -> None:
     )
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev"),
         systemone_provider=mock_client,
     )
     prepared = PreparedApplication(
@@ -755,8 +695,7 @@ def test_adjudicate_jev_sub_floor_confidence_forces_coexist() -> None:
     )
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev", confidence_floor=0.75),
+        settings=FactAdjudicationSettings(confidence_floor=0.75),
         systemone_provider=mock_client,
     )
     prepared = PreparedApplication(
@@ -800,8 +739,6 @@ def test_adjudicate_jev_unrecognized_match_handle_raises() -> None:
     )
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev"),
         systemone_provider=mock_client,
     )
     prepared = PreparedApplication(
@@ -838,8 +775,6 @@ def test_adjudicate_jev_matched_with_not_applicable_stance_raises() -> None:
     )
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev"),
         systemone_provider=mock_client,
     )
     prepared = PreparedApplication(
@@ -871,8 +806,6 @@ def test_adjudicate_jev_empty_candidate_short_circuits() -> None:
     mock_client = _MockSystemOneClient()
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev"),
         systemone_provider=mock_client,
     )
     prepared = PreparedApplication(
@@ -896,55 +829,6 @@ def test_adjudicate_jev_empty_candidate_short_circuits() -> None:
     assert decision.confidence == 1.0
 
 
-def test_adjudicate_jev_fallback_to_prompt_on_provider_error() -> None:
-    """When fallback_to_prompt=True, provider error delegates attempt to generative prompt."""
-    snap = _sample_snapshot(with_candidate=True)
-    presentation, mapping = project_concise_inputs(snapshot=snap)
-
-    mock_client = _MockSystemOneClient(
-        error=TypeSafeProviderError(
-            "TypeSafe upstream 503 unavailable",
-            usage=ProviderCallUsage(
-                model_name="typesafe/jev-latest",
-                cost_usd=Decimal("0.000008"),
-                tokens_in=200,
-                tokens_out=15,
-                latency_ms=120,
-            ),
-        )
-    )
-    mock_prompt_provider = _MockModelProvider()
-    meter = _MockCostMeter()
-
-    adjudicator = FactAdjudicator(
-        engine=None,  # type: ignore[arg-type]
-        model_provider=mock_prompt_provider,  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev", fallback_to_prompt=True),
-        systemone_provider=mock_client,
-    )
-    prepared = PreparedApplication(
-        application_id=UUID(snap["application"]["application_id"]),
-        attempt_id=uuid4(),
-        input_hash="hash1",
-        inputs=snap,
-        decision=None,
-    )
-
-    decision = adjudicator._adjudicate_jev(
-        prepared=prepared,
-        presentation=presentation,
-        mapping=mapping,
-        meter=meter,
-        call_key="test_call",
-    )
-
-    assert len(mock_prompt_provider.calls) == 1
-    assert decision.confidence == 0.95
-    assert "Fallback prompt decision" in decision.rationale
-    assert [record[3] for record in meter.records] == ["provider_error", "ok"]
-    assert sum(record[2].cost_usd for record in meter.records) == Decimal("0.005008")
-
-
 def test_adjudicate_jev_invalid_stance_raises_provider_invalid_response_error() -> None:
     """Invalid stance choice raises ProviderInvalidResponseError."""
     snap = _sample_snapshot(with_candidate=True)
@@ -959,8 +843,6 @@ def test_adjudicate_jev_invalid_stance_raises_provider_invalid_response_error() 
     )
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev"),
         systemone_provider=mock_client,
     )
     prepared = PreparedApplication(
@@ -999,8 +881,6 @@ def test_adjudicate_jev_invalid_window_action_raises_provider_invalid_response_e
     )
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=_MockModelProvider(),  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev"),
         systemone_provider=mock_client,
     )
     prepared = PreparedApplication(
@@ -1023,51 +903,11 @@ def test_adjudicate_jev_invalid_window_action_raises_provider_invalid_response_e
         )
 
 
-def test_adjudicate_jev_invalid_response_does_not_fallback_to_prompt() -> None:
-    """When fallback_to_prompt=True, ProviderInvalidResponseError does NOT trigger fallback."""
-    snap = _sample_snapshot(with_candidate=True)
-    presentation, mapping = project_concise_inputs(snapshot=snap)
-
-    mock_client = _MockSystemOneClient(
-        error=ProviderInvalidResponseError("Malformed TypeSafe answer structure")
-    )
-    mock_prompt_provider = _MockModelProvider()
-
-    adjudicator = FactAdjudicator(
-        engine=None,  # type: ignore[arg-type]
-        model_provider=mock_prompt_provider,  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine="jev", fallback_to_prompt=True),
-        systemone_provider=mock_client,
-    )
-    prepared = PreparedApplication(
-        application_id=UUID(snap["application"]["application_id"]),
-        attempt_id=uuid4(),
-        input_hash="hash1",
-        inputs=snap,
-        decision=None,
-    )
-
-    with pytest.raises(
-        ProviderInvalidResponseError, match="Malformed TypeSafe answer structure"
-    ):
-        adjudicator._adjudicate_jev(
-            prepared=prepared,
-            presentation=presentation,
-            mapping=mapping,
-            meter=_MockCostMeter(),
-            call_key="test_call",
-        )
-
-    # Fallback prompt provider was never called
-    assert len(mock_prompt_provider.calls) == 0
-
-
-@pytest.mark.parametrize("engine", ["prompt", "jev"])
 @pytest.mark.parametrize(
     "error_type", [ProviderCallError, ProviderInvalidResponseError]
 )
 def test_propagated_adjudication_error_is_metered_once_at_worker_boundary(
-    monkeypatch: pytest.MonkeyPatch, engine: str, error_type: type[ProviderCallError]
+    error_type: type[ProviderCallError],
 ) -> None:
     """An invalid paid response must not be charged by both adjudicator and worker."""
     usage = ProviderCallUsage(
@@ -1080,18 +920,8 @@ def test_propagated_adjudication_error_is_metered_once_at_worker_boundary(
     error = error_type("invalid paid response", usage=usage)
     snap = _sample_snapshot(with_candidate=True)
     presentation, mapping = project_concise_inputs(snapshot=snap)
-    prompt_provider = _MockModelProvider()
-
-    def failed_generate(*, request: Any, response_type: type[Any]) -> Any:
-        """Return the same paid failure from the generative provider boundary."""
-        del request, response_type
-        raise error
-
-    monkeypatch.setattr(prompt_provider, "generate", failed_generate)
     adjudicator = FactAdjudicator(
         engine=None,  # type: ignore[arg-type]
-        model_provider=prompt_provider,  # type: ignore[arg-type]
-        settings=FactAdjudicationSettings(engine=engine),  # type: ignore[arg-type]
         systemone_provider=_MockSystemOneClient(error=error),
     )
     prepared = PreparedApplication(
@@ -1102,13 +932,8 @@ def test_propagated_adjudication_error_is_metered_once_at_worker_boundary(
         decision=None,
     )
     meter = _MockCostMeter()
-    adjudicate = (
-        adjudicator._adjudicate_jev
-        if engine == "jev"
-        else adjudicator._adjudicate_prompt
-    )
     with pytest.raises(error_type) as failure:
-        adjudicate(
+        adjudicator._adjudicate_jev(
             prepared=prepared,
             presentation=presentation,
             mapping=mapping,

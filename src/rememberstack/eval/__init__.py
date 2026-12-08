@@ -18,10 +18,6 @@ if TYPE_CHECKING:
     from rememberstack.eval.consumption import make_s58_evaluator
     from rememberstack.eval.consumption import S58_CANARIES
     from rememberstack.eval.consumption import seed_s58_canaries
-    from rememberstack.eval.contradiction import CONTRADICTION_PRECISION_FLOOR
-    from rememberstack.eval.contradiction import CONTRADICTION_RECALL_FLOOR
-    from rememberstack.eval.contradiction import run_contradiction_suite
-    from rememberstack.eval.contradiction import seed_contradiction_cases
     from rememberstack.eval.harness import CaseEvaluator
     from rememberstack.eval.harness import EvalHarness
     from rememberstack.eval.lifecycle import flag_rate_by_extractor
@@ -40,16 +36,12 @@ if TYPE_CHECKING:
     from rememberstack.eval.skeleton import SKELETON_CANARIES
 
 __all__ = (
-    "CONTRADICTION_PRECISION_FLOOR",
-    "CONTRADICTION_RECALL_FLOOR",
     "CaseEvaluator",
     "make_retrieval_evaluator",
     "make_s58_evaluator",
-    "run_contradiction_suite",
     "flag_rate_by_extractor",
     "register_lifecycle_evaluator",
     "run_lifecycle_suite",
-    "seed_contradiction_cases",
     "seed_s58_canaries",
     "S58_CANARIES",
     "EvalHarness",
@@ -68,24 +60,12 @@ __all__ = (
 
 #: Public name → (module path, attribute name) for lazy package exports.
 _EXPORTS: Final[dict[str, tuple[str, str]]] = {
-    "CONTRADICTION_PRECISION_FLOOR": (
-        "rememberstack.eval.contradiction",
-        "CONTRADICTION_PRECISION_FLOOR",
-    ),
-    "CONTRADICTION_RECALL_FLOOR": (
-        "rememberstack.eval.contradiction",
-        "CONTRADICTION_RECALL_FLOOR",
-    ),
     "CaseEvaluator": ("rememberstack.eval.harness", "CaseEvaluator"),
     "make_retrieval_evaluator": (
         "rememberstack.eval.consumption",
         "make_retrieval_evaluator",
     ),
     "make_s58_evaluator": ("rememberstack.eval.consumption", "make_s58_evaluator"),
-    "run_contradiction_suite": (
-        "rememberstack.eval.contradiction",
-        "run_contradiction_suite",
-    ),
     "flag_rate_by_extractor": (
         "rememberstack.eval.lifecycle",
         "flag_rate_by_extractor",
@@ -95,10 +75,6 @@ _EXPORTS: Final[dict[str, tuple[str, str]]] = {
         "register_lifecycle_evaluator",
     ),
     "run_lifecycle_suite": ("rememberstack.eval.lifecycle", "run_lifecycle_suite"),
-    "seed_contradiction_cases": (
-        "rememberstack.eval.contradiction",
-        "seed_contradiction_cases",
-    ),
     "seed_s58_canaries": ("rememberstack.eval.consumption", "seed_s58_canaries"),
     "S58_CANARIES": ("rememberstack.eval.consumption", "S58_CANARIES"),
     "EvalHarness": ("rememberstack.eval.harness", "EvalHarness"),

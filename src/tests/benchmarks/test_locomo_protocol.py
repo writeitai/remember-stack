@@ -321,9 +321,10 @@ def test_protocol_pins_the_shipping_concise_renderer_generation() -> None:
 
 def test_protocol_pins_the_shipping_observation_flush_generation() -> None:
     """The score guard cannot reject the entity-fanout generation it ingested."""
-    assert EXPECTED_INGEST_COMPONENT_VERSIONS[
-        "adjudicate_observations"
-    ] == active_flush_version("jev")
+    assert (
+        EXPECTED_INGEST_COMPONENT_VERSIONS["adjudicate_observations"]
+        == active_flush_version()
+    )
 
 
 def test_protocol_pins_the_shipping_normalizer_generation() -> None:

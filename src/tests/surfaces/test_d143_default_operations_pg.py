@@ -8,7 +8,8 @@ operations (through the executor at a fixed ``evaluated_at`` and through
 ``POST /operations/{name}``) and pipeline readiness, and requires the
 normalised capture to be byte-identical — with no configuration or gap row
 written. D155 refreshes only the P3 incomplete-publication reason through the
-capture generator; all four assured-operation responses remain unchanged.
+capture generator. D175 records the Jev fact-flush version in readiness.
+All four assured-operation responses remain unchanged.
 """
 
 from __future__ import annotations
