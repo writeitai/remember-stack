@@ -179,18 +179,3 @@ def test_query_space_canonical_bounds_wraps_the_public_twins(
         ).one()
     assert row.canon_start == expected.start
     assert row.canon_end == expected.end
-
-
-def test_prompt_dates_render_the_utc_calendar_day() -> None:
-    """A driver row in a non-UTC session zone must still print the UTC day."""
-    from zoneinfo import ZoneInfo
-
-    from rememberstack.spine.observation_adjudication import _date_text
-
-    canonical_midnight_utc = datetime(2023, 5, 7, tzinfo=timezone.utc)
-    as_new_york = canonical_midnight_utc.astimezone(ZoneInfo("America/New_York"))
-    assert as_new_york.date().isoformat() == "2023-05-06"  # the trap
-    assert _date_text(as_new_york) == "2023-05-07"
-    assert (
-        _date_text(datetime(2023, 5, 7, 12, 0)) == "2023-05-07"
-    )  # naive is read as UTC

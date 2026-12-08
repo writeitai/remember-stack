@@ -54,7 +54,6 @@ from rememberstack.spine.catalog_contract import lane_is_valid
 from rememberstack.spine.fact_adjudication import active_adjudicator_versions
 from rememberstack.spine.fact_adjudication import active_flush_version
 from rememberstack.spine.fact_adjudication import FACT_NORMALIZER_VERSION
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_applications import register_version_applications_on
 from rememberstack.spine.fact_applications import version_applications_ready_on
 from rememberstack.spine.new_work import NewWork
@@ -1571,7 +1570,6 @@ def _enqueue_claim_normalize_fanout(
     )
     if not rows:
         # Empty extract: skip claim grain; open empty obs-flush → super + embed.
-        adjudication_engine = FactAdjudicationSettings().engine
         return _enqueue_entity_obs_flush_fanout(
             connection=connection,
             deployment_id=deployment_id,
@@ -1580,7 +1578,7 @@ def _enqueue_claim_normalize_fanout(
             chunker_version=chunker_version,
             extractor_version=extractor_version,
             normalize_component_version=normalize_component_version,
-            obs_flush_component_version=active_flush_version(adjudication_engine),
+            obs_flush_component_version=active_flush_version(),
             content_hash=content_hash,
             lane=lane,
             doc_id=None,
@@ -1622,7 +1620,6 @@ def _enqueue_claim_normalize_fanout(
         extractor_version=extractor_version,
         normalize_version=normalize_component_version,
     ):
-        adjudication_engine = FactAdjudicationSettings().engine
         outcomes.extend(
             _enqueue_entity_obs_flush_fanout(
                 connection=connection,
@@ -1632,7 +1629,7 @@ def _enqueue_claim_normalize_fanout(
                 chunker_version=chunker_version,
                 extractor_version=extractor_version,
                 normalize_component_version=normalize_component_version,
-                obs_flush_component_version=active_flush_version(adjudication_engine),
+                obs_flush_component_version=active_flush_version(),
                 content_hash=content_hash,
                 lane=lane,
                 doc_id=UUID(str(doc_id)),
@@ -1687,9 +1684,8 @@ def _enqueue_entity_obs_flush_fanout(
     if existing is not None:
         return []
 
-    adjudication_engine = FactAdjudicationSettings().engine
-    expected_flush = active_flush_version(adjudication_engine)
-    active_rel, active_obs = active_adjudicator_versions(adjudication_engine)
+    expected_flush = active_flush_version()
+    active_rel, active_obs = active_adjudicator_versions()
 
     if (
         normalize_component_version != FACT_NORMALIZER_VERSION
@@ -2148,9 +2144,8 @@ def _entity_obs_flush_barrier_ready(
             "obs_flush_version": obs_flush_version,
         },
     ).scalar_one()
-    adjudication_engine = FactAdjudicationSettings().engine
-    expected_flush = active_flush_version(adjudication_engine)
-    active_rel, active_obs = active_adjudicator_versions(adjudication_engine)
+    expected_flush = active_flush_version()
+    active_rel, active_obs = active_adjudicator_versions()
 
     if (
         int(ready) != int(expected)

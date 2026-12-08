@@ -107,12 +107,11 @@ the review items an undone merge raised).
 ### The engine checks the route at start
 
 Every engine process (`setup`, the API, the workers and `remember ops
-converge-identities`) checks when it starts that entity recognition and
-identity convergence could ask Jev, whichever fact engine is selected and whether or not the facts layer
-is on, because the facts layer can be switched on later. If the check fails,
-the process refuses to start: with Docker Compose, `setup` exits with an
-error that names the setting, and the API and workers do not start. It
-refuses when:
+converge-identities`) checks the System One route for fact adjudication,
+entity recognition and identity convergence at startup. The check also
+runs with the facts layer off because that layer can be switched on later.
+With Docker Compose, a configuration error stops `setup` before the API
+and workers start. The check rejects these settings.
 
 - `REMEMBERSTACK_TYPESAFE_ROUTE=typesafe` and `REMEMBERSTACK_TYPESAFE_API_KEY`
   is unset or blank. Set the key, or remove the route setting to use the
@@ -123,6 +122,9 @@ refuses when:
 - `REMEMBERSTACK_OPENROUTER_API_KEY` is blank.
 - `REMEMBERSTACK_IDENTITY_JEV_RELEASE` is not a pinned release of the form
   `jev-<major>.<minor>`; a floating name such as `jev-latest` is refused.
+- The [OpenAI Decisions backup](/docs/self-hosting/models#optional-openai-decisions-backup-for-jev)
+  is enabled with ZDR or managed supplier tariffs, or is missing a non-blank
+  native key, a valid HTTPS endpoint or the price multiplier for a custom endpoint.
 
 An engine composed in Python with a model provider other than OpenRouter
 must also pass `model_provider_settings`, so the zero-data-retention policy

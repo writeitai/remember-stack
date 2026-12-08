@@ -1,6 +1,8 @@
 """PostgreSQL proofs for handle translation, retries, forget, and date clearing."""
 
+from collections.abc import Callable
 from collections.abc import Iterator
+from collections.abc import Mapping
 import json
 from pathlib import Path
 from typing import Any
@@ -14,16 +16,16 @@ from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import NoopCostMeter
+from rememberstack.adapters.testing import RecordingSystemOne
 from rememberstack.core.concise_adjudication import project_concise_inputs
 from rememberstack.core.concise_adjudication import translate_prompt_decision
+from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.model.concise_adjudication import PromptFactDecision
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
-from rememberstack.spine.fact_applications import ApplicationInputChanged
 from rememberstack.spine.settings import load_database_settings
 from tests.fact_application_support import WriterCase
+from tests.workers.e3_test_doubles import fact_choices
 
 
 @pytest.fixture(scope="module")
@@ -43,18 +45,13 @@ def database_engine() -> Iterator[Engine]:
         engine.dispose()
 
 
-def _writer(engine: Engine, answer) -> FactAdjudicator:
+def _writer(
+    engine: Engine, answer: Callable[[Mapping[str, Any]], dict[str, Any]]
+) -> FactAdjudicator:
     """An adjudicator whose provider returns attempt-local handle answers."""
     return FactAdjudicator(
-        engine=engine,
-        model_provider=FakeModelProvider(generate_router=answer),
-        settings=FactAdjudicationSettings(),
+        engine=engine, systemone_provider=RecordingSystemOne(script=answer)
     )
-
-
-def _payload(prompt: str) -> dict[str, Any]:
-    """Decode the compact JSON the model actually sees."""
-    return json.loads(prompt.split("INPUT JSON:\n", 1)[1])
 
 
 def test_drain_attaches_with_f1_and_hides_store_ids(database_engine: Engine) -> None:
@@ -64,14 +61,12 @@ def test_drain_attaches_with_f1_and_hides_store_ids(database_engine: Engine) -> 
     case.stage(day=12)
     seen: dict[str, object] = {}
 
-    def answer(prompt: str, type_name: str) -> dict[str, object]:
-        assert type_name == "PromptFactDecision"
-        payload = _payload(prompt)
+    def answer(payload: Mapping[str, Any]) -> dict[str, Any]:
         seen["payload"] = payload
         assert payload["facts"][0]["handle"] == "F1"
-        assert str(fact) not in prompt
-        assert str(case.dep) not in prompt
-        return {"target": "F1", "confidence": 0.92, "rationale": "Same Riverside win."}
+        assert str(fact) not in json.dumps(payload)
+        assert str(case.dep) not in json.dumps(payload)
+        return fact_choices(match="F1", confidence=0.92)
 
     drained = _writer(database_engine, answer).drain(
         deployment_id=case.dep,
@@ -100,20 +95,25 @@ def test_unknown_handle_retries_same_attempt(database_engine: Engine) -> None:
     case.stage(day=12)
     calls = {"n": 0}
 
-    def answer(prompt: str, type_name: str) -> dict[str, object]:
+    def answer(_state: Mapping[str, Any]) -> dict[str, Any]:
         calls["n"] += 1
-        if calls["n"] == 1:
-            return {"target": "F99", "confidence": 0.9, "rationale": "Invented name."}
-        return {"target": "F1", "confidence": 0.9, "rationale": "Same win."}
+        return fact_choices(match="F99" if calls["n"] == 1 else "F1")
 
     writer = _writer(database_engine, answer)
-    with pytest.raises(ApplicationInputChanged, match="unknown fact handle"):
+    prepared = writer.prepare(deployment_id=case.dep, subject_entity_id=case.subject)
+    assert prepared is not None and prepared.decision is None
+    with pytest.raises(ProviderInvalidResponseError, match="unrecognized match handle"):
         writer.drain(
             deployment_id=case.dep,
             subject_entity_id=case.subject,
             meter=NoopCostMeter(),
             call_key="test",
         )
+    assert calls["n"] == 1
+    assert (
+        writer.prepare(deployment_id=case.dep, subject_entity_id=case.subject)
+        == prepared
+    )
     drained = writer.drain(
         deployment_id=case.dep,
         subject_entity_id=case.subject,
@@ -130,18 +130,10 @@ def test_date_clearing_uses_supplied_claim_handle(database_engine: Engine) -> No
     _, _, fact = case.first()
     case.stage(day=12)
 
-    def answer(prompt: str, type_name: str) -> dict[str, object]:
-        payload = _payload(prompt)
+    def answer(payload: Mapping[str, Any]) -> dict[str, Any]:
         incoming = next(row for row in payload["assertions"] if row["incoming"])
-        return {
-            "target": "F1",
-            "window": {
-                "window": {"valid_precision": "unknown"},
-                "supporting_claims": [incoming["claim"]],
-            },
-            "confidence": 0.9,
-            "rationale": "The date was never a world date for this win.",
-        }
+        assert incoming["claim"].startswith("C")
+        return fact_choices(match="F1", window_action="clear")
 
     _writer(database_engine, answer).drain(
         deployment_id=case.dep,
@@ -168,39 +160,45 @@ def test_support_move_uses_typed_names(database_engine: Engine) -> None:
     case.apply(app=later_app)
     case.stage(day=12)
 
-    def answer(prompt: str, type_name: str) -> dict[str, object]:
-        payload = _payload(prompt)
-        later_claim = max(
-            payload["claims"], key=lambda row: str(row.get("source_said_at") or "")
-        )
-        later = next(
-            row
-            for row in payload["assertions"]
-            if row.get("claim") == later_claim["handle"] and not row["incoming"]
-        )
-        return {
-            "target": "middle",
-            "new_facts": [
-                {"handle": "middle", "assertion": payload["incoming_assertion"]},
-                {"handle": "later", "assertion": later["handle"]},
-            ],
-            "support_moves": [
-                {
-                    "assertion": later["handle"],
-                    "expected_fact": later["assigned_to"],
-                    "target": "later",
-                }
-            ],
-            "confidence": 0.9,
-            "rationale": "A later report was a different final.",
-        }
-
-    _writer(database_engine, answer).drain(
-        deployment_id=case.dep,
-        subject_entity_id=case.subject,
-        meter=NoopCostMeter(),
-        call_key="test",
+    # The canonical writer can apply an explicit multi-fact support move.
+    prepared = case.writer.prepare(
+        deployment_id=case.dep, subject_entity_id=case.subject
     )
+    assert prepared is not None and prepared.decision is None
+    payload, mapping = project_concise_inputs(snapshot=prepared.inputs)
+    later_claim = max(
+        payload["claims"], key=lambda row: str(row.get("source_said_at") or "")
+    )
+    later = next(
+        row
+        for row in payload["assertions"]
+        if row.get("claim") == later_claim["handle"] and not row["incoming"]
+    )
+    decision = translate_prompt_decision(
+        response=PromptFactDecision.model_validate(
+            {
+                "target": "middle",
+                "new_facts": [
+                    {"handle": "middle", "assertion": payload["incoming_assertion"]},
+                    {"handle": "later", "assertion": later["handle"]},
+                ],
+                "support_moves": [
+                    {
+                        "assertion": later["handle"],
+                        "expected_fact": later["assigned_to"],
+                        "target": "later",
+                    }
+                ],
+                "confidence": 0.9,
+                "rationale": "A later report was a different final.",
+            }
+        ),
+        mapping=mapping,
+    )
+    assert case.catalog.publish_decision(
+        deployment_id=case.dep, prepared=prepared, decision=decision
+    )
+    case.apply(app=prepared.application_id)
     with database_engine.connect() as connection:
         rows = connection.execute(
             text(

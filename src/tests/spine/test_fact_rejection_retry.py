@@ -1,247 +1,86 @@
-"""Rejection-aware retry proofs for fact adjudication (Fix B).
+"""Rejection and publication proofs for Decision API fact adjudication."""
 
-A deterministic translator rejection at temperature 0 must not burn every
-worker attempt with identical bytes: ``drain`` retries once, in-delivery,
-against the same prepared attempt, with a structural note appended outside
-the inputs. The retry receipt carries a distinct call key so the ledger
-never drops a billed call.
-"""
+from typing import Any
 
-from collections.abc import Iterator
-from pathlib import Path
-from uuid import UUID
-
-from alembic import command
-from alembic.config import Config
-from pydantic import ValidationError
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from rememberstack.adapters.testing import FakeModelProvider
+from rememberstack.adapters.testing import RecordingSystemOne
 from rememberstack.model import ProviderCallError
-from rememberstack.model import ProviderCallUsage
-from rememberstack.spine.fact_adjudication import _FACT_PROMPT
-from rememberstack.spine.fact_adjudication import canonical_json
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
-from rememberstack.spine.fact_adjudication import project_concise_inputs
-from rememberstack.spine.fact_applications import ApplicationInputChanged
-from rememberstack.spine.settings import load_database_settings
 from tests.fact_application_support import WriterCase
+from tests.spine.test_fact_application_writer import database_engine as database_engine
+from tests.workers.e3_test_doubles import fact_choices
+from tests.workers.e3_test_doubles import RecordingCostMeter
 
 
-@pytest.fixture(scope="module")
-def database_engine() -> Iterator[Engine]:
-    """Use the explicitly configured integration database at the real schema head."""
-    try:
-        url = load_database_settings().sqlalchemy_url()
-    except ValidationError:
-        pytest.skip("REMEMBERSTACK_DATABASE_URL is required for writer acceptance")
-    config = Config(str(Path(__file__).resolve().parents[3] / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", url)
-    command.upgrade(config=config, revision="head")
-    engine = create_engine(url)
-    try:
-        yield engine
-    finally:
-        engine.dispose()
-
-
-class _RecordingMeter:
-    """Keep every provider receipt instead of persisting it."""
-
-    def __init__(self) -> None:
-        """Start with no recorded calls."""
-        self.records: list[tuple[str, str, str]] = []
-
-    def record(
-        self,
-        *,
-        call_key: str,
-        tier: str | None,
-        usage: ProviderCallUsage,
-        outcome: str = "ok",
-    ) -> None:
-        """Append one test-only call record."""
-        self.records.append((call_key, tier or "", outcome))
-
-
-def _setup(
-    engine: Engine, router: object
-) -> tuple[WriterCase, FactAdjudicator, str, str, UUID]:
-    """Stage two assertions and return case, adjudicator, names, and day-12 app."""
-    case = WriterCase(engine=engine)
+def test_provider_error_never_retries_in_the_same_delivery(
+    database_engine: Engine,
+) -> None:
+    """A provider error propagates without a second call or a published answer."""
+    case = WriterCase(engine=database_engine)
     case.first()
-    _, day12_app = case.stage(day=12)
-    adjudicator = FactAdjudicator(
-        engine=engine,
-        model_provider=FakeModelProvider(generate_router=router),
-        settings=FactAdjudicationSettings(),
-    )
-    prepared = adjudicator.prepare(
-        deployment_id=case.dep, subject_entity_id=case.subject
-    )
-    assert prepared is not None
-    _, mapping = project_concise_inputs(snapshot=prepared.inputs)
-    fact_name = sorted(mapping.facts)[0]
-    return case, adjudicator, fact_name, mapping.incoming_assertion, day12_app
+    _, app = case.stage(day=12)
+    error = ProviderCallError("test drop")
+    systemone = RecordingSystemOne(script=lambda _: error)
+    writer = FactAdjudicator(engine=database_engine, systemone_provider=systemone)
+    meter = RecordingCostMeter()
 
-
-def test_reject_then_accept_records_two_receipts(database_engine: Engine) -> None:
-    """One deterministic rejection retries in-delivery; both calls are metered."""
-    calls: list[str] = []
-
-    def router(prompt: str, _type_name: str) -> dict[str, object]:
-        """Answer badly once (undeclared N-target), then accept."""
-        calls.append(prompt)
-        if len(calls) == 1:
-            return {
-                "target": "N9",
-                "new_facts": [],
-                "confidence": 0.9,
-                "rationale": "test",
-            }
-        return {"target": calls_fact[0], "confidence": 0.9, "rationale": "test"}
-
-    calls_fact: list[str] = []
-    case, adjudicator, fact_name, _, _ = _setup(database_engine, router)
-    calls_fact.append(fact_name)
-    meter = _RecordingMeter()
-    facts = adjudicator.drain(
-        deployment_id=case.dep,
-        subject_entity_id=case.subject,
-        meter=meter,
-        call_key="test",
-    )
-    assert len(facts) == 1
-    assert len(calls) == 2
-    first, second = calls
-    assert second.startswith(first) and len(second) > len(first)
-    assert "N9" not in second
-    assert len(meter.records) == 2
-    base, retry = meter.records
-    assert ":translator-retry1" not in base[0]
-    assert retry[0] == base[0] + ":translator-retry1"
-    assert all(record[2] == "ok" for record in meter.records)
-
-
-def test_double_rejection_raises_with_both_receipts(database_engine: Engine) -> None:
-    """A second identical rejection raises; the retry was still metered."""
-    calls: list[str] = []
-
-    def router(prompt: str, _type_name: str) -> dict[str, object]:
-        """Always answer with an undeclared N-target."""
-        calls.append(prompt)
-        return {"target": "N9", "new_facts": [], "confidence": 0.9, "rationale": "test"}
-
-    case, adjudicator, _, _, _ = _setup(database_engine, router)
-    meter = _RecordingMeter()
-    with pytest.raises(ApplicationInputChanged):
-        adjudicator.drain(
+    with pytest.raises(ProviderCallError) as failure:
+        writer.drain(
             deployment_id=case.dep,
             subject_entity_id=case.subject,
             meter=meter,
             call_key="test",
         )
-    assert len(calls) == 2
-    assert len(meter.records) == 2
-    assert meter.records[1][0] == meter.records[0][0] + ":translator-retry1"
-
-
-def test_first_answer_accepted_has_no_note(database_engine: Engine) -> None:
-    """An accepted first answer is byte-identical to today's prompt; one receipt."""
-
-    def router(prompt: str, _type_name: str) -> dict[str, object]:
-        """Target the stored fact immediately."""
-        calls.append(prompt)
-        return {"target": calls_fact[0], "confidence": 0.9, "rationale": "test"}
-
-    calls: list[str] = []
-    calls_fact: list[str] = []
-    case, adjudicator, fact_name, _, _ = _setup(database_engine, router)
-    calls_fact.append(fact_name)
-    prepared = adjudicator.prepare(
-        deployment_id=case.dep, subject_entity_id=case.subject
-    )
-    assert prepared is not None
-    presentation, _ = project_concise_inputs(snapshot=prepared.inputs)
-    expected = _FACT_PROMPT.format(inputs=canonical_json(presentation))
-    meter = _RecordingMeter()
-    adjudicator.drain(
-        deployment_id=case.dep,
-        subject_entity_id=case.subject,
-        meter=meter,
-        call_key="test",
-    )
-    assert calls == [expected]
-    assert len(meter.records) == 1
-    assert meter.records[0][2] == "ok"
-
-
-def test_provider_error_never_retries(database_engine: Engine) -> None:
-    """A transport failure raises at once; no second call, no note."""
-    calls: list[str] = []
-
-    def router(prompt: str, _type_name: str) -> dict[str, object]:
-        """Fail the only call like a dropped stream."""
-        calls.append(prompt)
-        raise ProviderCallError("test drop")
-
-    case, adjudicator, _, _, _ = _setup(database_engine, router)
-    meter = _RecordingMeter()
-    with pytest.raises(ProviderCallError):
-        adjudicator.drain(
-            deployment_id=case.dep,
-            subject_entity_id=case.subject,
-            meter=meter,
-            call_key="test",
-        )
-    assert len(calls) == 1
+    assert failure.value is error
+    assert len(systemone.calls) == 1
     assert meter.records == []
+    with database_engine.connect() as connection:
+        decision, applied_at = connection.execute(
+            text(
+                "SELECT decision, applied_at FROM fact_applications WHERE application_id=:id"
+            ),
+            {"id": app},
+        ).one()
+    assert decision is None and applied_at is None
 
 
-def test_decision_published_once_after_retry(database_engine: Engine) -> None:
-    """The retry publishes through the same CAS identity; no duplicate row."""
-    seen: list[str] = []
+def test_decision_is_published_once_for_the_prepared_attempt(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A competing publication on the same CAS identity cannot write twice."""
+    case = WriterCase(engine=database_engine)
+    _, _, fact = case.first()
+    _, app = case.stage(day=12)
+    systemone = RecordingSystemOne(script=lambda _: fact_choices(match="F1"))
+    writer = FactAdjudicator(engine=database_engine, systemone_provider=systemone)
+    publish = writer._catalog.publish_decision
+    publications = []
 
-    def router(prompt: str, _type_name: str) -> dict[str, object]:
-        """Answer badly once, then accept."""
-        seen.append(prompt)
-        if len(seen) == 1:
-            return {
-                "target": "N9",
-                "new_facts": [],
-                "confidence": 0.9,
-                "rationale": "test",
-            }
-        return {"target": seen_fact[0], "confidence": 0.9, "rationale": "test"}
+    def competing_publish(**kwargs: Any) -> bool:
+        publications.append(kwargs["prepared"].attempt_id)
+        assert publish(**kwargs)
+        assert not publish(**kwargs)
+        return True
 
-    seen_fact: list[str] = []
-    case, adjudicator, fact_name, _, day12_app = _setup(database_engine, router)
-    seen_fact.append(fact_name)
-    facts = adjudicator.drain(
+    monkeypatch.setattr(writer._catalog, "publish_decision", competing_publish)
+    meter = RecordingCostMeter()
+    assert writer.drain(
         deployment_id=case.dep,
         subject_entity_id=case.subject,
-        meter=_RecordingMeter(),
+        meter=meter,
         call_key="test",
-    )
-    assert len(facts) == 1
+    ) == (fact,)
+    (attempt_id,) = publications
+    assert meter.records == [(f"test:{app}:{attempt_id}:jev", "fact_adjudication_jev")]
+    assert len(systemone.calls) == 1
     with database_engine.connect() as connection:
-        row = (
-            connection.execute(
-                text(
-                    "SELECT applied_at IS NOT NULL AS applied, decision IS NULL"
-                    " AS consumed FROM fact_applications"
-                    " WHERE deployment_id=:dep AND application_id=:id"
-                ),
-                {"dep": case.dep, "id": day12_app},
-            )
-            .mappings()
-            .one()
-        )
-        # One publication through one CAS identity: applied once, and the
-        # decision payload consumed (apply clears it; the result endures).
-        assert row["applied"] is True
-        assert row["consumed"] is True
+        decision, applied_at = connection.execute(
+            text(
+                "SELECT decision, applied_at FROM fact_applications WHERE application_id=:id"
+            ),
+            {"id": app},
+        ).one()
+    assert decision is None and applied_at is not None

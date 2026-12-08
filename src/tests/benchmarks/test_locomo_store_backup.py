@@ -909,7 +909,6 @@ def test_runtime_binding_replay_covers_every_readiness_binding(
     from rememberstack.profiles.selfhost import _model_bindings
 
     monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "test-key")
-    monkeypatch.delenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE")
 
     # The optional ``systemone_route`` binding is restored through
     # SYSTEMONE_ROUTE_VARIABLE; it is present on the default OpenRouter route.
@@ -1056,7 +1055,12 @@ def test_shard_runner_guards_wipe_and_backs_up_before_scoring() -> None:
     assert "glm_model=" not in script
     frozen = script[script.index("local -a frozen_variables=(") :]
     frozen = frozen[: frozen.index("\n  )")]
-    assert "REMEMBERSTACK_FACT_MODEL" in frozen
+    for retired in (
+        "REMEMBERSTACK_FACT_MODEL",
+        "REMEMBERSTACK_FACT_ADJUDICATION_ENGINE",
+        "REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT",
+    ):
+        assert retired not in frozen
     assert "REMEMBERSTACK_OPENROUTER_CHAT_PROVIDER_ONLY" in frozen
     assert "REMEMBERSTACK_OPENROUTER_CHAT_PROVIDER_ORDER" in frozen
     assert 'published=$("${compose[@]}" port api 8000 | head -n 1)' in script
@@ -1318,7 +1322,7 @@ def test_partial_backup_binding_cannot_restore_an_implicit_policy(
 def test_disabled_provider_restores_through_compose_defaults_and_identity_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profiled: bool, prefeature: bool
 ) -> None:
-    """Disabled providers survive actual Compose defaults and cannot inherit activation."""
+    """Historical Compose replays the disabled backup and the recorded fact model."""
     run_dir = tmp_path / "run"
     _run_json(run_dir)
     bindings = {
@@ -1410,21 +1414,27 @@ def test_disabled_provider_restores_through_compose_defaults_and_identity_valida
         deployment_id=deployment,
         run=store_backup.RunIdentity.model_construct(repository_revision=revision),
     )
-    store_backup._validate_runtime_identity(
-        manifest=manifest,
-        compose_project="test",
-        compose_base_env=tmp_path / "base.env",
-        runtime_environment=runtime_path,
-    )
-    # Supplying a live backup despite the saved disabled policy must still fail.
-    api_environment["REMEMBERSTACK_TYPESAFE_BACKUP"] = "openai_decisions"
-    with pytest.raises(store_backup.StoreBackupError, match="differs"):
+
+    def validate() -> None:
         store_backup._validate_runtime_identity(
             manifest=manifest,
             compose_project="test",
             compose_base_env=tmp_path / "base.env",
             runtime_environment=runtime_path,
         )
+
+    retired_fact_model = "REMEMBERSTACK_FACT_MODEL"
+    assert retired_fact_model not in api_environment
+    with pytest.raises(store_backup.StoreBackupError, match="differs"):
+        validate()
+
+    # The Compose revision that produced these backups forwarded this binding.
+    api_environment[retired_fact_model] = supplied[retired_fact_model]
+    validate()
+    # Supplying a live backup despite the saved disabled policy must still fail.
+    api_environment["REMEMBERSTACK_TYPESAFE_BACKUP"] = "openai_decisions"
+    with pytest.raises(store_backup.StoreBackupError, match="differs"):
+        validate()
 
 
 def test_active_backup_restore_keeps_every_price_and_provider_binding(

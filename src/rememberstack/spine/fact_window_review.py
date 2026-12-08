@@ -38,7 +38,6 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
 
 from rememberstack.model import ModelRequest
-from rememberstack.model import ProviderCallError
 from rememberstack.model.claims import ClaimValidPrecision
 from rememberstack.model.concise_adjudication import PromptGroundedWindow
 from rememberstack.ports.cost_meter import CostMeterPort
@@ -166,11 +165,13 @@ class FactWindowReviewer:
         *,
         engine: Engine,
         model_provider: ModelProviderPort,
+        model: str,
         settings: FactAdjudicationSettings | None = None,
     ) -> None:
         """Bind the spine, the generative model, and the adjudication settings."""
         self._engine = engine
         self._provider = model_provider
+        self._model = model
         self._settings = settings or FactAdjudicationSettings()
 
     def review(
@@ -290,24 +291,14 @@ class FactWindowReviewer:
         fact_id: UUID,
     ) -> PromptWindowReview:
         receipt_key = f"{call_key}:{fact_id}:{inputs['digest']}"
-        try:
-            call = self._provider.generate(
-                request=ModelRequest(
-                    model=self._settings.model,
-                    prompt=review_prompt(presentation=inputs["presentation"]),
-                    temperature=0.0,
-                ),
-                response_type=PromptWindowReview,
-            )
-        except ProviderCallError as error:
-            if error.usage is not None:
-                meter.record(
-                    call_key=f"{receipt_key}:failure",
-                    tier="fact_adjudication",
-                    usage=error.usage,
-                    outcome="provider_error",
-                )
-            raise
+        call = self._provider.generate(
+            request=ModelRequest(
+                model=self._model,
+                prompt=review_prompt(presentation=inputs["presentation"]),
+                temperature=0.0,
+            ),
+            response_type=PromptWindowReview,
+        )
         meter.record(call_key=receipt_key, tier="fact_adjudication", usage=call.usage)
         return call.output
 

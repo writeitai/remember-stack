@@ -63,7 +63,6 @@ class TypeSafeSettings(BaseSettings):
     model: str = "jev-latest"
     base_url: str = "https://api.typesafe.ai/v1"
     timeout_s: float = 30.0
-    fallback_to_prompt: bool = False
     backup: Literal["none", "openai_decisions"] = "none"
     route: Literal["typesafe", "openrouter"] = "openrouter"
     """Who serves System One. Env: ``REMEMBERSTACK_TYPESAFE_ROUTE``.

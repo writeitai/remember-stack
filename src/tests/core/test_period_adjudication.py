@@ -2,44 +2,25 @@
 
 from datetime import datetime
 from datetime import UTC
+from decimal import Decimal
+from uuid import uuid4
 
 from pydantic import ValidationError
 import pytest
 
+from rememberstack.adapters.testing import FakeModelProvider
+from rememberstack.model import ProviderCallError
+from rememberstack.model import ProviderCallUsage
 from rememberstack.model.claims import ClaimValidPrecision
-from rememberstack.spine.fact_adjudication import _FACT_PROMPT
 from rememberstack.spine.fact_adjudication import _single_in_force_window
-from rememberstack.spine.fact_adjudication import render_fact_prompt
-from rememberstack.spine.fact_applications import canonical_json
+from rememberstack.spine.fact_window_review import FactWindowReviewer
 from rememberstack.spine.fact_window_review import PromptWindowReview
 from rememberstack.spine.fact_window_review import review_prompt
+from rememberstack.workers.base import Worker
+from tests.workers.e3_test_doubles import RecordingCostMeter
 
 _START = datetime(2015, 1, 1, tzinfo=UTC)
 _END = datetime(2024, 1, 1, tzinfo=UTC)
-
-
-def test_undated_attempt_renders_the_unchanged_template() -> None:
-    """No claim carries in-force periods: byte-for-byte the previous rendering."""
-    presentation = {"claims": [{"handle": "C1", "source_world_precision": "day"}]}
-    assert render_fact_prompt(presentation=presentation) == _FACT_PROMPT.format(
-        inputs=canonical_json(presentation)
-    )
-
-
-def test_periodised_attempt_adds_the_in_force_section_before_output() -> None:
-    """The guidance sits after WORLD DATES and before OUTPUT, once."""
-    presentation = {"claims": [{"handle": "C1", "source_in_force": []}]}
-    rendered = render_fact_prompt(presentation=presentation)
-    assert rendered.count("IN-FORCE PERIODS") == 1
-    assert (
-        rendered.index("WORLD DATES")
-        < rendered.index("IN-FORCE PERIODS")
-        < rendered.index("\nOUTPUT\n")
-    )
-    without = rendered.replace(
-        rendered[rendered.index("\nIN-FORCE") : rendered.index("\nOUTPUT\n")], ""
-    )
-    assert without == _FACT_PROMPT.format(inputs=canonical_json(presentation))
 
 
 def test_one_closed_period_is_a_day_window_and_an_open_one_is_ongoing() -> None:
@@ -89,3 +70,35 @@ def test_review_answer_shape_is_enforced() -> None:
     )
     assert kept.window is None
     assert "IN-FORCE PERIODS" in review_prompt(presentation={"claims": []})
+
+
+def test_window_review_failure_is_metered_once_at_the_worker_boundary() -> None:
+    usage = ProviderCallUsage(
+        model_name="review-chat-model",
+        tokens_in=180,
+        tokens_out=15,
+        cost_usd=Decimal("0.001"),
+        latency_ms=20,
+    )
+    error = ProviderCallError("paid provider failure", usage=usage)
+
+    def fail(_prompt: str, _type_name: str) -> dict[str, object]:
+        raise error
+
+    reviewer = FactWindowReviewer(
+        engine=None,  # type: ignore[arg-type]
+        model_provider=FakeModelProvider(generate_router=fail),
+        model="review-chat-model",
+    )
+    meter = RecordingCostMeter()
+    with pytest.raises(ProviderCallError) as failure:
+        reviewer._infer(
+            inputs={"digest": "same-input", "presentation": {}},
+            meter=meter,
+            call_key="review",
+            fact_id=uuid4(),
+        )
+    assert failure.value is error
+    assert meter.records == []
+    Worker._record_failed_provider_usage(meter=meter, exception=failure.value)
+    assert meter.records == [("provider_failure", "failed_response")]

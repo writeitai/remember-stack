@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime
 from datetime import UTC
-import json
 from typing import Any
+from typing import Mapping
 from uuid import UUID
 from uuid import uuid4
 
 from rememberstack.adapters.testing import FakeModelProvider
 from rememberstack.adapters.testing import RecordingProfileRefresher
+from rememberstack.adapters.testing import RecordingSystemOne
 from rememberstack.model import ClaimForNormalization
 from rememberstack.model import EntityRef
 from rememberstack.model import ProviderCallUsage
@@ -190,25 +191,21 @@ def _handler(
     )
 
 
-def same_fact_application_answer(*, prompt: str) -> dict[str, object]:
-    """Canned identity decision for fixtures explicitly describing one repeated fact.
-
-    This is test input, not an identity heuristic in the engine. Contextual split
-    and correction decisions have separate PostgreSQL writer acceptance cases.
-    The adjudicator now asks for attempt-local handles, not store UUIDs.
-    """
-    snapshot = json.loads(prompt.split("INPUT JSON:\n", 1)[1])
-    if snapshot["facts"]:
-        return {
-            "target": snapshot["facts"][0]["handle"],
-            "confidence": 0.9,
-            "rationale": "Fixture reports the same fact.",
-        }
+def fact_choices(
+    *, match: str, window_action: str = "keep", confidence: float = 0.9
+) -> dict[str, Any]:
+    """Answer the three streaming questions for a fixture's placement."""
     return {
-        "target": "fixture",
-        "new_facts": [
-            {"handle": "fixture", "assertion": snapshot["incoming_assertion"]}
-        ],
-        "confidence": 0.9,
-        "rationale": "First fixture assertion.",
+        "match": {"choice": match, "confidence": confidence},
+        "stance": {"choice": "not_applicable" if match == "NEW" else "supports"},
+        "window_action": {"choice": window_action},
     }
+
+
+def matching_fact_systemone() -> RecordingSystemOne:
+    """A canned decision for fixtures that repeat the first candidate fact."""
+
+    def answer(state: Mapping[str, Any]) -> dict[str, Any]:
+        return fact_choices(match=state["facts"][0]["handle"])
+
+    return RecordingSystemOne(script=answer, served_model="typesafe/jev-latest")

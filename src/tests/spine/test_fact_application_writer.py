@@ -541,21 +541,11 @@ def test_empty_candidate_set_is_decided_without_the_model(
 ) -> None:
     """A first assertion on an entity needs no inference; the transcript says so."""
     from rememberstack.adapters.testing import NoopCostMeter
-    from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
-    from rememberstack.spine.fact_adjudication import FactAdjudicator
 
     case = WriterCase(engine=database_engine)
     case.stage(day=10)
 
-    def refuse(prompt: str, type_name: str) -> dict[str, object]:
-        raise AssertionError(f"unexpected model call for {type_name}")
-
-    writer = FactAdjudicator(
-        engine=database_engine,
-        model_provider=FakeModelProvider(generate_router=refuse),
-        settings=FactAdjudicationSettings(),
-    )
-    drained = writer.drain(
+    drained = case.writer.drain(
         deployment_id=case.dep,
         subject_entity_id=case.subject,
         meter=NoopCostMeter(),
@@ -572,8 +562,8 @@ def test_empty_candidate_set_is_decided_without_the_model(
     assert [tuple(row) for row in transcript] == [("novelty_gate", "add")]
     # With one candidate now present, the next assertion must be inferred.
     case.stage(day=12)
-    with pytest.raises(AssertionError, match="unexpected model call"):
-        writer.drain(
+    with pytest.raises(AssertionError, match="unexpected System One call"):
+        case.writer.drain(
             deployment_id=case.dep,
             subject_entity_id=case.subject,
             meter=NoopCostMeter(),

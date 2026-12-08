@@ -62,7 +62,7 @@ def _model_request_temperatures(*, path: Path) -> list[float | None]:
 
 
 def test_extraction_model_request_sites_pin_temperature_zero() -> None:
-    """Structurer, prefix, Claimify, normalize, labels, adjudicators: temp=0.0.
+    """Structure, extract, normalize, label and review windows at temperature 0.
 
     Extraction is measurement, not creativity. Leaving temperature unset left
     gold-span coverage wandering 7/8 → 4/8 across identical-binding runs
@@ -78,6 +78,5 @@ def test_extraction_model_request_sites_pin_temperature_zero() -> None:
                 f"{path}: ModelRequest temperature={temperature!r}, expected 0.0"
             )
             seen += 1
-    # Guard against a vacuous scan. D118 replaces the two relation-ladder
-    # requests with one shared fact-adjudication request.
-    assert seen >= 13
+    # D175 removes the fact prompt and both legacy observation verdict calls.
+    assert seen >= 10  # Guard against an incomplete scan of the remaining calls.

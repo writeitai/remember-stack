@@ -262,6 +262,7 @@ def test_context_names_are_frozen_and_invalidate_a_prepared_presentation(
 ) -> None:
     """A changed context name cannot leave an old model presentation applicable."""
     from rememberstack.core.concise_adjudication import project_concise_inputs
+    from rememberstack.spine.fact_adjudication import active_question_identity
     from rememberstack.spine.fact_applications import snapshot_hash
 
     case = WriterCase(engine=database_engine)
@@ -287,4 +288,7 @@ def test_context_names_are_frozen_and_invalidate_a_prepared_presentation(
             {"id": tournament},
         )
     after = _snapshot(engine=database_engine, case=case, app=app)
-    assert snapshot_hash(snapshot=before) != snapshot_hash(snapshot=after)
+    question = active_question_identity()
+    assert snapshot_hash(snapshot=before, question_identity=question) != snapshot_hash(
+        snapshot=after, question_identity=question
+    )

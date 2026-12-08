@@ -46,7 +46,6 @@ from rememberstack.spine import ReviewQueue
 from rememberstack.spine import SupersessionAdjudicator
 from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.surfaces import QueryEngine
@@ -70,7 +69,7 @@ from rememberstack.workers import Worker
 from tests.database_reset import reset_database
 from tests.t4_test_doubles import matching_systemone
 from tests.t4_test_doubles import T4_WIRE_MODEL
-from tests.workers.e3_test_doubles import same_fact_application_answer
+from tests.workers.e3_test_doubles import matching_fact_systemone
 
 _EXHAUSTED_ACCOUNT = P1SearchAccount(termination=P1Termination.EXHAUSTED)
 
@@ -188,10 +187,6 @@ def _route(prompt: str, type_name: str) -> dict[str, object]:
         return {"label": "Alice Novak works for Acme."}
     if type_name == "SupersessionVerdict":
         return {"outcome": "coexist", "confidence": 0.9}
-    if type_name == "ObservationVerdict":
-        return {"outcome": "new", "confidence": 0.9}
-    if type_name == "FactApplicationDecision":
-        return same_fact_application_answer(prompt=prompt)
     raise AssertionError(f"unexpected response type {type_name}")
 
 
@@ -371,9 +366,7 @@ class _VersionRig:
                 ),
                 facts=FactCatalog(engine=engine),
                 observation_adjudicator=FactAdjudicator(
-                    engine=engine,
-                    model_provider=self.provider,
-                    settings=FactAdjudicationSettings(),
+                    engine=engine, systemone_provider=matching_fact_systemone()
                 ),
                 profile_refresher=profile_refresher,
                 model_provider=self.provider,
@@ -386,9 +379,7 @@ class _VersionRig:
             handler=AdjudicateObservationsHandler(
                 facts=FactCatalog(engine=engine),
                 observation_adjudicator=FactAdjudicator(
-                    engine=engine,
-                    model_provider=self.provider,
-                    settings=FactAdjudicationSettings(),
+                    engine=engine, systemone_provider=matching_fact_systemone()
                 ),
                 profile_refresher=profile_refresher,
                 chunk_catalog=chunk_catalog,

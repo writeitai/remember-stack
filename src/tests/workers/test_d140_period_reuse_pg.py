@@ -270,6 +270,7 @@ def test_periodised_new_version_reextracts_only_the_edit_and_a_period_change_non
     handler = FactWindowReviewHandler(
         engine=rig.engine,
         reviewer=FactWindowReviewer(
+            model="test-window-review",
             engine=rig.engine,
             model_provider=rig.provider,
             settings=FactAdjudicationSettings(),

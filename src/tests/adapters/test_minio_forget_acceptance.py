@@ -94,7 +94,7 @@ from tests.spine.test_managed_metering_sql import _SCOPE
 from tests.spine.test_managed_metering_sql import ControlledReadiness
 from tests.spine.test_managed_metering_sql import ControlledReceipts
 from tests.t4_test_doubles import matching_systemone
-from tests.workers.e3_test_doubles import same_fact_application_answer
+from tests.workers.e3_test_doubles import matching_fact_systemone
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("59400000-0000-0000-0000-000000000001")
@@ -156,12 +156,6 @@ def _route(prompt: str, type_name: str) -> dict[str, object]:
         return {"label": f"Dana Novak works for Acme{suffix}."}
     if type_name == "SupersessionVerdict":
         return {"outcome": "coexist", "confidence": 0.9}
-    if type_name == "ObservationVerdict":
-        return {"outcome": "new", "confidence": 0.9}
-    if type_name == "FactApplicationDecision":
-        return same_fact_application_answer(prompt=prompt)
-    if type_name == "PromptFactDecision":
-        return same_fact_application_answer(prompt=prompt)
     raise AssertionError(f"unexpected response type {type_name}")
 
 
@@ -457,6 +451,15 @@ def _canary_document(folder: Path) -> Path:
     return path
 
 
+@pytest.fixture
+def offline_fact_adjudication(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the composed fact stream on the fixture's scripted decisions."""
+    monkeypatch.setattr(
+        SelfHostProfile, "_jev_systemone_provider", lambda _: matching_fact_systemone()
+    )
+
+
+@pytest.mark.usefixtures("offline_fact_adjudication")
 def test_a_metered_canary_is_gone_from_the_dump_and_every_object_version(
     database_engine: Engine, buckets: _Buckets, tmp_path: Path
 ) -> None:
@@ -622,6 +625,7 @@ def _in_thread(work: Callable[[], Any]) -> tuple[threading.Thread, list[Any]]:
     return thread, out
 
 
+@pytest.mark.usefixtures("offline_fact_adjudication")
 def test_an_identical_bytes_ingest_racing_the_sweep_keeps_its_own_original(
     database_engine: Engine, buckets: _Buckets, tmp_path: Path
 ) -> None:

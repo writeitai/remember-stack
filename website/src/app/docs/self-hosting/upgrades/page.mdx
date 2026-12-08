@@ -48,11 +48,9 @@ The `setup` service runs before the API and workers every time you run
    profile for one check
    ([settings generations](/docs/self-hosting/operating#settings-generations)).
 
-Like the API and the workers, `setup` refuses to start when entity
-recognition or identity convergence could not reach Jev through the
-deployment's System One route,
-whatever the fact engine
-([the checks](/docs/self-hosting/operating#the-engine-checks-the-route-at-start)).
+Like the API and the workers, `setup` checks the deployment's System One
+route and any enabled Decisions backup at startup.
+[See the startup checks](/docs/self-hosting/operating#the-engine-checks-the-route-at-start).
 
 The API and the workers start only after `setup` exits successfully. The
 migration session waits up to three seconds per lock by default, and retries
@@ -209,7 +207,7 @@ pairs without review. Two things change on the upgrade:
 
 - **Some configurations now refuse to start.** `setup`, the API and the
   workers check at start that identity convergence can reach Jev through the
-  System One route, whichever fact engine is selected. A `typesafe` route
+  System One route. A `typesafe` route
   without its API key, zero data retention with a route or base URL that
   cannot honour it, a blank OpenRouter key, or a
   `REMEMBERSTACK_IDENTITY_JEV_RELEASE` that is not a pinned `jev-<major>.<minor>`
@@ -291,6 +289,29 @@ compared, including pairs nominated because equally similar spellings now
 rank oldest first, and it asks again when a stored verdict no longer matches,
 for example after a merge changed a profile. See
 [merges and reversibility](/docs/concepts/entities#merges-and-reversibility).
+
+### Decision API fact adjudication
+
+Remove the retired fact engine settings from your environment
+(`REMEMBERSTACK_FACT_ADJUDICATION_ENGINE`, `REMEMBERSTACK_FACT_ENGINE`,
+`REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` and
+`REMEMBERSTACK_TYPESAFE_FALLBACK_TO_PROMPT`). Finish any queued prompt-engine
+fact work with the old release before replacing the workers.
+Applied Jev decisions and queued Jev work keep their existing versions.
+
+If you set `REMEMBERSTACK_FACT_MODEL` for window reviews, new reviews now use
+`REMEMBERSTACK_E3_NORMALIZE_MODEL`. That setting also controls normalization.
+Completed review answers remain reusable. See
+[Models and providers](/docs/self-hosting/models).
+
+**Managed v4 deployments with supplier tariffs.** The upgrade changes the
+`provider_dispatch_profile` digest used to authorize paid requests. Pause new
+managed v4 admissions and drain admitted processing and fact work. Replace
+the workers and update the control plane's pinned digest before resuming
+admissions. A worker rejects queued work with an earlier digest.
+
+To restore a historical LoCoMo backup, use the engine image and Compose
+revision recorded for that run.
 
 ## Several deployments on one PostgreSQL server
 

@@ -46,10 +46,7 @@ from rememberstack.spine.fact_adjudication import active_adjudicator_versions
 from rememberstack.spine.fact_adjudication import active_flush_version
 from rememberstack.spine.fact_adjudication import FACT_FLUSH_VERSION
 from rememberstack.spine.fact_adjudication import FACT_NORMALIZER_VERSION
-from rememberstack.spine.fact_adjudication import FactAdjudicationSettings
 from rememberstack.spine.fact_adjudication import FactAdjudicator
-from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION
-from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION
 from rememberstack.spine.fact_catalog import FactCatalog
 from rememberstack.spine.fact_catalog import OTHER_PREDICATE_GRAMMAR
 from rememberstack.spine.provider_cost import operator_provider_work
@@ -70,8 +67,6 @@ __all__ = (
     "NormalizeRelationsHandler",
     "OBS_FLUSH_LEGACY_VERSION",
     "OBS_FLUSH_VERSION",
-    "OBSERVATION_APPLICATION_VERSION",
-    "RELATION_APPLICATION_VERSION",
 )
 
 _logger = logging.getLogger(__name__)
@@ -283,7 +278,6 @@ class NormalizeRelationsHandler:
             version_ids=stage_versions,
             meter=meter,
         )
-        adjudication_engine = FactAdjudicationSettings().engine
         return HandlerOutcome(
             claim_normalize_barrier=ClaimNormalizeBarrier(
                 deployment_id=deployment_id,
@@ -295,7 +289,7 @@ class NormalizeRelationsHandler:
                 content_hash=work.content_hash,
                 lane=work.lane,
                 normalize_component_version=E3_NORMALIZER_VERSION,
-                obs_flush_component_version=active_flush_version(adjudication_engine),
+                obs_flush_component_version=active_flush_version(),
             )
         )
 
@@ -444,8 +438,7 @@ class NormalizeRelationsHandler:
                 context_bindings.append(
                     (bind_ordinal, resolved.entity_id, resolved.decision_id)
                 )
-            adjudication_engine = FactAdjudicationSettings().engine
-            active_rel, active_obs = active_adjudicator_versions(adjudication_engine)
+            active_rel, active_obs = active_adjudicator_versions()
             catalog.stage(
                 deployment_id=deployment_id,
                 claim_id=claim.claim_id,
@@ -597,8 +590,7 @@ class AdjudicateObservationsHandler:
 
     def handle(self, *, work: ClaimedWork, meter: CostMeterPort) -> HandlerOutcome:
         """Drain only current entity units; old generations cannot mutate this store."""
-        adjudication_engine = FactAdjudicationSettings().engine
-        expected_flush = active_flush_version(adjudication_engine)
+        expected_flush = active_flush_version()
         if (
             work.component_version != expected_flush
             or work.target_kind is not ProcessingTarget.ENTITY

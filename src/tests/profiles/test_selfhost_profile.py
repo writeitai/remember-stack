@@ -694,7 +694,6 @@ def test_model_bindings_omit_systemone_route_only_on_the_direct_route(
 ) -> None:
     """Direct-TypeSafe deployments keep byte-identical bindings; the default is OpenRouter."""
     monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "jev")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
     if route:
         monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", route)
@@ -719,7 +718,6 @@ def test_jev_via_openrouter_uses_each_deployments_own_key(
     from rememberstack.adapters.openrouter import OpenRouterSettings
     from rememberstack.profiles.selfhost import SelfHostProfile
 
-    monkeypatch.setenv("REMEMBERSTACK_FACT_ADJUDICATION_ENGINE", "jev")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BACKUP", "none")
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_API_KEY", "process-typesafe-key")
