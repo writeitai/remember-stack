@@ -166,6 +166,10 @@ matching and exact storage evidence acknowledgement, see the
 [analysis](analysis/storage_capture_consumer_20261111.md). It extends D61's
 substrate evidence boundary without adopting the broader financial-permission
 proposal or claiming that capture is implemented or qualified.
+[D173](../decisions.md#d173-a-forgotten-document-leaves-nothing-a-storage-capture-must-match)
+states what a forget leaves for a capture, at any point of the forget: see
+[§4.1](designs/storage_capture_consumer_design.md#41-a-capture-during-and-after-a-forget)
+and its [analysis](analysis/storage_capture_after_forget_20261208.md).
 
 For the shared browse, ranked-result and SQL pagination contracts, see
 [D154](../decisions.md#d154-one-pagination-contract-browse-lists-page-ranked-results-disclose-sql-caps-refuse-silence),

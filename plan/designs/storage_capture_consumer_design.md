@@ -243,6 +243,72 @@ unknown representations or incomplete classification produces no valid billing
 snapshot. Observations may still be retained as explicitly unqualified
 diagnostics. The operator's existing missing-data policy owns consequences.
 
+### 4.1 A capture during and after a forget
+
+A forget ([D159](archive_and_forget_design.md#3-forget)) erases a document in
+steps. The request hides it. A sweep then deletes its rows in one PostgreSQL
+transaction. After that transaction commits, the same sweep deletes its
+objects and its corpus folder; a delete that fails is retried by a later
+sweep. A capture can cut between any two of these steps. It does not read the
+forget record and has no forget case. Three rules make every such cut
+complete (D173).
+[Analysis](../analysis/storage_capture_after_forget_20261208.md).
+
+Before the sweep's transaction the document is only hidden. Its rows and
+objects exist and stay references. Its corpus folder is already `staging`,
+because the document is no longer served (above).
+
+**Rule 1. A row is a reference only while it names an object the engine
+keeps.** Once the sweep's transaction has committed, no row seeds a reference
+to an object that the sweep erases.
+
+| Native source | After the sweep's transaction | Capture seed |
+| --- | --- | --- |
+| `content_objects` | Unchanged while a surviving version of any lineage uses the content. Otherwise the row is *retired*: `purged_at` is set, `mime` and `byte_size` are cleared and `raw_uri` becomes `forgotten/<content hash>`. The row stays because a later ingest of the same bytes locks it. | A retired row is not a reference. The catalog seeds `content_objects.raw_uri` only where `purged_at IS NULL`. Nothing is ever stored under `forgotten/`; the value only replaces a key that could hold the document's ID and file extension. |
+| `document_representations`: its five locators, and the source map and derived assets named in its conversion manifest | Deleted with the document's versions. | None. The capture opens a conversion manifest only through a seeded `conversion_uri`, so it never reads a forgotten one. |
+| `document_structure_generations`, `document_reference_generations` | Deleted. | None. |
+| `documents`: corpus paths and the served reading | Deleted. | None. |
+| `knowledge_compilations` | Deleted for every compiled page the sweep rebuilds. A superseded compilation of a page that no longer cites the document is kept: the sweep clears its summary and suggestions, erases its transcript and sets `session_transcript_uri` to NULL. | None for an erased transcript. |
+| `knowledge_plan_runs` | All of the deployment's plan runs are deleted (D159). | None. |
+| `managed_ingest_measurements`, `managed_ingest_outcomes` | Kept. They hold no content. A measurement that has no outcome yet ends as `failed` with reason `source_forgotten`. | Terminal members, as for any other document. |
+
+**Rule 2. An object the sweep has not deleted yet is an unregistered
+attempt.** Between the sweep's transaction and the end of its deletes, the
+document's objects exist and no row names them. The capture classifies each
+by the engine's writer grammar, as it does for any object written by an
+attempt that never registered it. The purpose is `staging`, so the object is
+a resource observation and adds nothing to a component:
+
+- raw originals and direct uploads: `raw.unregistered_original`,
+  `raw.unregistered_upload`;
+- every file the engine writes under a version's artifact prefix:
+  `artifacts.unregistered_representation`. This class covers the
+  representation's `document.md`, `blocks.json`, `conversion.json`,
+  `meta.json`, `source_map.json` and `media/` assets, its structure sidecar
+  `structure/<generation>/pageindex.json`, and a supplied reference body
+  `references/<input hash>.ndjson`;
+- conversion checkpoints: `artifacts.conversion_checkpoint`;
+- files in the document's corpus folder: `corpus.incomplete_or_orphan`.
+
+Shared navigation files are `corpus.navigation` whether or not the sweep has
+rewritten them yet.
+
+**Rule 3. A capture says nothing to its receiver about a forget.** A capture
+states what is stored at its cut. It is not a list of changes. A purged
+original is absent from the reference members and its bytes are absent from
+`canonical_object`. The terminal outcome of its ingest is still a committed
+row, so it stays a terminal member with the same identity and receipt digest,
+and the receiver matches it to the receipt it already holds. No member kind,
+field, contract or digest domain is added. No native class is added or
+renamed, so the classification and mapping documents of an accepted profile
+are unchanged.
+
+These rules do not weaken the two completeness checks. A row that is not
+retired and whose object is absent still refuses the capture
+(`capture_native_reference_unmatched`). A store item whose key the writer
+grammar does not name still refuses it (`capture_writer_class_unknown`). No
+option, class or state skips either check.
+
 ## 5. Exact evidence set, publication and ACK
 
 The immutable engine manifest binds the request, native witness, provider
@@ -429,6 +495,10 @@ scope/key/link/version/alias mismatches; complete empty and multi-page sets;
 staging/failed/card/no-op/forget paths; exact committed-set holes; duplicate/
 lost ACK and persistence failure; current authority/expiry; deletion during
 extraction; and fixed ordinary LOGIN authority without owner credentials.
+The forget path is a real forget, not a soft-deleted row: capture once
+between the sweep's transaction and its object deletes, and once after the
+forget completes (§4.1). Both captures complete, and removing an object that
+a live row names still refuses.
 Retain two-version/provider-call D56 tests; no content or paid reuse key changes.
 
 Managed deployment requires the matching accepted UMC D55/D102 measurement and
