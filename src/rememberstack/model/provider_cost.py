@@ -56,6 +56,8 @@ class ProviderDispatchDenied(NonRetryableHandlerError):
 class ProviderCostEvidenceRejected(ProviderDispatchDenied):
     """A returned cost or tariff operand cannot resolve an issued slot."""
 
+    status_code: int | None = None
+
 
 class IssuedProviderCall(Protocol):
     """The durable slot for one physical provider request."""

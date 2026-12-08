@@ -196,7 +196,7 @@ def _sample_snapshot(*, with_candidate: bool = True) -> dict[str, Any]:
         else [],
         "contradictions": [],
         "entities": [{"entity_id": entity_id, "primary_name": "Nate", "aliases": []}],
-        "sources": [],
+        "sources": {},
     }
 
 
@@ -276,7 +276,7 @@ def test_generation_identity_helpers_preserve_the_durable_jev_versions() -> None
         )
         == (RELATION_APPLICATION_VERSION_JEV, OBSERVATION_APPLICATION_VERSION_JEV)
     )
-    assert active_question_identity() == "jev-adjudicator-2026.09a:choice-match-3"
+    assert active_question_identity() == "jev-adjudicator-2026.12a:choice-match-4"
     assert active_question_identity() == JEV_ADJUDICATOR_VERSION
     assert active_flush_version() == FACT_FLUSH_VERSION == OBS_FLUSH_VERSION
     assert active_flush_version().endswith(
@@ -284,12 +284,12 @@ def test_generation_identity_helpers_preserve_the_durable_jev_versions() -> None
     )
 
 
-def test_snapshot_hash_preserves_the_jev_attempt_fingerprint() -> None:
+def test_snapshot_hash_advances_only_the_jev_attempt_fingerprint() -> None:
     snapshot = _sample_snapshot()
     expected = sha256(
         canonical_json(
             {
-                "renderer_version": "concise-handles-2:jev:jev-adjudicator-2026.09a:choice-match-3",
+                "renderer_version": "concise-handles-3:jev:jev-adjudicator-2026.12a:choice-match-4",
                 "snapshot": snapshot,
             }
         ).encode()
@@ -750,8 +750,8 @@ def test_adjudicate_jev_unrecognized_match_handle_raises() -> None:
     )
 
     with pytest.raises(
-        ProviderInvalidResponseError, match="unrecognized match handle: F99"
-    ):
+        ProviderInvalidResponseError, match="^unrecognized match handle$"
+    ) as rejected:
         adjudicator._adjudicate_jev(
             prepared=prepared,
             presentation=presentation,
@@ -759,6 +759,7 @@ def test_adjudicate_jev_unrecognized_match_handle_raises() -> None:
             meter=_MockCostMeter(),
             call_key="test_call",
         )
+    assert rejected.value.__cause__ is rejected.value.__context__ is None
 
 
 def test_adjudicate_jev_matched_with_not_applicable_stance_raises() -> None:
@@ -854,8 +855,8 @@ def test_adjudicate_jev_invalid_stance_raises_provider_invalid_response_error() 
     )
 
     with pytest.raises(
-        ProviderInvalidResponseError, match="unrecognized stance: invalid_stance"
-    ):
+        ProviderInvalidResponseError, match="^unrecognized stance$"
+    ) as rejected:
         adjudicator._adjudicate_jev(
             prepared=prepared,
             presentation=presentation,
@@ -863,6 +864,7 @@ def test_adjudicate_jev_invalid_stance_raises_provider_invalid_response_error() 
             meter=_MockCostMeter(),
             call_key="test_call",
         )
+    assert rejected.value.__cause__ is rejected.value.__context__ is None
 
 
 def test_adjudicate_jev_invalid_window_action_raises_provider_invalid_response_error() -> (
@@ -892,8 +894,8 @@ def test_adjudicate_jev_invalid_window_action_raises_provider_invalid_response_e
     )
 
     with pytest.raises(
-        ProviderInvalidResponseError, match="unrecognized window action: invalid_action"
-    ):
+        ProviderInvalidResponseError, match="^unrecognized window action$"
+    ) as rejected:
         adjudicator._adjudicate_jev(
             prepared=prepared,
             presentation=presentation,
@@ -901,6 +903,7 @@ def test_adjudicate_jev_invalid_window_action_raises_provider_invalid_response_e
             meter=_MockCostMeter(),
             call_key="test_call",
         )
+    assert rejected.value.__cause__ is rejected.value.__context__ is None
 
 
 @pytest.mark.parametrize(

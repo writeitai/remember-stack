@@ -27,6 +27,9 @@ and [superseded protocol history](../analysis/locomo-protocol-history-through-v3
 > `REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`, the merge bar for two
 > entities with the same name; the protocol name is unchanged
 > ([§5.1](#51-identity-settlement-d166), [§8.2](#82-d167-recognition-qualification)).
+>
+> **Amended by D174 and D175 (2026-12-08).** `RS-LoCoMo-Full-v50` (`full-v50`)
+> pins the provenance-aware Decision API stages in [§8.2](#82-d167-recognition-qualification).
 
 ## 1. Acceptance boundary
 
@@ -53,7 +56,7 @@ and spend ceiling.
 ## 2. Fixed protocol
 
 ```text
-protocol                 RS-LoCoMo-Full-v49 (full-v49)
+protocol                 RS-LoCoMo-Full-v50 (full-v50)
 dataset commit           3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376
 dataset SHA-256           79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4
 categories               1, 2, 3, 4
@@ -273,9 +276,10 @@ Full-v47 kept Full-v46's models and reader, attests per-version corpus markers a
 frozen ready-folder inventories, and tells the answer agent that the P3 mount is a
 live corpus with frozen run inventories. Full-v48 kept all of that, pinned the
 current (D163) query surface, and added D166's identity pins and settle step
-(§5.1). Full-v49, the current protocol, keeps Full-v48's pins and adds D167's
-recognition identity (§8.2; adapter generation
-`locomo-full-adapter-2026.12-recognition-v49`).
+(§5.1). Full-v49 adds D167's recognition identity (§8.2). Full-v50 pins the
+D174 recognition, convergence and adjudication versions and the D175
+Decision API environment (adapter generation
+`locomo-full-adapter-2026.12-provenance-v50`).
 
 ## 3. Ingestion mapping
 
@@ -767,12 +771,12 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 uv run --extra benchmark python -m benchmarks.locomo prepare \
   --dataset /absolute/path/locomo10.json \
   --tier smoke \
-  --protocol full-v49 \
+  --protocol full-v50 \
   --images /private/locomo-image-inputs \
   --output .benchmark-runs/locomo-smoke
 ```
 
-`--protocol` exists only on `prepare`. Execution uses `full-v49`; later stages
+`--protocol` exists only on `prepare`. Execution uses `full-v50`; later stages
 read the immutable current choice from the saved run. Historical protocols are
 read-only and cannot be selected as an execution fallback.
 
@@ -934,14 +938,13 @@ environment key against rendered Compose and pins the recorded API image
 revision, historical Full-v49 (and earlier pre-D175) backups replay against
 their recorded historical image **and** matching historical `compose.yaml`
 revision (keeping `store_backup.py`'s legacy no-profile restore branch intact).
-When D175 removes the three retired fact environment variables from current
-`compose.yaml` and `run_shard.sh`, the next executable LoCoMo protocol identity
-(qualified with D175 and
+The current executable identity, `full-v50`, uses D175 and
 [D174](../../decisions.md#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication)'s
 `resolver-2026.12c`, `recognition-t4-2026.12b`, `identity-convergence-2026.12c`,
-`identity-pair-2026.12a`, `identity-state-2026.12a`, `concise-handles-3`, and
-`jev-adjudicator-2026.12a:choice-match-4`) omits those three variables from
-`INGEST_ENVIRONMENT` rather than modifying Full-v49.)
+`identity-pair-2026.12a`, `identity-state-2026.12a`, `concise-handles-3` and
+`jev-adjudicator-2026.12a:choice-match-4`. Its `INGEST_ENVIRONMENT` omits
+`REMEMBERSTACK_FACT_MODEL`, `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` and
+`REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT`. Full-v50 awaits D22 qualification.
 
 The fingerprint hashes the execution profile, which holds the identity
 environment and the identity bindings, so the paragraph above applies to them

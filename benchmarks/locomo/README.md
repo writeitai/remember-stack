@@ -1,4 +1,4 @@
-# RS-LoCoMo-Full-v49 setup
+# RS-LoCoMo-Full-v50 setup
 
 One current execution profile uses Luna 6 for ingestion and vision at low
 reasoning, Luna 6 for answering and judging at high reasoning, and Jev
@@ -7,22 +7,28 @@ Luna as the only fallback; actual provider usage records the higher price when
 standard processing serves a call. Historical protocols are retained in saved run artifacts
 and Git, not as runnable branches.
 
-Full-v49 is D167's final protocol identity
-([design §8.2](../../plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification)).
-It keeps every Full-v48 pin below and adds conservative recognition: readiness
-must report `document_binding_generation = document-t0-v2` and the recognition
-bindings `entity_resolution = jev-1.14` (the Jev release T4 asks, which
-replaces the generative simple-model seat), `resolver_version =
-resolver-2026.12b` and `t4_match_accept = 0.5` (the calibrated threshold of
-[`benchmarks/d167.md`](../d167.md)). D171 corrected the resolver pin once within
-Full-v49, which gives runs on the corrected pin a different fingerprint. The
-engine pins all three in code:
-`prepare` refuses a checkout whose recognition identity differs, and `ingest`
-refuses a deployment that reports `document-t0-v1` or other recognition
-bindings. The settle step also records identity snapshots just before and
-just after it (see [Identity settlement](#identity-settlement)).
+Full-v50 pins D174's provenance-aware Decision API stages.
 
-D172 adds one identity pin to Full-v49:
+| Stage | Versions |
+|---|---|
+| Recognition | `resolver-2026.12c`, `recognition-t4-2026.12b` |
+| Identity convergence | `identity-convergence-2026.12c`, `identity-pair-2026.12a`, `identity-state-2026.12a` |
+| Fact adjudication | `concise-handles-3`, `jev-adjudicator-2026.12a:choice-match-4` |
+
+`prepare` checks the checkout against these pins. `ingest` checks the
+deployment's readiness bindings, including `document-t0-v2`, `jev-1.14` for
+recognition and convergence, and the configured recognition threshold of
+`0.5`. The settle step records identity snapshots before and after the
+convergence job. The current thresholds carry forward from Full-v49 while the
+new questions await D22 calibration. See [Identity settlement](#identity-settlement)
+and [design §8.2](../../plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification).
+
+D175 removed `REMEMBERSTACK_FACT_MODEL`,
+`REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` and
+`REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` from the Full-v50 ingestion profile.
+Use the recorded image and Compose revision to restore a Full-v49 backup.
+
+D172 added one identity pin to Full-v49:
 `REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`, in the identity
 environment and the readiness bindings beside the Full-v48 identity settings
 below. It was added before any Full-v49 result was published, under the same
@@ -247,14 +253,14 @@ Once a bundle exists, preparation is local and makes no API or model call:
 uv run --extra benchmark python -m benchmarks.locomo prepare \
   --dataset /absolute/path/locomo10.json \
   --tier smoke \
-  --protocol full-v49 \
+  --protocol full-v50 \
   --images /private/locomo-image-inputs \
   --output .benchmark-runs/locomo-smoke
 ```
 
 The harness validates the pinned bytes, renders session documents, and fingerprints the
 eight-question smoke plan. `--protocol` is prepare-only. Every later stage
-reads the immutable `full-v49` choice from `run.json`. Full-v49 requires the
+reads the immutable `full-v50` choice from `run.json`. Full-v50 requires the
 current (D163) query-surface manifest; a deployment serving another manifest
 fails the surface check before benchmark execution. Review
 [`locomo_benchmark_design.md`](../../plan/designs/locomo_benchmark_design.md).
@@ -278,7 +284,7 @@ missing/Unknown answer is wrong. Equivalent calendar and relative dates are
 accepted without a fixed date-error tolerance. Luna high still judges; old
 Sol grades are not relabeled. This is a new protocol identity, not a new score.
 
-Full-v47 (and Full-v48 and Full-v49) asks the answerer to give its best-supported answer to every scored
+Full-v47 through Full-v50 ask the answerer to give its best-supported answer to every scored
 question, including a qualified inference when evidence is indirect. It forbids
 terminal abstentions such as `Unknown`; uncertainty belongs in `likely` or
 `possibly` attached to an actual answer. The prompt still forbids invented source
@@ -624,7 +630,8 @@ its source state are never modified by this command.
 
 The single paid run for D166 and D167
 ([design §8.2](../../plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification))
-uses Full-v49 with the published run's answer settings: retrieval `k=50` and
+uses the recorded Full-v49 revision with the published run's answer settings.
+For a Full-v50 development comparison against that baseline, use retrieval `k=50` and
 `candidate_k=200` per channel, fixed at `prepare`, and `openai/gpt-6-luna-pro`
 for the answerer and both judges, through the comparison controls of the
 `full` profile (high reasoning and temperature 0 are that profile's fixed
@@ -633,7 +640,7 @@ ceiling; the limits below are placeholders for it.
 
 ```bash
 uv run --extra benchmark python -m benchmarks.locomo prepare \
-  --dataset /absolute/path/locomo10.json --tier publication --protocol full-v49 \
+  --dataset /absolute/path/locomo10.json --tier publication --protocol full-v50 \
   --retrieval-k 50 --retrieval-candidate-k 200 \
   --images /private/locomo-image-inputs --output /private/d167-qualification
 ```

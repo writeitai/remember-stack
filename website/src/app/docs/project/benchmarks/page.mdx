@@ -87,15 +87,16 @@ traces so they can be regraded without repeating ingestion or answering.
 
 ### How a LoCoMo run works
 
-The current protocol, `RS-LoCoMo-Full-v49` (key `full-v49`), uses per-version
+The current protocol, `RS-LoCoMo-Full-v50` (key `full-v50`), uses per-version
 publication markers, ready folder identities and frozen file inventories,
 including binary reader files and navigation. It rejects changed local bytes and
 requires the same evidence for resume and ablations. Global P3
 version/timestamps are absent. It measures the current query surface, entity
 recognition with Jev, and identity convergence with automatic merging on: its
 recognition and identity settings are pinned, and each conversation's answers
-wait until convergence has settled. No Full-v49 run has been scored yet;
-earlier results remain tied to their recorded protocol and source revision.
+wait until convergence has settled. The protocol pins the provenance-aware
+recognition, convergence and fact adjudication versions. Full-v50 awaits D22
+qualification and has no benchmark score.
 
 The harness lives in `benchmarks/locomo/` and runs as
 `python -m benchmarks.locomo`.
@@ -198,7 +199,7 @@ bundles and published results remain frozen. For reader-only retained v45
 comparisons use the PR593 revision; current code does not execute retired
 protocol names. No v46 score is claimed.
 
-Execution uses one profile, `RS-LoCoMo-Full-v49` (key `full-v49`). It selects
+Execution uses one profile, `RS-LoCoMo-Full-v50` (key `full-v50`). It selects
 Luna 6 with low reasoning for ingestion and visual descriptions, Jev for
 entity recognition and identity convergence (`jev-1.14`) and for fact
 adjudication (`jev-latest`), and Luna 6 with high reasoning for
@@ -432,7 +433,7 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 # Then prepare offline from the resulting immutable bundle:
 uv run python -m benchmarks.locomo prepare \
   --dataset /path/to/locomo10.json --tier smoke \
-  --output .benchmark-runs/smoke --protocol full-v49 \
+  --output .benchmark-runs/smoke --protocol full-v50 \
   --images /private/locomo-image-inputs
 
 uv run python -m benchmarks.locomo ingest \
@@ -484,7 +485,7 @@ stack, ingests, waits for processing, answers, judges and backs up each
 conversation in turn:
 
 ```bash
-LOCOMO_PROTOCOL=full-v49 LOCOMO_IMAGE_INPUTS=/private/publication-image-inputs \
+LOCOMO_PROTOCOL=full-v50 LOCOMO_IMAGE_INPUTS=/private/publication-image-inputs \
   LOCOMO_MAX_EVALUATOR_COST_USD=60 \
   bash benchmarks/locomo/sharding/run_shard.sh conv-26 .benchmark-runs/my-run /path/to/locomo10.json
 ```

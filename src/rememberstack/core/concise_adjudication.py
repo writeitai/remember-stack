@@ -18,7 +18,7 @@ from rememberstack.model.fact_application import FactWindowUpdate
 from rememberstack.model.fact_application import NewFact
 from rememberstack.model.fact_windows import GroundedFactWindow
 
-PROMPT_RENDERER_VERSION = "concise-handles-2"
+PROMPT_RENDERER_VERSION = "concise-handles-3"
 """Pinned projector/response-adapter generation included in the fingerprint."""
 
 # F/C/A/E/S are citable supplied rows. T is factored text. W is a window
@@ -465,6 +465,9 @@ def project_concise_inputs(
             item["same_as"] = entity_by_id[canonical_id]
         presented_entities.append(item)
 
+    source_provenance = snapshot.get("sources")
+    if not isinstance(source_provenance, Mapping):
+        source_provenance = {}
     presentation = {
         "renderer_version": PROMPT_RENDERER_VERSION,
         "kind": snapshot.get("kind"),
@@ -474,7 +477,10 @@ def project_concise_inputs(
         "potentially_truncated": snapshot.get("potentially_truncated"),
         "text": dictionary,
         "entities": presented_entities,
-        "sources": [{"handle": handle} for handle in sources],
+        "sources": [
+            {"handle": handle, **source_provenance.get(str(doc_id), {})}
+            for handle, doc_id in sources.items()
+        ],
         "facts": presented_facts,
         "claims": presented_claims,
         "assertions": presented_assertions,

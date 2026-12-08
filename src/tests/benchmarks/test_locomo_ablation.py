@@ -869,7 +869,7 @@ def test_qualification_answers_with_the_published_run_settings(
         configuration.answer_workers,
     ) == ("openai/gpt-6-luna-pro", "high", 0.0, "openai/gpt-6-luna-pro", "high", 0.0, 8)
     assert (source.retrieval_budget.k, source.retrieval_budget.candidate_k) == (50, 200)
-    assert configuration.source_protocol_name == "RS-LoCoMo-Full-v49"
+    assert configuration.source_protocol_name == "RS-LoCoMo-Full-v50"
 
 
 @pytest.mark.parametrize(

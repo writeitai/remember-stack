@@ -48,6 +48,12 @@ and [identity convergence](/docs/concepts/entities#merges-and-reversibility)
 use the same primary route, key, address and timeout. The engine
 [checks the route at startup](/docs/self-hosting/operating#the-engine-checks-the-route-at-start).
 
+The Decision API requests can include bounded document provenance. This data
+follows the configured route's retention policy. The engine validates the
+serving model against the requested model before recording usage. Provider
+failure diagnostics record status and validation details without storing
+provider response text.
+
 | Variable | Default |
 |---|---|
 | `REMEMBERSTACK_TYPESAFE_ROUTE` | `openrouter`: Jev is called through OpenRouter with your OpenRouter key (see below). Set `typesafe` to call TypeSafe's own API instead. |

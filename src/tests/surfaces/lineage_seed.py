@@ -60,6 +60,7 @@ def seed_live_document_lineage(
     source_ref: str | None = None,
     at: datetime | None = None,
     create_document: bool = True,
+    version_no: int = 1,
 ) -> LiveDocumentLineage:
     """Seed the full live lineage that ``memory_v1`` claim/entity views require.
 
@@ -106,7 +107,7 @@ def seed_live_document_lineage(
         text(
             "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
             " content_hash, version_no, status, source_modified_at) VALUES"
-            " (:version, :deployment, :doc, :hash, 1, 'ready', :at)"
+            " (:version, :deployment, :doc, :hash, :number, 'ready', :at)"
         ),
         {
             "version": version_id,
@@ -114,6 +115,7 @@ def seed_live_document_lineage(
             "doc": doc_id,
             "hash": content_hash,
             "at": stamp,
+            "number": version_no,
         },
     )
     connection.execute(

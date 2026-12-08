@@ -882,23 +882,18 @@ def _typesafe_answer(input_tokens: int) -> httpx.Response:
 # --- the state Jev receives ------------------------------------------------------------
 
 
-class _Rows:
-    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
-        self._rows = rows
-
-    def all(self) -> list[tuple[Any, ...]]:
-        return self._rows
-
-
 class _SourcesConnection:
-    """Answers ``_build_states``' one source query from a fixed row list."""
+    """Answers the provenance query with fixed live carrying versions."""
 
-    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
         self._rows = rows
 
-    def execute(self, statement: Any, parameters: Any) -> _Rows:
+    def execute(self, statement: Any, parameters: Any) -> "_SourcesConnection":
         del statement, parameters
-        return _Rows(self._rows)
+        return self
+
+    def mappings(self) -> list[dict[str, Any]]:
+        return self._rows
 
 
 def _engine_state() -> dict[str, Any]:
@@ -951,27 +946,27 @@ def _engine_state() -> dict[str, Any]:
     asserted = datetime(2023, 5, 8, tzinfo=UTC)
     connection = _SourcesConnection(
         [
-            (
-                "observation",
-                UUID(int=10),
-                "Kate said she is a nurse.",
-                "LoCoMo conv-1 — session D1",
-                asserted,
-            ),
-            (
-                "relation",
-                UUID(int=11),
-                "Kate works with Katherine.",
-                "LoCoMo conv-1 — session D2",
-                asserted,
-            ),
-            (
-                "observation",
-                UUID(int=12),
-                "Katherine moved to Leeds.",
-                "LoCoMo conv-1 — session D3",
-                None,
-            ),
+            {
+                "claim_id": UUID(int=10 + index),
+                "version_id": UUID(int=index),
+                "doc_id": UUID(int=index),
+                "source_kind": "upload",
+                "tags": [],
+                "claim_text": claim,
+                "version_title": f"LoCoMo conv-1 — session D{index + 1}",
+                "asserted_at": asserted if index < 2 else None,
+                "source_path": None,
+                "source_uri": None,
+                "file_name": None,
+                "authors": [],
+            }
+            for index, claim in enumerate(
+                (
+                    "Kate said she is a nurse.",
+                    "Kate works with Katherine.",
+                    "Katherine moved to Leeds.",
+                )
+            )
         ]
     )
     built = job._build_states(
@@ -981,8 +976,13 @@ def _engine_state() -> dict[str, Any]:
         aliases={low: ("Kate", "Kate's"), high: ("Katherine",)},
         salient=salient,
         keys=[(low, high)],
+        sources_by_fact={
+            (fact.kind, fact.fact_id): fact.fact_id
+            for rows in salient.values()
+            for fact in rows
+        },
     )
-    return built.states[(low, high)]
+    return built[(low, high)]
 
 
 def test_extraction_job_is_the_engine_job_and_cannot_call_a_provider() -> None:
@@ -1245,8 +1245,8 @@ def test_synthesize_is_deterministic_and_meets_the_plan() -> None:
     assert first == second
     report = sample_report(records=first)
     assert report["synthetic_expected"] == {
-        "main|different": 160,
-        "main|same": 160,
+        "main|different": 162,
+        "main|same": 162,
         "guarded|different": 95,
         "guarded|same": 135,
     }
@@ -1374,7 +1374,7 @@ def test_blind_keeps_everything_but_the_title() -> None:
     }
     blinded = blind(record)
     state = blinded["states"]["ab"]
-    titles = [s["document"] for s in state["entity_a"]["sources"]]
+    titles = [s["title"] for s in state["entity_a"]["sources"]]
     assert len({title.split(" — ")[0] for title in titles}) == 1
     assert [title.split(" — ")[1] for title in titles] == ["session 1", "session 2"]
     assert blinded["source"]["titles"] == [
@@ -1386,8 +1386,8 @@ def test_blind_keeps_everything_but_the_title() -> None:
     for side in ("entity_a", "entity_b"):
         original = record["states"]["ab"][side]
         assert list(state[side]) == list(original)
-        assert [{**source, "document": ""} for source in state[side]["sources"]] == [
-            {**source, "document": ""} for source in original["sources"]
+        assert [{**source, "title": ""} for source in state[side]["sources"]] == [
+            {**source, "title": ""} for source in original["sources"]
         ]
 
 
@@ -1505,6 +1505,20 @@ def test_every_synthetic_negative_shows_decisive_evidence_of_two_referents() -> 
             assert all(any(name in fact for name in side["names"]) for side in sides), (
                 record["pair_id"]
             )
+        elif evidence["kind"] in {"container", "identifier"}:
+            assert sorted(index for found in where for index in found) == [0, 1]
+            sources = [side["sources"][0] for side in sides]
+            if evidence["kind"] == "container":
+                assert (
+                    sources[0]["location"].split(":")[0]
+                    != sources[1]["location"].split(":")[0]
+                )
+            else:
+                assert sources[0]["location"] == sources[1]["location"]
+                assert (
+                    "MX-114" in evidence["facts"][0]
+                    and "MX-372" in evidence["facts"][1]
+                )
         else:
             assert evidence["kind"] in {"birth_year", "start_year", "founded_year"}
             # one year on each side, and they cannot both hold for one referent
@@ -1586,7 +1600,7 @@ def test_checked_in_fixture_is_labelled_and_meets_the_minimums() -> None:
     } == {"hub", "closure"}
 
 
-def test_checked_in_fixture_keeps_the_renderer_order_and_current_synthetics() -> None:
+def test_historical_pair_fixture_preserves_evidence_in_the_new_renderer() -> None:
     synthetic = {record["pair_id"]: record for record in synthesize()}
     for record in read_jsonl(path=FIXTURE):
         state = record["states"]["ab"]
@@ -1598,9 +1612,15 @@ def test_checked_in_fixture_keeps_the_renderer_order_and_current_synthetics() ->
         assert json.dumps(record["states"]["ba"]) == json.dumps(_swap_state(state))
         if record["source"]["kind"] == "synthetic":
             built = synthetic.pop(record["pair_id"])
-            assert json.dumps(record["states"]) == json.dumps(built["states"])
+            historical = json.dumps(record["states"]).replace('"document":', '"title":')
+            assert historical == json.dumps(built["states"])
             assert record["label"] == record["expected"] == built["expected"]
-    assert synthetic == {}
+    assert set(synthetic) == {
+        "synthetic:provenance:same_container_different_file",
+        "synthetic:provenance:cross_container_same_name",
+        "synthetic:provenance:cross_container_shared_referent",
+        "synthetic:provenance:same_container_same_name",
+    }
 
 
 def test_real_splits_are_genuine_same_pairs_in_the_real_format() -> None:

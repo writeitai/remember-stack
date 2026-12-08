@@ -66,11 +66,13 @@ def test_state_orders_by_t3_and_offers_only_selectable_candidates() -> None:
         "aliases": [],
         "profile": "Works as a nurse in Leeds.",
         "facts": ["Works as a nurse in Leeds."],
+        "sources": [],
         "t3_score": 0.735,
         "t3_gate": "scored",
         "selectable": True,
     }
     assert rendered[2]["profile"] == "" and rendered[2]["t3_score"] is None
+    assert rendered[2]["sources"] == []
     assert request.state["mention"] == {
         "name": "Jan",
         "claim": "Jan, the Leeds nurse, moved house.",

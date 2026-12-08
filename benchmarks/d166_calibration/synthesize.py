@@ -46,10 +46,13 @@ from random import Random
 from typing import Any
 from typing import cast
 
+from benchmarks.d166_calibration.provenance_cases import CASES as PROVENANCE_CASES
+from rememberstack.core.source_provenance import Provenance
 from rememberstack.spine.identity_convergence import _swap_state
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import IDENTITY_STATE_RENDERER_VERSION
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
+from rememberstack.spine.identity_convergence import render_identity_sources
 from rememberstack.spine.identity_convergence import render_state
 from rememberstack.spine.profile_refresher import PROFILE_SALIENT_FACT_LIMIT
 from rememberstack.spine.profile_refresher import profile_summary
@@ -173,7 +176,55 @@ def synthesize() -> list[dict[str, Any]]:
                     "states": {"ab": state, "ba": _swap_state(state)},
                 }
             )
+    limit = IdentityConvergenceSettings().max_chars_per_text
+    for example in PROVENANCE_CASES:
+        state = render_state(
+            entity_a=_provenance_entity(
+                example.name, example.claim_a, example.source_a, limit=limit
+            ),
+            entity_b=_provenance_entity(
+                example.name, example.claim_b, example.source_b, limit=limit
+            ),
+            linking=[],
+        )
+        records.append(
+            {
+                "pair_id": f"synthetic:provenance:{example.stratum}",
+                "source": {"kind": "synthetic", "class": example.stratum},
+                "stratum": "main",
+                "guard": None,
+                "nominated_by": [],
+                "similarity_band": f"synthetic:{example.stratum}",
+                "closure_members": [1, 1],
+                "closure_documents": [1, 1],
+                "expected": example.expected,
+                "evidence": None
+                if example.expected == "same"
+                else {
+                    "kind": "container"
+                    if example.stratum == "cross_container_same_name"
+                    else "identifier",
+                    "facts": [example.claim_a, example.claim_b],
+                },
+                "question_version": IDENTITY_PAIR_QUESTION_VERSION,
+                "renderer": IDENTITY_STATE_RENDERER_VERSION,
+                "states": {"ab": state, "ba": _swap_state(state)},
+            }
+        )
     return records
+
+
+def _provenance_entity(
+    name: str, claim: str, provenance: Provenance, *, limit: int
+) -> dict[str, object]:
+    return {
+        "names": [name],
+        "profile": profile_summary(salient_facts=(claim,)),
+        "facts": [claim],
+        "sources": render_identity_sources(
+            sources=[(claim, provenance)], max_chars_per_text=limit
+        ),
+    }
 
 
 def _closure_sizes(rng: Random, *, guard: str | None) -> tuple[list[int], list[int]]:
@@ -361,7 +412,7 @@ def _entity(
         sources.append(
             {
                 "claim": fact,
-                "document": f"session D{session}",
+                "title": f"session D{session}",
                 "date": f"2023-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}",
             }
         )
@@ -377,7 +428,7 @@ def _title(entity: dict[str, object], *, conversation: int) -> None:
     """Complete each source title with the pair's conversation number."""
     sources = cast(list[dict[str, str]], entity["sources"])
     for source in sources:
-        source["document"] = f"Conversation {conversation} — {source['document']}"
+        source["title"] = f"Conversation {conversation} — {source['title']}"
 
 
 def _pick_person(rng: Random) -> dict[str, str]:

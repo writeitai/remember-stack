@@ -359,7 +359,7 @@
     "entity": "Acme",
     "is_new_entity": false,
     "method": "T0",
-    "resolver_version": "resolver-2026.12b",
+    "resolver_version": "resolver-2026.12c",
     "superseded": false,
     "surface_form": "Acme"
    },
@@ -369,7 +369,7 @@
     "entity": "Acme",
     "is_new_entity": false,
     "method": "T0",
-    "resolver_version": "resolver-2026.12b",
+    "resolver_version": "resolver-2026.12c",
     "superseded": false,
     "surface_form": "Acme"
    },
@@ -379,7 +379,7 @@
     "entity": "Acme",
     "is_new_entity": false,
     "method": "T0",
-    "resolver_version": "resolver-2026.12b",
+    "resolver_version": "resolver-2026.12c",
     "superseded": false,
     "surface_form": "Acme"
    },
@@ -389,7 +389,7 @@
     "entity": "Acme",
     "is_new_entity": true,
     "method": "T0",
-    "resolver_version": "resolver-2026.12b",
+    "resolver_version": "resolver-2026.12c",
     "superseded": false,
     "surface_form": "Acme"
    },
@@ -399,7 +399,7 @@
     "entity": "Alice Novak",
     "is_new_entity": false,
     "method": "T0",
-    "resolver_version": "resolver-2026.12b",
+    "resolver_version": "resolver-2026.12c",
     "superseded": false,
     "surface_form": "Alice Novak"
    },
@@ -409,7 +409,7 @@
     "entity": "Alice Novak",
     "is_new_entity": true,
     "method": "T0",
-    "resolver_version": "resolver-2026.12b",
+    "resolver_version": "resolver-2026.12c",
     "superseded": false,
     "surface_form": "Alice Novak"
    }

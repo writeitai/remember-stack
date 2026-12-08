@@ -25,6 +25,8 @@ ReasoningEffort: TypeAlias = Literal[
 class ProviderAccountingError(Exception):
     """A paid response lacks accounting and must not be generated again automatically."""
 
+    status_code: int | None = None
+
 
 class ProviderCallUsage(BaseModel):
     """Provider-reported accounting for one successful generation or embedding call."""
@@ -47,11 +49,15 @@ class ProviderCallError(Exception):
         *,
         usage: ProviderCallUsage | None = None,
         status_code: int | None = None,
+        model_unknown: bool = False,
+        transport_unavailable: bool = False,
     ) -> None:
-        """Keep parsed usage for the meter and HTTP status for retry policy."""
+        """Keep accounting and typed retry hints independent of provider prose."""
         super().__init__(message)
         self.usage = usage
         self.status_code = status_code
+        self.model_unknown = model_unknown
+        self.transport_unavailable = transport_unavailable
 
 
 class ProviderInvalidResponseError(ProviderCallError):

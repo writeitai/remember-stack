@@ -1137,7 +1137,7 @@ def test_answer_persists_usage_when_provider_drifts_after_tool_call() -> None:
         "invalid_first_step_completions",
         "invalid_reader_completions",
     ),
-    (("full-v49", "openai/gpt-6-luna", "openai/gpt-6-luna", "high", 0.0, 0, 2),),
+    (("full-v50", "openai/gpt-6-luna", "openai/gpt-6-luna", "high", 0.0, 0, 2),),
 )
 def test_staged_mock_run_uses_prepared_protocol_and_resumes(
     protocol: ProtocolKey,
@@ -1818,7 +1818,7 @@ def test_ingest_refuses_model_binding_drift_before_upload(
 def test_ingest_refuses_document_binding_generation_drift_before_upload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, generation: str | None
 ) -> None:
-    """Full-v49 processes only under D167's ``document-t0-v2``: neither with
+    """Full-v50 processes only under D167's ``document-t0-v2``: neither with
     document-local T0 disabled nor on a pre-D167 (v1) deployment."""
     _patch_prepared_inputs(monkeypatch=monkeypatch)
     run_dir = tmp_path / "run"
@@ -2048,7 +2048,7 @@ def test_single_run_summary_json_is_unchanged(
     serialized = summarize_run(run_dir=run_dir).model_dump_json()
 
     assert serialized == (
-        '{"protocol_name":"RS-LoCoMo-Full-v49","protocol_fingerprint":'
+        '{"protocol_name":"RS-LoCoMo-Full-v50","protocol_fingerprint":'
         f'"{prepared.protocol_fingerprint}",'
         '"tier":"smoke","questions":1,"judge_correct":0,"judge_percent":0.0,'
         '"official_f1":0.0,"categories":[{"category":1,"questions":0,'
@@ -2268,7 +2268,7 @@ def test_prepared_protocol_pins_current_surface_and_luna(
         dataset_path=tmp_path / "synthetic.json", tier="smoke", output=run_dir
     )
 
-    assert prepared.protocol_name == "RS-LoCoMo-Full-v49"
+    assert prepared.protocol_name == "RS-LoCoMo-Full-v50"
     assert prepared.answer_agent_model == "openai/gpt-6-luna"
     assert prepared.answer_agent_reasoning_effort == "high"
     assert prepared.answer_reader_retry_budget == 2
@@ -3698,7 +3698,7 @@ def test_preflight_reports_a_vertex_access_failure_as_unusable() -> None:
 
 def test_run_protocol_resolves_the_prepared_variant(tmp_path: Path) -> None:
     """The CLI composes providers from the frozen choice, not from ambient env."""
-    protocol = PROTOCOL_REGISTRY["full-v49"]
+    protocol = PROTOCOL_REGISTRY["full-v50"]
     configuration = RunConfiguration(
         protocol_name=protocol.name,
         adapter_version="synthetic",
@@ -4295,7 +4295,7 @@ def test_prior_reader_prompt_stays_inspectable_but_cannot_resume(
 def _ingested_run(
     *, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Path, MemoryClient, httpx.Client]:
-    """A prepared Full-v49 run with conv-test ingested through the fake API."""
+    """A prepared Full-v50 run with conv-test ingested through the fake API."""
     _patch_prepared_inputs(monkeypatch=monkeypatch)
     run_dir = tmp_path / "run"
     prepare_run(dataset_path=tmp_path / "synthetic.json", tier="smoke", output=run_dir)
@@ -4316,7 +4316,7 @@ def _ingested_run(
     return run_dir, client, raw_client
 
 
-def test_full_v49_fingerprints_the_identity_settle_step(
+def test_full_v50_fingerprints_the_identity_settle_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The pinned --max-wait-s is part of the prepared run's identity."""
@@ -4364,7 +4364,7 @@ def test_prepare_refuses_a_checkout_with_another_recognition_identity(
         "max_wait_s",
     ),
 )
-def test_full_v49_fingerprints_recognition_identity_and_the_settle_step(
+def test_full_v50_fingerprints_recognition_identity_and_the_settle_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     """The recognition and identity bindings and the settle step's
@@ -4375,7 +4375,7 @@ def test_full_v49_fingerprints_recognition_identity_and_the_settle_step(
     from benchmarks.locomo import protocol
 
     _patch_prepared_inputs(monkeypatch=monkeypatch)
-    current = protocol.PROTOCOL_REGISTRY["full-v49"]
+    current = protocol.PROTOCOL_REGISTRY["full-v50"]
     baseline = prepare_run(
         dataset_path=tmp_path / "synthetic.json", tier="smoke", output=tmp_path / "a"
     )
@@ -4402,7 +4402,7 @@ def test_full_v49_fingerprints_recognition_identity_and_the_settle_step(
     assert variant.protocol_fingerprint != baseline.protocol_fingerprint
 
 
-def test_full_v49_refuses_to_continue_with_pre_d172_identity_pins(
+def test_full_v50_refuses_to_continue_with_pre_d172_identity_pins(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from dataclasses import replace
@@ -4412,7 +4412,7 @@ def test_full_v49_refuses_to_continue_with_pre_d172_identity_pins(
     from benchmarks.locomo import protocol
 
     _patch_prepared_inputs(monkeypatch=monkeypatch)
-    current = protocol.PROTOCOL_REGISTRY["full-v49"]
+    current = protocol.PROTOCOL_REGISTRY["full-v50"]
     environment = dict(current.execution_profile.ingest_environment)
     del environment["REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD"]
     bindings = dict(current.execution_profile.ingest_model_bindings)

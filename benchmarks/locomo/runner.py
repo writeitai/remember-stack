@@ -75,6 +75,7 @@ from benchmarks.locomo.protocol import ANSWER_AGENT_MODEL
 from benchmarks.locomo.protocol import ANSWER_AGENT_REASONING_EFFORT
 from benchmarks.locomo.protocol import ANSWER_READER_RETRY_BUDGET
 from benchmarks.locomo.protocol import DEFAULT_PROTOCOL_KEY
+from benchmarks.locomo.protocol import EXPECTED_DECISION_VERSIONS
 from benchmarks.locomo.protocol import EXPECTED_DOCUMENT_BINDING_GENERATION
 from benchmarks.locomo.protocol import EXPECTED_PIPELINE_STAGES
 from benchmarks.locomo.protocol import IDENTITY_SETTINGS
@@ -111,6 +112,7 @@ from remember.models import Envelope as RememberEnvelope
 from remember.retrieval import ContextRetrievalBudget
 from rememberstack.adapters.openrouter import OpenRouterProviderError
 from rememberstack.adapters.vertex import VertexAccessError
+from rememberstack.core.concise_adjudication import PROMPT_RENDERER_VERSION
 from rememberstack.model import ContextBundleV2 as RememberstackContextBundleV2
 from rememberstack.model import EmbeddingRequest
 from rememberstack.model import Envelope as RememberstackEnvelope
@@ -128,6 +130,11 @@ from rememberstack.model import ToolDescriptor
 from rememberstack.ports import ModelProviderPort
 from rememberstack.spine import RESOLVER_VERSION
 from rememberstack.spine.document_bindings import DOCUMENT_BINDING_GENERATION
+from rememberstack.spine.fact_adjudication import JEV_ADJUDICATOR_VERSION
+from rememberstack.spine.identity_convergence import IDENTITY_CONVERGENCE_VERSION
+from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
+from rememberstack.spine.identity_convergence import IDENTITY_STATE_RENDERER_VERSION
+from rememberstack.spine.recognition_question import RECOGNITION_QUESTION_VERSION
 from rememberstack.surfaces.query_sandbox.errors import SandboxRejection
 from rememberstack.surfaces.query_sandbox.result import QueryResult
 
@@ -302,15 +309,7 @@ def prepare_run(
 
 
 def _require_checkout_recognition(*, protocol: LoCoMoProtocol) -> None:
-    """Refuse a checkout whose D167 recognition identity is not the protocol's.
-
-    The engine pins its recognition bindings and document binding generation
-    in code, and the run is ingested by a deployment of this revision, so a
-    checkout with another resolver version, T4 release, ``t4_match_accept`` or
-    generation could never pass the protocol's readiness check. D171 corrected
-    Full-v49's resolver pin once. Future changes need a new protocol (LoCoMo
-    design §8.2).
-    """
+    """Require the protocol's readiness and internal decision-stage versions (§8.2)."""
     checkout = {
         "entity_resolution": T4_RELEASE,
         "resolver_version": RESOLVER_VERSION,
@@ -329,6 +328,19 @@ def _require_checkout_recognition(*, protocol: LoCoMoProtocol) -> None:
             f"this checkout's recognition identity {checkout} differs from"
             f" {protocol.name}'s {pinned}; a new resolver identity needs a new"
             " protocol"
+        )
+    decision_versions = {
+        "recognition_question": RECOGNITION_QUESTION_VERSION,
+        "identity_convergence": IDENTITY_CONVERGENCE_VERSION,
+        "identity_pair_question": IDENTITY_PAIR_QUESTION_VERSION,
+        "identity_state_renderer": IDENTITY_STATE_RENDERER_VERSION,
+        "fact_renderer": PROMPT_RENDERER_VERSION,
+        "fact_question": JEV_ADJUDICATOR_VERSION,
+    }
+    if decision_versions != EXPECTED_DECISION_VERSIONS:
+        raise BenchmarkRunError(
+            f"this checkout's decision versions {decision_versions} differ from"
+            f" {protocol.name}'s {dict(EXPECTED_DECISION_VERSIONS)}"
         )
 
 
@@ -1907,7 +1919,7 @@ def _validate_state(
         raise BenchmarkRunError(
             "run state settles identity under a protocol without it"
         )
-    # Only Full-v49 settles, so every settlement is under its pinned generation.
+    # Check every settlement against the current protocol's pinned generation.
     pinned = IDENTITY_SETTINGS.generation()
     for settlement in state.identity_settlements.values():
         try:

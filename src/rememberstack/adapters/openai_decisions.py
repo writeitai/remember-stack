@@ -25,6 +25,7 @@ from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.ports.systemone import reports_unknown_model
 
 
 class OpenAIDecisionsSettings(BaseSettings):
@@ -129,6 +130,8 @@ class OpenAIDecisionsClient:
         json.dumps(payload, allow_nan=False)
         assert self._settings.api_key is not None
         started = time.monotonic_ns()
+        response = None
+        transport_failure = None
         try:
             response = self._client.post(
                 f"{self._settings.base_url.rstrip('/')}/decisions",
@@ -140,27 +143,40 @@ class OpenAIDecisionsClient:
                 if timeout_s is not None
                 else self._settings.timeout_s,
             )
-        except httpx.HTTPError as error:
-            raise ProviderCallError(
-                f"OpenAI Decisions transport failure: {type(error).__name__}"
-            ) from error
+        except (  # error-contract: raised later without a transport exception chain
+            httpx.HTTPError,
+            httpx.InvalidURL,
+        ) as error:
+            transport_failure = ProviderCallError(
+                "OpenAI Decisions transport failed",
+                transport_unavailable=isinstance(
+                    error,
+                    (
+                        httpx.TimeoutException,
+                        httpx.NetworkError,
+                        httpx.RemoteProtocolError,
+                    ),
+                ),
+            )
+        if transport_failure is not None:
+            raise transport_failure
+        assert response is not None
+        body = None
         try:
             body = response.json()
-        except ValueError as error:
-            if response.status_code != 200:
-                raise ProviderCallError(
-                    f"OpenAI Decisions returned HTTP {response.status_code}",
-                    status_code=response.status_code,
-                ) from error
-            raise ProviderAccountingError(
-                "Decisions returned no parseable accounting"
-            ) from error
+        except (ValueError, RecursionError):
+            pass
         if response.status_code != 200:
             billed = isinstance(body, Mapping) and any(
                 key in body for key in ("answers", "usage")
             )
             failure_usage = (
-                _decision_usage(body=body, settings=self._settings, started_ns=started)
+                _decision_usage(
+                    body=body,
+                    settings=self._settings,
+                    started_ns=started,
+                    status_code=response.status_code,
+                )
                 if billed
                 else None
             )
@@ -168,15 +184,23 @@ class OpenAIDecisionsClient:
                 f"OpenAI Decisions returned HTTP {response.status_code}",
                 usage=failure_usage,
                 status_code=response.status_code,
+                model_unknown=reports_unknown_model(
+                    status_code=response.status_code,
+                    body=body if body is not None else response.text,
+                ),
+            )
+        if not isinstance(body, Mapping):
+            raise ProviderAccountingError(
+                "OpenAI Decisions response requires a JSON object"
             )
         usage = _decision_usage(body=body, settings=self._settings, started_ns=started)
         try:
-            answers = _systemone_answers(body=body, questions=questions)
-        except (KeyError, TypeError, ValueError) as error:
-            raise ProviderInvalidResponseError(
-                "OpenAI Decisions returned invalid typed answers", usage=usage
-            ) from error
-        return answers, usage
+            return _systemone_answers(body=body, questions=questions), usage
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+        raise ProviderInvalidResponseError(
+            "OpenAI Decisions returned invalid typed answers", usage=usage
+        )
 
     def close(self) -> None:
         """Release the native transport when its owning process is finished."""
@@ -250,7 +274,11 @@ def _integer(*, value: object) -> int:
 
 
 def _decision_usage(
-    *, body: object, settings: OpenAIDecisionsSettings, started_ns: int
+    *,
+    body: object,
+    settings: OpenAIDecisionsSettings,
+    started_ns: int,
+    status_code: int | None = None,
 ) -> ProviderCallUsage:
     """Price provider-reported tokens, including cache writes and long context."""
     try:
@@ -260,7 +288,8 @@ def _decision_usage(
         if (
             not isinstance(resolved, str)
             or re.fullmatch(
-                rf"{re.escape(settings.model)}(?:-\d{{4}}-\d{{2}}-\d{{2}})?", resolved
+                rf"{re.escape(settings.model)}(?:-(?:[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}|[0-9]{{8}}))?",
+                resolved,
             )
             is None
         ):
@@ -303,10 +332,15 @@ def _decision_usage(
             cost_usd=cost,
             latency_ms=(time.monotonic_ns() - started_ns) // 1_000_000,
         )
-    except (KeyError, TypeError, ValueError) as error:
-        raise ProviderAccountingError(
-            "OpenAI Decisions usage has no complete, valid price basis"
-        ) from error
+    except (KeyError, TypeError, ValueError):
+        pass
+    error = ProviderAccountingError(
+        "OpenAI Decisions usage requires a trusted serving model and complete token counts"
+    )
+    if status_code is not None:
+        error.status_code = status_code
+        error.add_note(f"OpenAI Decisions returned HTTP {status_code}")
+    raise error
 
 
 def _unit(*, value: object) -> float:

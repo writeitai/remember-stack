@@ -233,10 +233,12 @@ def test_direct_jev_keeps_tariff_usage_on_a_nonretryable_error(
         )
     ) as client:
         provider._client = client
-        with pytest.raises(TypeSafeProviderError, match="422") as failure:
+        with pytest.raises(
+            ProviderCostEvidenceRejected if rejected_tariff else TypeSafeProviderError
+        ) as failure:
             provider.evaluate(state={}, questions={})
     assert failure.value.status_code == 422
-    assert failure.value.__cause__ is (rejected if rejected_tariff else None)
+    assert failure.value.__cause__ is failure.value.__context__ is None
     issue.assert_called_once_with(
         provider="typesafe", model="jev-latest", unit="input_token"
     )
@@ -253,7 +255,7 @@ def test_a_managed_jev_failure_without_a_native_id_is_unaccountable(
     monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
     """A managed error response that carries usage but no request id cannot
-    resolve its cost slot: the adapter raises it from an accounting failure,
+    resolve its cost slot: the adapter raises an accounting failure,
     so no caller repeats a possibly billed call as an outage."""
     call = Mock()
     monkeypatch.setattr(
@@ -270,11 +272,11 @@ def test_a_managed_jev_failure_without_a_native_id_is_unaccountable(
     provider.close()
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         provider._client = client
-        with pytest.raises(TypeSafeProviderError) as failure:
+        with pytest.raises(ProviderAccountingError) as failure:
             provider.evaluate(state={}, questions={})
     respond.assert_called_once()
     assert failure.value.status_code == status
-    assert isinstance(failure.value.__cause__, ProviderAccountingError)
+    assert failure.value.__cause__ is failure.value.__context__ is None
     call.record.assert_not_called()
 
 
@@ -285,7 +287,7 @@ def test_a_managed_jev_wrapped_charge_is_unaccountable(
 ) -> None:
     """An OpenRouter error response whose charge sits inside its error wrapper
     cannot resolve its cost slot, even beside valid top-level usage and a
-    generation id: the adapter raises it from an accounting failure."""
+    generation id: the adapter raises an accounting failure."""
     call = Mock()
     issue = Mock(return_value=call)
     monkeypatch.setattr("rememberstack.adapters.typesafe.issue_provider_call", issue)
@@ -305,14 +307,14 @@ def test_a_managed_jev_wrapped_charge_is_unaccountable(
         transport=httpx.MockTransport(respond),
     )
     try:
-        with pytest.raises(TypeSafeProviderError) as failure:
+        with pytest.raises(ProviderAccountingError) as failure:
             client.evaluate(state={}, questions={})
     finally:
         client.close()
     respond.assert_called_once()
     issue.assert_called_once()
     assert failure.value.status_code == status
-    assert isinstance(failure.value.__cause__, ProviderAccountingError)
+    assert failure.value.__cause__ is failure.value.__context__ is None
     call.unbilled.assert_not_called()
     call.record.assert_not_called()
 
@@ -337,12 +339,12 @@ def test_managed_jev_ambiguous_completion_does_not_retry(
     provider.close()
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         provider._client = client
-        with pytest.raises(TypeSafeProviderError) as failure:
+        with pytest.raises(ProviderAccountingError) as failure:
             provider.evaluate(state={}, questions={})
     respond.assert_called_once()
     issue.assert_called_once()
     assert failure.value.status_code == 503
-    assert isinstance(failure.value.__cause__, ProviderAccountingError)
+    assert failure.value.__cause__ is failure.value.__context__ is None
     call.unbilled.assert_not_called()
     call.record.assert_not_called()
 
@@ -381,7 +383,10 @@ def test_managed_jev_wrapped_charge_cannot_close_a_capacity_rejection(
         transport=httpx.MockTransport(respond),
     )
     try:
-        with bind_provider_dispatch(scope=scope), pytest.raises(TypeSafeProviderError):
+        with (
+            bind_provider_dispatch(scope=scope),
+            pytest.raises(ProviderAccountingError),
+        ):
             provider.evaluate(state={}, questions={})
     finally:
         provider.close()

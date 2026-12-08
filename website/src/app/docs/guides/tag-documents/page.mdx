@@ -263,8 +263,9 @@ curl -fsS "$REMEMBER_API_URL/documents/$DOC_ID/tags" \
   (`404` `document_not_found`).
 
 Tags belong to the document, not to one version: every version, old and
-new, carries the document's current tags. Changing them never reprocesses
-the document or creates a version.
+new, carries the document's current tags. The next recognition, fresh identity
+comparison or fact adjudication can use those tags to understand project scope.
+Tag writes themselves create no document version or background job.
 
 To retag many documents, find them with
 [`search_documents`](/docs/reference/http-api/ingest#post-documentssearch)

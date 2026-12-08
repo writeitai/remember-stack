@@ -21,6 +21,7 @@ src/tests/spine/test_document_tags_pg.py
 src/tests/spine/test_fact_application_writer.py
 src/tests/spine/test_fact_rejection_retry.py
 src/tests/spine/test_concise_adjudication_pg.py
+src/tests/spine/test_source_provenance_pg.py
 src/tests/spine/test_forget_catalog.py
 src/tests/spine/test_governance.py
 src/tests/spine/test_knowledge_commit_driver.py

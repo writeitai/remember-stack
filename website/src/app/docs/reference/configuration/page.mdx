@@ -231,6 +231,13 @@ transports. Run a small live API check before enabling this default-off backup.
 | `REMEMBERSTACK_TYPESAFE_BASE_URL` | `https://api.typesafe.ai/v1` | URL | TypeSafe API address. |
 | `REMEMBERSTACK_TYPESAFE_TIMEOUT_S` | `30.0` | float | TypeSafe request timeout. |
 
+These Decision API calls can include bounded source kind, title, location,
+tags and author metadata. URL locations have credentials, query strings and
+fragments removed before the call. Provenance follows the retention policy
+of the configured route, including the account-level Safety Retention settings
+for OpenRouter. The OpenRouter capture directory applies to chat completions.
+See [Models and providers](/docs/self-hosting/models#fact-adjudication).
+
 ## Model seats
 
 See [Models and providers](/docs/self-hosting/models).
@@ -317,7 +324,7 @@ other than OpenRouter must pass `model_provider_settings`. See
 | `REMEMBERSTACK_IDENTITY_VECTOR_MIN_SIMILARITY` | `0.80` | float | Cosine similarity a vector-nominated candidate needs. |
 | `REMEMBERSTACK_IDENTITY_ALIASES_PER_ENTITY` | `10` | int ≥ 0 | Alias spellings shown to Jev per record. |
 | `REMEMBERSTACK_IDENTITY_SOURCES_PER_ENTITY` | `3` | int ≥ 0 | Source sentences shown to Jev per record. |
-| `REMEMBERSTACK_IDENTITY_MAX_CHARS_PER_TEXT` | `400` | int ≥ 1 | Longest text shown to Jev; longer text is cut. |
+| `REMEMBERSTACK_IDENTITY_MAX_CHARS_PER_TEXT` | `400` | int ≥ 1 | Maximum characters per text field. Source metadata also has per-field limits and a total of 2,000 provenance characters per record. |
 | `REMEMBERSTACK_IDENTITY_INTERVAL_S` | `60` | float > 0 | Seconds between runs while work is queued. |
 | `REMEMBERSTACK_IDENTITY_BATCH_ENTITIES` | `256` | int ≥ 1 | Queued entities checked per batch. |
 | `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run's time budget. It opens no new batch and starts no new Jev call after half of it, so the rest is left to record the outcomes of the pairs it collected, and starts no merge after all of it; pairs it did not ask wait for the next run. |

@@ -132,14 +132,20 @@ def blind(record: Mapping[str, Any]) -> dict[str, Any]:
         return f"Conversation {number} — session {match.group(1)}"
 
     state = record["states"]["ab"]
+
+    def neutral_source(source: Mapping[str, Any]) -> dict[str, Any]:
+        for field in ("title", "document"):
+            if source.get(field):
+                return {**source, field: neutral(source[field])}
+        return dict(source)
+
     blinded = {
         **state,
         **{
             side: {
                 **state[side],
                 "sources": [
-                    {**source, "document": neutral(str(source["document"]))}
-                    for source in state[side]["sources"]
+                    neutral_source(source) for source in state[side]["sources"]
                 ],
             }
             for side in ("entity_a", "entity_b")

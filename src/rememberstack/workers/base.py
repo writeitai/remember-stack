@@ -93,8 +93,11 @@ def _dependency_unavailable(*, exception: BaseException) -> bool:
             return True
         if isinstance(error, httpx.HTTPStatusError):
             return error.response.status_code in _TRANSIENT_HTTP_STATUS
-        if isinstance(error, ProviderCallError) and error.status_code is not None:
-            return error.status_code in _TRANSIENT_HTTP_STATUS
+        if isinstance(error, ProviderCallError):
+            if error.transport_unavailable:
+                return True
+            if error.status_code is not None:
+                return error.status_code in _TRANSIENT_HTTP_STATUS
         if isinstance(error, DBAPIError) and error.connection_invalidated:
             return True
         if isinstance(error, OperationalError):

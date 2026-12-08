@@ -111,6 +111,8 @@ documents again. Keep your source files for this reason. See
    [blockizer cutover](#blockizer-07c-cutover). When enabling
    hosted chunk splitting, also follow the
    [splitting cutover](#hosted-chunk-splitting-cutover).
+   When upgrading to provenance-aware adjudication, follow the
+   [worker cutover below](#document-provenance-in-adjudication).
 
     ```bash
     docker compose down --remove-orphans
@@ -312,6 +314,19 @@ admissions. A worker rejects queued work with an earlier digest.
 
 To restore a historical LoCoMo backup, use the engine image and Compose
 revision recorded for that run.
+
+### Document provenance in adjudication
+
+Stop the old fact workers before starting the new workers. Pending Jev
+applications and queued flush jobs carry forward under their existing
+versions. The new workers re-prepare any unapplied attempts using the
+provenance-aware question. Applied receipts and reused claims carry forward.
+
+The first `setup` under the new identity generation queues each active entity
+with a published profile for one check. The new question and state use fresh
+Jev verdicts for the pairs the job nominates. Recognition uses provenance when
+a mention reaches T4. Existing recognition decisions and extraction and
+embedding reuse carry forward.
 
 ## Several deployments on one PostgreSQL server
 
