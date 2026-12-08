@@ -29,18 +29,25 @@ release. What it serves is on
 **One entity per name in a document (D171).** In 0.22.24 a name repeated in
 one document was meant to keep its entity. It did not always. When two
 mentions of a new name were resolved at the same time, the document could end
-with two entities for the name. From then on, every later mention of that
-name in the document asked the model again and started another entity
-whenever the answer was unsure. A document ingested in parallel could collect
-more than ten entities for one person.
+with two entities for the name. From then on the document stopped reusing an
+entity for that name: each later mention was recognized again and could
+create another entity. A document ingested in parallel could collect more
+than ten entities for one person.
 
-Now the resolver reads a document's entities for a name again when a decision
-commits. If the document has one entity for the name, later mentions get it
-without a model call. If it has several, a mention is placed on one of them
-and never starts another. An entity merged by identity convergence counts as
-the entity it was merged into. The resolver version is `resolver-2026.12b`.
-There is no migration and no setup step. Documents ingested with 0.22.24 keep
-the entities they have; identity convergence merges the duplicates. See
+The resolver now reads a document's entities for a name again before it
+commits a decision that was made while other mentions could commit. If they
+changed, it decides the mention again. If the document has one entity for the
+name, later mentions get it without a model call, unless a reviewer has kept
+that entity apart from another entity recorded for the name in the document.
+If the document has several, a mention is placed on one of them and never
+starts another. An entity merged by identity convergence counts as the entity
+it was merged into. The resolver version is `resolver-2026.12b`.
+
+Upgrading from 0.22.24 needs no new migration and no extra setup step.
+Documents ingested with 0.22.24 keep the entities they have. Identity
+convergence can merge those duplicates when a pair passes its checks and
+automatic merging is on; the others stay. A new mention of the name in such a
+document is placed on one of the document's entities. See
 [Entities](/docs/concepts/entities#matching-a-mention-at-write-time).
 
 ## 0.22.24 (December 2026)

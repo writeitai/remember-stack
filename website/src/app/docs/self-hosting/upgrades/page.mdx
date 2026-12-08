@@ -257,7 +257,8 @@ You cannot roll back to the previous release afterwards.
 That release's resolver was `resolver-2026.12a`. `resolver-2026.12b` keeps a
 name on one entity per document. It uses the same `document-t0-v2` bindings:
 upgrading to it changes nothing in the store, and `setup` has nothing to
-rebuild.
+rebuild. A document that already holds several entities for a name keeps
+them; a new mention of the name is placed on one of them.
 
 Conservative recognition leaves duplicates for identity convergence to merge.
 With `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` they stay separate
