@@ -917,22 +917,25 @@ execution profile holds, is stated beside the protocol name and fingerprint.
 The rule above applies again from here: any later change to these values is a
 new protocol identity.
 
-**The same exception covers D172.** That first ingestion also showed that
-D166's job, as Full-v49 pinned it, could not join the entities D167 splits:
-1 % of the `same` verdicts between two entities of one name reached the single
-merge bar, and the hub guard refused every pair that did
-([analysis](../analysis/same_name_merge_bar.md)). D172 gives same-name pairs
-their own bar, and the identity environment of §5.1 gains
-`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`. This is the second pin
-that ingestion proved wrong, corrected under the exception above before any
-Full-v49 result exists, not a further exception. What is said there holds for
-it: the protocol fingerprint hashes the identity environment and the identity
-bindings, the new value included, so a run prepared on the earlier pins is
-refused, and `settle` accepts a report only under the pinned convergence
-generation, which contains the value and the new
-`IDENTITY_CONVERGENCE_VERSION`. Wherever a Full-v49 result is reported, its
-`same_name_merge_threshold` is stated with the protocol name. From here a
-change to an identity pin is a new protocol identity too.
+**The exception covers two pins, D171's and D172's, and no more.** That first
+ingestion also showed that D166's job, as Full-v49 pinned it, could not join
+the entities D167 splits: 1 % of the `same` verdicts between two entities of
+one name reached the single merge bar, and the hub guard refused every pair
+that did ([analysis](../analysis/same_name_merge_bar.md)). D172 gives
+same-name pairs their own bar, and the identity environment of §5.1 gains
+`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`. Both corrections are
+made before any Full-v49 result exists, so the current Full-v49 is one set of
+pins: `resolver-2026.12b`, the identity environment with the new threshold,
+and the convergence generation they give under
+`IDENTITY_CONVERGENCE_VERSION = identity-convergence-2026.12b`. Everything the
+paragraph above says applies to the identity pins as it does to
+`resolver_version`: the protocol fingerprint hashes the execution profile,
+which holds the identity environment and the identity bindings, so a run
+recorded with the earlier pins cannot be continued; `prepare`, `ingest` and
+`settle` refuse a deployment whose readiness or convergence generation
+differs; and a reported Full-v49 result states its `resolver_version` and
+`same_name_merge_threshold` beside the protocol name and fingerprint. From
+here a change to any of these pins is a new protocol identity.
 
 **Models and depths.** Ingestion uses the protocol's ingestion bindings
 unchanged except recognition: T4 uses the pinned Jev release instead of the

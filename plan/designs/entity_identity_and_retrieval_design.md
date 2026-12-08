@@ -12,8 +12,9 @@
 >
 > **Amended by D172 (2026-12-08).** The periodic job merges two entities with the
 > same canonical name at a lower bar than two entities with different names, never
-> refuses such a pair for the number of documents each side spans, and asks the
-> second record order only after the first answered `same`. Recognition is unchanged.
+> refuses such a pair for the number of documents each side spans, asks the
+> second record order only after the first answered `same`, and compares an entity
+> with the oldest entities of its name first. Recognition is unchanged.
 > §3.3.1 carries the summary; the reasoning is in the
 > [analysis](../analysis/same_name_merge_bar.md).
 
@@ -1134,7 +1135,10 @@ this section states how it meets recognition and profiles.
   Jev one Choice question per pair — `same`, `different` or `insufficient` — over both
   entities' names, profiles, salient facts, source claims and any facts that link them.
   Similarity only nominates; profile-embedding cosine never decides identity, because it
-  measures topical relatedness (two related entities share mirrored facts).
+  measures topical relatedness (two related entities share mirrored facts). At most ten
+  spelling candidates are kept per check; among equally similar spellings, which
+  includes every entity of the same name, the oldest are kept, so that the entity a
+  group merges into is among every other member's candidates (D172).
 - **Pair decision log.** Each verdict is keyed by both entities' profile hashes, the Jev
   model, the question version and the state configuration; an unchanged pair is never
   asked again.
@@ -1147,7 +1151,9 @@ this section states how it meets recognition and profiles.
   both closures are already large, or the names differ and both sides are hubs, the
   pair merges only above a higher, separately calibrated bar (`guarded_merge_accept`,
   unset until that calibration passes) and otherwise stays separate, recorded as a
-  guard refusal. Two roots with the same name are never refused for being hubs.
+  guard refusal. Two roots with the same name are never refused for being hubs; no
+  calibration covers that exemption, and its risk is accepted in the D166 design
+  (§8.2 rule 3).
   With both record orders asked (the default), the second order is asked only after
   the first answered `same`; any other first answer is the verdict.
   Auto-merge is on by default; switched off, the job is a dry run (D166 design §8.3):

@@ -268,46 +268,77 @@ unmerges and decides merges must be reachable before it is the default.
 **Delivery state:** not started.
 [D172](../../decisions.md#d172-same-name-pairs-their-own-merge-bar-no-hub-guard-one-order-to-refuse);
 [analysis](../analysis/same_name_merge_bar.md); design §2 (same-name pair, merge bar),
-§7.2, §8.1, §8.2 rules 3 to 5, §8.3, §10, §11, §13 and §15.
+§5 step 1, §7.2, §8.1, §8.2 rules 2 to 5, §8.3, §10, §11, §13, §14 and §15.
 
 The 2026-12-07 evaluation of release 0.22.24 showed the job leaving most of the
 duplicates D167 creates in place: on LoCoMo `conv-42` 1 % of same-name `same` verdicts
-reached the 0.80 bar and the hub guard refused every one that did, and on a real
-document store identity checks became the largest group of provider calls, most of
-them second calls for pairs the first answer had already ruled out. One pull request,
-with no paid run and no migration:
+reached the 0.80 bar, the hub guard refused every one that did, and fewer than a
+quarter of the pairs among a speaker's entities were compared at all. On a real
+document store identity checks became the largest group of provider calls, and about
+four pairs in five were asked a second time after a first answer that could not lead
+to a merge. One pull request, with no paid run and no migration:
 
 - **Setting.** `IdentityConvergenceSettings.same_name_merge_threshold`
   (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`, 0.60, in (0, 1]), in
   `generation()` and `bindings()`. `IDENTITY_CONVERGENCE_VERSION` becomes
   `identity-convergence-2026.12b`.
-- **Pair kind.** Same-name is equality of the two roots' `entities.normalized_name`.
-  It selects the merge bar wherever an outcome is computed: the apply statement, the
-  merge transaction (from the locked roots), the dry run and the current-guard-refusals
-  query.
-- **Hub guard.** Not evaluated for a same-name pair; the closure guard is unchanged.
+- **Pair kind.** A same-name pair is two roots with equal, **non-empty**
+  `entities.normalized_name`. One predicate and one function that gives a pair's
+  merge bar are used at every place that turns a verdict into an outcome: the batch
+  that collects merge-worthy pairs, the outcomes passed to the apply statement (cached
+  verdicts included), the merge transaction (from the locked roots, which also checks
+  the verdict against the bar again and records `no_action` below it), the dry run,
+  and the current-guard-refusals query.
+- **Hub guard.** Not evaluated for a same-name pair, whose documents are not counted;
+  the closure guard is unchanged and is the only guard such a pair can record.
 - **Order rule.** With `ask_both_orders`, the reverse order is submitted only after a
   valid forward `same`; `orders_asked` is written per verdict.
-- **Calibration harness** (`benchmarks/d166_calibration`). It passes each labelled
-  pair's kind, from the first name of each rendered record, and reports same-name and
-  other-name pairs at their own bars, and `different` precision on the forward order.
-  [`benchmarks/d166.md`](../../benchmarks/d166.md) gains the replay of the 2026-12-03
-  answers under these rules.
-- **LoCoMo.** The identity environment and settings of `benchmarks/locomo/protocol.py`
-  pin the new threshold, and the identity report's refusal query binds it
+- **Nomination order.** Spelling candidates of equal similarity are ranked oldest
+  first (`created_at`, then entity id) before the eligibility filter and the
+  `name_candidates` cut. The vector candidates' order is unchanged.
+- **Every place that names the identity settings.** The engine status and the D166
+  replay bind the new threshold in the current-guard-refusals query
+  (`identity_convergence.py`, `benchmarks/d166_calibration/replay.py`); `compose.yaml`
+  passes the variable to every service that already receives the identity settings.
+  A setting missing from one of them gives its process another generation, and its
+  workers then yield instead of settling.
+- **Calibration record** (`benchmarks/d166_calibration`). The harness keeps
+  reproducing the 2026-12-03 record as it was made (one bar, both orders combined);
+  only its calls into the engine's outcome helper follow the helper's new signature.
+  One offline test replays the recorded answers under D172's rules and asserts the
+  numbers the design cites: for the recorded answers each pair's eligibility is the
+  same with and without the second order after a forward answer other than `same`, no
+  pair labelled `different` reaches either bar, 145 pairs can merge with the guards
+  applied where 112 could, and the forward-order `different` precision.
+  [`benchmarks/d166.md`](../../benchmarks/d166.md) gains a short section with those
+  numbers. Fitting the two bars and the forward-order `different_threshold` belongs to
+  the next paid calibration run (the follow-up below).
+- **LoCoMo.** `benchmarks/locomo/protocol.py` pins the new threshold in the identity
+  environment and settings; the identity report's refusal query binds it; the shard
+  runner's frozen-environment check (`sharding/run_shard.sh`) and the store backup's
+  identity variable list (`sharding/store_backup.py`) name the variable
   ([LoCoMo design §5.1 and §8.2](../designs/locomo_benchmark_design.md#51-identity-settlement-d166)).
+  A Full-v49 run recorded with the earlier identity pins is refused when a command
+  continues it.
 - **Tests.** The design §15 items D172 changed: the unit items for the bar, the pair
-  kind, the order rule and the offline fixture check; PostgreSQL items 5, 8, 12 and 18.
+  kind (empty names included), the order rule and the offline fixture check;
+  PostgreSQL items 4, 5, 7, 8, 12 and 18. The benchmark tests for the protocol's
+  identity environment, the shard environment check, the backup's variable list and
+  the refusal of a Full-v49 run with the earlier pins.
 - **Docs (D66).** The configuration reference (the new setting, `ask_both_orders`,
-  `hub_document_cap`), the entities concept page, the upgrade notes (a free reseed that
-  merges stored verdicts; no pair is asked again) and the changelog.
+  `hub_document_cap`, `name_candidates`); the entities concept page; the operating
+  guide (what the generation contains, and what a reported guard refusal means for a
+  same-name pair); the upgrade notes (the reseed applies stored verdicts of nominated
+  pairs without a call, and asks pairs that were never compared); the changelog; and
+  the generated agent-readable docs (`scripts/generate_docs_llms.py`).
 
 It changes no CLAUDE.md Rule 4 reuse key: the verdict key, state fingerprint, question
 version and pinned release are unchanged, and nothing is re-extracted or re-embedded
 beyond the survivor refresh every merge already causes.
 
-**After it:** the next evaluation run reports the nomination-yield counts of design
-§11. A cut to nomination, or to the hub guard for other-name pairs, waits for them.
+**After it:** the next evaluation run captures the nomination-yield counts of design
+§11 while it runs. A cut to nomination, or to the hub guard for other-name pairs, waits
+for them.
 
 ## Follow-up after the flip: identity question rework and recalibration
 
@@ -318,6 +349,11 @@ not part of slice 6.
   probabilities spread better. On the 2026-12-03 record, `p_same` reaches 0.90 on
   only 51 of the 237 true `same` pairs the passing cutoff 0.34 merges, so a high
   `merge_threshold` misses most duplicates.
+- The harness then follows D172 (design §11 items 4 to 6): it selects
+  `same_name_merge_threshold` on same-name pairs and `merge_threshold` on other-name
+  pairs, fits `different_threshold` on the forward order, leaves same-name hub-only
+  pairs out of the guarded stratum and reports them as their own group, with real
+  pairs from a store among them, so that the hub guard's exemption rests on a record.
 - Recalibrate the new question with harder negatives that resemble real-world data,
   entities that sound alike but are different, added to the fixture. The paid run
   needs explicit authorization of call budget and spend. The owner then chooses the
@@ -331,6 +367,6 @@ what auto-merge means; slice 2 the outcome log, guarded merges, the dry run, exp
 decisions (spine), the setup re-seed, the removed proposals and the settle report's
 `remaining` and `stopped_because`; slice 4 the HTTP, CLI and MCP reference pages; slice
 6 the flip's defaults and auto-merge on; slice 8 the same-name merge bar, the hub
-guard's scope and the order rule. Slice 2's release notes and configuration
+guard's scope, the order rule and the order of spelling candidates. Slice 2's release notes and configuration
 docs also declare the build refusal without a routable Jev. Each keeps
 `/docs/project/not-built-yet` truthful.

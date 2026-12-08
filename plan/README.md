@@ -207,7 +207,8 @@ step — start with
 cascade) is unchanged by it.
 [D172](../decisions.md#d172-same-name-pairs-their-own-merge-bar-no-hub-guard-one-order-to-refuse)
 gives two entities with the same name their own, lower merge bar, exempts them from
-the hub guard, and asks the second record order only after a first `same`; its
+the hub guard, asks the second record order only after a first `same`, and ranks
+equally similar spelling candidates oldest first; its
 evidence and alternatives are in the
 [same-name merge bar analysis](analysis/same_name_merge_bar.md).
 
