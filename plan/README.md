@@ -77,7 +77,9 @@ existing entity or a new one — start with
 makes recognition split early (mint when unsure, with a calibrated Jev T4)
 and relies on D166's periodic convergence to merge late; see its
 [analysis](analysis/conservative_recognition_split_early_merge_late.md) and
-[delivery order](plans/conservative_recognition.md).
+[delivery order](plans/conservative_recognition.md). The
+[2026-12-07 before/after evaluation](analysis/d166_d167_before_after_evaluation_20261206.md)
+measures both changes on LoCoMo `conv-42` and on a private brain corpus.
 
 For conversational anaphora and question-affirmation resolution across dialogue turns,
 see [D131 cross-turn conversational anaphora extraction](designs/cross_turn_conversational_anaphora_extraction_design.md)
@@ -154,6 +156,10 @@ start with [D143's processing layers design](designs/processing_layers_design.md
 For parallel ingestion without repeating completed identity decisions when
 profiles are enriched, see [D151's commit contract](designs/entity_identity_and_retrieval_design.md#332-parallel-resolution-commits-a-match-against-its-decision-snapshot-d151)
 and the [alternatives analysis](analysis/parallel_identity_resolution.md).
+[D171](../decisions.md#d171-one-entity-per-document-and-name) adds the rule
+that keeps **one entity per document and name** under that parallelism: see
+[entity identity §3.1.2](designs/entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167)
+and its [analysis](analysis/one_entity_per_document_and_name.md).
 
 For the non-binding retained-resource inventory and independent storage
 admission investigation, see [the analysis](analysis/storage_classification_and_admission.md)

@@ -5,6 +5,15 @@
 **Status:** analysis; non-binding evidence for D167. The binding contract is
 [entity identity §3](../designs/entity_identity_and_retrieval_design.md#3-identity-cascade-amends-d17-t0-as-verdict).
 
+> **Superseded in part by D171 (2026-12-07).** What this analysis says about a
+> document that holds two entities for one name (§6 point 5, §7, §8.1, §10
+> failure 4 and the review notes in §12: replay is disabled and later mentions
+> mint), about an anchor having to be valid for replay, and about a merged
+> entity's row being ignored no longer holds. The first `conv-42` ingestion
+> showed that ordinary parallel ingestion reaches that state and then mints
+> once per mention. Current rule and reasoning:
+> [one entity per document and name](one_entity_per_document_and_name.md).
+
 ## 1. The question in plain language
 
 Every time a document mentions a name, the engine must decide which real-world
