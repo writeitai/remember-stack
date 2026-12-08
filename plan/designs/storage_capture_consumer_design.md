@@ -1,8 +1,6 @@
 # Engine-owned retained-storage captures
 
-**Status: accepted; the managed reference consumer is implemented, except
-[§4.1](#41-a-capture-during-and-after-a-forget) (D173), which is accepted and
-not yet implemented.**
+**Status: accepted; the managed reference consumer is implemented.**
 This is the complete consumer contract. The current integration and its
 functional validation limits are recorded in
 [the implementation documentation](../../docs/development/storage-capture-managed-assembly.md).
@@ -340,16 +338,17 @@ Shared navigation files stay `corpus.navigation` in `p3_origin`, whether or
 not the sweep has rewritten them yet.
 
 A capture can be unavailable when a sweep deletes objects around its cut.
-The provider records which objects existed at the cut. The consumer knows
-the name of an object when a row names it, or when a conversion manifest that
-it has read names it. It reads the names of all other objects, and the bodies
-of conversion manifests, from the stores afterwards. An object whose name it
-knows from neither source and that is deleted before the stores are listed
-has no name (`capture_original_item_unmatched`). A conversion manifest that
-is deleted before it is read has no body
-(`capture_manifest_read_unavailable`). In both cases the capture refuses. §6
-applies: nothing repairs that cut, and the next cut is taken. A forget does
-not wait for a capture, and a capture does not wait for a forget.
+The provider records which objects existed at the cut. The consumer derives
+the keys of referenced objects from the native rows and from the conversion
+manifests it has read; this includes the files of a published corpus folder.
+It reads the names of all other objects, and the bodies of conversion
+manifests, from the stores afterwards. An object whose key it cannot derive
+and that is deleted before the stores are listed has no name
+(`capture_original_item_unmatched`). A conversion manifest that is deleted
+before it is read has no body (`capture_manifest_read_unavailable`). In both
+cases the capture refuses. §6 applies: nothing repairs that cut, and the
+next cut is taken. A forget does not wait for a capture, and a capture does
+not wait for a forget.
 
 **Rule 3. A capture says nothing to its receiver about a forget.** A capture
 states what is stored at its cut. It is not a list of changes. A retired

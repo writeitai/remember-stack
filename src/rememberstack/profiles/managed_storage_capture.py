@@ -94,8 +94,11 @@ _RAW_ATTEMPT = re.compile(
     rf"{_UUID}/{_SHA}/(?:[0-9a-f]{{32}}/)?original(?:\.[^/\x00]+)?"
 )
 _REP_ATTEMPT = re.compile(
-    rf"{_UUID}/{_SHA}/{_UUID}/(?:document\.md|blocks\.json|conversion\.json|meta\.json|source_map\.json|media/.+)"
+    rf"{_UUID}/{_SHA}/{_UUID}/(?:document\.md|blocks\.json|conversion\.json|"
+    r"meta\.json|source_map\.json|media/.+|pageindex\.json|"
+    rf"structure/{_UUID}/pageindex\.json)"
 )
+_REFERENCE_ATTEMPT = re.compile(rf"{_UUID}/{_SHA}/references/{_SHA}\.ndjson")
 _UPLOAD = re.compile(r"uploads/[A-Za-z0-9_-]{32}")
 _SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 _CORPUS_PARENT = rf"(?:{'|'.join(CORPUS_TYPES)})(?:/{_SLUG}){{0,4}}"
@@ -802,7 +805,8 @@ class StorageCaptureCatalog:
         ):
             raise ManagedStorageCaptureUnavailable("capture_native_reference_unmatched")
 
-    def _unreferenced_class(self, *, role: str, key: str) -> str:
+    @staticmethod
+    def _unreferenced_class(*, role: str, key: str) -> str:
         """Classify only explicit current writer grammars, never an unknown file."""
         if role == "raw" and _UPLOAD.fullmatch(key):
             return "raw.unregistered_upload"
@@ -810,7 +814,9 @@ class StorageCaptureCatalog:
             return "raw.unregistered_original"
         if role == "artifacts" and _CHECKPOINT.fullmatch(key):
             return "artifacts.conversion_checkpoint"
-        if role == "artifacts" and _REP_ATTEMPT.fullmatch(key):
+        if role == "artifacts" and (
+            _REP_ATTEMPT.fullmatch(key) or _REFERENCE_ATTEMPT.fullmatch(key)
+        ):
             return "artifacts.unregistered_representation"
         if role == "corpus":
             # Match a document folder before shared navigation: its _index.md
