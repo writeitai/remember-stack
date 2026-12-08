@@ -10064,11 +10064,12 @@ relies on D166's periodic job to merge the duplicates later. Release 0.22.24
 was the first to run both, and was measured on 2026-12-07 on LoCoMo `conv-42`
 (29 documents) and on a private store of 85 documents. The job left most
 duplicates in place. On `conv-42` the two speakers ended as 37 and 19 entities
-instead of one each: 827 verdicts between two entities of the same name said
-`same`, with a median `p_same` of 0.65, and 1 % reached the 0.80 merge bar;
-the hub guard refused all 5 that did, and they were the speakers' largest
-entities against each other. Fewer than a quarter of the possible pairs among
-a speaker's entities had a verdict at all. On the private store 670 names
+instead of one each: at the end, 827 verdicts between two entities of the
+same name said `same`, with a median `p_same` of 0.65, and 1 % reached the
+0.80 merge bar. The hub guard recorded 5 refusals, all between entities of
+one speaker judged `same` at 0.83 to 0.86, four of them among one speaker's
+five largest entities. Fewer than a quarter of the possible pairs among a
+speaker's entities had a verdict at all. On the private store 670 names
 were shared by 2,010 entities, and about half of the same-name `same`
 verdicts fell below 0.80. The identity checks had also become the largest
 group of provider calls: 47,853 of 106,876 on the private store (9,709 in the
@@ -10096,8 +10097,8 @@ name are not a same-name pair.
    equal similarity, nomination keeps the oldest roots (`created_at`, then
    entity id) instead of the lowest entity ids. Every root of one name ties
    at the top similarity, and the star rule merges into the oldest root, so
-   the survivor of a merge is then among every other same-name root's ten
-   candidates.
+   the order prefers the roots that others merge into. It is a preference,
+   not a guarantee (see the consequences).
 5. **Nomination sources are unchanged.** The stores did not record `same`
    verdicts and merges per nomination source, so no cut can be justified. The
    design lists the counts the next evaluation captures.
@@ -10113,8 +10114,8 @@ was judged `same` in either order, and all 75 same-name pairs at or above
 calibration record passed, which D166 sets as the floor for a default; it is
 a provisional starting value that the calibration procedure has not selected.
 On `conv-42` the same-name verdicts fall short of 0.80 where one side has a
-single mention (median 0.64), and Jev puts the rest of the probability on
-`insufficient`, not on `different`.
+single mention (median 0.64), and their stored `p_different` averages 0.01:
+they show thin evidence, not doubt between two referents.
 
 The hub guard was designed on the assumption that a fragment spans one
 document; recognition joins an existing same-name entity about one time in
@@ -10134,8 +10135,8 @@ only decide whether a cannot-link is written.
 A verdict on a pair that was waiting when one of its roots was absorbed is
 never read again, by design: a merge needs a verdict on the two roots as they
 are. Whether the root that was left is compared with the survivor depended on
-entity ids, which are random; ranking oldest first makes it follow from the
-star rule.
+entity ids, which are random; ranking oldest first makes it likely, because
+the survivor is the oldest root of its group.
 
 **Alternatives.** 0.60 for every pair (the sample has 7 wrong rows of 28
 between 0.60 and 0.80 for different names); `guarded_merge_accept` as the
@@ -10180,25 +10181,39 @@ Costs and effects that are accepted:
   that verdict decides.
 - The upgrade's reseed is not free of calls: the new order nominates pairs
   that were never asked (at most ten per root of a name with more than eleven
-  roots), and every merge leads to its survivor's pairs being asked again.
+  roots), and a merge normally leads to its survivor's pairs being asked
+  again.
+- Oldest first gives up some comparisons. By spelling, two roots that are
+  both younger than the ten oldest of their name are no longer compared with
+  each other, where the order by id compared some of them; a merge whose only
+  qualifying pair is between two such roots is found only through the vector
+  candidates. Older roots of other names that hold the name as an alias take
+  slots too.
+- A `guarded_merge_accept` set below `merge_threshold` would merge two large
+  same-name groups on a `p_same` between the two bars. The setting is unset,
+  and a record that sets it must cover such pairs.
 
 What stays split: entities without a published profile, which the job never
 compares; same-name pairs below 0.60 or `insufficient`, until a profile
 changes; and, where more than eleven roots share a name, a younger root that
 did not qualify against the oldest root is compared with the grown survivor
 again only when its own profile changes or the survivor's candidates reach
-it (stated in the design as a boundary, with no mechanism added). Pairs of
-different names are unchanged, including their hub guard.
+it (stated in the design as a boundary, with no mechanism added). For pairs
+of different names the bar and both guards are unchanged; which of them are
+compared, and in which order they merge, can change as described above.
 
 **Identity and reuse boundaries (Rule 4).** `IDENTITY_CONVERGENCE_VERSION`
 becomes `identity-convergence-2026.12b` and `same_name_merge_threshold` joins
 the convergence generation, so setup reseeds every profiled root once. The
 verdict key, the state fingerprint (which contains `ask_both_orders`), the
-question version and the pinned Jev release are unchanged: a nominated pair
-whose stored verdict still matches is applied under the new rules with **no
-provider call**, and no stored verdict is asked again because of this
-decision. Calls are made only for pairs that were never asked and for pairs
-of a root whose profile a merge changed. No table, column, index or
+question version and the pinned Jev release are unchanged, so no stored
+verdict is asked again because of this decision: a nominated pair whose
+stored verdict has a matching key and decision state costs **no provider
+call**, and its outcome follows the ordinary rules (the star rule, the
+closure guard and a pending evidence withdrawal still apply). Calls are made
+for pairs that were never asked, for pairs whose aliases or linking facts
+changed since their verdict, and for pairs of a root whose profile a merge
+changed. A stored verdict whose pair is not nominated is not read. No table, column, index or
 migration. LoCoMo Full-v49 keeps its name and pins the new threshold under
 the one stated exception that also covers D171's pin (no Full-v49 result is
 published; a Full-v49 run is identified by the name together with its

@@ -1137,8 +1137,9 @@ this section states how it meets recognition and profiles.
   Similarity only nominates; profile-embedding cosine never decides identity, because it
   measures topical relatedness (two related entities share mirrored facts). At most ten
   spelling candidates are kept per check; among equally similar spellings, which
-  includes every entity of the same name, the oldest are kept, so that the entity a
-  group merges into is among every other member's candidates (D172).
+  includes every entity of the same name, the oldest are kept, because the oldest
+  entity of a group is the one the others merge into (D172; a preference, not a
+  guarantee: D166 design §5).
 - **Pair decision log.** Each verdict is keyed by both entities' profile hashes, the Jev
   model, the question version and the state configuration; an unchanged pair is never
   asked again.
@@ -1146,8 +1147,9 @@ this section states how it meets recognition and profiles.
   current roots directly (never by chaining), star-shaped into the oldest root of each
   group of qualifying pairs (one merge per group per run). The bar is
   `same_name_merge_threshold` (starting 0.60) when the two roots have the same
-  canonical name in the resolver's match form, which is the pair D167's split-early
-  recognition creates, and `merge_threshold` (starting 0.80) otherwise (D172). When
+  canonical name in the resolver's match form (equal and not empty; D166 design §2),
+  which is the pair D167's split-early recognition creates, and `merge_threshold`
+  (starting 0.80) otherwise (D172). When
   both closures are already large, or the names differ and both sides are hubs, the
   pair merges only above a higher, separately calibrated bar (`guarded_merge_accept`,
   unset until that calibration passes) and otherwise stays separate, recorded as a

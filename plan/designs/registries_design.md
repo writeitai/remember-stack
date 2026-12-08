@@ -919,8 +919,10 @@ merges only above a higher, separately calibrated bar (`guarded_merge_accept`, u
 no such merge — until its calibration passes) and otherwise stays separate, with the
 refusal recorded (D166). Mention count is not the test, because one long conversation can mention
 a single-session fragment a hundred times. A large entity absorbing a fragment confined to
-one document — the common case of a main "Caroline" and a session's "Caroline" — is not a
-hub merge and may proceed automatically. Two entities with the same canonical name are
+one document — a main "Caroline" and a session's "Caro" — is not a
+hub merge and may proceed automatically. Two entities with the same canonical name
+(equal and not empty in the resolver's match form;
+[D166 design §2](periodic_identity_convergence_design.md#2-vocabulary)) are
 not subject to this rule (D172): conservative recognition splits one name into
 fragments that each pass the document count before the merge job compares them, so
 the rule would keep apart exactly the entities the job exists to join. They merge at

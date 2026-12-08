@@ -30,14 +30,15 @@ with each verdict's two entities mapped to the entities active at the end.
   the same-document failure that
   [D171](one_entity_per_document_and_name.md) fixes; this analysis is about
   why the merge job did not join them afterwards.
-- 827 verdicts between two entities of the same name said `same` and were
-  still in force. Their median `p_same` was 0.65 and 1 % reached 0.80. No pair
-  of one speaker's entities was ever judged `different`.
-- The hub guard refused all 5 same-name pairs that did reach 0.80. They were
-  the speakers' largest entities against each other (by mention count 53 and
-  44, 44 and 31, 53 and 35, 53 and 31 for one speaker, 8 and 5 for the other),
-  judged `same` at 0.83 to 0.86.
 - 78 merges were applied, all into the two speakers.
+- 827 verdicts between two entities of the same name said `same` and were
+  still in force at the end. Their median `p_same` was 0.65 and 1 % reached
+  0.80. No pair of one speaker's entities was ever judged `different`.
+- The hub guard recorded 5 refusals, all of same-name pairs judged `same` at
+  0.83 to 0.86 and all between entities of one speaker; 4 were still in force
+  at the end. By mention count they were 53 and 44, 44 and 31, 53 and 35, 53
+  and 31 (four pairs among one speaker's five largest entities) and 8 and 5
+  (two smaller entities of the other speaker, whose largest have 24 and 13).
 - The question tool returned 37 or 19 entities for a speaker on 181 of 199
   questions. The run scored 173 of 199 with the native judge (182 before) and
   186 with the Mem0-style judge (191 before).
@@ -58,9 +59,10 @@ with each verdict's two entities mapped to the entities active at the end.
   `insufficient`, 927 `same`, of which 37 had merged and 138 had no outcome
   yet.
 - Of the 716 `same` verdicts without an outcome, 659 were at or above 0.80 and
-  waiting to be applied when the run ended. A settled run would have had about
-  550 merges, not 89. So roughly 45 % of the same-name `same` verdicts cleared
-  0.80 on this store and 52 % did not.
+  waiting to be applied when the run ended, worth up to 462 further merges. A
+  settled run could have had up to about 550 merges, not 89; fewer if a guard
+  refused a pair or a later verdict replaced it. So roughly 45 % of the
+  same-name `same` verdicts cleared 0.80 on this store and 52 % did not.
 - 20,412 of all 22,898 pairs (89 %) were nominated by spelling alone.
 - The identity checks were 47,853 of the ingestion's 106,876 provider calls.
   The release before made 9,709 identity calls. Identity checks are now the
@@ -149,9 +151,10 @@ recorded on a smaller entity that one side absorbed later, so the last row
 mixes verdicts on large entities with verdicts on their former fragments; the
 first row is exact for its single-mention side. 80 of the 92 `insufficient`
 verdicts between such entities also have a single-mention entity on one side.
-Jev does not doubt between two referents in these pairs:
-the 1,487 stored same-name `same` verdicts put on average 0.01 on `different`
-and 0.28 on `insufficient`. The question describes `insufficient` as "the
+These verdicts show little doubt between two referents: over the 1,487 stored
+same-name `same` verdicts, the stored `p_different` averages 0.01 and the
+stored `p_insufficient` 0.28 (both are combined over the two orders, so the
+three values of a verdict need not add up to one). The question describes `insufficient` as "the
 records are related or share a name, but the evidence does not establish
 whether they are one referent or two", which fits a same-name pair with one
 thin profile. D171 removes most single-mention entities, because a document
@@ -177,8 +180,9 @@ absorbed later does not count.
 Applied to same-name pairs only, no bar in the table joins different names.
 
 Read the table as rough. Under the opposite assumption, that every stored
-verdict counts for the entities its two sides now belong to, the speakers are
-19 and 14 entities at 0.80 and 15 and 7 at 0.65. Neither assumption is what a
+verdict counts for the entities its two sides now belong to and a pair
+qualifies by the highest `p_same` among them, the speakers are 19 and 14
+entities at 0.80 and 15 and 7 at 0.65. Neither assumption is what a
 live run does. A replay ignores the order of merges, the new profile each
 merge gives the survivor, the pairs that were never compared and the guards,
 so it can understate merging as well as overstate it. 14 of the 37 Joanna
@@ -194,7 +198,10 @@ sets for any merge default
 ([§11 item 5](../designs/periodic_identity_convergence_design.md#11-calibration-d22)).
 The evidence does not show that it is the best value: 35 clean rows give a
 Wilson 95 % lower bound of about 0.90, and the fixture's 75 clean pairs give
-0.95, both under the 0.97 the calibration procedure asks of a cutoff. It is a
+0.95, both under the 0.97 the calibration procedure asks of a cutoff. The
+sample is also weaker than its 35 suggests: 7 more rows could not be decided,
+the rows were drawn in equal numbers per score band, not as the store
+distributes them, and some rows share an entity. It is a
 provisional starting value, chosen from live data as 0.80 was, and the next
 calibration run selects it properly.
 
@@ -212,16 +219,15 @@ where it is shown one (store B), so a fragment collects mentions from several
 documents before the job reaches it. A name that appears in 29 documents then
 has several fragments above the cap, and no pair of them can ever merge: every
 later check finds the same two hubs. On `conv-42` the guard's 5 refusals were
-exactly this: the largest entities of each speaker against each other (§1).
-Those are the merges that matter most, because they hold most of what the
-store knows about the speaker.
+of this kind, and 4 of them were among one speaker's five largest entities
+(§1). Those are the merges that matter most, because those entities hold most
+of what the store knows about the speaker.
 
 What the guard protects against in a same-name pair is two different things
 with one name, each mentioned in more than three documents, that Jev judges
 `same` in both orders. An entity mentioned in four or more documents has a
-fuller profile than a one-document fragment, so this is where Jev has the most
-to go on: in §2 the median `p_same` is 0.64 when one side has a single mention
-and higher otherwise, and the five refused pairs were at 0.83 to 0.86.
+fuller profile than a one-document fragment, so Jev has more to go on there.
+How reliable its `same` is for real pairs of this kind is not measured.
 
 **No calibration covers the exemption.** The calibration record's guarded
 stratum could not set a bar for guarded pairs, and what it holds on this case
@@ -324,9 +330,12 @@ to 45 % of those calls.
 
 **Why "chose `same`" and not "can still reach the pair's bar".** A stricter
 rule would skip the second order whenever the first `p_same` is already below
-the pair's merge bar. It could save a little more: on store B at most 1,433
-pairs (6 %) ended `same` below their bar, and only those whose first answer
-was already below it would be spared. It would also make what is asked depend
+the pair's merge bar. It could save a little more. On store B 1,490 pairs
+(6.5 % of the pairs, 3.3 % of their calls) ended `same` below 0.80, the one
+bar of that run: 752 other-name and 681 same-name pairs recorded `no_action`,
+and 57 had no outcome yet. Under D172's bars fewer are below their own bar,
+because a same-name pair between 0.60 and 0.80 is not, and only those whose
+first answer was already below it would be spared. It would also make what is asked depend
 on the bars. A verdict stored from one order would then be incomplete whenever
 a bar is lowered later, and the job would have to detect that and ask again.
 With the chosen rule every stored `same` rests on both orders, so a bar can be
@@ -368,33 +377,46 @@ and each of the other 24 holds a `same` at or above 0.60 that ended
 stayed apart were mostly compared again, and the merge then failed on the bar
 or on the hub guard. Those two rules (§2, §3) are the main cause.
 
-The comparison itself is not guaranteed, though. The entity that was not
-absorbed keeps its request and nominates again, and the survivor is checked
-because its profile changed. But each sees only its ten candidates, and with
-the order by id nothing puts the survivor among another entity's ten.
+The comparison itself is not guaranteed, though. The survivor is checked
+again because its profile changed. The entity that was left is checked again
+only if it had nominated the waiting pair itself; if only the absorbed entity
+had, it has no open check. And each check sees only its ten candidates: with
+the order by id nothing puts the survivor among the other entity's ten, or
+that entity among the survivor's.
 
 **The rule.** Order equal spellings **oldest first** (creation time, then id)
 instead of by id. The survivor of a merge is always the oldest entity of its
-group, so:
+group, so the order prefers the entities that others merge into:
 
-- among the entities of one name, each is compared with the ten oldest
+- among the entities of one name, spelling compares each with the ten oldest
   others, and the oldest ten with each other and the eleventh;
-- every qualifying pair therefore includes one of the ten oldest, and the
-  survivor of every merge is one of them;
-- so the entity left waiting finds the survivor among its ten candidates at
-  its next check, and is compared with the survivor's new profile.
+- a pair found by spelling among them therefore includes one of the oldest,
+  and so does the survivor of its merge;
+- so an entity that was left and nominates again finds the survivor among its
+  candidates, and an entity that was only nominated by others is itself among
+  the oldest, where the survivor's own check finds it.
 
 This is a change of one sort key. It adds no table, no setting and no path,
 and a check costs what it cost before. Its one-time cost is that a name with
 more than 11 entities gets pairs that were never asked: at most ten per
 entity.
 
-**What it does not do.** Two younger entities of a large name are still never
-compared with each other; they meet through the oldest. If the ten oldest
-entities of a name merge with nothing and are not judged `different` either (a
-cannot-link would free their slots), the younger ones are compared with
-nothing else. That limit comes from the cap of ten, and the order by id had it
-too, around ten arbitrary entities. An entity whose pair with the oldest did
+It is a preference, not a guarantee. An exact match on an alias ties with an
+exact match on the name, so older entities of other names that hold the name
+as an alias take slots too. A cannot-link removes a candidate for its own pair
+only. And the five candidates found by profile vector are not ordered by age.
+
+**What it gives up.** By spelling, two younger entities of a large name are
+not compared with each other; they meet through the oldest or through the
+vector candidates. Under the order by id some such pairs were compared: with
+twelve entities of a name, the two youngest could nominate each other, and now
+they do not. A merge whose only qualifying pair is between two younger
+entities is therefore no longer found by spelling. That is accepted, because
+it concerns entities that qualify with none of the ten oldest of their name.
+If the ten oldest entities of a name merge with nothing and are not judged
+`different` either (a cannot-link would free their slots), the younger ones
+are compared with nothing else by spelling. That limit comes from the cap of
+ten, and the order by id had it too, around ten arbitrary entities. An entity whose pair with the oldest did
 not qualify has finished its check, and it is compared with the grown survivor
 again only when its own profile changes or when it moves into the survivor's
 own ten candidates, which happens as older entities are absorbed or linked as
@@ -406,8 +428,8 @@ occur (§6, item 4).
 89 % of the stored pairs on store B were nominated by spelling alone, and
 pairs of different names took 21,448 checks for 37 applied merges. That
 suggests spelling nomination of different names is mostly waste. But the
-store did not record which nominations led to a `same` or a merge, and it can
-no longer be asked. A cut made without that number could remove real merges:
+measurements hold no count of `same` verdicts or merges per nomination
+source. A cut made without that number could remove real merges:
 of the 32 other-name rows the labeller marked SAME, 21 differ only by plural,
 case, hyphen, spacing, word order or an added generic noun, which is what
 spelling nomination finds.
@@ -427,13 +449,15 @@ dropped. It applies to every nomination source.
    have a published profile, how many of their pairs have a verdict, and how
    many entities remain.
 
-Items 1 and 2 have to be captured when a pair is nominated and asked, by the
-run's own log. The verdict table cannot give them afterwards: its
-`nominated_by` is the source of the pair's last asked verdict and is not
-updated when a stored verdict is applied again, the spelling similarity is not
-stored, and after a merge the survivor inherits spellings that change what a
-recomputation finds. Numbers taken from the tables after settling are proxies
-and must be reported as such.
+All four are counted on the verdict table after settling, with no change to
+the engine. The unit is the stored row: one per pair, its latest verdict. Its
+`nominated_by` is the union of the sources that nominated the pair, from
+either entity, when that verdict was asked, and a merge is counted on the row
+whose outcome says it merged. So these are yields per stored pair, not per
+call. The spelling similarity of item 2 is not stored; it is recomputed from
+the two entities' spellings after settling, which a merge may have changed, so
+item 2 is a proxy and must be reported as one. If a later decision to cut a
+band needs exact numbers per call, that decision adds the capture.
 
 Item 1 or 2 showing a band with no `same` verdict in a few thousand checks
 would justify cutting that band. Item 3 decides whether the hub guard is worth
@@ -471,7 +495,8 @@ the name merge with nothing, and a missing profile.
   job has checked every entity that has a profile, and such a check compares
   the entity with up to ten entities of its name. The likely reason is
   therefore that these 20 have no profile. That is an inference from the
-  job's rules: the stored verdicts do not record profiles. The same-document
+  job's rules: the export of stored verdicts has no profile fields, so it
+  cannot be confirmed. The same-document
   failure D171 removes created most of the speakers' entities (87 and 47 for
   the two names), so most of these are probably its product. D172 does not
   change this boundary.
@@ -515,14 +540,17 @@ the name merge with nothing, and a missing profile.
   changed.
 - A new generation makes setup queue every entity that has a profile once.
   Each is checked as usual. A nominated pair whose stored verdict still
-  matches is applied under the new rules **without a provider call**: a
-  same-name `same` between 0.60 and 0.80 and a same-name pair the hub guard
-  had refused now merge. A stored verdict whose pair is not nominated is not
-  read; nothing replays every stored verdict.
+  matches (same key, and the same aliases and linking facts) costs **no
+  provider call** and is applied by the ordinary rules: a same-name `same`
+  between 0.60 and 0.80 and a same-name pair the hub guard had refused are now
+  merge-worthy, and then go through the star rule and the closure guard like
+  any other. A stored verdict whose pair is not nominated is not read; nothing
+  replays every stored verdict.
 - The reseed is not free of calls. The new order of equal spellings nominates
-  pairs that were never asked, for names with more than 11 entities, and each
-  merge changes the survivor's profile, after which its pairs are asked again
-  as after any merge.
+  pairs that were never asked, for names with more than 11 entities; a pair
+  whose aliases or linking facts changed since its verdict is asked; and each
+  merge normally changes the survivor's profile, after which its pairs are
+  asked again as after any merge.
 - No table, column, index or migration. `orders_asked` already allows 1 and 2.
   The verdict key, the state fingerprint, the question and the pinned Jev
   release are unchanged.

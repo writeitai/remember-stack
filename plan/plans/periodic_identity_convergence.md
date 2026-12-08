@@ -274,9 +274,9 @@ The 2026-12-07 evaluation of release 0.22.24 showed the job leaving most of the
 duplicates D167 creates in place: on LoCoMo `conv-42` 1 % of same-name `same` verdicts
 reached the 0.80 bar, the hub guard refused every one that did, and fewer than a
 quarter of the pairs among a speaker's entities were compared at all. On a real
-document store identity checks became the largest group of provider calls, and about
-four pairs in five were asked a second time after a first answer that could not lead
-to a merge. One pull request, with no paid run and no migration:
+document store identity checks became the largest group of provider calls, and at
+least four pairs in five were asked a second time after a first answer that could not
+lead to a merge. One pull request, with no paid run and no migration:
 
 - **Setting.** `IdentityConvergenceSettings.same_name_merge_threshold`
   (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`, 0.60, in (0, 1]), in
@@ -286,9 +286,10 @@ to a merge. One pull request, with no paid run and no migration:
   `entities.normalized_name`. One predicate and one function that gives a pair's
   merge bar are used at every place that turns a verdict into an outcome: the batch
   that collects merge-worthy pairs, the outcomes passed to the apply statement (cached
-  verdicts included), the merge transaction (from the locked roots, which also checks
-  the verdict against the bar again and records `no_action` below it), the dry run,
-  and the current-guard-refusals query.
+  verdicts included), the merge transaction and the dry run (each from the roots it
+  loads itself; the root loader reads `normalized_name`), and the
+  current-guard-refusals query. The merge transaction and the dry run need no second
+  check of the bar: their existing profile-hash check already skips a renamed root.
 - **Hub guard.** Not evaluated for a same-name pair, whose documents are not counted;
   the closure guard is unchanged and is the only guard such a pair can record.
 - **Order rule.** With `ask_both_orders`, the reverse order is submitted only after a
@@ -298,8 +299,9 @@ to a merge. One pull request, with no paid run and no migration:
   `name_candidates` cut. The vector candidates' order is unchanged.
 - **Every place that names the identity settings.** The engine status and the D166
   replay bind the new threshold in the current-guard-refusals query
-  (`identity_convergence.py`, `benchmarks/d166_calibration/replay.py`); `compose.yaml`
-  passes the variable to every service that already receives the identity settings.
+  (`identity_convergence.py`, `benchmarks/d166_calibration/replay.py`), and the
+  replay's report lists it among its settings; `compose.yaml` passes the variable to
+  every service that already receives the identity settings.
   A setting missing from one of them gives its process another generation, and its
   workers then yield instead of settling.
 - **Calibration record** (`benchmarks/d166_calibration`). The harness keeps
@@ -316,15 +318,18 @@ to a merge. One pull request, with no paid run and no migration:
 - **LoCoMo.** `benchmarks/locomo/protocol.py` pins the new threshold in the identity
   environment and settings; the identity report's refusal query binds it; the shard
   runner's frozen-environment check (`sharding/run_shard.sh`) and the store backup's
-  identity variable list (`sharding/store_backup.py`) name the variable
+  identity variable list (`sharding/store_backup.py`) name the variable, and so does
+  the list of pinned identity settings in `benchmarks/locomo/README.md`
   ([LoCoMo design §5.1 and §8.2](../designs/locomo_benchmark_design.md#51-identity-settlement-d166)).
   A Full-v49 run recorded with the earlier identity pins is refused when a command
-  continues it.
+  continues it, and one that settled under the earlier generation is refused when
+  loaded at all; the runner is not changed for it.
 - **Tests.** The design §15 items D172 changed: the unit items for the bar, the pair
   kind (empty names included), the order rule and the offline fixture check;
-  PostgreSQL items 4, 5, 7, 8, 12 and 18. The benchmark tests for the protocol's
-  identity environment, the shard environment check, the backup's variable list and
-  the refusal of a Full-v49 run with the earlier pins.
+  PostgreSQL items 4, 5, 7, 8, 9, 12 and 18. The benchmark tests for the protocol's
+  identity environment, the shard environment check, the backup's variable list, the
+  replay's settings, and the refusal of a Full-v49 run with the earlier pins, for
+  continuing it and for loading its settlement.
 - **Docs (D66).** The configuration reference (the new setting, `ask_both_orders`,
   `hub_document_cap`, `name_candidates`); the entities concept page; the operating
   guide (what the generation contains, and what a reported guard refusal means for a
@@ -336,9 +341,9 @@ It changes no CLAUDE.md Rule 4 reuse key: the verdict key, state fingerprint, qu
 version and pinned release are unchanged, and nothing is re-extracted or re-embedded
 beyond the survivor refresh every merge already causes.
 
-**After it:** the next evaluation run captures the nomination-yield counts of design
-§11 while it runs. A cut to nomination, or to the hub guard for other-name pairs, waits
-for them.
+**After it:** the next evaluation run reports the nomination-yield counts of design
+§11 from the verdict table after settling; they need no change to the engine. A cut to
+nomination, or to the hub guard for other-name pairs, waits for them.
 
 ## Follow-up after the flip: identity question rework and recalibration
 
