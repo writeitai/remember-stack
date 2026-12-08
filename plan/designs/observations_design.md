@@ -71,10 +71,23 @@ literal-object arm. (A unified typed table *was* designed and rejected — see �
 - **Doc C** (a 2025 report): *"Acme now employs around 600 people."*
 - **Doc D** (a different 2024 source): *"Acme's FY2023 revenue was \$7M."*
 
-E3 writes three observations on the entity **Acme**: headcount-500 (valid from 2023-12-31),
-revenue-\$5M (FY2023), revenue-\$7M (FY2023); then Doc C adds headcount-600 (2025). We want:
-*"headcount mid-2024?"* → **500**; *"headcount now?"* → **600**; *"FY2023 revenue?"* → **both \$5M and
-\$7M, surfaced as a conflict** (never one silently chosen). That is exactly what the layer delivers.
+On the streaming Decision-API path (`FactAdjudicator`, `updates = ()`,
+`contradict_with = ()`), E3 writes:
+- **Headcount:** O1 ("Acme's headcount was 500", `valid_from = 2023-12-31`, open)
+  from Doc B, and O2 ("Acme now employs around 600 people", `valid_from = 2025-01`,
+  open) as a distinct `NEW` observation from Doc C. Both stand in history
+  ordered by `valid_from`; when Doc B and Doc C are successive versions of a
+  **periodised** lineage (D140 §8.2, declared effective periods),
+  `FactWindowReviewer` closes O1's `valid_until` at Doc C's effective start
+  (`2025-01`) so *"headcount mid-2024?"* returns **500** and *"headcount now?"*
+  returns **600**.
+- **FY2023 revenue conflict:** Doc B writes revenue-\$5M (FY2023). When Doc D
+  ("FY2023 revenue was \$7M") arrives, System One either matches the \$5M
+  observation with `stance = contradicts` (attaching Doc D's claim to
+  `observation_evidence` with `stance = 'contradicts'` and incrementing
+  `contradict_count` so both claims surface together) or keeps \$7M as a
+  distinct coexisting observation (`match = NEW` or below `confidence_floor`).
+  In neither case is one figure silently overwritten.
 
 ## 2. What an observation is
 
@@ -258,8 +271,12 @@ Observations are **storage**; queries go through projections (D9), exactly like 
 - **as-of** — the same bi-temporal filter as relations: valid-time (`valid_from ≤ t < valid_until`) for
   "what was true at T", transaction-time (`ingested_at ≤ t < COALESCE(invalidated_at, ∞)`) for "what did
   we believe at T". A **period** query ("FY2023 revenue?") is a *semantic* lookup over `statement`
-  (Acme + revenue + FY2023), not a structured-column filter — and because a period figure is never
-  capped, both conflicting `contradiction_group` members come back (both surfaced).
+  (Acme + revenue + FY2023), not a structured-column filter: conflicting testimony surfaces either
+  through the matched observation's `observation_evidence` (`stance = 'contradicts'`,
+  `contradict_count > 0`, where both the supporting \$5M claim and contradicting \$7M claim are
+  returned) or as coexisting observations (streaming Jev leaves `contradict_with = ()`, while
+  `contradiction_group` remains available in `apply_fact_decision.py` for writer-level/review
+  grouping).
 
 The cost of untyped storage shows up here: a query for a *specific* property or value is **semantic**
 (over `statement`/label), not an exact typed-key or numeric-column lookup. That is what P1 is built

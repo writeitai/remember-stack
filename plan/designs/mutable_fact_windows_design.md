@@ -204,22 +204,39 @@ pretending that the dates agree.
 
 ### 3.2 Succession, splits and evidence assignments
 
-"Bob became CEO in 2022" can justify ending Alice's tenure at Bob's accepted
-start. That is an explicit semantic update to Alice's fact. It uses a world-time
-boundary justified by evidence; `now()` and source publication time are not
-fallback boundaries. Another tournament win does not automatically close an
-earlier win. The model explains whether the new assertion establishes succession.
+The canonical writer (`apply_fact_decision.py`) and `FactApplicationDecision`
+retain atomic support for multi-fact window updates (`updates`), evidence
+reassignment (`support_moves`), and cross-fact contradiction grouping
+(`contradict_with`) with full invariants:
 
-A proposed end at or before a known start cannot create an empty fact window.
-The adjudicator must revise the mistaken window, choose another identity, or
-leave the conflicting claims visible without applying an invalid cap.
+- "Bob became CEO in 2022" can justify ending Alice's tenure at Bob's accepted
+  start using a world-time boundary justified by evidence (`now()` and source
+  publication time are never fallback boundaries). Another tournament win does
+  not automatically close an earlier win.
+- A proposed end at or before a known start cannot create an empty fact window.
+  Writers reject invalid caps rather than creating an empty window.
+- Splitting identities and moving support are one atomic writer decision.
+  Publication order or a claim falling outside a newly chosen window never
+  automatically moves evidence; retrospective and contradictory claims can
+  legitimately remain attached to an earlier fact.
 
-Late evidence can establish A → B → A history. The adjudicator must see the actual
-original assertions and their context and explicitly decide whether there were
-two A tenures. Splitting identities and moving support are one atomic decision.
-Publication order or a claim falling outside a newly chosen window must not
-automatically move that evidence. Retrospective and contradictory claims can
-legitimately remain attached to an earlier fact.
+Across the live runtime paths (D126, D140, D175), responsibilities are divided
+explicitly:
+
+- **Streaming fact adjudication (`FactAdjudicator` over `SystemOnePort`, D126/D175):**
+  single-assertion placement using the three `Choice` questions (`match`,
+  `stance`, `window_action`). It attaches supporting or contradicting evidence
+  to one matched fact, replaces or clears that matched fact's window from the
+  incoming claim (or single in-force period), or creates a `NEW` fact (with
+  `updates = ()`, `support_moves = ()`, and `contradict_with = ()`).
+- **Periodised window synthesis and closure (`FactWindowReviewer`, `REVIEW_FACT_WINDOWS`, D140 §8.2):**
+  generative post-hoc window review over `ModelProviderPort` when declared
+  in-force periods change across versions of a periodised lineage (for example,
+  closing an earlier edition's fact window when a new edition supersedes it).
+- **Multi-fact splits, support moves, and explicit contradiction groups:**
+  retained as verified canonical writer primitives in `apply_fact_decision.py`
+  for explicit review or manual/administrative tools when needed, never emitted
+  by the streaming Decision-API path.
 
 ## 4. Writes, concurrency and retry
 

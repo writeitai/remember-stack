@@ -10442,10 +10442,14 @@ version or ingestion identity changes (CLAUDE.md Rule 4).
 >   which calls `OpenRouterModelProvider`.
 > - D174's content-free provider and validation diagnostics contract remains
 >   binding in full and explicitly covers `TypeSafeSystemOneClient`,
->   `OpenAIDecisionsClient`, `FactAdjudicator`, exception chains
->   (`__cause__`/`__context__` sanitized via `from None` or content-free causes),
->   logs, `processing_state.last_error`, and validated `cost_ledger.model_name`
->   (bounded model-ID grammar), while carrying a typed `model_unknown` /
+>   `OpenAIDecisionsClient`, `FactAdjudicator`, exception chains (ensuring
+>   **neither** `__cause__` **nor** `__context__` retains a raw exception, e.g.
+>   raising outside `except` or clearing `__context__ = None` alongside
+>   `from None`), logs, `processing_state.last_error`, and trusted
+>   `cost_ledger.model_name` validation against the requested/configured route
+>   model (`jev_served_as_requested` / strict `typesafe/jev-*` family grammar on
+>   `TypeSafeSystemOneClient`; exact or dated `backup_model` on
+>   `OpenAIDecisionsClient`), while carrying a typed `model_unknown` /
 >   error-code attribute on `ProviderCallError` (populated before redaction) so
 >   D166/D167 `jev_model_unknown` 400/404 classification stays exact.
 > Everything else in D174 stands.
@@ -10869,10 +10873,15 @@ shims is cleaner and safer.
      chat debug-capture suppression (neither `TypeSafeSystemOneClient` nor
      `OpenAIDecisionsClient` calls `OpenRouterModelProvider`); explicitly cover
      `TypeSafeSystemOneClient`, `OpenAIDecisionsClient`, `FactAdjudicator`,
-     sanitized exception chains (`from None` / content-free causes), logs,
-     `processing_state.last_error`, and validated `cost_ledger.model_name`
-     (strict bounded model-ID grammar) under D174's content-free diagnostics
-     contract while carrying a typed `model_unknown` / error-code attribute on
+     sanitized exception chains (ensuring **neither** `__cause__` **nor**
+     `__context__` retains a raw exception — raising outside `except` or
+     clearing `__context__ = None` alongside `from None`), logs,
+     `processing_state.last_error`, and trusted `cost_ledger.model_name`
+     validation against the requested/configured route model
+     (`jev_served_as_requested` / strict `typesafe/jev-*` family grammar on
+     `TypeSafeSystemOneClient`; exact or dated `backup_model` on
+     `OpenAIDecisionsClient`) under D174's content-free diagnostics contract
+     while carrying a typed `model_unknown` / error-code attribute on
      `ProviderCallError` (populated before redaction) so D166/D167
      `jev_model_unknown` classification remains exact.
 

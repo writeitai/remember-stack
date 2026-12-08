@@ -502,14 +502,22 @@ and expected class/constraint, never interpolating raw rejected provider values
    layers agree on creating a coexisting new fact).*
 
 2. **When `match_choice == "NEW"` (and `match_confidence >= settings.confidence_floor`):**
+   Translated via `_jev_new_fact(...)`:
    - `target = "N1"`
    - `new_facts = (PromptNewFact(handle="N1", assertion=mapping.incoming_assertion),)`
    - `stance = "supports"` (the declaring assertion always supports its new fact;
      `stance_choice` and `window_choice` are ignored)
-   - `window = None` (copies incoming claim window via existing writer mechanics)
+   - `window`: if the incoming claim is supplied in `mapping.claims`, has
+     `source_world_precision` absent or `unknown`, and carries exactly one
+     interval in `source_in_force` (`_single_in_force_window(claim_row)`),
+     build `PromptGroundedWindow(window=period_window, supporting_claims=(incoming_claim_handle,))`
+     (D140 §8.2: midnight UTC bounds at `day` precision; missing `until` as
+     `open`); otherwise `window = None` (so `apply_fact_decision` copies the
+     incoming claim's canonical window when `uses_claim_window=True`, or leaves
+     dates unknown).
    - `updates = ()`, `support_moves = ()`, `contradict_with = ()`
    - `confidence = match_confidence`
-   - `rationale = f"Jev System One: new proposition (confidence {match_confidence:.2f})"`
+   - `rationale = f"System One ({usage.model_name}): new proposition (confidence {match_confidence:.2f})"`
 
 3. **When `match_choice` is an admitted candidate handle (`"F1"`, `"F2"`, ...):**
    - `target = match_choice`
@@ -529,14 +537,18 @@ and expected class/constraint, never interpolating raw rejected provider values
        using bare `FactWindow()` (`valid_precision=ClaimValidPrecision.UNKNOWN`, both endpoints absent).
      - Else if `window_choice == "use_claim"`:
        Locate claim row in `presentation["claims"]` where `row["handle"] == incoming_claim_handle`.
-       If `row.get("source_world_precision")`:
+       - First check `period_window = _single_in_force_window(claim_row)`: if
+         `period_window is not None` and `row.get("source_world_precision")` is
+         `None` or `ClaimValidPrecision.UNKNOWN.value` (D140 §8.2), build
+         `PromptGroundedWindow(window=period_window, supporting_claims=(incoming_claim_handle,))`.
+       - Else if `row.get("source_world_precision")`:
          Parse `valid_from = datetime.fromisoformat(row["source_world_from"])` if `row.get("source_world_from")` else None.
          Parse `valid_until = datetime.fromisoformat(row["source_world_until"])` if `row.get("source_world_until")` else None.
          Precision = `ClaimValidPrecision(row["source_world_precision"])`.
          Call `fact_window = fact_window_from_raw(valid_from=valid_from, valid_until=valid_until, precision=precision)`.
          Build `PromptGroundedWindow(window=fact_window, supporting_claims=(incoming_claim_handle,))`.
-       Else: `window = None`.
-   - `rationale = f"Jev System One: matched {match_choice} ({stance}) with confidence {match_confidence:.2f}"`
+       - Else: `window = None`.
+   - `rationale = f"System One ({usage.model_name}): matched {match_choice} ({stance}) with confidence {match_confidence:.2f}"`
 
 The translated `PromptFactDecision` is then passed through the existing, verified
 `translate_prompt_decision(response=prompt_decision, mapping=mapping)` function (keyword-only).
@@ -666,15 +678,27 @@ so existing Jev receipt keys stay stable across D175.
 The TypeSafe client constructs the real, canonical `ProviderCallUsage`:
 - If TypeSafe returns a response lacking `usage` or `input_tokens`, it raises
   `ProviderAccountingError("TypeSafe response carries no token usage")`.
-- `model_name`: validated against a strict bounded model-ID grammar
-  (`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`; rejecting whitespace, control
-  characters, or arbitrary prose with a content-free `ProviderAccountingError`
-  so untrusted provider text cannot reach `cost_ledger.model_name` outside D159
-  forget ownership). On the direct `typesafe` route it uses the reported serving
-  model in the `typesafe/` namespace (falling back to the requested model only
-  when omitted); on the `openrouter` route it records the validated serving
-  `model` verbatim (for example `typesafe/jev-1.13-20260917`).
-  `OpenAIDecisionsClient` enforces its stricter configured-model regex.
+- `model_name`: validated against the **requested/configured route model**
+  before building `ProviderCallUsage` (never a generic slug regex, which would
+  admit an echoed source slug such as `private-project-42` into
+  `cost_ledger.model_name` outside D159 forget ownership):
+  - On `TypeSafeSystemOneClient`: for a pinned Jev release (such as T4
+    recognition or D166 convergence), `model_name` must satisfy
+    `jev_served_as_requested(served_model=model_name, wire_model=target_model)`
+    (`ports/systemone.py`: exact `typesafe/<requested>` or dated build
+    `typesafe/<requested>-YYYYMMDD`); for the floating `jev-latest` /
+    `typesafe/jev-latest` alias used in fact adjudication, `model_name` must
+    match the strict Jev family grammar
+    `^typesafe/jev-(?:latest|(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?(?:-\d{8})?)$`
+    (on the direct `typesafe` route, falling back to `target_model` only when
+    `body["model"]` is omitted; on the `openrouter` route, `body["model"]` is
+    required and recorded verbatim after passing validation).
+  - On `OpenAIDecisionsClient`: `body["model"]` must match the configured
+    `backup_model` (`settings.model`, exact or dated build `-YYYY-MM-DD` /
+    `-YYYYMMDD`).
+  - Any non-matching `body["model"]` raises a content-free
+    `ProviderAccountingError` with both `__cause__` and `__context__` cleared
+    (`None`).
 - `tokens_in = int(usage["input_tokens"])`
 - `tokens_out = int(usage.get("output_tokens", 0))` on the direct route. On the
   `openrouter` route `output_tokens` and the serving `model` are required (its
@@ -718,27 +742,35 @@ Invalid native answers follow the same ownership rule.
        apply. There is no generative prompt fallback.
    - **Content-free diagnostics (D174, D175):** `TypeSafeSystemOneClient`,
      `OpenAIDecisionsClient`, `FactAdjudicator` validation/translation
-     exceptions and warning logs, exception chains (`__cause__` /
+     exceptions and warning logs, exception chains (`__cause__` **and**
      `__context__`), persisted `processing_state.last_error`, and
      `cost_ledger.model_name` record only HTTP status code, typed error
-     code/class, field name/expected constraint, validated model ID,
+     code/class, field name/expected constraint, validated serving model ID,
      route/provider identifier, and provider request ID — never raw HTTP
      response bodies, transport exception prose, JSON parse fragments,
-     rejected provider output values, or echoed request/state text. Both
-     Decision API adapters sanitize exception chains (`from None` or
-     content-free causes) so `workers/base.py` (`traceback.format_exception`)
-     cannot format raw transport/JSON/provider text into
-     `processing_state.last_error`. Error classification (including
-     `jev_model_unknown` in
+     rejected provider output values, or echoed request/state text. Because
+     Python's `raise SanitizedError(...) from None` suppresses formatting of
+     `__cause__` while still attaching the raw original exception to
+     `__context__`, both `TypeSafeSystemOneClient` and `OpenAIDecisionsClient`
+     (and `FactAdjudicator`) must ensure every raised exception has **neither**
+     a raw `__cause__` **nor** a raw `__context__` (raising outside the
+     `except` block after capturing typed status/error fields, or clearing
+     `exc.__context__ = None` alongside `from None`), so `workers/base.py`
+     (`traceback.format_exception`) and any telemetry/logger inspecting
+     `__context__` can never see or persist raw transport/JSON/provider text.
+     Error classification (including `jev_model_unknown` in
      [D166 §7.3](periodic_identity_convergence_design.md#73-provider-routing-and-metering))
      runs in memory over the parsed response **before** redacting provider
      error text into the raised exception, and records a typed attribute
      (`model_unknown: bool` / typed error code) on `ProviderCallError` so
      `jev_model_unknown` preserves exact 400/404 unknown-model outage
      classification without inspecting raw provider wording in `str(error)`.
-     Both adapters validate `body["model"]` against a strict bounded model-ID
-     grammar before persisting `ProviderCallUsage` to `cost_ledger`. Because
-     neither `TypeSafeSystemOneClient` nor `OpenAIDecisionsClient` calls
+     Both adapters validate `body["model"]` against the requested/configured
+     route model (§5D: `jev_served_as_requested` / strict `typesafe/jev-*`
+     family grammar on `TypeSafeSystemOneClient`; exact or dated
+     `backup_model` on `OpenAIDecisionsClient`) before persisting
+     `ProviderCallUsage` to `cost_ledger`. Because neither
+     `TypeSafeSystemOneClient` nor `OpenAIDecisionsClient` calls
      `OpenRouterModelProvider`, OpenRouter's opt-in chat raw-completion debug
      capture (`adapters/openrouter.py`) is never invoked on fact adjudication,
      T4 recognition, or D166 convergence calls. Outbound provenance follows the
@@ -778,10 +810,13 @@ Invalid native answers follow the same ownership rule.
      for hidden sources; late reply to mixed-source attempt fails revalidation),
      D159 forget's `_CLEAR_APPLICATION_INPUTS` clears `prepared`, content-free
      provider and validation diagnostics tested end-to-end against HTTP error
-     bodies, invalid HTTP 200 answers, malformed `response.model`, and
+     bodies, invalid HTTP 200 answers, malformed and slug-shaped
+     `response.model` values (such as `private-project-42` /
+     `typesafe/private-project-42` that would pass a generic slug regex), and
      transport exceptions echoing a synthetic source marker across
      `TypeSafeSystemOneClient`, `OpenAIDecisionsClient`, and `FactAdjudicator`
-     — asserting zero marker leakage in exception strings, `__cause__`/`__context__`,
+     — asserting zero marker leakage in exception strings, `exc.__cause__`
+     (None or sanitized), `exc.__context__` (None or sanitized),
      `processing_state.last_error` (through `workers/base.py`), logs, and
      `cost_ledger.model_name` while preserving `jev_model_unknown` 400/404
      classification — per-delivery hash-driven retry cap (3, covering both
