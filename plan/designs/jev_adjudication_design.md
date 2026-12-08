@@ -33,9 +33,10 @@ document provenance (`source_kind`, `title`, `location` with URL sanitization,
 `tags`, `authors`; tombstoned sources retain bare `{"handle": "S<n>"}` handles,
 8,000-char aggregate budget) as untrusted source data, `match` and prompt
 instructions explain cross-source provenance, provider and validation
-diagnostics are content-free, `drain()` bounds consecutive hash-mismatch
-retries per delivery, and the **attempt** contract advances
-(`PROMPT_RENDERER_VERSION = concise-handles-3`,
+diagnostics are content-free, `drain()` bounds consecutive hash-driven retries
+(covering both publication losses and `apply()` hash mismatches) at 3 per head
+per delivery before deferring via `defer_fact_stream`, and the **attempt**
+contract advances (`PROMPT_RENDERER_VERSION = concise-handles-3`,
 `JEV_ADJUDICATOR_VERSION = jev-adjudicator-2026.12a:choice-match-4`,
 `fact-prompt-v2`) while durable `adjudicator_version` and
 `active_flush_version()` stay unchanged (§3, §4, §5, §6, §7).
@@ -553,10 +554,12 @@ worker version remains, without corrupting facts or stranding the head.
 **Per-delivery hash-driven retry cap:** `drain()` bounds consecutive
 hash-driven retries on one head — covering **both** hash-driven publication
 losses (retries before reaching `apply()`) and `apply()` `input_hash`
-mismatches — to **3 per delivery** (starting point), after which it
-yields/defers the head back to the work queue with normal retry backoff so
-concurrent flapping tag writes cannot spin a delivery indefinitely. No
-extraction, chunking, embedding, normalizer or schema migration changes.
+mismatches — to **3 per delivery** (starting point), after which it defers the
+flush via `defer_fact_stream` (rescheduling the flush while preserving its
+attempt identity and retry allowance, so flapping tag writes or transient
+overlap keep the flush runnable rather than dead-lettering even on the final
+delivery). No extraction, chunking, embedding, normalizer or schema migration
+changes.
 
 All engine-aware pipeline components derive versions from single helper authorities
 defined in `src/rememberstack/spine/fact_adjudication.py`:
@@ -618,9 +621,10 @@ This isolates prompt and Jev attempts — and under D174 (`concise-handles-3`,
 the `f"{PROMPT_RENDERER_VERSION}:{engine}:{question_identity}"` branch so
 pre-D174 unapplied attempts are cleanly re-prepared without bumping durable
 `adjudicator_version`. Both `prepare()` and `apply()` compute `snapshot_hash`
-over the **budgeted** provenance projection (so tags beyond the 16-tag cap or
-trimmed by the 8,000-char aggregate budget never affect `input_hash`) with the
-exact same arguments:
+over the **budgeted** provenance projection (so tag edits leave `input_hash`
+unchanged whenever the final budgeted provenance projection is unchanged, such
+as description-only edits or edits whose resulting budgeted tag list is
+identical) with the exact same arguments:
 ```python
 expected_hash = snapshot_hash(
     snapshot=snapshot,
@@ -733,12 +737,16 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
      D159 forget's `_CLEAR_APPLICATION_INPUTS` clears `prepared`, content-free
      provider and validation diagnostics tested against both HTTP error bodies
      and invalid HTTP 200 answers echoing a synthetic source marker on both
-     engines (including verifying the OpenRouter capture directory contains no
-     raw completion/response artifact with the marker), per-delivery
-     hash-driven retry cap (3, covering both publish losses and `apply()`
-     mismatches) under flapping tag writes, and rollout tests covering
-     pending/reused `fact_applications` and overlapping old/new workers
-     recovering cleanly from repeated attempt replacement without corrupting
+     engines — with OpenRouter debug capture explicitly enabled and exercising
+     both capture paths separately (`_capture_invalid_completion` on invalid
+     completion content and `_capture_accounting_failure` on unrecoverable
+     usage accounting) and asserting neither writes the marker to the capture
+     directory — per-delivery hash-driven retry cap (3, covering both publish
+     losses and `apply()` mismatches, deferring via `defer_fact_stream` even on
+     the final delivery without dead-lettering) under flapping tag writes, and
+     rollout tests covering pending/reused `fact_applications` and overlapping
+     old/new workers recovering cleanly via `defer_fact_stream` (including on
+     the final delivery) from repeated attempt replacement without corrupting
      facts or stranding the head under unchanged `adjudicator_version` /
      `active_flush_version()`.
 2. **Regression benchmarks:**

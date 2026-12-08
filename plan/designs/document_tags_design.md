@@ -215,13 +215,14 @@ held across inference), the cutoff is the budgeted provenance read supplying
 the hashed tag values inside `apply()`'s final locked `application_snapshot()`
 (both `prepare()` and `apply()` compute `snapshot_hash()` over the **budgeted**
 provenance projection). A tag write visible before that read that changes the
-retained hashed tag set on an unapplied in-flight attempt triggers a
-hash-driven retry (capped at **3 consecutive retries per head per delivery**
-across both publish losses and `apply()` hash mismatches before yielding to
-normal retry backoff, so flapping tags cannot spin a delivery indefinitely).
-Tag description-only edits, tags outside the retained set (past the 16-tag cap
-or trimmed by the 8,000-char aggregate budget), and tag writes committed after
-`apply()` commits leave the hash and settled facts untouched.
+final budgeted provenance projection on an unapplied in-flight attempt triggers
+a hash-driven retry (capped at **3 consecutive retries per head per delivery**
+across both publish losses and `apply()` hash mismatches, deferring via
+`defer_fact_stream` so the flush stays runnable without dead-lettering even on
+the final delivery). Tag edits leave `input_hash` unchanged whenever the final
+budgeted provenance projection is unchanged (for example, description-only
+edits or edits whose resulting budgeted tag list is identical), and tag writes
+committed after `apply()` commits leave settled facts untouched.
 
 ### 3.5 Archive and forget
 

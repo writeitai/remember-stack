@@ -41,7 +41,8 @@ order, `S1`, `S2`, …) and carries the shared compact provenance shape alongsid
   shared fact between D159 hide and sweep), `sources[]` emits the bare
   `{"handle": "S<n>"}` with **no** metadata fields and never falls back to
   `documents.current_version_id`. For a live lineage (`documents.deleted_at IS
-  NULL`), lineage-level fields (`source_kind`, `tags`) are always emitted, while
+  NULL`), lineage-level fields (`source_kind`, and non-empty `tags`) are
+  eligible for emission subject to the aggregate provenance budget, while
   version-level fields (`title`, `location`, `authors`) follow the carrier
   consensus rule below (and are omitted when zero attached claims resolve to an
   eligible live carrier).
@@ -72,8 +73,9 @@ each claim in the snapshot, its carrying version is its origin chunk's version
 a deterministically chosen eligible live carrying version from `chunk_claims`
 (`document_versions.deleted_at IS NULL`, ready current representation, ordered
 by `version_no DESC, version_id DESC LIMIT 1`). For a non-tombstoned lineage
-(`documents.deleted_at IS NULL`), lineage-level fields (`source_kind`, `tags`)
-always apply; version-level fields (`title`, `location`, `authors`) require
+(`documents.deleted_at IS NULL`), lineage-level fields (`source_kind`, and
+non-empty `tags`) are eligible for emission subject to the aggregate provenance
+budget; version-level fields (`title`, `location`, `authors`) require
 **complete carrier consensus** across all claims attached to that `doc_id` in
 the snapshot:
 - if **any** attached claim lacks an eligible live carrying version (including
@@ -101,9 +103,10 @@ any `S`-handle, candidate fact, or claim: (1) drop `authors`, (2) trim `tags`
 from the end of each list to empty, (3) drop `title`, (4) drop `location`
 (and, if needed at extreme source counts, `source_kind`), preserving bare
 handles and complete evidence membership. Both `prepare()` and `apply()`
-compute `snapshot_hash()` over this **budgeted** provenance projection (so tags
-beyond the 16-tag cap or trimmed by the 8,000-char aggregate budget are
-excluded from `input_hash` everywhere).
+compute `snapshot_hash()` over this **budgeted** provenance projection, so tag
+edits leave `input_hash` unchanged whenever the final budgeted provenance
+projection is unchanged (for example, description-only edits or edits whose
+resulting budgeted tag list is identical).
 
 This projection adds no context-only or opposite-plane
 fact payload: D123 does not produce one, and the prepared snapshot contains only
@@ -149,9 +152,10 @@ overlap on one head, CAS protects committed facts while repeated attempt
 replacement (`prepare()` / publish loss retry) can occur until only one worker
 version remains. `FactAdjudicator.drain()` caps consecutive hash-driven retries
 per head (covering **both** publication losses before `apply()` and `apply()`
-hash mismatches) at **3 per delivery** (deferring to normal retry backoff
-thereafter) so flapping tag writes cannot spin a delivery indefinitely. No new
-registry is required. Deterministically
+hash mismatches) at **3 per delivery**, deferring via `defer_fact_stream`
+(preserving attempt identity and retry allowance so the flush stays runnable
+rather than dead-lettering even on the final delivery). No new registry is
+required. Deterministically
 rebuild mappings from frozen inputs, or store them as part of the same prepared
 payload if necessary; no independently mutable mapping table or second content
 cache. A retry of an attempt preserves mappings. A new attempt cannot consume a
@@ -210,14 +214,19 @@ apply. No new data store, model call, lock spanning inference or scheduler.
   multi-version lineage and unresolved-carrier omission on conflict, URL
   sanitization for both `<scheme>://` and scheme-relative `//` URLs,
   content-free diagnostics on both HTTP error bodies and invalid HTTP 200
-  answers echoing synthetic source markers on both engines (including verifying
-  the OpenRouter capture directory contains no raw completion/response
-  artifacts with the marker), per-delivery hash-driven retry cap (3, covering
-  both publish losses and `apply()` mismatches) under flapping tag writes,
-  overlapping old/new worker rollout recovery from repeated attempt replacement
-  without corrupting facts or stranding the head, and maximum-size plus
-  instruction-like metadata tests under the 8,000-char aggregate budget through
-  both engines while preserving complete evidence membership.
+  answers echoing synthetic source markers on both engines (with OpenRouter
+  debug capture explicitly enabled, exercising both
+  `_capture_invalid_completion` on invalid completion content and
+  `_capture_accounting_failure` on unrecoverable usage accounting separately
+  and asserting neither writes the marker to the capture directory),
+  per-delivery hash-driven retry cap (3, covering both publish losses and
+  `apply()` mismatches, deferring via `defer_fact_stream` even on the final
+  delivery without dead-lettering) under flapping tag writes, overlapping
+  old/new worker rollout recovery via `defer_fact_stream` (including on the
+  final delivery) from repeated attempt replacement without corrupting facts or
+  stranding the head, and maximum-size plus instruction-like metadata tests
+  under the 8,000-char aggregate budget through both engines while preserving
+  complete evidence membership.
 - Measure complete rendered input plus schema tokens against the full snapshot
   on representative small/large inputs. Label reconstructed fixtures honestly.
 - Run D120 assertion-preservation scenarios. Mock outputs prove translation and

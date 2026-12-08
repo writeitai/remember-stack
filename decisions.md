@@ -6619,12 +6619,13 @@ fact engine is selected.
 > `{"handle": "S<n>"}` handles, excluding `ingest_principals`, 8,000-char
 > aggregate budget), `match` and prompt instructions explain cross-source
 > provenance, provider and validation diagnostics are content-free, `drain()`
-> caps consecutive hash-mismatch retries at 3 per delivery, and the **attempt**
-> contract advances (`concise-handles-3`,
-> `jev-adjudicator-2026.12a:choice-match-4`, `fact-prompt-v2`) while durable
-> `adjudicator_version` and `active_flush_version()` stay unchanged so applied
-> receipts, reused claims, queued flush work, and pending heads remain
-> compatible.
+> caps consecutive hash-driven retries (covering both publication losses and
+> `apply()` hash mismatches) at 3 per head per delivery before deferring via
+> `defer_fact_stream`, and the **attempt** contract advances
+> (`concise-handles-3`, `jev-adjudicator-2026.12a:choice-match-4`,
+> `fact-prompt-v2`) while durable `adjudicator_version` and
+> `active_flush_version()` stay unchanged so applied receipts, reused claims,
+> queued flush work, and pending heads remain compatible.
 
 **Default-engine amendment, 2026-11-25 (owner):** Jev is the default fact
 adjudication engine and OpenRouter is its default route
@@ -8730,9 +8731,10 @@ identified inside those entries. D147's context/work/portable-store seams are re
 > create no version, enqueue zero background jobs, and never re-run completed
 > recognitions, cached D166 pair verdicts or applied facts (both `prepare()`
 > and `apply()` hash the budgeted provenance projection; a tag write visible
-> before that read in an unapplied in-flight fact attempt that changes its
-> retained hashed tags triggers a hash-driven retry, capped at 3 per head per
-> delivery across publish losses and `apply()` mismatches; D156 design §3.4). Everything else in
+> before that read in an unapplied in-flight fact attempt that changes the
+> final budgeted provenance projection triggers a hash-driven retry, capped at
+> 3 per head per delivery across publish losses and `apply()` mismatches before
+> deferring via `defer_fact_stream`; D156 design §3.4). Everything else in
 > this entry (registry, lineage assignments, filters, contradiction disclosure,
 > honest empties) stands.
 
@@ -10462,28 +10464,30 @@ or fact adjudication.
      (`fact_application_inputs.py`, `concise_adjudication.py`,
      `fact_adjudication.py`):** populates each `S`-handle in
      `presentation["sources"]` once per distinct live `doc_id` with
-     `{handle, source_kind, title, location, tags, authors}` (always keeping
-     `source_kind` and `tags` on live lineages, omitting all version-level
-     fields whenever any attached claim for that `doc_id` lacks an eligible
-     live carrier — including when zero attached claims resolve to one — or
-     omitting any individual version-level field whose values disagree across
-     multiple live carrying versions; tombstoned lineages emit bare
-     `{"handle": "S<n>"}` during D159's hide-to-sweep interval), and updates
-     both the Jev `match` and generative prompt instructions to use `sources`
-     as untrusted context. Durable `adjudicator_version` and
-     `active_flush_version()` stay unchanged; only the attempt contract
-     (`PROMPT_RENDERER_VERSION`, `JEV_ADJUDICATOR_VERSION`, prompt question
-     identity) advances inside `snapshot_hash()`, which both `prepare()` and
-     `apply()` compute over the **budgeted** provenance projection. Applied
-     receipts, reused claims, queued flush work, and pending heads remain
-     compatible. D174 requires **quiescent worker replacement** at rollout
-     (stop old fact workers before starting new ones); if old and new workers
-     briefly overlap on one head, CAS protects committed facts while repeated
-     attempt replacement (`prepare()` / publish loss retry) can occur until
-     only one worker version remains. `drain()` caps consecutive hash-driven
-     retries — covering **both** publish losses before `apply()` and `apply()`
-     hash mismatches — at **3 per head per delivery** before deferring to
-     normal retry backoff. D159 forget's `_CLEAR_APPLICATION_INPUTS` scrubs
+     `{handle, source_kind, title, location, tags, authors}` (lineage-level
+     fields `source_kind` and non-empty `tags` are eligible for emission on
+     live lineages subject to the aggregate provenance budget; version-level
+     fields are omitted whenever any attached claim for that `doc_id` lacks an
+     eligible live carrier — including when zero attached claims resolve to
+     one — or whenever multiple live carrying versions disagree on that field;
+     tombstoned lineages emit bare `{"handle": "S<n>"}` during D159's
+     hide-to-sweep interval), and updates both the Jev `match` and generative
+     prompt instructions to use `sources` as untrusted context. Durable
+     `adjudicator_version` and `active_flush_version()` stay unchanged; only
+     the attempt contract (`PROMPT_RENDERER_VERSION`, `JEV_ADJUDICATOR_VERSION`,
+     prompt question identity) advances inside `snapshot_hash()`, which both
+     `prepare()` and `apply()` compute over the **budgeted** provenance
+     projection. Applied receipts, reused claims, queued flush work, and
+     pending heads remain compatible. D174 requires **quiescent worker
+     replacement** at rollout (stop old fact workers before starting new ones);
+     if old and new workers briefly overlap on one head, CAS protects committed
+     facts while repeated attempt replacement (`prepare()` / publish loss
+     retry) can occur until only one worker version remains. `drain()` caps
+     consecutive hash-driven retries — covering **both** publish losses before
+     `apply()` and `apply()` hash mismatches — at **3 per head per delivery**,
+     deferring via `defer_fact_stream` (preserving attempt identity and retry
+     allowance so the flush stays runnable rather than dead-lettering even on
+     the final delivery). D159 forget's `_CLEAR_APPLICATION_INPUTS` scrubs
      `prepared` automatically with no new forget SQL.
    - **E2 extraction (`workers/e2.py`, `workers/e1.py`) — deliberate non-goal:**
      `_header_text`, `_undated_header_facts`, `extraction_input_hash`,
@@ -10501,10 +10505,12 @@ or fact adjudication.
    `prepare()` and `apply()` compute `snapshot_hash()` over the **budgeted**
    provenance projection, and the cutoff is that provenance read inside
    `apply()`'s final locked `application_snapshot()`: a visible tag change to
-   the retained hashed set triggers a hash-driven retry, capped at 3
-   consecutive retries per head per delivery across publish losses and
-   `apply()` mismatches; description-only edits and tags outside the retained
-   set leave the hash unchanged).
+   the final budgeted provenance projection triggers a hash-driven retry,
+   capped at 3 consecutive retries per head per delivery across publish losses
+   and `apply()` mismatches before deferring via `defer_fact_stream`; tag
+   edits leave `input_hash` unchanged whenever the final budgeted provenance
+   projection is unchanged, such as description-only edits or edits whose
+   resulting budgeted tag list is identical).
 5. **Mandatory D22 calibration before shipping thresholded stages.** Fresh
    calibration records in `benchmarks/d167.md` (`recognition-t4-2026.12b`) and
    `benchmarks/d166.md` (`identity-pair-2026.12a`, `identity-state-2026.12a`),
@@ -10529,7 +10535,8 @@ durable `adjudicator_version` and `active_flush_version()` for fact
 adjudication.* Rejected: strands queued flush units and pending heads, and
 breaks receipt reuse for carried `claim_id`s across versions; versioning only
 the attempt contract inside `snapshot_hash()` isolates pre-cut and post-cut
-attempts cleanly with zero rollout ceremony. *Include provenance/tags in D166
+attempts cleanly with no schema migration or receipt re-keying, relying on
+standard quiescent worker replacement. *Include provenance/tags in D166
 `decision_state_hash` and queue checks on tag writes.* Rejected: breaks D166
 §6 cache lookup without state rebuild and turns tag edits or renames into
 deployment-wide paid re-asks. *Add `source_path`/`tags` to E2 `_header_text`.*
