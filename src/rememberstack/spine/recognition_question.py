@@ -167,9 +167,7 @@ def recognition_request(
         handles[handle] = candidate.key
         if candidate.selectable:
             options.append(handle)
-        candidate_sources = sources[position - 1]
-        while candidate_sources and not candidate_sources[-1]:
-            candidate_sources.pop()
+        candidate_sources = [source for source in sources[position - 1] if source]
         rendered.append(
             {
                 "handle": handle,

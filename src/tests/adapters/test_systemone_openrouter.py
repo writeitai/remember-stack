@@ -10,6 +10,7 @@ import pytest
 
 from rememberstack.adapters.openrouter import OpenRouterSettings
 from rememberstack.adapters.systemone import build_systemone_provider
+from rememberstack.adapters.testing.systemone import RecordingSystemOne
 from rememberstack.adapters.typesafe import ConfigurationError
 from rememberstack.adapters.typesafe import TypeSafeProviderError
 from rememberstack.adapters.typesafe import TypeSafeSettings
@@ -17,6 +18,9 @@ from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
 from rememberstack.adapters.typesafe import TypeSafeUnavailableError
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
+from tests.t4_test_doubles import match_first_t4_candidate
+from tests.t4_test_doubles import matching_systemone
+from tests.t4_test_doubles import T4_WIRE_MODEL
 
 _OPENROUTER_BODY: dict[str, object] = {
     "id": "gen-dec-1789738314-X5e5eKGQdvR9rblyX250",
@@ -462,6 +466,53 @@ def test_direct_typesafe_route_is_unchanged() -> None:
     assert "provider" not in json.loads(seen[0].content)
     assert usage.model_name == "typesafe/jev-latest"
     assert usage.cost_usd == Decimal("0.042")
+
+
+@pytest.mark.parametrize(
+    ("route", "model", "wire_model", "serving_model"),
+    [
+        ("openrouter", T4_WIRE_MODEL, T4_WIRE_MODEL, T4_WIRE_MODEL),
+        ("typesafe", "jev-1.14.0", "jev-1.14.0", "typesafe/jev-1.14.0"),
+        ("typesafe", None, "jev-latest", "typesafe/jev-latest"),
+    ],
+)
+def test_recording_transport_echoes_the_requested_model(
+    route: Literal["openrouter", "typesafe"],
+    model: str | None,
+    wire_model: str,
+    serving_model: str,
+) -> None:
+    recorder = matching_systemone()
+    state = {"candidates": [{"handle": "C1", "selectable": True}]}
+    with httpx.Client(transport=recorder.transport()) as http:
+        client = TypeSafeSystemOneClient(
+            settings=TypeSafeSettings(route=route, api_key="test-key"),
+            openrouter=OpenRouterSettings(api_key="test-key")
+            if route == "openrouter"
+            else None,
+            client=http,
+        )
+        answers, usage = client.evaluate(model=model, state=state, questions={})
+
+    assert [call.model for call in recorder.calls] == [wire_model]
+    assert answers == match_first_t4_candidate(state)
+    assert usage.model_name == serving_model
+
+
+def test_recording_transport_preserves_an_explicit_serving_model_mismatch() -> None:
+    recorder = RecordingSystemOne(
+        script=match_first_t4_candidate, served_model="typesafe/jev-1.15"
+    )
+    with httpx.Client(transport=recorder.transport()) as http:
+        client = TypeSafeSystemOneClient(
+            settings=TypeSafeSettings(route="openrouter"),
+            openrouter=OpenRouterSettings(api_key="test-key"),
+            client=http,
+        )
+        with pytest.raises(
+            ProviderAccountingError, match="serving model does not match"
+        ):
+            client.evaluate(model=T4_WIRE_MODEL, state={"candidates": []}, questions={})
 
 
 @pytest.mark.parametrize(

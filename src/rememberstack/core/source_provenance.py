@@ -77,9 +77,11 @@ def bounded_provenance(
             values = list(
                 dict.fromkeys(clean_source_text(item)[:limit] for item in items)
             )
-            values = [value for value in values if value][:count]
+            values = [value for value in values if value]
+            if key == "tags":
+                values.sort(key=lambda value: (value.lower(), value))
             if values:
-                bounded[key] = values
+                bounded[key] = values[:count]
     return bounded
 
 

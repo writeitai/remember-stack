@@ -554,7 +554,7 @@ def _run_flush(
     ).outcome
 
 
-@pytest.mark.parametrize("route", ["openrouter", "openai_decisions"])
+@pytest.mark.parametrize("route", ["openrouter", "typesafe", "openai_decisions"])
 @pytest.mark.parametrize(
     ("fault", "error_type", "http_status", "unknown"),
     [
@@ -573,7 +573,7 @@ def _run_flush(
 def test_provider_diagnostics_are_content_free(
     database_engine: Engine,
     caplog: pytest.LogCaptureFixture,
-    route: Literal["openrouter", "openai_decisions"],
+    route: Literal["openrouter", "typesafe", "openai_decisions"],
     fault: str,
     error_type: type[Exception],
     http_status: int | None,
@@ -591,7 +591,11 @@ def test_provider_diagnostics_are_content_free(
         )
     case.stage(day=12)
     native = route == "openai_decisions"
-    model = "gpt-6-luna-2026-12-08" if native else "typesafe/jev-1.14-20261208"
+    model = {
+        "openai_decisions": "gpt-6-luna-2026-12-08",
+        "openrouter": "typesafe/jev-1.14-20261208",
+        "typesafe": "jev-1.14.0",
+    }[route]
 
     def respond(request: httpx.Request) -> httpx.Response:
         assert marker.encode() in request.content
@@ -652,7 +656,7 @@ def test_provider_diagnostics_are_content_free(
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
         provider: SystemOnePort
-        if native:
+        if route == "openai_decisions":
             provider = AvailabilityFallbackSystemOne(
                 primary=RecordingSystemOne(
                     script=lambda _: TypeSafeUnavailableError("primary unavailable")
@@ -665,8 +669,10 @@ def test_provider_diagnostics_are_content_free(
             )
         else:
             provider = TypeSafeSystemOneClient(
-                settings=TypeSafeSettings(route="openrouter"),
-                openrouter=OpenRouterSettings(api_key="test-key"),
+                settings=TypeSafeSettings(route=route, api_key="test-key"),
+                openrouter=OpenRouterSettings(api_key="test-key")
+                if route == "openrouter"
+                else None,
                 client=http,
             )
         writer = FactAdjudicator(engine=database_engine, systemone_provider=provider)
@@ -710,7 +716,11 @@ def test_provider_diagnostics_are_content_free(
         )
     assert type(error).__name__ in last_error
     assert marker not in last_error
-    expected_model = f"openai-decisions/{model}" if native else model
+    expected_model = {
+        "openai_decisions": f"openai-decisions/{model}",
+        "openrouter": model,
+        "typesafe": f"typesafe/{model}",
+    }[route]
     assert recorded_models == ([expected_model] if fault == "invalid_choice" else [])
 
 

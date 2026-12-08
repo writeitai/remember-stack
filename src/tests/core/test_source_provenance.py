@@ -54,6 +54,14 @@ def test_bounded_fields_collapse_controls_and_drop_empty_optionals() -> None:
     ) == ("2026-12-07")
 
 
+def test_bounded_tags_are_sorted_after_deduplication_and_before_the_cap() -> None:
+    filler = [f"tag-{index:02}" for index in range(16)]
+    bounded = bounded_provenance(
+        {"tags": [*reversed(filler), "beta", "alpha", " Alpha ", "beta\n", "\t"]}
+    )
+    assert bounded == {"tags": ["Alpha", "alpha", "beta", *filler[:13]]}
+
+
 def test_authors_trim_before_tail_tags_in_reverse_priority() -> None:
     sources: list[Provenance] = [
         {"title": "a", "authors": ["A"], "tags": ["1", "2"]},
@@ -87,6 +95,32 @@ def _chars(value: Mapping[str, str | list[str]]) -> int:
     return sum(
         len(v) if isinstance(v, str) else sum(map(len, v)) for v in value.values()
     )
+
+
+def test_t4_drops_an_empty_source_before_a_retained_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "rememberstack.spine.recognition_question.RECOGNITION_PROVENANCE_BUDGET", 10
+    )
+    request = recognition_request(
+        mention="D12",
+        claim="D12 sets the timeout.",
+        candidates=[
+            RecognitionCandidate(
+                key="decision",
+                canonical_name="D12",
+                aliases=(),
+                profile=None,
+                facts=("D12 sets the timeout.",),
+                t3_score=None,
+                t3_gate="profile_stale",
+                sources=({"title": "Decision log"}, {"date": "2026-12-08"}),
+            )
+        ],
+    )
+    rendered: Any = request.state["candidates"]
+    assert rendered[0]["sources"] == [{"date": "2026-12-08"}]
 
 
 def test_t4_budget_at_21_candidates_keeps_every_handle() -> None:
