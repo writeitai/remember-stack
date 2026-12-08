@@ -272,26 +272,30 @@ to an object that the sweep erases.
 | `knowledge_plan_runs` | All of the deployment's plan runs are deleted (D159). | None. |
 | `managed_ingest_measurements`, `managed_ingest_outcomes` | Kept. They hold no content. A measurement that has no outcome yet ends as `failed` with reason `source_forgotten`. | Terminal members, as for any other document. |
 
-**Rule 2. An object the sweep has not deleted yet is an unregistered
-attempt.** Between the sweep's transaction and the end of its deletes, the
-document's objects exist and no row names them. The capture classifies each
-by the engine's writer grammar, as it does for any object written by an
-attempt that never registered it. The purpose is `staging`, so the object is
-a resource observation and adds nothing to a component:
+**Rule 2. An object the sweep has not deleted yet is classified like any
+other object that no row names.** Between the sweep's transaction and the end
+of its deletes, the document's objects exist and no row names them. The
+capture classifies each by the engine's writer grammar, as it does for an
+object written by an attempt that never registered it. Each class below has
+no component, so the object is a resource observation and adds nothing to a
+component:
 
 - raw originals and direct uploads: `raw.unregistered_original`,
-  `raw.unregistered_upload`;
-- every file the engine writes under a version's artifact prefix:
-  `artifacts.unregistered_representation`. This class covers the
-  representation's `document.md`, `blocks.json`, `conversion.json`,
-  `meta.json`, `source_map.json` and `media/` assets, its structure sidecar
-  `structure/<generation>/pageindex.json`, and a supplied reference body
-  `references/<input hash>.ndjson`;
-- conversion checkpoints: `artifacts.conversion_checkpoint`;
-- files in the document's corpus folder: `corpus.incomplete_or_orphan`.
+  `raw.unregistered_upload`, purpose `staging`;
+- every file the engine writes under a version's artifact prefix, except
+  checkpoints: `artifacts.unregistered_representation`, purpose `staging`.
+  This class covers the representation's `document.md`, `blocks.json`,
+  `conversion.json`, `meta.json`, `source_map.json` and `media/` assets, its
+  structure sidecar `structure/<generation>/pageindex.json`, and a supplied
+  reference body `references/<input hash>.ndjson`;
+- conversion checkpoints: `artifacts.conversion_checkpoint`, purpose
+  `paid_checkpoint`. No row ever names a checkpoint, so a forget does not
+  change its class;
+- files in the document's corpus folder: `corpus.incomplete_or_orphan`,
+  purpose `staging`.
 
-Shared navigation files are `corpus.navigation` whether or not the sweep has
-rewritten them yet.
+Shared navigation files stay `corpus.navigation` in `p3_origin`, whether or
+not the sweep has rewritten them yet.
 
 **Rule 3. A capture says nothing to its receiver about a forget.** A capture
 states what is stored at its cut. It is not a list of changes. A purged

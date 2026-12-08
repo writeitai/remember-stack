@@ -8353,8 +8353,8 @@ the managed adapter independently keeps its four distinct role binding.
 its store.)
 (**Amended by [D173](#d173-a-forgotten-document-leaves-nothing-a-storage-capture-must-match)**:
 the row of a forgotten original is not a reference, and objects a forget has
-not deleted yet are classified as unregistered attempts. The two completeness
-checks are unchanged.)
+not deleted yet are classified by the writer grammar, in no component. The
+two completeness checks are unchanged.)
 
 **Alternatives.** Counter sums conflate canonical, staged and replicated data;
 processing sequence prefixes admit uncommitted holes; row-byte estimates change
@@ -9841,11 +9841,12 @@ its grammar did not name.
 1. A row is a reference only while it names an object the engine keeps. The
    capture catalog seeds a raw original only where `purged_at IS NULL`. The
    forget sweep clears the transcript locator of a compilation row it keeps.
-2. An object that a forget has not deleted yet is an unregistered attempt:
-   purpose `staging`, observed, in no component. The class
-   `artifacts.unregistered_representation` covers every file the engine
-   writes under a version's artifact prefix, which adds the structure sidecar
-   and the supplied reference body.
+2. An object that a forget has not deleted yet is classified by the writer
+   grammar like any other object that no row names: observed, in no
+   component. The class `artifacts.unregistered_representation` covers every
+   file the engine writes under a version's artifact prefix except
+   checkpoints, which adds the structure sidecar and the supplied reference
+   body.
 3. A capture tells its receiver nothing about a forget. The forgotten
    version's ingest outcome stays a terminal member, unchanged.
 
