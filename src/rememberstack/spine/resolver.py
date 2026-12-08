@@ -37,6 +37,7 @@ from sqlalchemy.engine import Engine
 from rememberstack.core.embedding_input_policy import embedding_text_hash
 from rememberstack.core.entity_profile_input import entity_profile_embedding_input
 from rememberstack.core.entity_profile_input import mention_profile_embedding_input
+from rememberstack.core.source_provenance import Provenance
 from rememberstack.model import ClaimForNormalization
 from rememberstack.model import EmbeddingRequest
 from rememberstack.model import EntityRef
@@ -68,6 +69,7 @@ from rememberstack.spine.profile_refresher import load_entity_profile_evidence_m
 from rememberstack.spine.profile_refresher import (
     profile_summary as build_profile_summary,
 )
+from rememberstack.spine.profile_refresher import SalientFact
 from rememberstack.spine.recognition_question import ALIASES_PER_CANDIDATE
 from rememberstack.spine.recognition_question import recognition_basis
 from rememberstack.spine.recognition_question import recognition_question
@@ -77,6 +79,7 @@ from rememberstack.spine.recognition_question import RecognitionAnswer
 from rememberstack.spine.recognition_question import RecognitionCandidate
 from rememberstack.spine.recognition_question import t3_accepts
 from rememberstack.spine.recognition_question import validate_recognition_answer
+from rememberstack.spine.source_provenance import recognition_sources
 
 
 class ResolverVersionConflictError(Exception):
@@ -87,8 +90,9 @@ class ResolutionContendedError(RuntimeError):
     """Document entities, candidate membership or target liveness kept changing."""
 
 
-RESOLVER_VERSION: Final = "resolver-2026.12b"
+RESOLVER_VERSION: Final = "resolver-2026.12c"
 """The cascade generation whose thresholds stamp every decision (D17/D22).
+12c adds bounded document provenance to T4 (D174).
 12b implements D171: a document and exact name use the live roots of their
 counted bindings. A sole entity replays without a valid anchor, subject to
 explicit separation. Several entities never mint: a confident T4 match
@@ -127,6 +131,7 @@ class _CandidateState:
 
     candidate: ResolutionCandidate
     profile_gate: str
+    salient_rows: tuple[SalientFact, ...]
 
 
 @dataclass(frozen=True)
@@ -687,6 +692,8 @@ class CascadeResolver:
         context_b: str | None,
         system_one: SystemOnePort,
         t4_model: str,
+        mention_source: Provenance | None = None,
+        sources: tuple[Provenance, ...] = (),
     ) -> PairJudgement:
         """Decide one golden pair the way production ``_decide`` would (§3.4).
 
@@ -746,6 +753,7 @@ class CascadeResolver:
         request = recognition_request(
             mention=surface_b,
             claim=claim,
+            mention_source=mention_source,
             candidates=(
                 RecognitionCandidate(
                     key="candidate",
@@ -755,6 +763,7 @@ class CascadeResolver:
                     facts=facts,
                     t3_score=score,
                     t3_gate=gate,
+                    sources=sources,
                 ),
             ),
         )
@@ -917,6 +926,7 @@ class CascadeResolver:
             states.append(
                 _CandidateState(
                     profile_gate=profile_gate,
+                    salient_rows=profile.salient_rows if profile is not None else (),
                     candidate=ResolutionCandidate(
                         entity_id=entity_id,
                         canonical_name=row["canonical_name"],
@@ -996,10 +1006,23 @@ class CascadeResolver:
                     "embedding_score": only.score,
                 },
             )
+        with self._engine.connect() as connection:
+            mention_source, sources = recognition_sources(
+                connection=connection,
+                deployment_id=deployment_id,
+                mention_claim_id=claim.claim_id,
+                salient={
+                    state.candidate.entity_id: state.salient_rows
+                    for state in snapshot.states
+                    if state.candidate.has_profile_evidence
+                },
+            )
         answer = self._t4(
             mention=reference.name,
             context=claim.claim_text,
             scored=ordered,
+            mention_source=mention_source,
+            sources=sources,
             meter=meter,
             call_key=f"{call_key}:t4",
         )
@@ -1103,6 +1126,8 @@ class CascadeResolver:
         mention: str,
         context: str,
         scored: tuple[_T3Score, ...],
+        mention_source: Provenance | None,
+        sources: dict[UUID, tuple[Provenance, ...]],
         meter: CostMeterPort | None,
         call_key: str,
     ) -> _T4Answer:
@@ -1116,6 +1141,7 @@ class CascadeResolver:
         request = recognition_request(
             mention=mention,
             claim=context,
+            mention_source=mention_source,
             candidates=tuple(
                 RecognitionCandidate(
                     key=str(item.candidate.entity_id),
@@ -1125,6 +1151,7 @@ class CascadeResolver:
                     facts=item.candidate.salient_facts,
                     t3_score=item.score,
                     t3_gate=item.gate,
+                    sources=sources.get(item.candidate.entity_id, ()),
                 )
                 for item in scored
             ),

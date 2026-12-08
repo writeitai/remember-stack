@@ -17,7 +17,7 @@ def test_luna_profile_matches_composed_models_and_versions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The profile must describe executable bindings, including Jev, rather than labels."""
-    protocol = PROTOCOL_REGISTRY["full-v49"]
+    protocol = PROTOCOL_REGISTRY["full-v50"]
     profile = protocol.execution_profile
     assert profile is not None
     # run_shard.sh pins the direct route when the profile names none.
@@ -25,7 +25,7 @@ def test_luna_profile_matches_composed_models_and_versions(
     for name, value in profile.ingest_environment.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "offline-test")
-    # Full-v49 pins D167's code-pinned recognition bindings too (design §8.2).
+    # Full-v50 pins D167's code-pinned recognition bindings too (design §8.2).
     assert dict(_model_bindings()) == dict(profile.ingest_model_bindings)
     assert {
         stage.value: version for stage, version in _expected_components().items()
@@ -56,13 +56,11 @@ def test_luna_profile_matches_composed_models_and_versions(
     assert protocol.judge_reasoning_effort == "high"
 
 
-def test_backup_preserves_jev_engine_and_flex_instead_of_dormant_prompt_slot(
-    tmp_path: Path,
-) -> None:
+def test_backup_preserves_decision_api_route_and_flex(tmp_path: Path) -> None:
     """A new-profile runtime replay must retain adjudication engine and routing."""
     import json
 
-    profile = PROTOCOL_REGISTRY["full-v49"].execution_profile
+    profile = PROTOCOL_REGISTRY["full-v50"].execution_profile
     assert profile is not None
     (tmp_path / "run.json").write_text(
         json.dumps({"execution_profile": profile.model_dump(mode="json")})
@@ -79,9 +77,12 @@ def test_backup_preserves_jev_engine_and_flex_instead_of_dormant_prompt_slot(
     environment = store_backup._runtime_environment(
         run_dir=tmp_path, sample_id="fixture"
     )
-    assert environment["REMEMBERSTACK_FACT_ADJUDICATION_ENGINE"] == "jev"
     assert environment["REMEMBERSTACK_TYPESAFE_MODEL"] == "jev-latest"
-    assert environment["REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT"] == "false"
+    assert {
+        "REMEMBERSTACK_FACT_MODEL",
+        "REMEMBERSTACK_FACT_ADJUDICATION_ENGINE",
+        "REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT",
+    }.isdisjoint(environment)
     assert (
         environment["REMEMBERSTACK_OPENROUTER_CHAT_PROVIDER_ONLY"]
         == "openai/flex,openai"

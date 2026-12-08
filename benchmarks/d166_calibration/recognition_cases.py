@@ -43,6 +43,7 @@ from random import Random
 import re
 from typing import Any
 
+from benchmarks.d166_calibration.provenance_cases import CASES as PROVENANCE_CASES
 from benchmarks.d166_calibration.synthesize import _CITIES
 from benchmarks.d166_calibration.synthesize import _FIRST
 from benchmarks.d166_calibration.synthesize import _HOBBIES
@@ -52,6 +53,7 @@ from benchmarks.d166_calibration.synthesize import _PETS
 from benchmarks.d166_calibration.synthesize import _RELATIONS
 from benchmarks.d166_calibration.synthesize import _SPEAKERS
 from benchmarks.d166_calibration.synthesize import _SURNAME
+from rememberstack.core.source_provenance import Provenance
 from rememberstack.eval.resolution import numbered_variants
 from rememberstack.model import ResolverConfig
 from rememberstack.spine.entity_eligibility import surface_appears_in_claim
@@ -138,7 +140,12 @@ def _ordered(
 
 
 def candidate(
-    *, key: str, name: str, aliases: Sequence[str], facts: Sequence[str]
+    *,
+    key: str,
+    name: str,
+    aliases: Sequence[str],
+    facts: Sequence[str],
+    sources: Sequence[Provenance] = (),
 ) -> dict[str, Any]:
     """One candidate as the resolver loads it: salient facts and their profile."""
     kept = tuple(facts[:PROFILE_SALIENT_FACT_LIMIT])
@@ -148,6 +155,7 @@ def candidate(
         "aliases": list(dict.fromkeys(aliases)),
         "facts": list(kept),
         "profile": profile_summary(salient_facts=kept) if kept else None,
+        **({"sources": list(sources)} if sources else {}),
     }
 
 
@@ -178,6 +186,7 @@ def case(
     candidates: list[dict[str, Any]],
     correct: str | None,
     context: dict[str, Any] | None = None,
+    mention_source: Provenance | None = None,
 ) -> dict[str, Any] | None:
     """One fixture record, or ``None`` when blocking would not show it so."""
     if not surface_appears_in_claim(surface=mention, claim_text=claim):
@@ -198,6 +207,7 @@ def case(
         )
         > 1,
         "mention": {"name": mention, "claim": claim},
+        **({"mention_source": mention_source} if mention_source else {}),
         "candidates": ordered,
         "context": context,
         "question_version": RECOGNITION_QUESTION_VERSION,
@@ -212,6 +222,21 @@ def case(
 SOURCED_FACTS = 3
 """D166 renders one source per fact, in fact order, for the first
 ``sources_per_entity`` (3) facts; later facts carry no source."""
+
+
+def _document_key(source: Mapping[str, Any]) -> str | None:
+    return source.get("location") or source.get("title") or source.get("document")
+
+
+def _provenance(source: Mapping[str, Any]) -> Provenance:
+    fields = {
+        key: source[key]
+        for key in ("source_kind", "title", "location", "tags", "authors", "date")
+        if source.get(key)
+    }
+    if "title" not in fields and source.get("document"):
+        fields["title"] = source["document"]
+    return fields
 
 
 def _evidence(
@@ -233,7 +258,9 @@ def _evidence(
     kept = [
         (fact, source)
         for fact, source in zip(facts, sources, strict=False)
-        if source["document"] != claim_source["document"]
+        if (document := _document_key(source)) is not None
+        and document != _document_key(claim_source)
+        and source.get("date")
         and source["date"] < claim_source["date"]
     ]
     return [fact for fact, _ in kept], [source for _, source in kept]
@@ -265,7 +292,14 @@ def _mention_from(*, record: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]
     The latest claim arrives after the most of the record's other evidence,
     as a mention of a known referent does in production (``_evidence``).
     """
-    sources = sorted(record["sources"], key=lambda source: source["date"])
+    sources = sorted(
+        (
+            source
+            for source in record["sources"]
+            if source.get("date") and _document_key(source)
+        ),
+        key=lambda source: source["date"],
+    )
     for source in reversed(sources):
         names = sorted(
             (
@@ -339,9 +373,14 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 expected="different",
                 mention=name,
                 claim=source["claim"],
+                mention_source=_provenance(source),
                 candidates=[
                     candidate(
-                        key="candidate", name=names[0], aliases=names, facts=evidence[0]
+                        key="candidate",
+                        name=names[0],
+                        aliases=names,
+                        facts=evidence[0],
+                        sources=[_provenance(item) for item in evidence[1]],
                     )
                 ],
                 correct=None,
@@ -376,9 +415,14 @@ def real_cases(*, d166: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             expected="same",
             mention=name,
             claim=source["claim"],
+            mention_source=_provenance(source),
             candidates=[
                 candidate(
-                    key="candidate", name=names[0], aliases=names, facts=evidence[0]
+                    key="candidate",
+                    name=names[0],
+                    aliases=names,
+                    facts=evidence[0],
+                    sources=[_provenance(item) for item in evidence[1]],
                 )
             ],
             correct="candidate",
@@ -935,4 +979,25 @@ def synthetic_cases() -> list[dict[str, Any]]:
                 raise ValueError(f"synthetic {name}:{expected}:{index} keeps repeating")
             seen.add(content)
             records.append(built)
+    for example in PROVENANCE_CASES:
+        built = case(
+            pair_id=f"synthetic:provenance:{example.stratum}",
+            source={"kind": "synthetic", "class": example.stratum},
+            expected=example.expected,
+            mention=example.name,
+            claim=example.claim_b,
+            mention_source=example.source_b,
+            candidates=[
+                candidate(
+                    key="candidate",
+                    name=example.name,
+                    aliases=(),
+                    facts=[example.claim_a],
+                    sources=[example.source_a],
+                )
+            ],
+            correct="candidate" if example.expected == "same" else None,
+        )
+        assert built is not None
+        records.append(built)
     return records

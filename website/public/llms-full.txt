@@ -1655,6 +1655,20 @@ Every decision is written to the fact's decision transcript with its
 confidence, method and rationale. You can read it with
 `transcript_relation` (see [Evidence](https://remember.dev/docs/concepts/evidence#why-do-we-believe-this)).
 
+The Decision API receives one short source handle per document plus up to
+8,000 characters of document provenance across the request. Source kind,
+location and project tags help place a statement in scope. For example, each of
+two projects can set its own timeout for a shared worker. A source handle can
+show a title, location or authors when all the claims attached to that handle
+resolve to live carrying versions and agree on the field. A document hidden by
+forget supplies only its handle while the sweep is pending.
+
+An in-flight answer is checked against the provenance still visible when the
+worker applies it. A tag rename that changes the shown evidence can trigger a
+fresh decision for that assertion. After three input changes on the same
+pending assertion in one delivery, the worker reschedules the work. Applied
+decisions keep their receipts.
+
 Rules that keep this safe:
 
 - **Low confidence never merges.** If the adjudicator's confidence is below
@@ -1785,7 +1799,9 @@ convergence](#merges-and-reversibility) merges them later.
 5. **One Jev choice.** Otherwise one call to Jev, the System One model
    identity convergence also uses, at the pinned release `jev-1.14`, sees the
    mention, its claim and the candidates with their names, profiles and
-   facts, in profile-score order. Candidates without profile evidence are
+   facts, in profile-score order. Jev also sees provenance for the mention's
+   source and up to three live, unarchived sources per selectable candidate.
+   Candidates without profile evidence are
    shown but cannot be chosen. Jev answers with one candidate, `NEW` or
    `UNSURE`, and a probability for each. The mention joins the candidate
    only when Jev chooses it with a probability of at least the resolver's
@@ -1795,6 +1811,14 @@ convergence](#merges-and-reversibility) merges them later.
 
 Every verdict is recorded with its step, the candidates, Jev's probabilities
 and the resolver version.
+
+Source provenance includes the source kind, title, location, tags, authors and
+assertion date when available, within a 4,000-character budget for the question.
+For example, two repositories can each have a decision called `D12`.
+Container-qualified locations and project tags help Jev tell them apart.
+A design and a runbook in the same repository can both describe that
+repository's API, and a shared tool can appear in several repositories.
+Jev treats provenance as evidence alongside the claims and profiles.
 
 A few refinements matter in practice:
 
@@ -1878,7 +1902,9 @@ them one pair at a time:
    adjudication uses) answers one question: are the two records the `same`
    referent, `different` referents, or is the evidence `insufficient`? Jev
    sees each record's names, profile, eight salient facts, a few source
-   sentences, and those salient facts that link the two records. By default,
+   sentences with bounded document provenance, and those salient facts that
+   link the two records. Each record gets its own 2,000-character provenance
+   budget. By default,
    a first answer of `same` prompts a second call with the records reversed.
    Both answers must say `same` and the lower probability must reach the
    merge threshold. A first answer of `different` or `insufficient` stands
@@ -1887,9 +1913,9 @@ them one pair at a time:
    profiles' content hashes, both records' sets of spellings, the Jev release
    and the question version. A pair is asked again, the next time either record
    is checked, when one of those changes. An answer is recorded only if both
-   profiles are still the ones it was given on. A new source sentence is shown
-   to Jev at the pair's next question. An unchanged pair costs nothing however
-   often the job runs.
+   profiles are still the ones it was given on. A fresh question uses current
+   source provenance. Retagging a source leaves the stored verdict eligible
+   for reuse, and a valid cached verdict costs no Jev calls.
 5. **Act on the verdict.** Every verdict the job applies records its
    **outcome** on the pair. Nothing waits for anyone to review it:
    - A confident `different` (probability at least 0.90) records a "not the
@@ -5858,8 +5884,9 @@ curl -fsS "$REMEMBER_API_URL/documents/$DOC_ID/tags" \
   (`404` `document_not_found`).
 
 Tags belong to the document, not to one version: every version, old and
-new, carries the document's current tags. Changing them never reprocesses
-the document or creates a version.
+new, carries the document's current tags. The next recognition, fresh identity
+comparison or fact adjudication can use those tags to understand project scope.
+Tag writes themselves create no document version or background job.
 
 To retag many documents, find them with
 [`search_documents`](https://remember.dev/docs/reference/http-api/ingest#post-documentssearch)
@@ -10159,6 +10186,12 @@ and [identity convergence](https://remember.dev/docs/concepts/entities#merges-an
 use the same primary route, key, address and timeout. The engine
 [checks the route at startup](https://remember.dev/docs/self-hosting/operating#the-engine-checks-the-route-at-start).
 
+The Decision API requests can include bounded document provenance. This data
+follows the configured route's retention policy. The engine validates the
+serving model against the requested model before recording usage. Provider
+failure diagnostics record status and validation details without storing
+provider response text.
+
 | Variable | Default |
 |---|---|
 | `REMEMBERSTACK_TYPESAFE_ROUTE` | `openrouter`: Jev is called through OpenRouter with your OpenRouter key (see below). Set `typesafe` to call TypeSafe's own API instead. |
@@ -12930,6 +12963,8 @@ documents again. Keep your source files for this reason. See
    [blockizer cutover](#blockizer-07c-cutover). When enabling
    hosted chunk splitting, also follow the
    [splitting cutover](#hosted-chunk-splitting-cutover).
+   When upgrading to provenance-aware adjudication, follow the
+   [worker cutover below](#document-provenance-in-adjudication).
 
     ```bash
     docker compose down --remove-orphans
@@ -13131,6 +13166,19 @@ admissions. A worker rejects queued work with an earlier digest.
 
 To restore a historical LoCoMo backup, use the engine image and Compose
 revision recorded for that run.
+
+### Document provenance in adjudication
+
+Stop the old fact workers before starting the new workers. Pending Jev
+applications and queued flush jobs carry forward under their existing
+versions. The new workers re-prepare any unapplied attempts using the
+provenance-aware question. Applied receipts and reused claims carry forward.
+
+The first `setup` under the new identity generation queues each active entity
+with a published profile for one check. The new question and state use fresh
+Jev verdicts for the pairs the job nominates. Recognition uses provenance when
+a mention reaches T4. Existing recognition decisions and extraction and
+embedding reuse carry forward.
 
 ## Several deployments on one PostgreSQL server
 
@@ -26268,6 +26316,13 @@ transports. Run a small live API check before enabling this default-off backup.
 | `REMEMBERSTACK_TYPESAFE_BASE_URL` | `https://api.typesafe.ai/v1` | URL | TypeSafe API address. |
 | `REMEMBERSTACK_TYPESAFE_TIMEOUT_S` | `30.0` | float | TypeSafe request timeout. |
 
+These Decision API calls can include bounded source kind, title, location,
+tags and author metadata. URL locations have credentials, query strings and
+fragments removed before the call. Provenance follows the retention policy
+of the configured route, including the account-level Safety Retention settings
+for OpenRouter. The OpenRouter capture directory applies to chat completions.
+See [Models and providers](https://remember.dev/docs/self-hosting/models#fact-adjudication).
+
 ## Model seats
 
 See [Models and providers](https://remember.dev/docs/self-hosting/models).
@@ -26354,7 +26409,7 @@ other than OpenRouter must pass `model_provider_settings`. See
 | `REMEMBERSTACK_IDENTITY_VECTOR_MIN_SIMILARITY` | `0.80` | float | Cosine similarity a vector-nominated candidate needs. |
 | `REMEMBERSTACK_IDENTITY_ALIASES_PER_ENTITY` | `10` | int ≥ 0 | Alias spellings shown to Jev per record. |
 | `REMEMBERSTACK_IDENTITY_SOURCES_PER_ENTITY` | `3` | int ≥ 0 | Source sentences shown to Jev per record. |
-| `REMEMBERSTACK_IDENTITY_MAX_CHARS_PER_TEXT` | `400` | int ≥ 1 | Longest text shown to Jev; longer text is cut. |
+| `REMEMBERSTACK_IDENTITY_MAX_CHARS_PER_TEXT` | `400` | int ≥ 1 | Maximum characters per text field. Source metadata also has per-field limits and a total of 2,000 provenance characters per record. |
 | `REMEMBERSTACK_IDENTITY_INTERVAL_S` | `60` | float > 0 | Seconds between runs while work is queued. |
 | `REMEMBERSTACK_IDENTITY_BATCH_ENTITIES` | `256` | int ≥ 1 | Queued entities checked per batch. |
 | `REMEMBERSTACK_IDENTITY_RUN_BUDGET_S` | `900` | float > 0 | A run's time budget. It opens no new batch and starts no new Jev call after half of it, so the rest is left to record the outcomes of the pairs it collected, and starts no merge after all of it; pairs it did not ask wait for the next run. |
@@ -26814,15 +26869,16 @@ traces so they can be regraded without repeating ingestion or answering.
 
 ### How a LoCoMo run works
 
-The current protocol, `RS-LoCoMo-Full-v49` (key `full-v49`), uses per-version
+The current protocol, `RS-LoCoMo-Full-v50` (key `full-v50`), uses per-version
 publication markers, ready folder identities and frozen file inventories,
 including binary reader files and navigation. It rejects changed local bytes and
 requires the same evidence for resume and ablations. Global P3
 version/timestamps are absent. It measures the current query surface, entity
 recognition with Jev, and identity convergence with automatic merging on: its
 recognition and identity settings are pinned, and each conversation's answers
-wait until convergence has settled. No Full-v49 run has been scored yet;
-earlier results remain tied to their recorded protocol and source revision.
+wait until convergence has settled. The protocol pins the provenance-aware
+recognition, convergence and fact adjudication versions. Full-v50 awaits D22
+qualification and has no benchmark score.
 
 The harness lives in `benchmarks/locomo/` and runs as
 `python -m benchmarks.locomo`.
@@ -26925,7 +26981,7 @@ bundles and published results remain frozen. For reader-only retained v45
 comparisons use the PR593 revision; current code does not execute retired
 protocol names. No v46 score is claimed.
 
-Execution uses one profile, `RS-LoCoMo-Full-v49` (key `full-v49`). It selects
+Execution uses one profile, `RS-LoCoMo-Full-v50` (key `full-v50`). It selects
 Luna 6 with low reasoning for ingestion and visual descriptions, Jev for
 entity recognition and identity convergence (`jev-1.14`) and for fact
 adjudication (`jev-latest`), and Luna 6 with high reasoning for
@@ -27157,7 +27213,7 @@ uv run --extra benchmark python -m benchmarks.locomo prepare-images \
 # Then prepare offline from the resulting immutable bundle:
 uv run python -m benchmarks.locomo prepare \
   --dataset /path/to/locomo10.json --tier smoke \
-  --output .benchmark-runs/smoke --protocol full-v49 \
+  --output .benchmark-runs/smoke --protocol full-v50 \
   --images /private/locomo-image-inputs
 
 uv run python -m benchmarks.locomo ingest \
@@ -27209,7 +27265,7 @@ stack, ingests, waits for processing, answers, judges and backs up each
 conversation in turn:
 
 ```bash
-LOCOMO_PROTOCOL=full-v49 LOCOMO_IMAGE_INPUTS=/private/publication-image-inputs \
+LOCOMO_PROTOCOL=full-v50 LOCOMO_IMAGE_INPUTS=/private/publication-image-inputs \
   LOCOMO_MAX_EVALUATOR_COST_USD=60 \
   bash benchmarks/locomo/sharding/run_shard.sh conv-26 .benchmark-runs/my-run /path/to/locomo10.json
 ```

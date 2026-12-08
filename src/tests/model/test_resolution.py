@@ -105,10 +105,15 @@ class _Meter:
 
 
 def _classify(
-    *, status: int | None, message: str = "failed"
+    *, status: int | None, model_unknown: bool = False
 ) -> tuple[ProviderCallError, _Meter]:
     meter = _Meter()
-    error = ProviderCallError(message, usage=_USAGE, status_code=status)
+    error = ProviderCallError(
+        "provider call failed",
+        usage=_USAGE,
+        status_code=status,
+        model_unknown=model_unknown,
+    )
     return (
         _classified_jev_failure(
             error=error,
@@ -121,7 +126,7 @@ def _classify(
 
 def test_unknown_model_is_classified_before_outage() -> None:
     """A model the route does not serve is an outage with its own code."""
-    error, meter = _classify(status=404, message="model_not_found")
+    error, meter = _classify(status=404, model_unknown=True)
     assert isinstance(error, RecognitionJevUnavailableError)
     assert error.code == "recognition_jev_model_unknown"
     assert error.usage == _USAGE

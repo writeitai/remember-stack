@@ -19,7 +19,6 @@ from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
-import sys
 import threading
 import tracemalloc
 from typing import Any
@@ -1326,13 +1325,21 @@ def test_a_correction_after_final_validation_is_never_certified(
     as its baseline (R3 P1-1, first interleaving)."""
     doc_id, version_id, claim = _one_edition_rule(rig, body="Allowance is 45 per day")
     real_snapshot = adjudication_module.application_snapshot
-    corrected = {"done": False}
+    real_watch = adjudication_module.watch_periods_on
+    applying = False
+    corrected = False
+
+    def watch_final_inputs(**kwargs: Any) -> Any:
+        nonlocal applying
+        applying = True
+        return real_watch(**kwargs)
 
     def snapshot_then_correct(**kwargs: Any) -> Any:
+        nonlocal corrected
         snapshot = real_snapshot(**kwargs)
-        # only the final validation read in apply, not the prepare read
-        if not corrected["done"] and sys._getframe(1).f_code.co_name == "apply":
-            corrected["done"] = True  # a separate, committed writer
+        # The final validation read is the first snapshot after the period watch.
+        if applying and not corrected:
+            corrected = True
             rig.periods.set_effective_periods(
                 deployment_id=_DEPLOYMENT,
                 doc_id=doc_id,
@@ -1343,12 +1350,13 @@ def test_a_correction_after_final_validation_is_never_certified(
             )
         return snapshot
 
+    monkeypatch.setattr(adjudication_module, "watch_periods_on", watch_final_inputs)
     monkeypatch.setattr(
         adjudication_module, "application_snapshot", snapshot_then_correct
     )
     _stage(rig, claim_id=claim, statement="Allowance is 45 per day")
     _drain_through_retries(rig)
-    assert corrected["done"]
+    assert corrected
     with rig.engine.connect() as connection:
         (fact,) = connection.execute(
             text("SELECT observation_id FROM observations WHERE deployment_id = :d"),

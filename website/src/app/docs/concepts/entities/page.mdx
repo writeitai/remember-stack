@@ -56,7 +56,9 @@ convergence](#merges-and-reversibility) merges them later.
 5. **One Jev choice.** Otherwise one call to Jev, the System One model
    identity convergence also uses, at the pinned release `jev-1.14`, sees the
    mention, its claim and the candidates with their names, profiles and
-   facts, in profile-score order. Candidates without profile evidence are
+   facts, in profile-score order. Jev also sees provenance for the mention's
+   source and up to three live, unarchived sources per selectable candidate.
+   Candidates without profile evidence are
    shown but cannot be chosen. Jev answers with one candidate, `NEW` or
    `UNSURE`, and a probability for each. The mention joins the candidate
    only when Jev chooses it with a probability of at least the resolver's
@@ -66,6 +68,14 @@ convergence](#merges-and-reversibility) merges them later.
 
 Every verdict is recorded with its step, the candidates, Jev's probabilities
 and the resolver version.
+
+Source provenance includes the source kind, title, location, tags, authors and
+assertion date when available, within a 4,000-character budget for the question.
+For example, two repositories can each have a decision called `D12`.
+Container-qualified locations and project tags help Jev tell them apart.
+A design and a runbook in the same repository can both describe that
+repository's API, and a shared tool can appear in several repositories.
+Jev treats provenance as evidence alongside the claims and profiles.
 
 A few refinements matter in practice:
 
@@ -149,7 +159,9 @@ them one pair at a time:
    adjudication uses) answers one question: are the two records the `same`
    referent, `different` referents, or is the evidence `insufficient`? Jev
    sees each record's names, profile, eight salient facts, a few source
-   sentences, and those salient facts that link the two records. By default,
+   sentences with bounded document provenance, and those salient facts that
+   link the two records. Each record gets its own 2,000-character provenance
+   budget. By default,
    a first answer of `same` prompts a second call with the records reversed.
    Both answers must say `same` and the lower probability must reach the
    merge threshold. A first answer of `different` or `insufficient` stands
@@ -158,9 +170,9 @@ them one pair at a time:
    profiles' content hashes, both records' sets of spellings, the Jev release
    and the question version. A pair is asked again, the next time either record
    is checked, when one of those changes. An answer is recorded only if both
-   profiles are still the ones it was given on. A new source sentence is shown
-   to Jev at the pair's next question. An unchanged pair costs nothing however
-   often the job runs.
+   profiles are still the ones it was given on. A fresh question uses current
+   source provenance. Retagging a source leaves the stored verdict eligible
+   for reuse, and a valid cached verdict costs no Jev calls.
 5. **Act on the verdict.** Every verdict the job applies records its
    **outcome** on the pair. Nothing waits for anyone to review it:
    - A confident `different` (probability at least 0.90) records a "not the

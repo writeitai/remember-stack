@@ -35,4 +35,32 @@ def jev_served_as_requested(*, served_model: str, wire_model: str) -> bool:
     ``typesafe/jev-1.14-20261014``.
     """
     requested = re.escape(wire_model.removeprefix("typesafe/"))
-    return re.fullmatch(rf"typesafe/{requested}(-\d{{8}})?", served_model) is not None
+    return (
+        re.fullmatch(rf"typesafe/{requested}(-[0-9]{{8}})?", served_model) is not None
+    )
+
+
+_MODEL_UNKNOWN_WORDING = re.compile(
+    r"model_not_found|unknown model|no such model"
+    r"|\bmodel\b.{0,120}?\b(?:does not exist|not found|is unknown)",
+    re.IGNORECASE,
+)
+_MODEL_INVALID_WORDING = re.compile(r"not a valid model|invalid model", re.IGNORECASE)
+
+
+def reports_unknown_model(*, status_code: int, body: object) -> bool:
+    """Classify the provider's error fields before discarding their wording."""
+    if status_code not in (400, 404):
+        return False
+    error = body.get("error", body) if isinstance(body, Mapping) else body
+    if isinstance(error, Mapping):
+        message = " ".join(
+            value
+            for key in ("code", "message", "detail")
+            if isinstance(value := error.get(key), str)
+        )
+    else:
+        message = error if isinstance(error, str) else ""
+    if status_code == 404 and _MODEL_UNKNOWN_WORDING.search(message):
+        return True
+    return bool(_MODEL_INVALID_WORDING.search(message))

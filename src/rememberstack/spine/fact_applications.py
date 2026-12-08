@@ -108,7 +108,7 @@ class ApplicationInputChanged(RuntimeError):
 
 
 class FactApplicationStreamBlocked(Exception):
-    """The canonical pending application requires another worker's authority."""
+    """The canonical stream needs another delivery before it can advance."""
 
 
 @dataclass(frozen=True)
@@ -608,11 +608,37 @@ class FactApplicationCatalog:
             )
             return result.scalar_one_or_none() is not None
 
+    def attempt_replaced(
+        self, *, deployment_id: UUID, prepared: PreparedApplication
+    ) -> bool:
+        """Check a lost publish CAS for changed inputs on the still-pending head."""
+        with self._engine.connect() as connection:
+            return bool(
+                connection.execute(
+                    text("""
+                    SELECT EXISTS (
+                      SELECT 1 FROM fact_applications
+                      WHERE deployment_id=:deployment_id AND application_id=:application_id
+                        AND applied_at IS NULL
+                        AND (attempt_id IS DISTINCT FROM :attempt_id
+                             OR input_hash IS DISTINCT FROM :input_hash)
+                    )
+                    """),
+                    {
+                        "deployment_id": deployment_id,
+                        "application_id": prepared.application_id,
+                        "attempt_id": prepared.attempt_id,
+                        "input_hash": prepared.input_hash,
+                    },
+                ).scalar_one()
+            )
+
 
 def snapshot_hash(*, snapshot: Mapping[str, Any], question_identity: str) -> str:
     """Fingerprint complete domain inputs plus the projector that will render them.
 
-    The renderer version is part of this attempt's identity: a new projector
+    The snapshot contains only the budgeted provenance. The renderer version
+    is part of this attempt's identity: a new projector
     cannot reuse a frozen answer, and a retry of the same attempt rebuilds the
     same names from the same frozen rows.
     """

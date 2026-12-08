@@ -19,6 +19,7 @@ from benchmarks.locomo.model import RunConfiguration
 from benchmarks.locomo.model import ToolCallRecord
 from benchmarks.locomo.protocol import ANSWER_AGENT_PROMPT_TEMPLATE
 from benchmarks.locomo.protocol import DEFAULT_PROTOCOL_KEY
+from benchmarks.locomo.protocol import EXPECTED_DECISION_VERSIONS
 from benchmarks.locomo.protocol import EXPECTED_DOCUMENT_BINDING_GENERATION
 from benchmarks.locomo.protocol import EXPECTED_INGEST_COMPONENT_VERSIONS
 from benchmarks.locomo.protocol import EXPECTED_INGEST_MODEL_BINDINGS
@@ -335,8 +336,8 @@ def test_protocol_pins_the_shipping_normalizer_generation() -> None:
     )
 
 
-def test_full_v49_pins_the_current_manifest_and_complete_read_plane() -> None:
-    """Full-v49 pins the query surface the engine serves now (D163's)."""
+def test_full_v50_pins_the_current_manifest_and_complete_read_plane() -> None:
+    """Full-v50 pins the query surface the engine serves now (D163's)."""
     assert EXPECTED_SURFACE_MANIFEST_HASH == (
         "6a956cbf1632821e620aae1b0ea44559c65e9992eb063babf8515f7e4ffd5d85"
     )
@@ -388,8 +389,8 @@ def test_full_v49_pins_the_current_manifest_and_complete_read_plane() -> None:
 
 def test_current_protocol_answer_prompt_has_reasoning_and_loop_guards() -> None:
     """The current identity, bounded inference, and loop discipline are locked."""
-    assert PROTOCOL_NAME == "RS-LoCoMo-Full-v49"
-    assert DEFAULT_PROTOCOL_KEY == "full-v49"
+    assert PROTOCOL_NAME == "RS-LoCoMo-Full-v50"
+    assert DEFAULT_PROTOCOL_KEY == "full-v50"
     prompt = ANSWER_AGENT_PROMPT_TEMPLATE
     # Measured main8e338379a baseline; consolidation must not grow the prompt.
     assert len(prompt) <= 18_284
@@ -524,7 +525,7 @@ def test_answer_agent_prompt_temporal_and_attribute_discipline_rules() -> None:
         )
 
 
-def test_full_v49_pins_the_identity_environment_and_bindings(
+def test_full_v50_pins_the_identity_environment_and_bindings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """LoCoMo design §5.1: auto-merge on, the order rule and both merge bars,
@@ -550,12 +551,12 @@ def test_full_v49_pins_the_identity_environment_and_bindings(
     assert composed.guarded_merge_accept is None
     assert IDENTITY_ENVIRONMENT.items() <= INGEST_ENVIRONMENT.items()
     assert composed.bindings().items() <= EXPECTED_INGEST_MODEL_BINDINGS.items()
-    protocol = PROTOCOL_REGISTRY["full-v49"]
+    protocol = PROTOCOL_REGISTRY["full-v50"]
     assert protocol.identity_settle_max_wait_s == 1800
     assert protocol.ingest_model_bindings == EXPECTED_INGEST_MODEL_BINDINGS
 
 
-def test_full_v49_pins_d167_recognition_as_readiness_reports_it(
+def test_full_v50_pins_d167_recognition_as_readiness_reports_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """LoCoMo design §8.2: ``document-t0-v2`` and the recognition bindings.
@@ -569,10 +570,23 @@ def test_full_v49_pins_d167_recognition_as_readiness_reports_it(
     assert EXPECTED_DOCUMENT_BINDING_GENERATION == "document-t0-v2"
     assert dict(RECOGNITION_BINDINGS) == {
         "entity_resolution": "jev-1.14",
-        "resolver_version": "resolver-2026.12b",
+        "resolver_version": "resolver-2026.12c",
         "t4_match_accept": "0.5",
     }
     assert RECOGNITION_BINDINGS.items() <= EXPECTED_INGEST_MODEL_BINDINGS.items()
+    assert dict(EXPECTED_DECISION_VERSIONS) == {
+        "recognition_question": "recognition-t4-2026.12b",
+        "identity_convergence": "identity-convergence-2026.12c",
+        "identity_pair_question": "identity-pair-2026.12a",
+        "identity_state_renderer": "identity-state-2026.12a",
+        "fact_renderer": "concise-handles-3",
+        "fact_question": "jev-adjudicator-2026.12a:choice-match-4",
+    }
+    assert {
+        "REMEMBERSTACK_FACT_MODEL",
+        "REMEMBERSTACK_FACT_ADJUDICATION_ENGINE",
+        "REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT",
+    }.isdisjoint(INGEST_ENVIRONMENT)
     assert "REMEMBERSTACK_OBS_SMALL_MODEL" not in INGEST_ENVIRONMENT
     monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "test-key")
     # the direct route the shard driver pins when the profile names none
@@ -583,10 +597,10 @@ def test_full_v49_pins_d167_recognition_as_readiness_reports_it(
 
 
 def test_typed_protocol_registry_pins_answer_agent_identity_and_effort() -> None:
-    assert tuple(PROTOCOL_REGISTRY) == ("full-v49",)
-    protocol = PROTOCOL_REGISTRY["full-v49"]
+    assert tuple(PROTOCOL_REGISTRY) == ("full-v50",)
+    protocol = PROTOCOL_REGISTRY["full-v50"]
 
-    assert protocol.name == "RS-LoCoMo-Full-v49"
+    assert protocol.name == "RS-LoCoMo-Full-v50"
     assert protocol.answer_agent_model == "openai/gpt-6-luna"
     assert protocol.answer_agent_reasoning_effort == "high"
     assert protocol.judge_reasoning_effort == "high"
@@ -602,6 +616,7 @@ def test_typed_protocol_registry_pins_answer_agent_identity_and_effort() -> None
         "full-v42",
         "full-v43",
         "full-v44",
+        "full-v49",
     ):
         with pytest.raises(ValueError, match="retired or unknown protocol"):
             protocol_for_key(cast(ProtocolKey, retired_key))
@@ -637,7 +652,7 @@ def test_prepare_cli_selects_protocol_only_at_prepare(
     )
 
     assert exit_code == 0
-    assert selected == ["full-v49"]
+    assert selected == ["full-v50"]
 
 
 def test_summarize_cli_accepts_multiple_run_flags(
@@ -812,7 +827,7 @@ def test_cli_keeps_plain_openrouter_for_the_default_protocol(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """No Vertex settings are required, or even read, for an OpenRouter-only run."""
-    _write_run_json(run_dir=tmp_path, protocol_key="full-v49")
+    _write_run_json(run_dir=tmp_path, protocol_key="full-v50")
     monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "test-key")
     monkeypatch.delenv("REMEMBERSTACK_VERTEX_PROJECT_ID", raising=False)
 

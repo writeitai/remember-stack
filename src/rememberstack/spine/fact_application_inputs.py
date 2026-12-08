@@ -14,6 +14,8 @@ from rememberstack.spine.fact_applications import canonical_entity
 from rememberstack.spine.fact_applications import canonical_json
 from rememberstack.spine.fact_applications import entity_members
 from rememberstack.spine.period_adjudication import claim_in_force_on
+from rememberstack.spine.source_provenance import fact_source_provenance
+from rememberstack.spine.source_provenance import load_claim_sources
 
 # Bounds limit model input, never certify complete identity/evidence coverage.
 _FACT_LIMIT = 20
@@ -469,6 +471,14 @@ def application_snapshot(
             if row["object_entity_id"]
             else None
         )
+    sources = fact_source_provenance(
+        sources=load_claim_sources(
+            connection=connection,
+            deployment_id=deployment_id,
+            claim_ids=[claim["claim_id"] for claim in claims],
+        ),
+        incoming_claim_id=application["claim_id"],
+    )
     return {
         "deployment_id": deployment_id,
         "root": root,
@@ -479,6 +489,7 @@ def application_snapshot(
         "assertions": all_assertions,
         "facts": facts,
         "claims": claims,
+        "sources": sources,
         "evidence": supports,
         "membership_hash": member_hash,
         "evidence_hash": evidence_hash,

@@ -812,9 +812,11 @@ def test_votes_on_a_real_case_carry_the_hash_of_what_the_labeller_saw() -> None:
 # --- the checked-in fixture -------------------------------------------------------
 
 
-def test_checked_in_fixture_is_current_labelled_and_meets_the_quotas() -> None:
+def test_historical_recognition_fixture_retains_its_labels_and_quotas() -> None:
     fixture = read_jsonl(path=FIXTURE)
-    assert recognition.stale_cases(records=fixture) == []
+    assert set(recognition.stale_cases(records=fixture)) == {
+        record["pair_id"] for record in fixture
+    }
     assert len({record["pair_id"] for record in fixture}) == len(fixture)
     assert all(record["label"] is not None for record in fixture)
     t4 = [
@@ -833,7 +835,25 @@ def test_checked_in_fixture_is_current_labelled_and_meets_the_quotas() -> None:
             built = synthetic.pop(record["pair_id"])
             assert record["mention"] == built["mention"]
             assert record["candidates"] == built["candidates"]
-    assert synthetic == {}
+    assert set(synthetic) == {
+        "synthetic:provenance:same_container_different_file",
+        "synthetic:provenance:cross_container_same_name",
+        "synthetic:provenance:cross_container_shared_referent",
+        "synthetic:provenance:same_container_same_name",
+    }
+    for candidate_case in _scored(list(synthetic.values())):
+        state = recognition.render(candidate_case).state
+        assert state["mention"]["source"] == candidate_case["mention_source"]  # type: ignore[index]
+        assert state["candidates"][0]["sources"]  # type: ignore[index]
+    cross = synthetic["synthetic:provenance:cross_container_same_name"]
+    routed = _scored([cross])[0]
+    assert routed["routing"] == "T3" and routed["canary"]
+    selected = recognition.select_t4_match_accept(
+        asked=_asked(label="same", choice="C1", p=0.9, n=125),
+        t3=[{**routed, "label": "different"}],
+        same_total=125,
+    )
+    assert selected is not None and not selected.cascade_holds
 
 
 ANSWERS = FIXTURE.with_name("recognition-answers-2026-12-06.jsonl.gz")
@@ -859,18 +879,35 @@ def test_checked_in_real_cases_hold_only_evidence_from_earlier_documents() -> No
                 ), (record["pair_id"], name)
 
 
-def test_checked_in_answers_reproduce_the_recorded_threshold() -> None:
-    """``benchmarks/d167.md``: the record's numbers come from these two files,
-    whose SHA-256 digests (of the files as checked in) it names."""
+def test_historical_answers_reproduce_the_old_threshold_only() -> None:
+    """Keep the saved evidence for D167 and require fresh answers for D174."""
     record = RECORD.read_text(encoding="utf-8")
     for path in (FIXTURE, ANSWERS):
         assert hashlib.sha256(path.read_bytes()).hexdigest() in record
-    report = recognition.analyze(
-        fixture=read_jsonl(path=FIXTURE), rows=read_jsonl(path=ANSWERS), release=RELEASE
+    fixture, rows = read_jsonl(path=FIXTURE), read_jsonl(path=ANSWERS)
+    with pytest.raises(RecognitionRefusedError, match="current recognition question"):
+        recognition.analyze(fixture=fixture, rows=rows, release=RELEASE)
+    by_id = {r["pair_id"]: r for r in fixture}
+    asked = [
+        Asked(
+            record=by_id[row["pair_id"]],
+            answer=RecognitionAnswer(
+                choice=row["choice"], probabilities=row["probabilities"]
+            ),
+            handles=recognition.render(by_id[row["pair_id"]]).handles,
+        )
+        for row in rows
+        if by_id[row["pair_id"]]["label"] in ("same", "different")
+    ]
+    selected = recognition.select_t4_match_accept(
+        asked=asked,
+        t3=[
+            r
+            for r in fixture
+            if r["routing"] == "T3" and r["label"] in ("same", "different")
+        ],
+        same_total=sum(r["label"] == "same" for r in fixture),
     )
-    assert report["provisional"] is False and report["invalid"] == 0
-    assert report["provider_model"] == "jev-1.14.0"
-    selected = report["selected"]
     assert selected is not None and selected.threshold == 0.5
     assert (selected.committed, selected.correct, selected.canary_false) == (
         151,
@@ -878,26 +915,29 @@ def test_checked_in_answers_reproduce_the_recorded_threshold() -> None:
         0,
     )
     assert selected.lower_bound >= recognition.MATCH_PRECISION_FLOOR
-    assert selected.qualifies and selected.cascade_holds and report["published"]
+    assert selected.qualifies and selected.cascade_holds
     assert (selected.pooled_committed, selected.pooled_correct) == (175, 174)
     assert "`t4_match_accept` = `0.5`" in record
 
 
 def test_without_a_same_lemma_negative_canary_nothing_is_published() -> None:
-    fixture = read_jsonl(path=FIXTURE)
-    canaries = {
-        str(r["pair_id"])
-        for r in fixture
-        if r["label"] == "different"
-        and any(c["blocking_tier"] == "T0" for c in r["candidates"])
-    }
-    assert canaries
-    report = recognition.analyze(
-        fixture=[r for r in fixture if r["pair_id"] not in canaries],
-        rows=[
-            row for row in read_jsonl(path=ANSWERS) if row["pair_id"] not in canaries
+    loose_negative = _case(
+        mention="Jan Novak",
+        claim="Jan Novak lives in Leeds.",
+        candidates=[
+            candidate(
+                key="near",
+                name="Jana Novakova",
+                aliases=(),
+                facts=["Jana Novakova works in York."],
+            )
         ],
-        release=RELEASE,
+        correct=None,
+        expected="different",
+    )
+    fixture = [{**r, "label": "different"} for r in _scored([loose_negative])]
+    report = recognition.analyze(
+        fixture=fixture, rows=_rows(fixture, NEW, 0.9), release=RELEASE
     )
     assert report["provisional"] is True and "selected" not in report
     assert "no same-lemma (T0) negative canary was measured at T4" in report["reasons"]
@@ -905,7 +945,6 @@ def test_without_a_same_lemma_negative_canary_nothing_is_published() -> None:
 
 def test_labels_must_follow_from_the_embedded_votes() -> None:
     fixture = read_jsonl(path=FIXTURE)
-    rows = read_jsonl(path=ANSWERS)
     index, real = next(
         (i, r)
         for i, r in enumerate(fixture)
@@ -928,10 +967,8 @@ def test_labels_must_follow_from_the_embedded_votes() -> None:
     ]
     for changed, message in tampered:
         with pytest.raises(RecognitionRefusedError, match=message):
-            recognition.analyze(
-                fixture=[*fixture[:index], changed, *fixture[index + 1 :]],
-                rows=rows,
-                release=RELEASE,
+            recognition.check_labels(
+                fixture=[*fixture[:index], changed, *fixture[index + 1 :]]
             )
     flipped = {**fixture[synthetic], "label": "different"}
     with pytest.raises(RecognitionRefusedError, match="votes give"):

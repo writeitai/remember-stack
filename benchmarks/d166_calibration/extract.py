@@ -21,7 +21,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from rememberstack.ports.p1_index import ENTITY_INPUT_POLICY
+from rememberstack.spine.identity_convergence import _awaiting_withdrawal
 from rememberstack.spine.identity_convergence import _COUNT_CLOSURE_DOCUMENTS
+from rememberstack.spine.identity_convergence import _fact_sources
 from rememberstack.spine.identity_convergence import _load_closure_aliases
 from rememberstack.spine.identity_convergence import _profile_input_hash
 from rememberstack.spine.identity_convergence import _swap_state
@@ -103,11 +105,21 @@ def extract_store(
         key=lambda key: (key[0].int, key[1].int),
     )
     with engine.connect() as connection:
+        root_ids = {node for key in keys for node in key}
         aliases = _load_closure_aliases(
             connection=connection,
             deployment_id=deployment_id,
             roots=roots,
-            root_ids={node for key in keys for node in key},
+            root_ids=root_ids,
+        )
+        fact_sources = _fact_sources(
+            connection=connection,
+            deployment_id=deployment_id,
+            salient=salient,
+            root_ids=root_ids,
+        )
+        pending = _awaiting_withdrawal(
+            sources=fact_sources, salient=salient, root_ids=root_ids
         )
         built = job._build_states(
             connection=connection,
@@ -115,9 +127,10 @@ def extract_store(
             roots=roots,
             aliases=aliases,
             salient=salient,
-            keys=keys,
+            keys=[key for key in keys if not pending.intersection(key)],
+            sources_by_fact=fact_sources,
         )
-        asked = [key for key in keys if not built.pending & set(key)]
+        asked = list(built)
         documents = {
             root_id: int(
                 connection.execute(
@@ -147,7 +160,7 @@ def extract_store(
             settings=settings,
         )
         nominated_by = sorted(pairs[key].nominated_by)
-        state = built.states[key]
+        state = built[key]
         records.append(
             {
                 "pair_id": f"{store}:{key[0]}:{key[1]}",
@@ -176,7 +189,7 @@ def extract_store(
         "active_roots": int(active),
         "profiled_roots": len(sources),
         "unattested_roots": len(unattested),
-        "pending_roots": len(built.pending),
+        "pending_roots": len(pending),
         "pairs_nominated": len(pairs),
         "pairs_deferred_unattested": len(pairs) - len(keys),
         "pairs_deferred_pending": len(keys) - len(asked),

@@ -23,11 +23,11 @@ _Unit = Annotated[float, Field(ge=-1.0, le=1.0)]
 _Probability = Annotated[float, Field(ge=0.0, le=1.0)]
 
 T4_MATCH_ACCEPT: Final = 0.50
-"""The calibrated T4 match bar (§3.4, ``benchmarks/d167.md``).
+"""The configured T4 match bar (§3.4, ``benchmarks/d167.md``).
 
-Measured for Jev ``jev-1.14`` on recognition question
-``recognition-t4-2026.12a`` (``spine/recognition_question.py``); a change to
-either needs a new calibration record and resolver generation.
+D174 carries forward the bar measured for Jev ``jev-1.14`` on
+``recognition-t4-2026.12a``. The provenance-aware question needs a fresh
+passing calibration record before release.
 """
 
 T4_RELEASE: Final = "jev-1.14"

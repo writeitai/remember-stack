@@ -42,6 +42,7 @@ class RecordingSystemOne:
     ) -> None:
         """Bind the script; calls start empty."""
         self._script = script
+        self._explicit_served_model = served_model
         self._served_model = served_model or "typesafe/jev-test"
         self._lock = Lock()
         self.calls: list[RecordedEvaluation] = []
@@ -77,28 +78,35 @@ class RecordingSystemOne:
         Each request is recorded like ``evaluate``; the reply is an
         OpenRouter-shaped System One body (serving model, billed usage, a
         generation id), so the client's own route, parsing and metering run.
+        The reply echoes the wire model unless a serving model was configured.
         """
 
         def handle(request: httpx.Request) -> httpx.Response:
             payload = json.loads(request.content)
             state = payload["state"]
+            wire_model = payload.get("model")
             with self._lock:
                 self.calls.append(
                     RecordedEvaluation(
-                        model=payload.get("model"),
-                        state=state,
-                        questions=payload["questions"],
+                        model=wire_model, state=state, questions=payload["questions"]
                     )
                 )
                 generation = len(self.calls)
             answer = self._script(state)
             if isinstance(answer, Exception):
                 raise answer
+            served_model = self._explicit_served_model
+            if served_model is None:
+                served_model = (
+                    wire_model
+                    if isinstance(wire_model, str) and wire_model
+                    else self._served_model
+                )
             return httpx.Response(
                 200,
                 json={
                     "id": f"gen-recording-{generation}",
-                    "model": self._served_model,
+                    "model": served_model,
                     "answers": dict(answer),
                     "usage": {"input_tokens": 100, "output_tokens": 0, "cost": 4e-06},
                 },

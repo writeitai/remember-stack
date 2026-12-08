@@ -36,6 +36,7 @@ from benchmarks.locomo.model import LoCoMoSession
 from benchmarks.locomo.model import LoCoMoTurn
 from benchmarks.locomo.model import QuestionManifest
 from benchmarks.locomo.model import RunConfiguration
+from benchmarks.locomo.protocol import PROTOCOL_NAME
 from benchmarks.locomo.protocol import render_session
 import httpx
 import pytest
@@ -500,9 +501,8 @@ def test_offline_run_copies_image_inputs_and_validates_saved_bytes(
         output=tmp_path / "run",
         images=tmp_path / "bundle",
     )
-    assert config.image_inputs_sha256 is not None and config.protocol_name.endswith(
-        "v49"
-    )
+    assert config.image_inputs_sha256 is not None
+    assert config.protocol_name == PROTOCOL_NAME
     assert calls == before
     (tmp_path / "bundle" / IMAGE_INDEX).write_text("corrupt ambient source")
     loaded = runner.load_recorded_run(run_dir=tmp_path / "run")

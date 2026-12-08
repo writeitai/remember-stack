@@ -99,6 +99,20 @@ Every decision is written to the fact's decision transcript with its
 confidence, method and rationale. You can read it with
 `transcript_relation` (see [Evidence](/docs/concepts/evidence#why-do-we-believe-this)).
 
+The Decision API receives one short source handle per document plus up to
+8,000 characters of document provenance across the request. Source kind,
+location and project tags help place a statement in scope. For example, each of
+two projects can set its own timeout for a shared worker. A source handle can
+show a title, location or authors when all the claims attached to that handle
+resolve to live carrying versions and agree on the field. A document hidden by
+forget supplies only its handle while the sweep is pending.
+
+An in-flight answer is checked against the provenance still visible when the
+worker applies it. A tag rename that changes the shown evidence can trigger a
+fresh decision for that assertion. After three input changes on the same
+pending assertion in one delivery, the worker reschedules the work. Applied
+decisions keep their receipts.
+
 Rules that keep this safe:
 
 - **Low confidence never merges.** If the adjudicator's confidence is below

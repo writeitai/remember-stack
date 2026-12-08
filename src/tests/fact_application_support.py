@@ -21,6 +21,7 @@ from rememberstack.spine.fact_adjudication import FactAdjudicator
 from rememberstack.spine.fact_adjudication import OBSERVATION_APPLICATION_VERSION_JEV
 from rememberstack.spine.fact_adjudication import RELATION_APPLICATION_VERSION_JEV
 from rememberstack.spine.fact_applications import FactApplicationCatalog
+from tests.surfaces.lineage_seed import LiveDocumentLineage
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 
 
@@ -99,6 +100,7 @@ class WriterCase:
         context_entities: tuple[UUID, ...] = (),
         context_bindings: tuple[tuple[int, UUID, UUID], ...] = (),
         context_ref_names: tuple[str, ...] = (),
+        lineage: LiveDocumentLineage | None = None,
     ) -> tuple[UUID, UUID]:
         """Freeze one dated source assertion and stage its original output ordinal.
 
@@ -110,20 +112,18 @@ class WriterCase:
         including invented ids used to prove staging rejection.
         """
         claim = uuid4()
-        doc_id = uuid4()
-        chunk = uuid4()
         instant = datetime(2022, 5, day, tzinfo=timezone.utc)
         with self.engine.begin() as connection:
             # the live source text E2 extracted the claim from (D140 §8.1:
             # a fact is shown only with in-scope supporting text)
-            seed_live_document_lineage(
-                connection=connection,
-                deployment_id=self.dep,
-                doc_id=doc_id,
-                chunk_ids=(chunk,),
-                label=f"writer-{claim.hex[:12]}",
-                at=instant,
-            )
+            if lineage is None:
+                lineage = seed_live_document_lineage(
+                    connection=connection,
+                    deployment_id=self.dep,
+                    label=f"writer-{claim.hex[:12]}",
+                    at=instant,
+                )
+            doc_id, chunk = lineage.doc_id, lineage.chunk_id
             connection.execute(
                 text("""INSERT INTO claims(claim_id,deployment_id,doc_id,chunk_id,claim_text,source_span,
                 char_start,char_end,anchor_ok,window_membership_ok,extractor_version,asserted_at,

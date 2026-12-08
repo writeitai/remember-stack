@@ -38,7 +38,12 @@ class EntityProfileEvidence:
 
     canonical_name: str
     profile_summary: str | None
-    salient_facts: tuple[str, ...]
+    salient_rows: tuple["SalientFact", ...]
+
+    @property
+    def salient_facts(self) -> tuple[str, ...]:
+        """The evidence-ranked profile statements used by T3."""
+        return tuple(fact.statement for fact in self.salient_rows)
 
 
 @dataclass(frozen=True)
@@ -742,7 +747,7 @@ def load_entity_profile_evidence_many(
         .mappings()
         .all()
     )
-    facts_by_entity = _load_salient_facts_many(
+    facts_by_entity = load_salient_fact_rows_many(
         connection=connection,
         deployment_id=deployment_id,
         entity_ids=tuple(row["entity_id"] for row in rows),
@@ -755,7 +760,7 @@ def load_entity_profile_evidence_many(
                 if row["profile_summary"] is not None
                 else None
             ),
-            salient_facts=facts_by_entity.get(row["entity_id"], ()),
+            salient_rows=facts_by_entity.get(row["entity_id"], ()),
         )
         for row in rows
     }

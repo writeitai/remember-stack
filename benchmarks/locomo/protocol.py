@@ -35,21 +35,28 @@ from rememberstack.model import ReasoningEffort
 from rememberstack.model import ToolDescriptor
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 
-PROTOCOL_NAME: Final = "RS-LoCoMo-Full-v49"
-DEFAULT_PROTOCOL_KEY: Final = "full-v49"
-ADAPTER_VERSION: Final = "locomo-full-adapter-2026.12-recognition-v49"
-"""Current Full-v49 (D167's final identity): Full-v48's D166 pins (identity
-settlement before answering, auto-merge on, the identity readiness bindings and
-the current D163 query surface) plus D167's recognition bindings and
-``document-t0-v2`` (LoCoMo design §8.2)."""
+PROTOCOL_NAME: Final = "RS-LoCoMo-Full-v50"
+DEFAULT_PROTOCOL_KEY: Final = "full-v50"
+ADAPTER_VERSION: Final = "locomo-full-adapter-2026.12-provenance-v50"
+"""Full-v50 pins provenance-aware Decision API stages (D174 and D175)."""
 MAX_TOOL_CALLS: Final = 8
 MAX_AGENT_CALLS: Final = 9
 ANSWER_READER_RETRY_BUDGET: Final = 2
 API_TIMEOUT_SECONDS: Final = 300.0
 """Transport budget covering both independently bounded combined-context children."""
 EXPECTED_DOCUMENT_BINDING_GENERATION: Final = "document-t0-v2"
-EXPECTED_PROMPT_RENDERER_VERSION: Final = "concise-handles-2"
+EXPECTED_PROMPT_RENDERER_VERSION: Final = "concise-handles-3"
 """Concise adjudication projector/response-adapter generation (D121/D123)."""
+EXPECTED_DECISION_VERSIONS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "recognition_question": "recognition-t4-2026.12b",
+        "identity_convergence": "identity-convergence-2026.12c",
+        "identity_pair_question": "identity-pair-2026.12a",
+        "identity_state_renderer": "identity-state-2026.12a",
+        "fact_renderer": EXPECTED_PROMPT_RENDERER_VERSION,
+        "fact_question": "jev-adjudicator-2026.12a:choice-match-4",
+    }
+)
 
 EXPECTED_SURFACE_MANIFEST_HASH: Final = (
     "6a956cbf1632821e620aae1b0ea44559c65e9992eb063babf8515f7e4ffd5d85"
@@ -82,14 +89,11 @@ IDENTITY_SETTINGS: Final = IdentityConvergenceSettings.model_construct(
 RECOGNITION_BINDINGS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "entity_resolution": "jev-1.14",
-        "resolver_version": "resolver-2026.12b",
+        "resolver_version": "resolver-2026.12c",
         "t4_match_accept": "0.5",
     }
 )
-"""D167's recognition identity as readiness reports it (LoCoMo design §8.2): the
-pinned Jev release T4 asks, the resolver version and the calibrated T4
-threshold (``benchmarks/d167.md``). D171 corrected Full-v49's resolver pin once.
-The engine pins all three in code, so future changes need a new protocol."""
+"""The Jev release, resolver generation and configured recognition threshold (§8.2)."""
 EXPECTED_PIPELINE_STAGES: Final = (
     "convert",
     "structure",
@@ -187,6 +191,9 @@ EXPECTED_INGEST_MODEL_BINDINGS: Final[Mapping[str, str]] = MappingProxyType(
         ),
         **RECOGNITION_BINDINGS,
         **IDENTITY_SETTINGS.bindings(),
+        "identity_pair_question_version": EXPECTED_DECISION_VERSIONS[
+            "identity_pair_question"
+        ],
     }
 )
 INGEST_ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
@@ -200,13 +207,10 @@ INGEST_ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
                 "REMEMBERSTACK_SUMMARY_MODEL",
                 "REMEMBERSTACK_E2_EXTRACT_MODEL",
                 "REMEMBERSTACK_E3_NORMALIZE_MODEL",
-                "REMEMBERSTACK_FACT_MODEL",
             ),
             ANSWER_AGENT_MODEL,
         ),
-        "REMEMBERSTACK_FACT_ADJUDICATION_ENGINE": "jev",
         "REMEMBERSTACK_FACT_CONFIDENCE_FLOOR": "0.75",
-        "REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT": "false",
         "REMEMBERSTACK_TYPESAFE_MODEL": "jev-latest",
         "REMEMBERSTACK_TYPESAFE_BACKUP": "none",
         "REMEMBERSTACK_OPENROUTER_REASONING_EFFORT": "low",

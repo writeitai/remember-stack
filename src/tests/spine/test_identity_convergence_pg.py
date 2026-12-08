@@ -64,6 +64,7 @@ from rememberstack.spine.identity_convergence import _VECTOR_NEIGHBOURS
 from rememberstack.spine.identity_convergence import _Verdict
 from rememberstack.spine.identity_convergence import canonical_pair
 from rememberstack.spine.identity_convergence import enqueue_identity_slot_on
+from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import IdentityConvergence
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 from rememberstack.spine.identity_convergence import IdentityRunReport
@@ -733,7 +734,7 @@ def test_state_is_capped_and_truncated_as_specified(database_engine: Engine) -> 
     assert len(many["sources"]) == 2
     for source in many["sources"]:
         assert len(source["claim"]) == 40
-        assert len(source["document"]) == 40
+        assert len(source["title"]) == 40
     assert len(state["facts_linking_a_and_b"]) == 3
     assert all(len(fact) <= 40 for fact in state["facts_linking_a_and_b"])
 
@@ -824,8 +825,8 @@ def test_sources_show_only_current_eligible_claims(database_engine: Engine) -> N
         assert side["sources"] == [
             {
                 "claim": "Caroline went to the support group yesterday",
-                "document": "conv-26 session (live)",
-                "date": None,
+                "source_kind": "upload",
+                "title": "conv-26 session (live)",
             }
         ]
     serialized = repr([call.state for call in world.jev.calls])
@@ -1794,7 +1795,7 @@ def _current_refusals(world: _World) -> list[tuple[UUID, UUID, str]]:
                     "same_name_merge_threshold": world.settings.same_name_merge_threshold,
                     "guarded_merge_accept": world.settings.guarded_merge_accept,
                     "model": "jev-1.14",
-                    "question_version": "identity-pair-2026.11a",
+                    "question_version": IDENTITY_PAIR_QUESTION_VERSION,
                     "state_fingerprint": world.settings.state_fingerprint(),
                 },
             ).mappings()
@@ -2758,8 +2759,7 @@ def test_an_unknown_model_backs_off_without_parking_and_resumes(
     answering = world.jev
     world.jev = RecordingSystemOne(
         script=lambda state: ProviderCallError(
-            'TypeSafe returned 404: {"error": {"code": "model_not_found"}}',
-            status_code=404,
+            "TypeSafe returned 404", status_code=404, model_unknown=True
         )
     )
     for _ in range(3):
@@ -4673,7 +4673,7 @@ def test_a_carried_claim_can_be_the_source(database_engine: Engine) -> None:
         assert (
             side["sources"][0]["claim"] == "Caroline joined the support group in 2024"
         )
-        assert side["sources"][0]["document"] == "Travel Policy"
+        assert side["sources"][0]["title"] == "Travel Policy"
 
 
 def test_the_second_order_is_never_submitted_after_the_deadline(
@@ -4827,6 +4827,56 @@ def test_a_cached_same_waits_for_an_archive_withdrawal(database_engine: Engine) 
     world.publish(caroline)
     world.run()
     assert world.merges() == [(caroline, carolina)]
+
+
+def test_cache_hits_read_only_eligibility_and_misses_hydrate_provenance(
+    database_engine: Engine,
+) -> None:
+    world = _World(database_engine, auto_merge_enabled=False)
+    caroline = world.entity("Caroline")
+    carolina = world.entity("Carolina")
+    _, _, doc = _fact_with_a_sole_source(
+        database_engine, caroline, "Caroline planned a bakery"
+    )
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+    statements: list[str] = []
+
+    def observe(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        statements.append(statement)
+
+    event.listen(database_engine, "before_cursor_execute", observe)
+    try:
+        initial = world.run()
+        assert initial.pairs_asked == 1
+        assert sum("document_people" in sql for sql in statements) == 1
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE documents SET title='Updated source context' WHERE doc_id=:id"
+                ),
+                {"id": doc},
+            )
+        statements.clear()
+        cached = _requeue(world, caroline, carolina)
+        assert cached.pairs_cached == 1 and cached.pairs_asked == 0
+        assert any(
+            "SELECT fact.kind, fact.fact_id, source.claim_id" in sql
+            for sql in statements
+        )
+        assert not any(
+            table in sql
+            for sql in statements
+            for table in ("document_metadata", "document_people", "document_tags")
+        )
+        world.settings = world.settings.model_copy(update={"max_chars_per_text": 399})
+        statements.clear()
+        again = _requeue(world, caroline, carolina)
+        assert again.pairs_asked == 1 and again.pairs_cached == 0
+        assert sum("document_people" in sql for sql in statements) == 1
+        assert "Updated source context" in repr(world.jev.calls[-1].state)
+    finally:
+        event.remove(database_engine, "before_cursor_execute", observe)
 
 
 def test_a_fact_awaiting_an_archive_withdrawal_never_reaches_jev(
@@ -7618,7 +7668,26 @@ def test_an_archive_marked_before_the_merge_transaction_holds_the_merge(
 
     def archived_first(self: IdentityConvergence, **kwargs: Any) -> Any:
         _archive_mark(database_engine, doc_id)
-        return original(self, **kwargs)
+        statements: list[str] = []
+
+        def capture(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+            statements.append(statement)
+
+        event.listen(database_engine, "before_cursor_execute", capture)
+        try:
+            result = original(self, **kwargs)
+        finally:
+            event.remove(database_engine, "before_cursor_execute", capture)
+        assert any(
+            "SELECT fact.kind, fact.fact_id, source.claim_id" in sql
+            for sql in statements
+        )
+        assert not any(
+            table in sql
+            for sql in statements
+            for table in ("document_metadata", "document_people", "document_tags")
+        )
+        return result
 
     monkeypatch.setattr(IdentityConvergence, "_merge_phase", archived_first)
     report = world.run()

@@ -159,6 +159,7 @@ def render(record: Mapping[str, Any]) -> RecognitionRequest:
     return recognition_request(
         mention=record["mention"]["name"],
         claim=record["mention"]["claim"],
+        mention_source=record.get("mention_source"),
         candidates=[
             RecognitionCandidate(
                 key=c["key"],
@@ -168,6 +169,7 @@ def render(record: Mapping[str, Any]) -> RecognitionRequest:
                 facts=tuple(c["facts"]),
                 t3_score=scores.get(c["key"]),
                 t3_gate="scored" if c["key"] in scores else "profile_missing",
+                sources=tuple(c.get("sources", ())),
             )
             for c in record["candidates"]
         ],
@@ -254,12 +256,18 @@ def labelling_view(record: Mapping[str, Any]) -> dict[str, Any]:
     claim and fact, and the pinned LoCoMo conversation they come from."""
     return {
         "mention": record["mention"],
+        **(
+            {"mention_source": record["mention_source"]}
+            if "mention_source" in record
+            else {}
+        ),
         "candidates": [
             {
                 "key": c["key"],
                 "name": c["canonical_name"],
                 "aliases": c["aliases"],
                 "facts": c["facts"],
+                **({"sources": c["sources"]} if "sources" in c else {}),
             }
             for c in record["candidates"]
         ],

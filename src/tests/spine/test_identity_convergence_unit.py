@@ -13,6 +13,7 @@ import pytest
 
 from rememberstack.adapters.testing import identity_answer
 from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.ports.systemone import reports_unknown_model
 from rememberstack.spine.entity_registry import normalized_lemma
 from rememberstack.spine.identity_convergence import alias_digest
 from rememberstack.spine.identity_convergence import apply_star_rule
@@ -187,7 +188,7 @@ def test_settings_read_the_identity_prefix(monkeypatch: pytest.MonkeyPatch) -> N
     assert settings.guarded_merge_accept == 0.99
     bindings = settings.bindings()
     assert bindings["identity_convergence_model"] == "jev-1.15"
-    assert bindings["identity_pair_question_version"] == "identity-pair-2026.11a"
+    assert bindings["identity_pair_question_version"] == "identity-pair-2026.12a"
     assert '"auto_merge_enabled":false' in bindings["identity_convergence_settings"]
     assert '"guarded_merge_accept":0.99' in bindings["identity_convergence_settings"]
 
@@ -1497,7 +1498,13 @@ def test_a_404_naming_the_model_unknown_is_its_own_outage_code(
     from rememberstack.spine.identity_convergence import jev_unavailable
 
     error = TypeSafeProviderError(
-        f"TypeSafe returned {status_code}: {body}", status_code=status_code
+        "TypeSafe route failure",
+        status_code=status_code,
+        model_unknown=status_code is not None
+        and reports_unknown_model(
+            status_code=status_code,
+            body=json.loads(body) if body.startswith("{") else body,
+        ),
     )
     assert JEV_MODEL_UNKNOWN == "identity_jev_model_unknown"
     assert jev_model_unknown(error=error) is unknown
@@ -1553,7 +1560,13 @@ def test_a_refused_jev_call_fails_only_its_pair(
     def script(state: Mapping[str, Any]) -> Any:
         names = {state["entity_a"]["names"][0], state["entity_b"]["names"][0]}
         if "Bad" in names:
-            return ProviderCallError(body, status_code=status_code)
+            return ProviderCallError(
+                "Jev route failure",
+                status_code=status_code,
+                model_unknown=reports_unknown_model(
+                    status_code=status_code, body=json.loads(body)
+                ),
+            )
         return identity_answer(
             choice="insufficient", p_same=0.1, p_different=0.1, p_insufficient=0.8
         )

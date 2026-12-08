@@ -26,7 +26,7 @@ D167 changes recognition on purpose, so its branch replaced only the
 baseline's ``resolution_decisions`` rows with what these stages persist under
 D167 (the same entities, with later mentions recorded as T0
 ``document_replay`` decisions). D171 advances those rows' resolver version to
-``resolver-2026.12b``. D175 updates the fact audit rows to the durable Jev
+``resolver-2026.12c``. D175 updates the fact audit rows to the durable Jev
 versions. The convergence count and ``origin_main_sha`` are still main's.
 """
 

@@ -29,6 +29,8 @@ from rememberstack.model import ProviderInvalidResponseError
 from rememberstack.model.provider_cost import issue_provider_call
 from rememberstack.model.provider_cost import IssuedProviderCall
 from rememberstack.model.provider_cost import ProviderCostEvidenceRejected
+from rememberstack.ports.systemone import jev_served_as_requested
+from rememberstack.ports.systemone import reports_unknown_model
 from rememberstack.ports.systemone import SystemOnePort
 
 
@@ -77,6 +79,10 @@ class TypeSafeSettings(BaseSettings):
 
 
 _JEV_RELEASE = re.compile(r"jev-(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+_JEV_SERVING_MODEL = re.compile(
+    r"typesafe/jev-(?:latest|(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    r"(?:\.(?:0|[1-9][0-9]*))?(?:-[0-9]{8})?)"
+)
 
 
 def jev_wire_model_id(*, release: str, route: Literal["typesafe", "openrouter"]) -> str:
@@ -214,7 +220,6 @@ class TypeSafeSystemOneClient(SystemOnePort):
         reported_cost = self._settings.route == "openrouter"
         timeout = timeout_s if timeout_s is not None else self._settings.timeout_s
         retry_delays = (0.5, 1.0, 2.0)
-        last_error: Exception | None = None
         backup_eligible = True
 
         for attempt, delay in enumerate((0.0, *retry_delays)):
@@ -226,43 +231,56 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 model=target_model,
                 unit=None if reported_cost else "input_token",
             )
+            response = None
+            transport_failure = None
             try:
                 response = self._client.post(
                     url, headers=headers, json=payload, timeout=timeout
                 )
-            except (httpx.TimeoutException, httpx.NetworkError) as error:
+            except (  # error-contract: raised later without a transport exception chain
+                httpx.HTTPError,
+                httpx.InvalidURL,
+            ) as error:
+                retryable_transport = isinstance(
+                    error, (httpx.TimeoutException, httpx.NetworkError)
+                )
                 connection_failure = isinstance(
                     error, (httpx.ConnectError, httpx.ConnectTimeout)
                 )
                 backup_eligible = backup_eligible and connection_failure
-                last_error = error
-                if attempt < len(retry_delays):
+                if retryable_transport and attempt < len(retry_delays):
                     continue
                 error_type = (
                     TypeSafeUnavailableError
                     if backup_eligible
                     else TypeSafeProviderError
                 )
-                raise error_type(
-                    f"TypeSafe request failed after {len(retry_delays)} retries: {error}"
-                ) from error
+                transport_failure = error_type(
+                    "TypeSafe transport failed",
+                    transport_unavailable=retryable_transport
+                    or isinstance(error, httpx.RemoteProtocolError),
+                )
+            if transport_failure is not None:
+                raise transport_failure
+            assert response is not None
 
-            transient_status = response.status_code in (429, 500, 502, 503, 504, 529)
-            retry_body: object = None
-            if transient_status:
+            status = response.status_code
+            transient_status = status in (429, 500, 502, 503, 504, 529)
+            error_body: object = None
+            if status >= 400:
                 try:
-                    retry_body = response.json(
+                    error_body = response.json(
                         parse_int=provider_json_integer,
                         object_pairs_hook=ProviderJsonFields,
                     )
-                except ValueError:
+                except (ValueError, RecursionError):
                     pass
-            accounting_body: object = retry_body
+            accounting_body: object = error_body
             unbilled = False
             if call is not None:
                 try:
                     accounting_body = provider_accounting_json(response)
-                except ValueError:
+                except (ValueError, RecursionError):
                     accounting_body = None
                 if (
                     reported_cost
@@ -273,19 +291,18 @@ class TypeSafeSystemOneClient(SystemOnePort):
                 ):
                     call.unbilled()
                     unbilled = True
-            if transient_status:
-                # Ambiguous cost cannot resolve the slot, but any completion
-                # fields still prevent retrying a potentially billed request.
-                if isinstance(retry_body, dict) and (
-                    any(key in retry_body for key in ("answers", "usage"))
-                    or (reported_cost and has_wrapped_provider_charge(retry_body))
-                ):
-                    failure = TypeSafeProviderError(
-                        "TypeSafe error response carried completion accounting",
-                        status_code=response.status_code,
-                    )
+            if status >= 400:
+                failure_usage = None
+                billed = isinstance(error_body, dict) and (
+                    any(key in error_body for key in ("usage", "answers"))
+                    or (reported_cost and has_wrapped_provider_charge(error_body))
+                )
+                if billed:
+                    # Completion evidence makes the call terminal for the
+                    # adapter, even when accounting cannot resolve the slot.
+                    accounting_failure = None
                     try:
-                        failure.usage = _typesafe_usage(
+                        failure_usage = _typesafe_usage(
                             body=accounting_body,
                             target_model=target_model,
                             elapsed_s=time.monotonic() - started_at,
@@ -295,84 +312,57 @@ class TypeSafeSystemOneClient(SystemOnePort):
                             call=call,
                             response=response,
                             body=accounting_body,
-                            usage=failure.usage,
+                            usage=failure_usage,
                             reported_cost=reported_cost,
                             failed=not unbilled,
                         )
-                    except (
+                    except (  # error-contract: raised later with the HTTP status
                         ProviderAccountingError,
                         ProviderCostEvidenceRejected,
                     ) as error:
-                        if call is None:
-                            raise
-                        raise failure from error
-                    raise failure
-                unavailable = response.status_code in (429, 529) and isinstance(
-                    retry_body, dict
-                )
-                backup_eligible = backup_eligible and unavailable
+                        accounting_failure = error
+                    if accounting_failure is not None:
+                        accounting_failure.status_code = status
+                        accounting_failure.add_note(f"TypeSafe returned HTTP {status}")
+                        raise accounting_failure
+                elif transient_status and attempt < len(retry_delays):
+                    backup_eligible = (
+                        backup_eligible
+                        and status in (429, 529)
+                        and isinstance(error_body, dict)
+                    )
+                    continue
                 error_type = (
                     TypeSafeUnavailableError
-                    if backup_eligible
+                    if not billed
+                    and backup_eligible
+                    and status in (429, 529)
+                    and isinstance(error_body, dict)
                     else TypeSafeProviderError
                 )
-                last_error = error_type(
-                    f"TypeSafe returned {response.status_code}: {response.text}",
-                    status_code=response.status_code,
+                raise error_type(
+                    f"TypeSafe returned {status}",
+                    status_code=status,
+                    usage=failure_usage,
+                    model_unknown=reports_unknown_model(
+                        status_code=status,
+                        body=error_body if error_body is not None else response.text,
+                    ),
                 )
-                if attempt < len(retry_delays):
-                    continue
-                raise last_error
-
-            if response.status_code >= 400:
-                failure = TypeSafeProviderError(
-                    f"TypeSafe returned {response.status_code}: {response.text}",
-                    status_code=response.status_code,
-                )
-                if (
-                    call is not None
-                    and isinstance(accounting_body, dict)
-                    and (
-                        "usage" in accounting_body
-                        or (
-                            reported_cost
-                            and has_wrapped_provider_charge(accounting_body)
-                        )
-                    )
-                ):
-                    try:
-                        failure.usage = _typesafe_usage(
-                            body=accounting_body,
-                            target_model=target_model,
-                            elapsed_s=time.monotonic() - started_at,
-                            reported_cost=reported_cost,
-                        )
-                        _record_cost(
-                            call=call,
-                            response=response,
-                            body=accounting_body,
-                            usage=failure.usage,
-                            reported_cost=reported_cost,
-                            failed=not unbilled,
-                        )
-                    except (
-                        ProviderAccountingError,
-                        ProviderCostEvidenceRejected,
-                    ) as error:
-                        raise failure from error
-                raise failure
 
             elapsed_s = time.monotonic() - started_at
+            data = None
             try:
                 data = response.json(parse_int=provider_json_integer)
-                accounting = accounting_body if call else data
-            except Exception as error:
+            except (ValueError, RecursionError):
+                pass
+            if not isinstance(data, dict):
                 raise ProviderAccountingError(
-                    f"TypeSafe returned malformed JSON: {error}"
-                ) from error
+                    "TypeSafe response requires a JSON object"
+                )
 
             call_usage = _typesafe_usage(
-                body=accounting,
+                body=accounting_body if call is not None else data,
                 target_model=target_model,
                 elapsed_s=elapsed_s,
                 reported_cost=reported_cost,
@@ -380,7 +370,7 @@ class TypeSafeSystemOneClient(SystemOnePort):
             _record_cost(
                 call=call,
                 response=response,
-                body=data,
+                body=accounting_body,
                 usage=call_usage,
                 reported_cost=reported_cost,
             )
@@ -393,8 +383,6 @@ class TypeSafeSystemOneClient(SystemOnePort):
 
             return answers, call_usage
 
-        if last_error is not None:
-            raise last_error
         raise TypeSafeProviderError("TypeSafe request failed")
 
     def close(self) -> None:
@@ -461,15 +449,27 @@ def _typesafe_usage(
     if not isinstance(body, Mapping) or not isinstance(body.get("usage"), Mapping):
         raise ProviderAccountingError("TypeSafe response carries no token usage")
     usage = body["usage"]
-    if reported_cost and (
-        "output_tokens" not in usage
-        or not isinstance(body.get("model"), str)
-        or not str(body.get("model")).strip()
-    ):
+    if reported_cost and "output_tokens" not in usage:
         # OpenRouter's schema requires both; a default would under-record
         # output tokens or attribute the call to the configured alias.
         raise ProviderAccountingError(
-            "OpenRouter System One response lacks output tokens or the serving model"
+            "OpenRouter System One response lacks output tokens"
+        )
+    served_model = body.get("model", None if reported_cost else target_model)
+    if not isinstance(served_model, str) or not served_model:
+        raise ProviderAccountingError("TypeSafe response requires a serving model")
+    model_name = served_model
+    if not reported_cost and not model_name.startswith("typesafe/"):
+        model_name = f"typesafe/{model_name}"
+    if target_model in {"jev-latest", "typesafe/jev-latest"}:
+        trusted = _JEV_SERVING_MODEL.fullmatch(model_name) is not None
+    else:
+        trusted = jev_served_as_requested(
+            served_model=model_name, wire_model=target_model
+        )
+    if not trusted:
+        raise ProviderAccountingError(
+            "TypeSafe serving model does not match the requested route model"
         )
     incoming = usage.get("input_tokens")
     outgoing = usage.get("output_tokens", 0)
@@ -482,10 +482,8 @@ def _typesafe_usage(
         raise ProviderAccountingError("TypeSafe response carries no valid token usage")
     if reported_cost:
         # OpenRouter returns the canonical serving model; record it verbatim.
-        model_name = str(body["model"])
         cost_usd = _reported_cost(raw=usage.get("cost"))
     else:
-        model_name = f"typesafe/{body.get('model') or target_model}"
         cost_usd = Decimal(incoming) * Decimal("0.000000042")
     return ProviderCallUsage(
         model_name=model_name,
@@ -500,13 +498,12 @@ def _reported_cost(*, raw: object) -> Decimal:
     """Parse OpenRouter's billed ``usage.cost``; absence is an accounting gap."""
     if isinstance(raw, bool) or not isinstance(raw, (int, float, str, Decimal)):
         raise ProviderAccountingError("OpenRouter System One response carries no cost")
+    cost = None
     try:
         cost = provider_decimal(str(raw))
-    except InvalidOperation as error:
-        raise ProviderAccountingError(
-            "OpenRouter System One response carries an invalid cost"
-        ) from error
-    if not cost.is_finite() or cost < 0:
+    except InvalidOperation:
+        pass
+    if cost is None or not cost.is_finite() or cost < 0:
         raise ProviderAccountingError(
             "OpenRouter System One response carries an invalid cost"
         )
