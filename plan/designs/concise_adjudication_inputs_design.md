@@ -50,8 +50,9 @@ order, `S1`, `S2`, …) and carries the shared compact provenance shape alongsid
   (one-shot uploads store a SHA-256 content hash in `source_ref`), (3)
   `documents.source_uri`, (4) `document_metadata.file_name`, trimmed, control
   chars collapsed, with **URL sanitization** (if the value carries a
-  `<scheme>://` authority, strip userinfo, query string, and fragment before
-  clipping), max 256 chars; omitted when absent.
+  `<scheme>://` authority **or** a scheme-relative `//<authority>` prefix,
+  strip userinfo, query string, and fragment before clipping), max 256 chars;
+  omitted when absent.
 - `tags`: distinct `tags.name` values attached to `doc_id` via `document_tags`,
   sorted by `(lower(name), name)`, capped at 16 (each max 128 chars); omitted
   when empty.
@@ -61,19 +62,27 @@ order, `S1`, `S2`, …) and carries the shared compact provenance shape alongsid
   non-blank and distinct or whichever is present, control chars collapsed,
   capped at 5 (each max 128 chars); omitted when empty.
 
-**Version attribution and multi-version conflicts.** For each claim in the
-snapshot, its carrying version is its origin chunk's version
+**Version attribution and multi-version / unresolved-carrier consensus.** For
+each claim in the snapshot, its carrying version is its origin chunk's version
 (`chunks.version_id`) when that version is live and visible
 (`document_versions.deleted_at IS NULL` and ready current representation), else
 a deterministically chosen eligible live carrying version from `chunk_claims`
 (`document_versions.deleted_at IS NULL`, ready current representation, ordered
-by `version_no DESC, version_id DESC LIMIT 1`). When claims for one `doc_id` in
-a snapshot resolve to multiple distinct live carrying versions, lineage-level
-fields (`source_kind`, `tags`) stay, and any version-level field (`title`,
-`location`, `authors`) whose resolved values disagree across those represented
-versions is **omitted** rather than attributing one version's author or path to
-older claims. `ingest_principals` (`kind` and `external_ref`) is **never**
-included: `external_ref` is opaque erasable PII whose deletion does not run
+by `version_no DESC, version_id DESC LIMIT 1`). For a non-tombstoned lineage
+(`documents.deleted_at IS NULL`), lineage-level fields (`source_kind`, `tags`)
+always apply; version-level fields (`title`, `location`, `authors`) require
+**complete carrier consensus** across all claims attached to that `doc_id` in
+the snapshot:
+- if **any** attached claim lacks an eligible live carrying version (for
+  example, an uncopied claim from an independently tombstoned version beside a
+  claim carried by a later live version), **omit all version-level fields**
+  (`title`, `location`, `authors`) on that `S`-handle while keeping
+  lineage-level fields (`source_kind`, `tags`);
+- if all attached claims resolve to live carrying versions but their resolved
+  values disagree on a version-level field (`title`, `location`, or `authors`),
+  omit that conflicting field rather than attributing one version's author or
+  path to older claims.
+`ingest_principals` (`kind` and `external_ref`) is **never** included: `external_ref` is opaque erasable PII whose deletion does not run
 `_CLEAR_APPLICATION_INPUTS`, and machine credentials are not document authors.
 Provenance is written once per `S`-handle rather than repeated on every claim
 row (`source_said_at` remains per claim).
@@ -127,7 +136,14 @@ The renderer/response-adapter version (`PROMPT_RENDERER_VERSION`,
 (`snapshot_hash`) together with the engine and question identity; D174 keeps
 durable `adjudicator_version` and `active_flush_version()` unchanged so applied
 receipts, reused claims, queued flush work, and pending heads remain
-compatible with zero rollout ceremony. No new registry is required. Deterministically
+compatible under the standard quiescent worker cutover
+([packaging §6](packaging_distribution_design.md#6-releases-upgrades-portability)),
+with a bounded consequence if two worker versions briefly overlap on one head
+(at most one extra re-prepare or one old-contract apply on that head).
+`FactAdjudicator.drain()` caps consecutive `input_hash` mismatch retries per
+head at **3 per delivery** (deferring to normal retry backoff thereafter) so
+flapping tag writes cannot spin a delivery indefinitely. No new registry is
+required. Deterministically
 rebuild mappings from frozen inputs, or store them as part of the same prepared
 payload if necessary; no independently mutable mapping table or second content
 cache. A retry of an attempt preserves mappings. A new attempt cannot consume a
@@ -153,14 +169,20 @@ automatically clears `prepared`, `decision`, `attempt_id`, and `input_hash`
 whenever any referenced source document is forgotten; and during the D159
 hide-to-sweep interval, the `deleted_at IS NULL` check prevents hidden sources'
 metadata from entering any new attempt. Outbound provenance follows the
-deployment's configured provider retention policy (including both Jev, prompt,
-and optional backup paths), URL-valued locations strip credentials/queries/fragments,
-and provider error diagnostics/logs/`processing_state.last_error` are
-content-free (status, typed error code, route, and request ID only — never raw
-response bodies) so an error echoing document B's metadata while processing
-document A cannot persist B's data outside forget ownership. Because
-`ingest_principals` is excluded, principal deletion cannot strand erasable PII
-in `fact_applications.prepared`.
+deployment's configured provider retention policy (including Jev, prompt,
+account-level Safety Retention, and optional backup paths), URL-valued
+locations (`<scheme>://` and scheme-relative `//`) strip
+credentials/queries/fragments, and provider error diagnostics, validation
+errors, exception chains, logs, and `processing_state.last_error` are
+content-free (status, typed error code, field name/expected constraint, route,
+and request ID only — never raw response bodies or rejected provider output
+values; in-memory `jev_model_unknown` classification runs before redaction) so
+an error or invalid HTTP 200 answer echoing document B's metadata while
+processing document A cannot persist B's data outside forget ownership. Opt-in
+raw-completion capture (`adapters/openrouter.py`) writes outside D159's sweep
+and must remain disabled in deployments subject to D159 erasure (or omit/redact
+requests carrying provenance). Because `ingest_principals` is excluded,
+principal deletion cannot strand erasable PII in `fact_applications.prepared`.
 If diagnostic fixtures retain source text, existing deletion and fixture policies
 apply. No new data store, model call, lock spanning inference or scheduler.
 
@@ -175,11 +197,14 @@ apply. No new data store, model call, lock spanning inference or scheduler.
   including D174 hide-to-sweep tests (a new attempt on a surviving document
   during hide-to-sweep emits bare `{"handle": "S<n>"}` for the hidden source,
   and a late reply to an earlier mixed-source attempt fails revalidation),
-  multi-version lineage field omission on conflict, URL sanitization,
-  content-free provider diagnostics on errors echoing synthetic source markers,
-  and maximum-size plus instruction-like metadata tests under the 8,000-char
-  aggregate budget through both engines while preserving complete evidence
-  membership.
+  multi-version lineage and unresolved-carrier omission on conflict, URL
+  sanitization for both `<scheme>://` and scheme-relative `//` URLs,
+  content-free diagnostics on both HTTP error bodies and invalid HTTP 200
+  answers echoing synthetic source markers on both engines, per-delivery
+  hash-mismatch retry cap (3) under flapping tag writes, overlapping old/new
+  worker rollout safety, and maximum-size plus instruction-like metadata tests
+  under the 8,000-char aggregate budget through both engines while preserving
+  complete evidence membership.
 - Measure complete rendered input plus schema tokens against the full snapshot
   on representative small/large inputs. Label reconstructed fixtures honestly.
 - Run D120 assertion-preservation scenarios. Mock outputs prove translation and

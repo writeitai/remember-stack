@@ -210,12 +210,16 @@ extracted `claim_text` or breaking D56 reuse. Because tag writes enqueue no
 jobs and do not enter D166's `decision_state_hash`, changing tags on an
 already-processed document does not retroactively re-run completed recognitions
 or applied facts, and does not invalidate cached `identity_pair_verdicts` (which
-see updated tags only on a later cache miss). **In-flight fact-adjudication
-cutoff:** under D118's lock posture (no lock held across inference), `apply()`'s
-final locked `application_snapshot()` read is the cutoff — a tag write visible
-before that read changes `snapshot_hash` on an unapplied in-flight attempt and
-causes its normal bounded CAS retry with the new tags; a tag write committed
-after `apply()` commits has no effect on the settled fact.
+see updated tags only on a later cache miss). **In-flight fact-adjudication cutoff:** under D118's lock posture (no lock
+held across inference), the cutoff is the provenance read supplying the hashed
+tag values inside `apply()`'s final locked `application_snapshot()` — a tag
+write visible before that read that changes the retained hashed tag set on an
+unapplied in-flight attempt triggers a hash-mismatch retry (capped at **3
+consecutive retries per head per delivery** before yielding to normal retry
+backoff, so flapping tags cannot spin a delivery indefinitely). Tag
+description-only edits, tags outside the retained set (past the 16-tag cap or
+trimmed by the aggregate budget), and tag writes committed after `apply()`
+commits leave the hash and settled facts untouched.
 
 ### 3.5 Archive and forget
 

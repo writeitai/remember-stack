@@ -781,9 +781,9 @@ high one.
     `documents.source_ref` **only when `documents.source_kind != 'upload'`**
     (one-shot uploads store a SHA-256 content hash in `source_ref`), (3)
     `documents.source_uri`, (4) `document_metadata.file_name`, trimmed, control
-    chars collapsed, with **URL sanitization** (if `<scheme>://` authority, strip
-    userinfo, query string, and fragment before clipping), max 256 chars (omitted
-    when absent);
+    chars collapsed, with **URL sanitization** (if `<scheme>://` authority
+    **or** scheme-relative `//<authority>` prefix, strip userinfo, query string,
+    and fragment before clipping), max 256 chars (omitted when absent);
   - `tags`: distinct `tags.name` values on `doc_id` via `document_tags`, sorted by
     `(lower(name), name)`, capped at 16 (each max 128 chars; omitted when empty);
   - `authors`: distinct formatted strings from `document_people` (`role = 'author'`)
@@ -917,8 +917,13 @@ forward answer is every pair's verdict and a merge rests on one order.
 
 The job uses the deployment's System One configuration from D126 (`TypeSafeSettings`,
 the OpenRouter route by default, and zero-data-retention routing — ZDR, OpenRouter's
-mode in which the provider keeps no copy of the request — with its refusals), whether
-or not fact adjudication uses Jev. It is composed with the **primary Jev client only**:
+mode in which the provider keeps no copy of the request — with its refusals and
+account-level Safety Retention caveat,
+[Jev adjudication §2](jev_adjudication_design.md#system-one-through-openrouter):
+`zdr: true` is necessary but not sufficient for strict zero retention unless the
+account or key guardrail also excludes Safety Retention endpoints for "All other
+models", and outbound provenance follows the deployment's configured retention
+policy), whether or not fact adjudication uses Jev. It is composed with the **primary Jev client only**:
 the optional D126 availability backup (`REMEMBERSTACK_TYPESAFE_BACKUP=openai_decisions`)
 is never used for identity, because its probabilities are not calibrated against these
 thresholds and would be cached under the pinned release's key. There is no generative
@@ -1979,9 +1984,12 @@ exact attribution per call, the decision adds the capture.
     document); a cleared entity's pair is asked again once its profile republishes.
   - Explicit decisions store no caller identity and no caller-written text (§8.4).
   - States are sent through the deployment's configured System One route under its
-    configured retention policy (D126), and are not stored. Provider error
-    diagnostics and `processing_state.last_error` are content-free (status, typed
-    error code, route, and request ID only — never raw response bodies).
+    configured retention policy (D126, including account-level Safety Retention
+    settings), and are not stored. Provider error diagnostics, validation errors,
+    exception chains, and `processing_state.last_error` are content-free (status,
+    typed error code, field name/expected constraint, route, and request ID only —
+    never raw response bodies or rejected output values; `jev_model_unknown`
+    classification in §7.3 runs in memory before redacting the error text).
   - Forget's existing scrubs (merge-event evidence, exclusion reasons) cover the other
     rows; they never clear `merge_events.reversed_by` (§8.4). Two sweeps hold the
     epoch shared and can run together, so the merge-event scrub locks the
@@ -2152,11 +2160,13 @@ re-embedding and label repair any merge already causes.
 **Unit.** Canonical pair ordering; byte-deterministic state rendering and truncation
 (including D174 document provenance fallback `source_path` → non-upload `source_ref`
 → `source_uri` → `file_name`, SHA-256 upload skip, URL credential/query/fragment
-sanitization, case-insensitive sorted tags cap 16, ordered authors cap 5,
-control-char collapsing, 2,000-char-per-side aggregate budget with deterministic
-trimming preserving forward/reverse swap symmetry, provenance hydrated only on
-cache misses and never inside `_merge_pair`, content-free provider error
-diagnostics on echoed markers, and exclusion of `ingest_principals`);
+sanitization for both `<scheme>://` and scheme-relative `//` URLs, case-insensitive
+sorted tags cap 16, ordered authors cap 5, control-char collapsing,
+2,000-char-per-side aggregate budget with deterministic trimming preserving
+forward/reverse swap symmetry, provenance hydrated only on cache misses and never
+inside `_merge_pair`, content-free provider and validation diagnostics on both HTTP
+error bodies and invalid HTTP 200 answers echoing synthetic markers while preserving
+`jev_model_unknown` classification, and exclusion of `ingest_principals`);
 verdict-key, decision-state (exactly the §6 tuple, linking facts included when the
 pair has any; the alias digest independent of order and repeats) and generation
 hashing; the reverse order asked only after a valid forward `same` — never after a

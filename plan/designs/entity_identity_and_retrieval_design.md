@@ -777,8 +777,8 @@ absent or empty optional fields):
   (one-shot uploads store a SHA-256 content hash in `source_ref`), (3)
   `documents.source_uri`, (4) `document_metadata.file_name`, trimmed, control
   chars collapsed, with **URL sanitization** (if the value carries a
-  `<scheme>://` authority, strip userinfo, query string, and fragment before
-  clipping), max 256 chars.
+  `<scheme>://` authority **or** a scheme-relative `//<authority>` prefix,
+  strip userinfo, query string, and fragment before clipping), max 256 chars.
 - `tags`: distinct `tags.name` values attached to `doc_id` via `document_tags`,
   sorted by `(lower(name), name)`, capped at 16 (each max 128 chars).
 - `authors`: distinct formatted strings from `document_people`
@@ -822,12 +822,20 @@ first, then candidates in T3-relevance order (`C1`, `C2`, …), then each
 candidate's `sources[]` in rank order. When the cap would be exceeded, fields
 are trimmed deterministically from lowest-priority source entries backward
 without ever dropping any candidate or claim: (1) drop `authors`, (2) trim
-`tags` from the tail to empty, (3) drop `title`, (4) drop `location` (keeping
-`source_kind`). Outbound provenance follows the deployment's configured System
-One retention policy (D126); the rendered T4 state is never persisted in
-`resolution_decisions.features`, and System One provider error diagnostics and
-`processing_state.last_error` are content-free (status, typed error code,
-route, and provider request ID only — never raw response bodies).
+`tags` from the tail to empty, (3) drop `title`, (4) drop `location`, and
+(5) if still above 4,000 chars (for example at `blocking_limit = 21`, where
+64 `source_kind` strings can exceed 4,000 chars), drop `source_kind`, then
+`date`, and finally trailing candidate `sources[]` entries (preserving
+`mention.source` first and never dropping any candidate itself), strictly
+guaranteeing total provenance `<= 4,000` chars for every valid
+`blocking_limit`. Outbound provenance follows the deployment's configured
+System One retention policy (D126, including account-level Safety Retention
+settings); the rendered T4 state is never persisted in
+`resolution_decisions.features`, and System One provider error diagnostics,
+validation errors, exception chains, and `processing_state.last_error` are
+content-free (status, typed error code, field name/expected constraint, route,
+and provider request ID only — never raw response bodies or rejected output
+values; `jev_model_unknown` classification runs in memory before redaction).
 
 **Options.** One handle per selectable candidate, `NEW` ("evidence shows the
 mention refers to something different from every candidate") and `UNSURE`
@@ -1487,8 +1495,11 @@ includes four provenance strata:
    `kind:*` tags);
 2. cross-container same-name hard negatives (distinct local or project-scoped
    names such as numbered decisions or services across distinct
-   repositories/containers, measured through production routing including T3,
-   with any T3 sole-candidate bypass residual reported in pooled D22 results);
+   repositories/containers, measured through production routing including T3;
+   because same-lemma negatives are hard canaries in D22 calibration, any
+   measured cross-container T3 bypass **blocks release** of D174's T4
+   threshold until either T3 is adjusted or the owner records an explicit
+   scoped diagnostic disposition in `benchmarks/d167.md`);
 3. cross-container same-referent positives (shared people, external
    organizations or tools across distinct containers);
 4. same-container same-name hard negatives (confirming shared project/tags do
@@ -1891,15 +1902,17 @@ generations are abandoned, not dual-run. Sequencing:
   deterministic eligible `chunk_claims` occurrence), tie-break multi-claim
   candidate documents by highest-ranked salient fact's first supporting
   `claim_id`, skip the SHA-256 `source_ref` on `source_kind='upload'`, sanitize
-  URL userinfo/query/fragment in `location`, fall back cleanly from
+  URL userinfo/query/fragment in `location` for both `<scheme>://` and
+  scheme-relative `//` URLs, fall back cleanly from
   `source_path` → non-upload `source_ref` → `source_uri` → `file_name`, sort
   tags case-insensitively (cap 16), cap authors at 5 in `ordinal` order,
-  enforce the 4,000-char aggregate provenance budget with deterministic trimming
-  on max-size and instruction-like inputs while preserving all candidates,
-  never include `ingest_principals`, exclude archived/tombstoned sources, never
-  persist provenance text in `resolution_decisions.features`, and produce
-  content-free provider diagnostics when an error echoes a synthetic source
-  marker.
+  enforce the 4,000-char aggregate provenance budget strictly (including a
+  stress test at `blocking_limit = 21` with max-size and instruction-like
+  inputs while preserving all candidates), never include `ingest_principals`,
+  exclude archived/tombstoned sources, never persist provenance text in
+  `resolution_decisions.features`, and produce content-free provider and
+  validation diagnostics when an HTTP error body or invalid HTTP 200 answer
+  echoes a synthetic source marker.
 - In one document, the first decision for a name anchors it: a later exact
   repeat after a mint, a T3 match or a confident T4 match uses document-local T0
   with no provider call. A first-session "Caroline" produces one entity, not one

@@ -6614,10 +6614,12 @@ fact engine is selected.
 
 > **Amended by [D174](#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication) (2026-12-08).**
 > Fact adjudication `sources[]` carries bounded document provenance
-> (`source_kind`, `title`, `location` with URL sanitization, `tags`, `authors`;
-> tombstoned sources omitted, excluding `ingest_principals`, 8,000-char
+> (`source_kind`, `title`, `location` with URL sanitization for `<scheme>://`
+> and scheme-relative `//`, `tags`, `authors`; tombstoned sources retain bare
+> `{"handle": "S<n>"}` handles, excluding `ingest_principals`, 8,000-char
 > aggregate budget), `match` and prompt instructions explain cross-source
-> provenance, provider diagnostics are content-free, and the **attempt**
+> provenance, provider and validation diagnostics are content-free, `drain()`
+> caps consecutive hash-mismatch retries at 3 per delivery, and the **attempt**
 > contract advances (`concise-handles-3`,
 > `jev-adjudicator-2026.12a:choice-match-4`, `fact-prompt-v2`) while durable
 > `adjudicator_version` and `active_flush_version()` stay unchanged so applied
@@ -8727,8 +8729,9 @@ identified inside those entries. D147's context/work/portable-store seams are re
 > headers, embeddings or D166's `decision_state_hash`, and tag writes still
 > create no version, enqueue zero background jobs, and never re-run completed
 > recognitions, cached D166 pair verdicts or applied facts (a tag write visible
-> before an unapplied in-flight fact attempt's final `apply()` snapshot read
-> triggers its normal bounded CAS retry; D156 design §3.4). Everything else in
+> before the provenance read in an unapplied in-flight fact attempt's final
+> `apply()` snapshot that changes its retained hashed tags triggers a
+> hash-mismatch retry, capped at 3 per head per delivery; D156 design §3.4). Everything else in
 > this entry (registry, lineage assignments, filters, contradiction disclosure,
 > honest empties) stands.
 
@@ -10370,8 +10373,9 @@ or fact adjudication.
      `documents.source_ref` **only when `documents.source_kind != 'upload'`**
      (one-shot uploads store a 64-char SHA-256 `content_hash` in `source_ref`),
      (c) `documents.source_uri`, (d) `document_metadata.file_name`, with
-     **URL sanitization** (if `<scheme>://` authority, strip userinfo, query
-     string, and fragment before clipping), max 256 chars; omitted when absent.
+     **URL sanitization** (if `<scheme>://` authority **or** scheme-relative
+     `//<authority>` prefix, strip userinfo, query string, and fragment before
+     clipping), max 256 chars; omitted when absent.
    - `tags`: distinct `tags.name` rows for `doc_id` from `document_tags`,
      sorted by `(lower(name), name)`, capped at 16 (each max 128 chars; omitted
      when empty).
@@ -10395,8 +10399,12 @@ or fact adjudication.
    assertion's source prioritized first, then `S1`, `S2`, …). When exceeded,
    fields trim deterministically from lowest-priority sources backward without
    dropping any candidate, claim, or `S`-handle: (1) drop `authors`, (2) trim
-   `tags` from the tail to empty, (3) drop `title`, (4) drop `location` (and
-   `source_kind` only at extreme source counts in fact adjudication).
+   `tags` from the tail to empty, (3) drop `title`, (4) drop `location`, and
+   (5) if still above budget (for example at `blocking_limit = 21` in T4 or
+   extreme source counts in fact adjudication), drop `source_kind`, then `date`
+   and trailing candidate `sources[]` entries in T4 (preserving
+   `mention.source` first and never dropping any candidate itself) so total
+   provenance is strictly within budget for every valid limit.
 2. **Surface `document_people` authors; exclude `ingest_principals`; enforce
    content-free diagnostics.** `document_people` (`role = 'author'`) is
    human-readable content provenance already erased by D159 document forget.
@@ -10405,13 +10413,19 @@ or fact adjudication.
    automated syncs use `api_credential`/`service`, and principal deletion does
    not run `_CLEAR_APPLICATION_INPUTS` on `fact_applications.prepared`.
    Outbound provenance follows each stage's configured provider retention
-   policy (System One route/ZDR, optional `openai_decisions` backup, or
-   `ModelProviderPort` in prompt/fallback mode). Provider error exceptions,
-   warning logs, and persisted `processing_state.last_error` must be
-   **content-free** (status code, typed error code, route, and provider request
-   ID only — never raw HTTP response bodies), so an upstream error echoing
-   document B's metadata while processing document A never persists B's data
-   outside forget ownership.
+   policy (System One route/ZDR including account-level Safety Retention
+   settings, optional `openai_decisions` backup, or `ModelProviderPort` in
+   prompt/fallback mode). Provider error exceptions, validation/translation
+   errors, exception chains, warning logs, and persisted
+   `processing_state.last_error` must be **content-free** (status code, typed
+   error code, field name/expected constraint, route, and provider request ID
+   only — never raw HTTP response bodies or rejected provider output values;
+   in-memory `jev_model_unknown` classification runs before redaction), so an
+   upstream error or invalid HTTP 200 answer echoing document B's metadata
+   while processing document A never persists B's data outside forget
+   ownership. Opt-in raw-completion capture (`adapters/openrouter.py`) writes
+   outside D159's sweep and must remain disabled in deployments subject to D159
+   erasure (or omit/redact requests carrying provenance).
 3. **Three model-decided stages updated; E2 extraction unchanged.**
    - **T4 entity recognition (`recognition_question.py`, `resolver.py`):**
      adds `mention.source` (with `date` from `claim.asserted_at`) and, for each
@@ -10445,18 +10459,25 @@ or fact adjudication.
      (`fact_application_inputs.py`, `concise_adjudication.py`,
      `fact_adjudication.py`):** populates each `S`-handle in
      `presentation["sources"]` once per distinct live `doc_id` with
-     `{handle, source_kind, title, location, tags, authors}` (omitting any
-     version-level field whose values disagree across multiple live carrying
-     versions of that `doc_id` in the snapshot, and emitting bare
-     `{"handle": "S<n>"}` for tombstoned lineages during D159's hide-to-sweep
-     interval), and updates both the Jev `match` and generative prompt
-     instructions to use `sources` as untrusted context. Durable
-     `adjudicator_version` and `active_flush_version()` stay unchanged; only
-     the attempt contract (`PROMPT_RENDERER_VERSION`, `JEV_ADJUDICATOR_VERSION`,
-     prompt question identity) advances inside `snapshot_hash()`, keeping
-     applied receipts, reused claims, queued flush work, and pending heads
-     100% compatible. D159 forget's `_CLEAR_APPLICATION_INPUTS` scrubs
-     `prepared` automatically with no new forget SQL.
+     `{handle, source_kind, title, location, tags, authors}` (omitting all
+     version-level fields if any attached claim for that `doc_id` lacks an
+     eligible live carrier, omitting any individual version-level field whose
+     values disagree across multiple live carrying versions of that `doc_id`,
+     and emitting bare `{"handle": "S<n>"}` for tombstoned lineages during
+     D159's hide-to-sweep interval), and updates both the Jev `match` and
+     generative prompt instructions to use `sources` as untrusted context.
+     Durable `adjudicator_version` and `active_flush_version()` stay unchanged;
+     only the attempt contract (`PROMPT_RENDERER_VERSION`,
+     `JEV_ADJUDICATOR_VERSION`, prompt question identity) advances inside
+     `snapshot_hash()`, keeping applied receipts, reused claims, queued flush
+     work, and pending heads compatible under quiescent worker cutover
+     ([packaging §6](plan/designs/packaging_distribution_design.md#6-releases-upgrades-portability);
+     if old and new workers briefly overlap on one head, the bounded
+     consequence is at most one extra re-prepare or one old-contract apply on
+     that head). `drain()` caps consecutive `input_hash` mismatch retries at
+     **3 per head per delivery** before deferring to normal retry backoff. D159
+     forget's `_CLEAR_APPLICATION_INPUTS` scrubs `prepared` automatically with
+     no new forget SQL.
    - **E2 extraction (`workers/e2.py`, `workers/e1.py`) — deliberate non-goal:**
      `_header_text`, `_undated_header_facts`, `extraction_input_hash`,
      `reuse_identity_hash`, `E2_EXTRACTOR_VERSION`, and the D32 grounding union
@@ -10469,20 +10490,26 @@ or fact adjudication.
    still never enter E0/E1/E2 reuse keys or D166's `decision_state_hash`. Tag
    writes still create no version, enqueue zero background jobs, and never
    re-run completed recognitions, cached `identity_pair_verdicts`, or
-   already-applied facts (for an unapplied in-flight fact attempt, `apply()`'s
-   final locked `application_snapshot()` read is the cutoff: a tag write
-   visible before that read causes its normal bounded CAS retry).
+   already-applied facts (for an unapplied in-flight fact attempt, the cutoff
+   is the provenance read supplying the hashed tag values inside `apply()`'s
+   final locked `application_snapshot()`: a visible tag change to the retained
+   hashed set triggers a hash-mismatch retry, capped at 3 consecutive retries
+   per head per delivery; description-only edits and tags outside the retained
+   set leave the hash unchanged).
 5. **Mandatory D22 calibration before shipping thresholded stages.** Fresh
    calibration records in `benchmarks/d167.md` (`recognition-t4-2026.12b`) and
    `benchmarks/d166.md` (`identity-pair-2026.12a`, `identity-state-2026.12a`),
    extended with four provenance strata — (a) same-container,
    different-file/path/kind positives, (b) cross-container same-name hard
-   negatives (measured through production routing including T3, reporting any
-   T3 sole-candidate bypass residual in pooled D22 results), (c) cross-
-   container same-referent positives, and (d) same-container same-name hard
-   negatives — are required to set `t4_match_accept`,
-   `same_name_merge_threshold`, `merge_threshold`, `different_threshold`,
-   `ask_both_orders`, and (if passing) `guarded_merge_accept`.
+   negatives (measured through production routing including T3; because
+   same-lemma negatives are hard canaries in D22, any measured cross-container
+   T3 bypass **blocks release** of D174's T4 threshold until either T3 is
+   adjusted or the owner records an explicit scoped diagnostic disposition in
+   `benchmarks/d167.md`), (c) cross-container same-referent positives, and (d)
+   same-container same-name hard negatives — are required to set
+   `t4_match_accept`, `same_name_merge_threshold`, `merge_threshold`,
+   `different_threshold`, `ask_both_orders`, and (if passing)
+   `guarded_merge_accept`.
 
 **Alternatives.** *Send `source_path`, `source_ref`, `source_uri`, and
 `file_name` separately.* Rejected: duplicates paths and leaks opaque upload

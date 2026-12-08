@@ -29,14 +29,16 @@
 
 **Status:** accepted 2026-09-17, binding when merged.
 **Amended by D174 (2026-12-08):** `presentation["sources"]` carries bounded
-document provenance (`source_kind`, `title`, `location`, `tags`, `authors`;
-tombstoned sources omitted, URLs sanitized, 8,000-char aggregate budget) as
-untrusted source data, `match` and prompt instructions explain cross-source
-provenance, provider diagnostics are content-free, and the **attempt**
-contract advances (`PROMPT_RENDERER_VERSION = concise-handles-3`,
+document provenance (`source_kind`, `title`, `location` with URL sanitization,
+`tags`, `authors`; tombstoned sources retain bare `{"handle": "S<n>"}` handles,
+8,000-char aggregate budget) as untrusted source data, `match` and prompt
+instructions explain cross-source provenance, provider and validation
+diagnostics are content-free, `drain()` bounds consecutive hash-mismatch
+retries per delivery, and the **attempt** contract advances
+(`PROMPT_RENDERER_VERSION = concise-handles-3`,
 `JEV_ADJUDICATOR_VERSION = jev-adjudicator-2026.12a:choice-match-4`,
 `fact-prompt-v2`) while durable `adjudicator_version` and
-`active_flush_version()` stay unchanged (§3, §5, §6, §7).
+`active_flush_version()` stay unchanged (§3, §4, §5, §6, §7).
 **Scope:** Fact and observation adjudication in RememberStack (`FactAdjudicator`,
 D118/D121/v38). Providing a dedicated, alternate adjudication engine powered by
 TypeSafe AI's System One model (`jev-latest`), the default engine, alongside the
@@ -442,12 +444,16 @@ The Jev client receives typed responses:
 - `window_choice = response["window_action"]["choice"]`
 
 ### Response Validation
+Validation errors are **content-free (D174)**: they report only the field name
+and expected class/constraint, never interpolating raw rejected provider values
+(which could echo untrusted source metadata from another document into
+`processing_state.last_error` via `workers/base.py`):
 1. If `match_choice` is neither `"NEW"` nor in `mapping.facts`:
-   raise `ProviderInvalidResponseError(f"unrecognized match handle: {match_choice}")`.
+   raise `ProviderInvalidResponseError("unrecognized match handle")`.
 2. If `stance_choice` not in `{"supports", "contradicts", "not_applicable"}`:
-   raise `ProviderInvalidResponseError(f"unrecognized stance: {stance_choice}")`.
+   raise `ProviderInvalidResponseError("unrecognized stance")`.
 3. If `window_choice` not in `{"keep", "use_claim", "clear"}`:
-   raise `ProviderInvalidResponseError(f"unrecognized window action: {window_choice}")`.
+   raise `ProviderInvalidResponseError("unrecognized window action")`.
 4. If `match_choice != "NEW"` and `stance_choice == "not_applicable"`:
    raise `ProviderInvalidResponseError("matched candidate cannot have not_applicable stance")`.
 
@@ -539,8 +545,17 @@ contract already hashed by `snapshot_hash()` (§5B):
 prompt question identity `"fact-prompt-v2"`. Any unapplied in-flight attempt
 prepared under `concise-handles-2` fails `input_hash` matching cleanly and is
 re-prepared with provenance; already-applied facts (`applied_at IS NOT NULL`)
-are untouched. No extraction, chunking, embedding, normalizer or schema
-migration changes.
+are untouched. **Worker cutover:** follow the standard quiescent worker
+replacement contract ([packaging §6](packaging_distribution_design.md#6-releases-upgrades-portability):
+stop old workers before starting new ones); if old and new workers ever overlap
+briefly on one head, the bounded consequence is at most one extra re-prepare
+on hash mismatch or one old-contract apply on that single head, never stranded
+work or corrupt state. **Per-delivery hash-mismatch retry cap:** `drain()`
+bounds consecutive `input_hash` mismatch retries on one head to **3 per
+delivery** (starting point), after which it yields/defers the head back to the
+work queue with normal retry backoff so concurrent flapping tag writes cannot
+spin a delivery indefinitely. No extraction, chunking, embedding, normalizer or
+schema migration changes.
 
 All engine-aware pipeline components derive versions from single helper authorities
 defined in `src/rememberstack/spine/fact_adjudication.py`:
@@ -663,16 +678,24 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
      - If `fallback_to_prompt=False`: raise `ProviderCallError` with parsed usage. Standard
        worker backstop retries or DLQ policies apply.
    - **Content-free diagnostics (D174):** `TypeSafeSystemOneClient`, `FactAdjudicator`
-     warning logs, and persisted `processing_state.last_error` record only HTTP
-     status code, typed error code/class, route/provider identifier, and provider
-     request ID — never raw HTTP response bodies or echoed request/state text.
-     In-memory error classification (`jev_model_unknown`) inspects parsed error
-     codes without embedding raw bodies into exception messages, so an error
-     echoing document B's metadata while processing document A never persists
-     B's content outside D159 forget ownership. Outbound provenance follows the
-     deployment's configured provider retention policy (including System One
-     ZDR, `openai_decisions` backup when enabled, and `ModelProviderPort` on
-     prompt mode or `fallback_to_prompt`).
+     validation/translation exceptions and warning logs, exception chains, and
+     persisted `processing_state.last_error` record only HTTP status code,
+     typed error code/class, field name/expected constraint, route/provider
+     identifier, and provider request ID — never raw HTTP response bodies,
+     rejected provider output values, or echoed request/state text. Error
+     classification (including `jev_model_unknown` in
+     [D166 §7.3](periodic_identity_convergence_design.md#73-provider-routing-and-metering))
+     runs in memory over the parsed response **before** redacting provider
+     error text into the raised exception, so classification accuracy is
+     preserved while preventing an error or invalid HTTP 200 answer echoing
+     document B's metadata while processing document A from persisting B's
+     content outside D159 forget ownership. Opt-in raw-completion capture
+     (`adapters/openrouter.py`) writes outside D159's sweep and must remain
+     disabled in deployments subject to D159 erasure (or omit/redact requests
+     carrying provenance). Outbound provenance follows the deployment's
+     configured provider retention policy (including System One ZDR and
+     account-level Safety Retention settings, `openai_decisions` backup when
+     enabled, and `ModelProviderPort` on prompt mode or `fallback_to_prompt`).
 2. **Sub-floor confidence:**
    - Evaluated within Jev as `NEW` fact fail-safe. Does NOT fall back to prompt.
 3. **Network isolation:**
@@ -694,16 +717,21 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
    - Engine isolation: hash mismatch when comparing prompt and Jev attempts.
    - Document provenance in `presentation["sources"]` (D174): visible carrying
      version resolution (`chunks.version_id` or deterministic eligible
-     `chunk_claims` occurrence), conflicting version-level fields omitted on
-     multi-version lineages, SHA-256 `source_ref` skipped on `upload`, URL
-     credentials/query/fragment stripped, `ingest_principals` excluded,
-     8,000-char aggregate budget with deterministic trimming preserving handle
-     and evidence membership, hide-to-sweep exclusion (bare `{"handle": "S<n>"}`
+     `chunk_claims` occurrence), version-level fields omitted whenever any
+     attached claim for that `doc_id` lacks an eligible live carrier or
+     represented carriers disagree, SHA-256 `source_ref` skipped on `upload`,
+     URL credentials/query/fragment stripped for both `<scheme>://` and
+     scheme-relative `//` URLs, `ingest_principals` excluded, 8,000-char
+     aggregate budget with deterministic trimming preserving handle and
+     evidence membership, hide-to-sweep exclusion (bare `{"handle": "S<n>"}`
      for hidden sources; late reply to mixed-source attempt fails revalidation),
      D159 forget's `_CLEAR_APPLICATION_INPUTS` clears `prepared`, content-free
-     provider diagnostics tested against an error echoing a synthetic source
-     marker, and pending/reused `fact_applications` drain cleanly with unchanged
-     `adjudicator_version` / `active_flush_version()`.
+     provider and validation diagnostics tested against both HTTP error bodies
+     and invalid HTTP 200 answers echoing a synthetic source marker on both
+     engines, per-delivery hash-mismatch retry cap (3) under flapping tag
+     writes, and rollout tests covering pending/reused `fact_applications` and
+     briefly overlapping old/new workers with unchanged `adjudicator_version` /
+     `active_flush_version()`.
 2. **Regression benchmarks:**
    - Nate tournament win (`a80e17f7`) vs "fun experience" (`1104873b`): classified as `NEW`.
    - Nate Valorant final win (`58724598`) vs "in the final" (`3add09d3`): classified as `NEW`.
