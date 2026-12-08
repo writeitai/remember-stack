@@ -340,10 +340,11 @@ Shared navigation files stay `corpus.navigation` in `p3_origin`, whether or
 not the sweep has rewritten them yet.
 
 A capture can be unavailable when a sweep deletes objects around its cut.
-The provider records which objects existed at the cut. A row gives the
-consumer the name of the object it references. The consumer reads the names
-of all other objects, and the bodies of conversion manifests, from the stores
-afterwards. An object that no row names and that is deleted before that read
+The provider records which objects existed at the cut. The consumer knows
+the name of an object when a row names it, or when a conversion manifest that
+it has read names it. It reads the names of all other objects, and the bodies
+of conversion manifests, from the stores afterwards. An object whose name it
+knows from neither source and that is deleted before the stores are listed
 has no name (`capture_original_item_unmatched`). A conversion manifest that
 is deleted before it is read has no body
 (`capture_manifest_read_unavailable`). In both cases the capture refuses. §6
