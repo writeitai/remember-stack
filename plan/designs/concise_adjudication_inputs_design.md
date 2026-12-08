@@ -36,12 +36,15 @@ distinct `doc_id` referenced by the snapshot's `claims[]` (first-seen claim
 order, `S1`, `S2`, …) and carries the shared compact provenance shape alongside
 `handle`:
 - **Tombstone exclusion (D159 hide-to-sweep safety):** Only non-tombstoned
-  lineages (`documents.deleted_at IS NULL`) with at least one non-tombstoned
-  carrying version (`document_versions.deleted_at IS NULL`) populate provenance
-  fields. If a `doc_id` in the snapshot is tombstoned (for example, a withdrawn
-  claim on a shared fact between D159 hide and sweep), `sources[]` emits the
-  bare `{"handle": "S<n>"}` with **no** metadata fields and never falls back to
-  `documents.current_version_id`.
+  lineages (`documents.deleted_at IS NULL`) populate provenance fields. If a
+  `doc_id` in the snapshot is tombstoned (for example, a withdrawn claim on a
+  shared fact between D159 hide and sweep), `sources[]` emits the bare
+  `{"handle": "S<n>"}` with **no** metadata fields and never falls back to
+  `documents.current_version_id`. For a live lineage (`documents.deleted_at IS
+  NULL`), lineage-level fields (`source_kind`, `tags`) are always emitted, while
+  version-level fields (`title`, `location`, `authors`) follow the carrier
+  consensus rule below (and are omitted when zero attached claims resolve to an
+  eligible live carrier).
 - `source_kind`: `documents.source_kind` (control chars collapsed, max 64 chars).
 - `title`: first non-blank of `(document_metadata.title, documents.title)`,
   trimmed, control chars collapsed, max 200 chars; omitted when absent.
@@ -73,11 +76,11 @@ by `version_no DESC, version_id DESC LIMIT 1`). For a non-tombstoned lineage
 always apply; version-level fields (`title`, `location`, `authors`) require
 **complete carrier consensus** across all claims attached to that `doc_id` in
 the snapshot:
-- if **any** attached claim lacks an eligible live carrying version (for
-  example, an uncopied claim from an independently tombstoned version beside a
-  claim carried by a later live version), **omit all version-level fields**
-  (`title`, `location`, `authors`) on that `S`-handle while keeping
-  lineage-level fields (`source_kind`, `tags`);
+- if **any** attached claim lacks an eligible live carrying version (including
+  when zero attached claims resolve to one, or when an uncopied claim from an
+  independently tombstoned version sits beside a claim carried by a later live
+  version), **omit all version-level fields** (`title`, `location`, `authors`)
+  on that `S`-handle while keeping lineage-level fields (`source_kind`, `tags`);
 - if all attached claims resolve to live carrying versions but their resolved
   values disagree on a version-level field (`title`, `location`, or `authors`),
   omit that conflicting field rather than attributing one version's author or
@@ -87,16 +90,20 @@ the snapshot:
 Provenance is written once per `S`-handle rather than repeated on every claim
 row (`source_said_at` remains per claim).
 
-**Aggregate request provenance budget.** Across all entries of `sources[]`,
-total serialized provenance string characters are capped at **8,000 chars**
-(starting point, versioned under `PROMPT_RENDERER_VERSION`). Priority order is
-the incoming assertion's source handle first (if present), then remaining
-handles in deterministic order (`S1`, `S2`, …). When total characters exceed
-the cap, fields are trimmed deterministically from lowest-priority entries
-backward without ever dropping any `S`-handle, candidate fact, or claim:
-(1) drop `authors`, (2) trim `tags` from the end of each list to empty,
-(3) drop `title`, (4) drop `location` (and, if needed at extreme source counts,
-`source_kind`), preserving bare handles and complete evidence membership.
+**Aggregate request provenance budget and post-budget hashing.** Across all
+entries of `sources[]`, total serialized provenance string characters are
+capped at **8,000 chars** (starting point, versioned under
+`PROMPT_RENDERER_VERSION`). Priority order is the incoming assertion's source
+handle first (if present), then remaining handles in deterministic order
+(`S1`, `S2`, …). When total characters exceed the cap, fields are trimmed
+deterministically from lowest-priority entries backward without ever dropping
+any `S`-handle, candidate fact, or claim: (1) drop `authors`, (2) trim `tags`
+from the end of each list to empty, (3) drop `title`, (4) drop `location`
+(and, if needed at extreme source counts, `source_kind`), preserving bare
+handles and complete evidence membership. Both `prepare()` and `apply()`
+compute `snapshot_hash()` over this **budgeted** provenance projection (so tags
+beyond the 16-tag cap or trimmed by the 8,000-char aggregate budget are
+excluded from `input_hash` everywhere).
 
 This projection adds no context-only or opposite-plane
 fact payload: D123 does not produce one, and the prepared snapshot contains only
@@ -136,14 +143,15 @@ The renderer/response-adapter version (`PROMPT_RENDERER_VERSION`,
 (`snapshot_hash`) together with the engine and question identity; D174 keeps
 durable `adjudicator_version` and `active_flush_version()` unchanged so applied
 receipts, reused claims, queued flush work, and pending heads remain
-compatible under the standard quiescent worker cutover
-([packaging §6](packaging_distribution_design.md#6-releases-upgrades-portability)),
-with a bounded consequence if two worker versions briefly overlap on one head
-(at most one extra re-prepare or one old-contract apply on that head).
-`FactAdjudicator.drain()` caps consecutive `input_hash` mismatch retries per
-head at **3 per delivery** (deferring to normal retry backoff thereafter) so
-flapping tag writes cannot spin a delivery indefinitely. No new registry is
-required. Deterministically
+compatible. D174 requires **quiescent worker replacement** during rollout (stop
+old fact workers before starting new ones); if old and new workers briefly
+overlap on one head, CAS protects committed facts while repeated attempt
+replacement (`prepare()` / publish loss retry) can occur until only one worker
+version remains. `FactAdjudicator.drain()` caps consecutive hash-driven retries
+per head (covering **both** publication losses before `apply()` and `apply()`
+hash mismatches) at **3 per delivery** (deferring to normal retry backoff
+thereafter) so flapping tag writes cannot spin a delivery indefinitely. No new
+registry is required. Deterministically
 rebuild mappings from frozen inputs, or store them as part of the same prepared
 payload if necessary; no independently mutable mapping table or second content
 cache. A retry of an attempt preserves mappings. A new attempt cannot consume a
@@ -178,11 +186,13 @@ content-free (status, typed error code, field name/expected constraint, route,
 and request ID only — never raw response bodies or rejected provider output
 values; in-memory `jev_model_unknown` classification runs before redaction) so
 an error or invalid HTTP 200 answer echoing document B's metadata while
-processing document A cannot persist B's data outside forget ownership. Opt-in
-raw-completion capture (`adapters/openrouter.py`) writes outside D159's sweep
-and must remain disabled in deployments subject to D159 erasure (or omit/redact
-requests carrying provenance). Because `ingest_principals` is excluded,
-principal deletion cannot strand erasable PII in `fact_applications.prepared`.
+processing document A cannot persist B's data outside forget ownership.
+OpenRouter's opt-in debug capture (`adapters/openrouter.py`) writes raw
+completion content and full responses on accounting failure outside D159's
+sweep, so it must **suppress writing raw completion/response artifacts** (or
+redact all response content) on provenance-carrying adjudication calls.
+Because `ingest_principals` is excluded, principal deletion cannot strand
+erasable PII in `fact_applications.prepared`.
 If diagnostic fixtures retain source text, existing deletion and fixture policies
 apply. No new data store, model call, lock spanning inference or scheduler.
 
@@ -200,11 +210,14 @@ apply. No new data store, model call, lock spanning inference or scheduler.
   multi-version lineage and unresolved-carrier omission on conflict, URL
   sanitization for both `<scheme>://` and scheme-relative `//` URLs,
   content-free diagnostics on both HTTP error bodies and invalid HTTP 200
-  answers echoing synthetic source markers on both engines, per-delivery
-  hash-mismatch retry cap (3) under flapping tag writes, overlapping old/new
-  worker rollout safety, and maximum-size plus instruction-like metadata tests
-  under the 8,000-char aggregate budget through both engines while preserving
-  complete evidence membership.
+  answers echoing synthetic source markers on both engines (including verifying
+  the OpenRouter capture directory contains no raw completion/response
+  artifacts with the marker), per-delivery hash-driven retry cap (3, covering
+  both publish losses and `apply()` mismatches) under flapping tag writes,
+  overlapping old/new worker rollout recovery from repeated attempt replacement
+  without corrupting facts or stranding the head, and maximum-size plus
+  instruction-like metadata tests under the 8,000-char aggregate budget through
+  both engines while preserving complete evidence membership.
 - Measure complete rendered input plus schema tokens against the full snapshot
   on representative small/large inputs. Label reconstructed fixtures honestly.
 - Run D120 assertion-preservation scenarios. Mock outputs prove translation and

@@ -8728,10 +8728,11 @@ identified inside those entries. D147's context/work/portable-store seams are re
 > half of item 3 remains binding: tags never enter E0/E1/E2 reuse keys,
 > headers, embeddings or D166's `decision_state_hash`, and tag writes still
 > create no version, enqueue zero background jobs, and never re-run completed
-> recognitions, cached D166 pair verdicts or applied facts (a tag write visible
-> before the provenance read in an unapplied in-flight fact attempt's final
-> `apply()` snapshot that changes its retained hashed tags triggers a
-> hash-mismatch retry, capped at 3 per head per delivery; D156 design §3.4). Everything else in
+> recognitions, cached D166 pair verdicts or applied facts (both `prepare()`
+> and `apply()` hash the budgeted provenance projection; a tag write visible
+> before that read in an unapplied in-flight fact attempt that changes its
+> retained hashed tags triggers a hash-driven retry, capped at 3 per head per
+> delivery across publish losses and `apply()` mismatches; D156 design §3.4). Everything else in
 > this entry (registry, lineage assignments, filters, contradiction disclosure,
 > honest empties) stands.
 
@@ -10423,9 +10424,11 @@ or fact adjudication.
    in-memory `jev_model_unknown` classification runs before redaction), so an
    upstream error or invalid HTTP 200 answer echoing document B's metadata
    while processing document A never persists B's data outside forget
-   ownership. Opt-in raw-completion capture (`adapters/openrouter.py`) writes
-   outside D159's sweep and must remain disabled in deployments subject to D159
-   erasure (or omit/redact requests carrying provenance).
+   ownership. OpenRouter's opt-in debug capture (`adapters/openrouter.py`)
+   writes raw completion content and full responses on accounting failure
+   outside D159's sweep, so it must **suppress writing raw completion/response
+   artifacts** (or redact all response content) on provenance-carrying
+   adjudication calls.
 3. **Three model-decided stages updated; E2 extraction unchanged.**
    - **T4 entity recognition (`recognition_question.py`, `resolver.py`):**
      adds `mention.source` (with `date` from `claim.asserted_at`) and, for each
@@ -10459,25 +10462,29 @@ or fact adjudication.
      (`fact_application_inputs.py`, `concise_adjudication.py`,
      `fact_adjudication.py`):** populates each `S`-handle in
      `presentation["sources"]` once per distinct live `doc_id` with
-     `{handle, source_kind, title, location, tags, authors}` (omitting all
-     version-level fields if any attached claim for that `doc_id` lacks an
-     eligible live carrier, omitting any individual version-level field whose
-     values disagree across multiple live carrying versions of that `doc_id`,
-     and emitting bare `{"handle": "S<n>"}` for tombstoned lineages during
-     D159's hide-to-sweep interval), and updates both the Jev `match` and
-     generative prompt instructions to use `sources` as untrusted context.
-     Durable `adjudicator_version` and `active_flush_version()` stay unchanged;
-     only the attempt contract (`PROMPT_RENDERER_VERSION`,
-     `JEV_ADJUDICATOR_VERSION`, prompt question identity) advances inside
-     `snapshot_hash()`, keeping applied receipts, reused claims, queued flush
-     work, and pending heads compatible under quiescent worker cutover
-     ([packaging §6](plan/designs/packaging_distribution_design.md#6-releases-upgrades-portability);
-     if old and new workers briefly overlap on one head, the bounded
-     consequence is at most one extra re-prepare or one old-contract apply on
-     that head). `drain()` caps consecutive `input_hash` mismatch retries at
-     **3 per head per delivery** before deferring to normal retry backoff. D159
-     forget's `_CLEAR_APPLICATION_INPUTS` scrubs `prepared` automatically with
-     no new forget SQL.
+     `{handle, source_kind, title, location, tags, authors}` (always keeping
+     `source_kind` and `tags` on live lineages, omitting all version-level
+     fields whenever any attached claim for that `doc_id` lacks an eligible
+     live carrier — including when zero attached claims resolve to one — or
+     omitting any individual version-level field whose values disagree across
+     multiple live carrying versions; tombstoned lineages emit bare
+     `{"handle": "S<n>"}` during D159's hide-to-sweep interval), and updates
+     both the Jev `match` and generative prompt instructions to use `sources`
+     as untrusted context. Durable `adjudicator_version` and
+     `active_flush_version()` stay unchanged; only the attempt contract
+     (`PROMPT_RENDERER_VERSION`, `JEV_ADJUDICATOR_VERSION`, prompt question
+     identity) advances inside `snapshot_hash()`, which both `prepare()` and
+     `apply()` compute over the **budgeted** provenance projection. Applied
+     receipts, reused claims, queued flush work, and pending heads remain
+     compatible. D174 requires **quiescent worker replacement** at rollout
+     (stop old fact workers before starting new ones); if old and new workers
+     briefly overlap on one head, CAS protects committed facts while repeated
+     attempt replacement (`prepare()` / publish loss retry) can occur until
+     only one worker version remains. `drain()` caps consecutive hash-driven
+     retries — covering **both** publish losses before `apply()` and `apply()`
+     hash mismatches — at **3 per head per delivery** before deferring to
+     normal retry backoff. D159 forget's `_CLEAR_APPLICATION_INPUTS` scrubs
+     `prepared` automatically with no new forget SQL.
    - **E2 extraction (`workers/e2.py`, `workers/e1.py`) — deliberate non-goal:**
      `_header_text`, `_undated_header_facts`, `extraction_input_hash`,
      `reuse_identity_hash`, `E2_EXTRACTOR_VERSION`, and the D32 grounding union
@@ -10490,11 +10497,13 @@ or fact adjudication.
    still never enter E0/E1/E2 reuse keys or D166's `decision_state_hash`. Tag
    writes still create no version, enqueue zero background jobs, and never
    re-run completed recognitions, cached `identity_pair_verdicts`, or
-   already-applied facts (for an unapplied in-flight fact attempt, the cutoff
-   is the provenance read supplying the hashed tag values inside `apply()`'s
-   final locked `application_snapshot()`: a visible tag change to the retained
-   hashed set triggers a hash-mismatch retry, capped at 3 consecutive retries
-   per head per delivery; description-only edits and tags outside the retained
+   already-applied facts (for an unapplied in-flight fact attempt, both
+   `prepare()` and `apply()` compute `snapshot_hash()` over the **budgeted**
+   provenance projection, and the cutoff is that provenance read inside
+   `apply()`'s final locked `application_snapshot()`: a visible tag change to
+   the retained hashed set triggers a hash-driven retry, capped at 3
+   consecutive retries per head per delivery across publish losses and
+   `apply()` mismatches; description-only edits and tags outside the retained
    set leave the hash unchanged).
 5. **Mandatory D22 calibration before shipping thresholded stages.** Fresh
    calibration records in `benchmarks/d167.md` (`recognition-t4-2026.12b`) and
@@ -10503,11 +10512,11 @@ or fact adjudication.
    different-file/path/kind positives, (b) cross-container same-name hard
    negatives (measured through production routing including T3; because
    same-lemma negatives are hard canaries in D22, any measured cross-container
-   T3 bypass **blocks release** of D174's T4 threshold until either T3 is
-   adjusted or the owner records an explicit scoped diagnostic disposition in
-   `benchmarks/d167.md`), (c) cross-container same-referent positives, and (d)
-   same-container same-name hard negatives — are required to set
-   `t4_match_accept`, `same_name_merge_threshold`, `merge_threshold`,
+   T3 bypass fails D22's pooled zero-canary gate and **blocks release** of
+   D174's T4 threshold until T3 is adjusted or D22's pooled gate itself is
+   amended by a reviewed design decision), (c) cross-container same-referent
+   positives, and (d) same-container same-name hard negatives — are required
+   to set `t4_match_accept`, `same_name_merge_threshold`, `merge_threshold`,
    `different_threshold`, `ask_both_orders`, and (if passing)
    `guarded_merge_accept`.
 

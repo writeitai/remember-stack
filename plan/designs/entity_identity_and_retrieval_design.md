@@ -1497,9 +1497,9 @@ includes four provenance strata:
    names such as numbered decisions or services across distinct
    repositories/containers, measured through production routing including T3;
    because same-lemma negatives are hard canaries in D22 calibration, any
-   measured cross-container T3 bypass **blocks release** of D174's T4
-   threshold until either T3 is adjusted or the owner records an explicit
-   scoped diagnostic disposition in `benchmarks/d167.md`);
+   measured cross-container T3 bypass fails D22's pooled zero-canary gate and
+   **blocks release** of D174's T4 threshold until T3 is adjusted or D22's
+   pooled gate itself is amended by a reviewed design decision);
 3. cross-container same-referent positives (shared people, external
    organizations or tools across distinct containers);
 4. same-container same-name hard negatives (confirming shared project/tags do

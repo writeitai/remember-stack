@@ -545,17 +545,18 @@ contract already hashed by `snapshot_hash()` (§5B):
 prompt question identity `"fact-prompt-v2"`. Any unapplied in-flight attempt
 prepared under `concise-handles-2` fails `input_hash` matching cleanly and is
 re-prepared with provenance; already-applied facts (`applied_at IS NOT NULL`)
-are untouched. **Worker cutover:** follow the standard quiescent worker
-replacement contract ([packaging §6](packaging_distribution_design.md#6-releases-upgrades-portability):
-stop old workers before starting new ones); if old and new workers ever overlap
-briefly on one head, the bounded consequence is at most one extra re-prepare
-on hash mismatch or one old-contract apply on that single head, never stranded
-work or corrupt state. **Per-delivery hash-mismatch retry cap:** `drain()`
-bounds consecutive `input_hash` mismatch retries on one head to **3 per
-delivery** (starting point), after which it yields/defers the head back to the
-work queue with normal retry backoff so concurrent flapping tag writes cannot
-spin a delivery indefinitely. No extraction, chunking, embedding, normalizer or
-schema migration changes.
+are untouched. **Worker cutover:** D174 requires **quiescent worker replacement** as a rollout
+rule (stop old fact workers before starting new ones); if old and new workers
+briefly overlap on one head, CAS protects committed facts while repeated
+attempt replacement (`prepare()` / publish loss retry) can occur until only one
+worker version remains, without corrupting facts or stranding the head.
+**Per-delivery hash-driven retry cap:** `drain()` bounds consecutive
+hash-driven retries on one head — covering **both** hash-driven publication
+losses (retries before reaching `apply()`) and `apply()` `input_hash`
+mismatches — to **3 per delivery** (starting point), after which it
+yields/defers the head back to the work queue with normal retry backoff so
+concurrent flapping tag writes cannot spin a delivery indefinitely. No
+extraction, chunking, embedding, normalizer or schema migration changes.
 
 All engine-aware pipeline components derive versions from single helper authorities
 defined in `src/rememberstack/spine/fact_adjudication.py`:
@@ -616,8 +617,10 @@ This isolates prompt and Jev attempts — and under D174 (`concise-handles-3`,
 `fact-prompt-v2`, `jev-adjudicator-2026.12a:choice-match-4`), both engines take
 the `f"{PROMPT_RENDERER_VERSION}:{engine}:{question_identity}"` branch so
 pre-D174 unapplied attempts are cleanly re-prepared without bumping durable
-`adjudicator_version`. Both `prepare()` and `apply()`
-call `snapshot_hash` with the exact same arguments:
+`adjudicator_version`. Both `prepare()` and `apply()` compute `snapshot_hash`
+over the **budgeted** provenance projection (so tags beyond the 16-tag cap or
+trimmed by the 8,000-char aggregate budget never affect `input_hash`) with the
+exact same arguments:
 ```python
 expected_hash = snapshot_hash(
     snapshot=snapshot,
@@ -689,10 +692,12 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
      error text into the raised exception, so classification accuracy is
      preserved while preventing an error or invalid HTTP 200 answer echoing
      document B's metadata while processing document A from persisting B's
-     content outside D159 forget ownership. Opt-in raw-completion capture
-     (`adapters/openrouter.py`) writes outside D159's sweep and must remain
-     disabled in deployments subject to D159 erasure (or omit/redact requests
-     carrying provenance). Outbound provenance follows the deployment's
+     content outside D159 forget ownership. OpenRouter's opt-in debug capture
+     (`adapters/openrouter.py`) writes raw completion content and full
+     responses on accounting failure outside D159's sweep, so it must
+     **suppress writing raw completion/response artifacts** (or redact all
+     response content) on provenance-carrying adjudication calls. Outbound
+     provenance follows the deployment's
      configured provider retention policy (including System One ZDR and
      account-level Safety Retention settings, `openai_decisions` backup when
      enabled, and `ModelProviderPort` on prompt mode or `fallback_to_prompt`).
@@ -728,9 +733,13 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
      D159 forget's `_CLEAR_APPLICATION_INPUTS` clears `prepared`, content-free
      provider and validation diagnostics tested against both HTTP error bodies
      and invalid HTTP 200 answers echoing a synthetic source marker on both
-     engines, per-delivery hash-mismatch retry cap (3) under flapping tag
-     writes, and rollout tests covering pending/reused `fact_applications` and
-     briefly overlapping old/new workers with unchanged `adjudicator_version` /
+     engines (including verifying the OpenRouter capture directory contains no
+     raw completion/response artifact with the marker), per-delivery
+     hash-driven retry cap (3, covering both publish losses and `apply()`
+     mismatches) under flapping tag writes, and rollout tests covering
+     pending/reused `fact_applications` and overlapping old/new workers
+     recovering cleanly from repeated attempt replacement without corrupting
+     facts or stranding the head under unchanged `adjudicator_version` /
      `active_flush_version()`.
 2. **Regression benchmarks:**
    - Nate tournament win (`a80e17f7`) vs "fun experience" (`1104873b`): classified as `NEW`.
