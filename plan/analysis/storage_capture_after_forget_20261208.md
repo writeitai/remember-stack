@@ -58,13 +58,23 @@ row that survives a sweep while naming an object the sweep erases.
 
 ### 3.1 K rows
 
-The managed adapter binds no K store. It refuses a deployment whose
-`deployments.knowledge_repo_uri` is set (`_check_native_bindings`), and a
-deployment without a K repository has no K rows. So the K rows above cannot
-reach this consumer, and D173 makes no rule for them.
+The managed adapter binds no K store and refuses a deployment whose
+`deployments.knowledge_repo_uri` is set (`_check_native_bindings`). That
+check does not prove that no K worker ran. The K planner
+(`workers/knowledge_planner.py`) and the K prose compiler
+(`workers/knowledge_writer.py`) write transcripts into a transcript store
+they are given, which is the artifact store, and need no K repository. The
+catalog seeds their rows with the store role `artifacts`, so the consumer's
+K refusal (`capture_managed_k_profile_unsupported`, for the store role
+`knowledge`) does not catch them.
 
-They are recorded here because a consumer that binds a K store would meet
-them:
+What keeps K out is that no shipped composition constructs a K worker:
+nothing under `profiles/` or `surfaces/` does. A deployment the managed
+consumer accepts therefore has no K row and no K transcript, and D173 makes
+no rule for them. What a forget would leave of them refuses the capture and
+is not passed over (design §4.1).
+
+A consumer that binds a K store would meet these states:
 
 - A stale compiled page keeps `git_path` and `curation_path` while its file
   is gone.
@@ -100,8 +110,8 @@ own key grammar (`_unreferenced_class`). For such a document:
 Every converted document has a structure sidecar. So while a forgotten
 document's objects wait for a retried purge, every capture of the deployment
 refuses. The reference body has a second way to be unreferenced: it is
-written before its row, so a worker that stops in between leaves it until the
-retry.
+written before its row, so a request that stops in between leaves it until
+the retry.
 
 These keys are written by `workers/e0.py` and `spine/references.py`. They are
 engine writer grammar that the consumer's list missed, not unknown files.
@@ -147,9 +157,10 @@ between refuses with `capture_native_reference_unmatched`.
 3. **Let a capture skip unmatched references or unknown keys**, by option or
    for a class. Rejected. A lost object would then be measured as zero, which
    is the failure the two checks exist to prevent.
-4. **Make the capture read the forget record** and subtract what it lists.
-   Rejected. It couples the capture to forget's bookkeeping and is not
-   needed: the row itself says that it is retired.
+4. **Make the capture subtract what the forget record lists.** Rejected. It
+   couples the capture to the sweep's bookkeeping (collected keys, sweep
+   state) and is not needed. The chosen rule reads one fact from `forgets`:
+   whether a document has a record.
 5. **Skip every row whose `purged_at` is set.** Rejected as too wide. The
    sweep retires a row only when no surviving version uses its content, and
    an ingest that attaches to a retired row revives it. So a retired row with

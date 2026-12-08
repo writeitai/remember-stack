@@ -251,15 +251,31 @@ A forget ([D159](archive_and_forget_design.md#3-forget)) erases a document in
 steps. The request hides it. A sweep then deletes its rows in one PostgreSQL
 transaction. After that transaction commits, the same sweep deletes its
 objects and its corpus folder; a delete that fails is retried by a later
-sweep. A capture does not read the forget record and has no forget case.
-Three rules settle what it does with what a forget leaves (D173).
+sweep. A capture does not use a forget's bookkeeping. It reads neither the
+keys a forget collected nor the state of its sweeps, and it subtracts
+nothing. From the `forgets` table it reads one fact: whether a document has a
+forget record (rule 1). Three rules settle what it does with what a forget
+leaves (D173).
 [Analysis](../analysis/storage_capture_after_forget_20261208.md).
 
-The rules cover the raw, artifact and corpus stores. K is a non-goal here:
-the managed adapter binds no K store and refuses a deployment that has a K
-repository (`capture_native_binding_mismatch`), so no K row can reach it. Two
-K rows that a forget keeps would break rule 1 for a consumer with a K store,
-and the analysis records them.
+The rules cover what the ingest and corpus writers put into the raw, artifact
+and corpus stores. K is a non-goal here. The managed adapter binds no K store
+and refuses a deployment that has a K repository
+(`capture_native_binding_mismatch`). That check alone does not prove that no
+K worker ran: the K planner and the K prose compiler need no K repository to
+write a transcript into the artifact store. No shipped composition runs a K
+worker, so a deployment this consumer accepts has no K row and no K
+transcript. The rules here do not cover what a forget would leave of them.
+Such a leftover refuses the capture and is never passed over:
+
+- a `knowledge_artifacts` row refuses
+  (`capture_managed_k_profile_unsupported`);
+- a transcript that no row names any more refuses
+  (`capture_writer_class_unknown`);
+- a row that names an erased transcript refuses
+  (`capture_native_reference_unmatched`).
+
+The analysis records the K rows that a forget keeps.
 
 Before the sweep's transaction the document is only hidden. Its rows and
 objects exist and stay references. Its corpus folder is already `staging`,
@@ -270,7 +286,7 @@ transaction these rows are left:
 
 | Native source | After the sweep's transaction | Capture seed |
 | --- | --- | --- |
-| `content_objects` | Unchanged while a surviving version uses the content. Otherwise the row is *retired*: `purged_at` is set, `mime` becomes `application/x-forgotten`, `byte_size` is cleared and `raw_uri` becomes `forgotten/<content hash>`. The row stays because a later ingest of the same bytes locks it. | Not a reference when retired (below). |
+| `content_objects` | Unchanged while a surviving version uses the content. Otherwise the row is *retired*: `purged_at` is set, `mime` becomes `application/x-forgotten`, `byte_size` is cleared and `raw_uri` becomes `forgotten/<content hash>`. The row stays because a later ingest of the same bytes locks it. | A reference, unless the row is retired and no surviving version uses its content (below). |
 | `document_representations`: its five locators, and the source map and derived assets named in its conversion manifest | Deleted with the document's versions. | None. The capture opens a conversion manifest only through a seeded `conversion_uri`, so it never reads a forgotten one. |
 | `document_structure_generations`, `document_reference_generations` | Deleted. | None. |
 | `documents`: corpus paths and the served reading | Deleted. | None. |
@@ -281,9 +297,12 @@ could hold the document's ID and file extension. The sweep retires a row only
 when no surviving version uses its content. A surviving version is a version
 whose lineage has no forget record; an archived document's versions survive.
 The catalog applies the same test: it seeds `content_objects.raw_uri` unless
-the row is retired and no surviving version uses its content. A retired row
-that a surviving version still uses names a lost original. It stays a
-required reference, so the capture refuses.
+the row is retired and no surviving version uses its content. For that test
+it reads, in the capture's original view, whether the document of a version
+has a row in `forgets`, and nothing else from that row. `forgets` is pinned
+with the other extraction relations (§2). A retired row that a surviving
+version still uses names a lost original. It stays a required reference, so
+the capture refuses.
 
 **Rule 2. An object that a sweep has not deleted yet is classified like any
 other object that no row names.** After the sweep's transaction the
@@ -298,10 +317,11 @@ resource observation and adds nothing to a component:
   folder before the file name;
 - `raw.unregistered_upload`, purpose `staging`: a direct upload
   `uploads/<id>` with an id of 32 characters. The engine writes no upload
-  key itself: the uploader chooses it. The managed runtime's upload API is
-  the uploader of every deployment this consumer accepts, and it issues ids
-  of 32 characters. Upload registration accepts 16 to 128, but a key of
-  another length has no known writer here and refuses;
+  key itself: the uploader chooses it. It is a qualification condition of
+  the managed profile that the managed runtime's upload API is the only
+  uploader and issues ids of 32 characters. Upload registration accepts 16
+  to 128, but an unreferenced key of another length has no known writer
+  here and refuses;
 - `artifacts.unregistered_representation`, purpose `staging`: every file the
   engine writes under a version's artifact prefix
   `<document>/<content hash>/`, except checkpoints. Under
@@ -333,15 +353,16 @@ states what is stored at its cut. It is not a list of changes. A retired
 original is absent from the reference members and its bytes are absent from
 `canonical_object`. A forget neither changes nor removes a committed outcome
 row, so the terminal member of the forgotten version's ingest keeps its
-identity and receipt digest, and the receiver matches it to the receipt it
-holds. An ingest that had no committed outcome at the cut has no terminal
-member, as for any other document. When the meter later settles such a
+identity and receipt digest. The receiver matches it to its receipt, which
+can arrive after the capture (§5). An ingest that had no committed outcome
+at the cut has no terminal member, as for any other document. When the meter later settles such a
 measurement, its outcome is `failed` with reason `source_forgotten`. No
 member kind, field, contract or digest domain is added. No native class is
 added or renamed, so the rules of the classification and mapping documents
-are the same. Their digests change, because both bind the source digest,
-which changes with every release; the operator generates and registers the
-profile of the new release as usual.
+are the same. Their digests change with every release: the classification
+document binds the source digest, and the mapping document binds the
+classification digest. The operator generates and registers the profile of
+the new release as usual.
 
 These rules do not weaken the two completeness checks. A row that is not
 retired and whose object is absent still refuses the capture
@@ -538,11 +559,13 @@ lost ACK and persistence failure; current authority/expiry; deletion during
 extraction; and fixed ordinary LOGIN authority without owner credentials.
 The forget path is a real forget, not a soft-deleted row (§4.1). The
 forgotten document has a structure sidecar and a supplied reference body. A
-capture after the forget completes is complete. A capture after the sweep's transaction, while the
-document's objects are still stored, is complete and puts those objects in no
-component. An original that the forgotten document shares with a surviving
-document stays a reference. Removing an object that a live row names still
-refuses, and so does a retired original that a surviving version uses.
+capture after the forget completes is complete. A capture after the sweep's
+transaction is complete when the sweep's deletes stay pending until the
+capture has read names and manifests; the objects that no row names any more
+add no bytes to a component. An original that the forgotten document shares
+with a surviving document stays a reference in `canonical_object`. Removing
+an object that a live row names still refuses, and so does a retired
+original that a surviving version uses.
 Retain two-version/provider-call D56 tests; no content or paid reuse key changes.
 
 Managed deployment requires the matching accepted UMC D55/D102 measurement and
