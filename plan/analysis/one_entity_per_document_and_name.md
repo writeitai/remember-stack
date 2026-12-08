@@ -257,20 +257,26 @@ consequence
 ([entity identity §3.1.2](../designs/entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167));
 this section says why each is left.
 
-- **Decisions that race an archive, a version removal or a forget, and
-  explicit decisions written for withdrawn testimony.** Each such decision
+- **Decisions that race an archive or a version removal, and explicit
+  decisions written for withdrawn testimony.** Each such decision
   gives its pair at most one entity that live testimony did not decide, and
   whenever the pair has entities, later mentions replay or choose among them
   and never mint. The measured failure was one entity per mention. Closing
   the races means refusing recognition for withdrawn testimony, which reaches
   into unarchive, cycle finalization and the work ledger (alternative G), and
   ordering unmerge against each document's lineage lock, a change to D166.
+- **A match that races a forget of another document.** The sweep can retire
+  the entity that the match has just named. The mention then stays on a
+  retired entity, which no merge repairs, its row gives the pair no entity,
+  and the pair's next mention can make a first decision. This is how the
+  forget sweep and recognition share the identity epoch today; D171 does not
+  change forget.
 - **An explicitly separated pair.** The released resolver does not replay
   when an explicit cannot-link separates the pair's single entity from
   another entity bound to the document and name, and sends the mention to the
-  cascade. That stays. The cascade can mint once, after which the pair has
-  several entities and §6.2 applies. An explicit split is a rare human act
-  and not the measured failure. Making the other entity one of the pair's
+  cascade. That stays. The cascade can add one entity, by a match or a mint,
+  after which the pair has several entities and §6.2 applies. An explicit
+  split is a rare human act and not the measured failure. Making the other entity one of the pair's
   entities instead was tried in review; it needed a rule that does not depend
   on which rows are counted, with further cases behind it.
 - **The binding generation.** The pair is read only at `document-t0-v2`. A

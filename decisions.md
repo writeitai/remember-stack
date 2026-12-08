@@ -5143,14 +5143,15 @@ identity, or any retrieval contract.
 ## D102. Exact T0 may replay a T4 match inside one document
 
 > **Superseded in part by [D171](#d171-one-entity-per-document-and-name) (2026-12-07).**
-> Two clauses below no longer hold. A second same-name entity in a document
+> Three clauses below no longer hold. A second same-name entity in a document
 > no longer sends later mentions to "the ordinary global T0-candidate → T3/T4
 > cascade": the mention is placed on one of the document's entities and never
 > mints. "Merge status filters inactive rows" is replaced: a merged entity's
-> row counts as its live survivor. Replay also no longer requires a valid
-> source decision. Still binding: the key, the bounded projection,
-> exact-lemma equality, the generation gate and the archive/forget/rebuild
-> lifecycle.
+> row counts as its live survivor, so replay reads the distinct live roots of
+> the counted rows. Replay also no longer requires a valid source decision;
+> it cites one only when there is one. Still binding: the key, the bounded
+> projection, exact-lemma equality, the generation gate and the
+> archive/forget/rebuild lifecycle.
 
 > **Superseded in part by [D167](#d167-conservative-recognition-split-early-merge-late) (2026-11-30).** The anchor rule changes: under
 > the `document-t0-v2` contract the first decision for a name in a document
@@ -8306,9 +8307,11 @@ version before measurement, download or any provider call, as an over-limit PDF 
 > state; when a peer made the first decision for that document and name, it
 > replays the peer's entity without another model call. The new-entity check
 > keeps its candidate comparison; its document-membership part is that same
-> common check. Still binding: matches survive profile, alias and candidate
-> changes and decisions in other documents; no provider call holds a lock;
-> bounded attempts.
+> common check. A peer's decision for the same document and name that leaves
+> the set of entities unchanged, such as a newer anchor for an entity the
+> document already has, is still ignored. Still binding: matches survive
+> profile, alias and candidate changes and decisions in other documents; no
+> provider call holds a lock; bounded attempts.
 
 **Decision (2026-11-10, owner authorized).** Separate the commit rules for an
 existing identity match and for creating a new entity. A model match is a
@@ -9441,18 +9444,20 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 ## D167. Conservative recognition: split early, merge late
 
 > **Superseded in part by [D171](#d171-one-entity-per-document-and-name) (2026-12-07).**
-> Point 4 below and the first post-merge review fix describe replay as needing
-> exactly one counted row with a valid anchor, and send every other case to
-> the cascade. On the first `conv-42` ingestion that produced up to 14
-> entities for one name in one document. Under D171 a document's entities for
-> a name are the live roots of its counted rows; one replays, with or without
-> a valid anchor, and several are a choice among them that never mints. The
-> explicit cannot-link condition is unchanged. Points 1 and 2 ("Every other
-> answer mints", the names-only mint) now describe a document's first
-> decision for a name. Point 6's vocabulary gains `document_default`, and
-> point 7's provider-free decisions gain a `document_default` that needs no
-> model call. The resolver generation is `resolver-2026.12b`. Everything else
-> in this entry stands.
+> Point 4 below describes replay as needing exactly one counted row with a
+> valid anchor, and sends every other case to the cascade. On the first
+> `conv-42` ingestion that produced up to 14 entities for one name in one
+> document. Under D171 a document's entities for a name are the live roots of
+> its counted rows; one replays, with or without a valid anchor, and several
+> are a choice among them that never mints. The explicit cannot-link
+> condition of the first post-merge review fix stays and is now probed for a
+> document's sole entity whether or not its anchor is valid. D167's anchor
+> producers, row derivation and binding lifecycle are unchanged. Points 1 and
+> 2 ("Every other answer mints", the names-only mint) now describe a
+> document's first decision for a name. Point 6's vocabulary gains
+> `document_default`, and point 7's provider-free decisions gain a
+> `document_default` that needs no model call. The resolver generation is
+> `resolver-2026.12b`. Everything else in this entry stands.
 
 > **Post-merge review fixes and D166 simplification (2026-12-03).** A GPT-6.2
 > sol review of the alignment found six majors, fixed in the designs with the
@@ -9920,19 +9925,29 @@ prefers a simple mechanism with stated residuals).
 released resolver's behaviour; the bounded consequence of each is stated in
 [identity design §3.1.2](plan/designs/entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167):
 
-- A decision that races an archive, a version removal or a forget can commit
-  for withdrawn testimony, and an explicit decision (an unmerge's restored
-  mention) can be written for it. Each such decision gives its pair at most
-  one entity that live testimony did not decide; later mentions choose among
-  the pair's entities and never mint.
+- A decision that races an archive or a version removal can commit for
+  withdrawn testimony, and an unmerge can write an explicit decision for it.
+  Each such decision gives its pair at most one entity that live testimony
+  did not decide. An archived document's rows are cleared more than once,
+  and each clear allows one more first decision. Whenever the pair has
+  entities, later mentions replay or choose among them and never mint.
+- A forget of another document can retire the entity that a live mention's
+  match has just named. That mention stays on a retired entity, which no
+  merge repairs. Its row gives the pair no entity, so the pair's next
+  mention can make a first decision.
 - An explicitly separated pair (one entity, and an effective explicit
   cannot-link between its closure and that of another entity bound to the
-  document and name) is not replayed and takes the cascade, as before. That
-  cascade can mint once; the pair then has several entities.
+  document and name) is not replayed and takes the cascade: the released
+  check, now applied whether or not the sole entity's anchor is valid. That
+  cascade can add one entity, by a match or a mint; while the pair then has
+  several, nothing more is added. The case recurs if a later merge reduces
+  the pair to the separated entity again.
 - The pair is read only at binding generation `document-t0-v2`, as before. A
   worker that runs during setup's pass or a repair decides by the cascade.
-- Stores written by `resolver-2026.12a` are not repaired; their pairs with
-  several entities gain no further one.
+- Stores written by `resolver-2026.12a` are not repaired; while a pair has
+  several entities it gains no further one. The rule binds processes that
+  run this resolver generation; two releases writing to one store is not a
+  supported state.
 
 **Consequences.** Model calls of mentions that were in flight when a pair's
 entities changed are paid and discarded. In a document that holds several
