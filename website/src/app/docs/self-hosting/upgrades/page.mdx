@@ -219,7 +219,8 @@ pairs without review. Two things change on the upgrade:
   generation queues every profiled entity for one check, and the earlier
   verdicts were recorded under `REMEMBERSTACK_TYPESAFE_MODEL` rather than the
   pinned release, so each nominated pair is asked again: one Jev call per
-  pair, two with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS`. If
+  pair, and with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` a second one when
+  the first answer is `same`. If
   `REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`, the earlier verdicts
   are reused, except that a pair shown linking facts (relations between the two
   entities) is asked once more, because those facts are now part of the
@@ -236,10 +237,11 @@ From this release identity convergence merges on its own:
 `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` now default to `true`, `true` and
 `0.80`. A deployment that does not set them changes its identity generation on
 the upgrade, so `setup` queues every profiled entity for one check. Because the
-order setting changed, each nominated pair is asked again, in both record
-orders: two Jev calls per pair. Pairs Jev then judges `same` with a probability
-of at least 0.80 in both orders are merged, unless a guard stops them; facts
-from both sides stay visible under the survivor. To keep the dry run, set
+order setting changed, each nominated pair is asked again: one Jev call, and a
+second one in the reverse record order when the first answer is `same`. Pairs
+Jev then judges `same` in both orders, with a probability that reaches the
+pair's merge threshold, are merged unless a guard stops them; facts from both
+sides stay visible under the survivor. To keep the dry run, set
 `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` before the upgrade. See
 [merges and reversibility](/docs/concepts/entities#merges-and-reversibility).
 
@@ -266,6 +268,26 @@ remain.
 With `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` they stay separate
 until you turn automatic merging on or
 [decide the pairs yourself](/docs/concepts/entities#merges-and-reversibility).
+
+### Identity merges for entities that share a name
+
+The release that brings the same-name merge threshold
+(`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`, default `0.60`) changes
+the identity generation, so the first `setup` after the upgrade queues every
+entity with a published profile for one check. The upgrade by itself asks no
+stored verdict again: for a pair the job nominates, a stored verdict that
+still matches is applied under the new rules without a Jev call. Two entities
+with the same canonical name whose stored `same` verdict reaches 0.60, or
+which the hub guard had kept apart, therefore merge when the job nominates
+them again. To keep the threshold of such pairs at 0.80, set
+`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.8` before the upgrade;
+the hub guard is not applied to them at any value.
+
+The check is not free of Jev calls. The job asks about pairs it has never
+compared, including pairs nominated because equally similar spellings now
+rank oldest first, and it asks again when a stored verdict no longer matches,
+for example after a merge changed a profile. See
+[merges and reversibility](/docs/concepts/entities#merges-and-reversibility).
 
 ## Several deployments on one PostgreSQL server
 

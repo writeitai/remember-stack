@@ -306,13 +306,14 @@ other than OpenRouter must pass `model_provider_settings`. See
 |---|---|---|---|
 | `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED` | `true` | bool | Apply merge-worthy verdicts as merges. Off: a dry run that records each one as `would_merge` or `guard_refused` and changes no entity. A merge does not compare the two entities' facts, so duplicates from both sides stay visible under the survivor. |
 | `REMEMBERSTACK_IDENTITY_JEV_RELEASE` | `jev-1.14` | `jev-<major>.<minor>` | The pinned Jev release the job asks, sent as `typesafe/jev-1.14` on the `openrouter` route and `jev-1.14.0` on the `typesafe` route. A floating name such as `jev-latest` is refused at start. Changing it asks each nominated pair again once. |
-| `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `true` | bool | Ask each pair in both record orders and keep only an answer both agree on. Each pair then takes two Jev calls instead of one. On by default because Jev's answer changed with the order for 7 % of the calibration pairs. Changing it asks each pair again. |
-| `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.80` | float 0–1 | Smallest probability of `same` that makes a pair merge-worthy. The default was chosen from the [calibration record](https://github.com/writeitai/remember-stack/blob/main/benchmarks/d166.md), well above the lowest value that passed it. |
+| `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` | `true` | bool | Ask a pair again in the reverse record order when the first answer is `same`. Both answers must say `same`, and the lower probability must reach the pair's merge threshold. A first answer of `different` or `insufficient` stands on its own, so such a pair takes one Jev call. On by default because Jev's answer changed with the order for 7 % of the calibration pairs. Changing it asks each nominated pair again. |
+| `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` | `0.80` | float in (0, 1] | Smallest probability of `same` at which a pair qualifies to merge, for every pair the same-name threshold below does not cover. The default was chosen from the [calibration record](https://github.com/writeitai/remember-stack/blob/main/benchmarks/d166.md), well above the lowest value that passed it. |
+| `REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD` | `0.60` | float in (0, 1] | Smallest probability of `same` at which a pair qualifies to merge when both entities have the same non-empty canonical name, compared without case, accents and repeated whitespace. Aliases are not compared. The default is a provisional starting value, above the lowest value that passed the [calibration record](https://github.com/writeitai/remember-stack/blob/main/benchmarks/d166.md); the next calibration run sets it on pairs of this kind. |
 | `REMEMBERSTACK_IDENTITY_GUARDED_MERGE_ACCEPT` | unset | float in (0, 1] | Smallest probability of `same` at which a pair a guard stops merges anyway (`guard_merged`). Unset: every pair a guard stops stays separate (`guard_refused`). |
 | `REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD` | `0.90` | float 0–1 | Smallest probability of `different` that records a "not the same" link, and keeps it standing. |
-| `REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP` | `3` | int ≥ 1 | Hub guard: a merge is stopped when both entities, merged members included, are mentioned in more than this many documents. |
+| `REMEMBERSTACK_IDENTITY_HUB_DOCUMENT_CAP` | `3` | int ≥ 1 | The hub guard applies to pairs outside the same-name rule. It stops a merge when both entities, including their merged members, are each mentioned in more than this many documents. |
 | `REMEMBERSTACK_IDENTITY_MAX_CLOSURE_MEMBERS` | `50` | int ≥ 1 | Closure guard: a merge is stopped when both entities' merged groups already hold more than this many entities. |
-| `REMEMBERSTACK_IDENTITY_NAME_CANDIDATES` | `10` | int ≥ 0 | Candidates nominated by similar or sound-alike spelling, per changed entity. |
+| `REMEMBERSTACK_IDENTITY_NAME_CANDIDATES` | `10` | int ≥ 0 | Candidates nominated by similar or sound-alike spelling, per changed entity. The job ranks equally similar candidates from oldest to newest, then uses entity ID to break ties. |
 | `REMEMBERSTACK_IDENTITY_VECTOR_CANDIDATES` | `5` | int ≥ 0 | Candidates nominated by profile-embedding similarity, per changed entity. |
 | `REMEMBERSTACK_IDENTITY_VECTOR_MIN_SIMILARITY` | `0.80` | float | Cosine similarity a vector-nominated candidate needs. |
 | `REMEMBERSTACK_IDENTITY_ALIASES_PER_ENTITY` | `10` | int ≥ 0 | Alias spellings shown to Jev per record. |
@@ -330,8 +331,9 @@ concurrency and the retry settings) is part of the deployment's identity
 generation. When it changes, the next `setup` re-checks every entity once
 ([settings generations](/docs/self-hosting/operating#settings-generations)).
 Changing the aliases, sources, text length, the order setting or the Jev
-release asks each nominated pair again at that check, one Jev call per pair
-(two with `ASK_BOTH_ORDERS`). Changing a threshold, a guard,
+release asks each nominated pair again at that check: one Jev call per pair,
+and with `ASK_BOTH_ORDERS` a second one when the first answer is `same`.
+Changing a threshold, a guard,
 `GUARDED_MERGE_ACCEPT` or `AUTO_MERGE_ENABLED` asks nothing again: the stored
 probabilities are judged against the new values. Keep these settings the
 same for `setup`, the workers and `remember ops`; a process on another
@@ -339,10 +341,10 @@ generation does no identity work.
 
 Verdicts stored before the job asked a pinned release are keyed by the value
 of `REMEMBERSTACK_TYPESAFE_MODEL` they were asked with. The first start on a
-release that pins `jev-1.14` therefore asks each nominated pair again once,
-one paid Jev call per pair (two with `ASK_BOTH_ORDERS`), unless
-`REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`: then every cached
-verdict is reused and no call is made.
+release that pins `jev-1.14` therefore asks each nominated pair again once
+(one paid Jev call per pair, and with `ASK_BOTH_ORDERS` a second one when the
+first answer is `same`), unless `REMEMBERSTACK_TYPESAFE_MODEL` was already
+`jev-1.14`: then every cached verdict is reused and no call is made.
 
 ## Operations
 

@@ -13,12 +13,14 @@ the "merge late" half of the engine's identity model:
    recall-oriented step that never decides anything.
 3. Each candidate pair is decided by Jev, the System One model, with one
    typed Choice question: ``same``, ``different`` or ``insufficient``, each
-   with a probability. Verdicts are cached in ``identity_pair_verdicts`` under
+   with a probability. By default, a forward ``same`` is checked in reverse
+   order. Matching verdicts in ``identity_pair_verdicts`` are reused under
    both profile hashes, the model, the question version and the state
-   configuration, so an unchanged pair is never asked twice.
-4. A confident ``same`` merges the two roots (one direct pair at a time, the
-   oldest root of a group absorbing one fragment per run). Two guards protect
-   large, established roots: a guarded pair merges only at or above
+   configuration.
+4. A ``same`` at the pair's merge bar qualifies for merging (one direct pair
+   at a time, the oldest root of a group absorbing one fragment per run).
+   The closure guard applies to all pairs, and the hub guard only to
+   other-name pairs. A guarded pair merges only at or above
    ``guarded_merge_accept`` and otherwise stays separate. With automatic
    merging off the merge phase is a dry run that records what it would merge.
    A confident ``different`` records a cannot-link that stands while its
@@ -96,11 +98,11 @@ from rememberstack.ports.systemone import SystemOnePort
 
 _logger = logging.getLogger(__name__)
 
-IDENTITY_CONVERGENCE_VERSION: Final = "identity-convergence-2026.12a"
+IDENTITY_CONVERGENCE_VERSION: Final = "identity-convergence-2026.12b"
 """Component version of the ``converge_identities`` stage and its slot rows.
 
-Bumped for the slice-2 outcome semantics (the outcome log, guarded merges,
-the dry run), so the generation changes and setup reseeds once (§9)."""
+Bumped for the D172 same-name, order and nomination rules. Setup reseeds
+once and reuses matching verdicts (§9, §13)."""
 
 SEED_PAGE_SIZE: Final = 10_000
 """Roots queued per keyset page of a generation seed (§9)."""
@@ -184,9 +186,8 @@ class IdentityConvergenceSettings(BaseSettings):
     call (the generation changes, and setup reseeds, §9).
     ``auto_merge_enabled`` is on by default. Switched off, the job is a dry
     run that records every qualifying ``same`` as ``would_merge`` or
-    ``guard_refused`` and changes no stored identity. The threshold and
-    order defaults are the owner's choice from the 2026-12-03 calibration
-    record (``benchmarks/d166.md``; design §11 items 5 and 6).
+    ``guard_refused`` and changes no stored identity. See design §10 and §11
+    for the default thresholds and order setting.
     """
 
     model_config = SettingsConfigDict(
@@ -195,15 +196,16 @@ class IdentityConvergenceSettings(BaseSettings):
 
     auto_merge_enabled: bool = True
     ask_both_orders: bool = True
-    """Ask both entity orders (§7.2): the record's order-swap disagreement,
-    6.95 %, exceeds the 2 % tolerance (§11 item 6)."""
+    """Confirm a forward ``same`` in reverse order (§7.2)."""
     jev_release: str = "jev-1.14"
     """Pinned Jev release identity asks (§6), mapped per route; never an alias."""
     merge_threshold: float = Field(default=0.80, gt=0.0, le=1.0)
-    """Minimum ``p_same`` for a merge; the record's passing cutoff is 0.34."""
+    """Minimum ``p_same`` for a merge of an other-name pair (§8.1)."""
+    same_name_merge_threshold: float = Field(default=0.60, gt=0.0, le=1.0)
+    """Minimum ``p_same`` for a merge of a same-name pair (§8.1)."""
     guarded_merge_accept: float | None = Field(default=None, gt=0.0, le=1.0)
     """Minimum ``p_same`` for a merge a guard refuses (§8.2 rule 5); unset,
-    every guard refusal holds. Not validated against ``merge_threshold``."""
+    every guard refusal holds. The guard sees only merge-worthy pairs."""
     different_threshold: float = Field(default=0.90, gt=0.0, le=1.0)
     hub_document_cap: int = Field(default=3, ge=1)
     max_closure_members: int = Field(default=50, ge=1)
@@ -248,6 +250,7 @@ class IdentityConvergenceSettings(BaseSettings):
                 "merge_threshold": self.merge_threshold,
                 "name_candidates": self.name_candidates,
                 "question_version": IDENTITY_PAIR_QUESTION_VERSION,
+                "same_name_merge_threshold": self.same_name_merge_threshold,
                 "state_fingerprint": self.state_fingerprint(),
                 "vector_candidates": self.vector_candidates,
                 "vector_min_similarity": self.vector_min_similarity,
@@ -501,11 +504,11 @@ def validate_answer(*, answers: Mapping[str, Any]) -> PairAnswer:
 
 
 def combine_orders(*, first: PairAnswer, second: PairAnswer) -> PairAnswer:
-    """The conservative combination of both entity orders (§7.2).
+    """The conservative combination of two answers (§7.2).
 
     The choice is the option both orders chose, else ``insufficient``;
-    ``p_same`` and ``p_different`` are the smaller of the two values, so a
-    merge or cannot-link needs both orders above its threshold.
+    ``p_same`` and ``p_different`` are the smaller of the two values.
+    The job combines orders only after a forward ``same``.
     """
     return PairAnswer(
         choice=first.choice if first.choice == second.choice else "insufficient",
@@ -516,15 +519,28 @@ def combine_orders(*, first: PairAnswer, second: PairAnswer) -> PairAnswer:
     )
 
 
+def is_same_name_pair(*, low_name: str, high_name: str) -> bool:
+    """Compare the two roots' normalized canonical names (§2)."""
+    return bool(low_name) and low_name == high_name
+
+
+def pair_merge_bar(*, settings: IdentityConvergenceSettings, same_name: bool) -> float:
+    """The minimum ``p_same`` for this pair to qualify (§8.1)."""
+    return settings.same_name_merge_threshold if same_name else settings.merge_threshold
+
+
 def verdict_outcome(
     *,
     choice: str,
     p_same: float,
     p_different: float,
     settings: IdentityConvergenceSettings,
+    same_name: bool,
 ) -> Outcome:
     """Apply the §8.1 outcome table at the current thresholds."""
-    if choice == "same" and p_same >= settings.merge_threshold:
+    if choice == "same" and p_same >= pair_merge_bar(
+        settings=settings, same_name=same_name
+    ):
         return "merge_worthy"
     if choice == "different" and p_different >= settings.different_threshold:
         return "different"
@@ -559,7 +575,7 @@ def merge_decision(
     ``guard_merged`` (``would_merge`` with the guard and bar) only when
     ``guarded_merge_accept`` is set and ``p_same`` reaches it; otherwise it is
     ``guard_refused`` with the bar, NULL while the setting is unset. A value
-    below ``merge_threshold`` needs no special case: a guard sees only
+    below the pair's merge bar needs no special case: a guard sees only
     merge-worthy verdicts.
     """
     if guard_kind is None:
@@ -897,6 +913,7 @@ class _Root:
     entity_id: UUID
     created_at: datetime
     canonical_name: str
+    normalized_name: str
     profile_summary: str | None
     profile_hash: str | None
     profiled: bool
@@ -932,6 +949,7 @@ class _Verdict:
     key_hash: str
     state_hash: str
     answer: PairAnswer
+    orders_asked: int
     nominated_by: tuple[str, ...]
     decided_at: datetime | None = None
     outcome: str | None = None
@@ -1459,8 +1477,8 @@ class IdentityConvergence:
         by_source: dict[UUID, dict[UUID, tuple[float, set[str]]]] = {
             source: {} for source in sources
         }
-        # every spelling neighbour, best first; capped after the filter below
-        spelled: dict[UUID, list[UUID]] = {source: [] for source in sources}
+        # Best similarity per spelling neighbour, ranked once the roots are loaded.
+        spelled: dict[UUID, dict[UUID, float]] = {}
         with self._engine.begin() as connection:
             all_lemmas = sorted(
                 {lemma for values in sources.values() for lemma in values}
@@ -1487,8 +1505,7 @@ class IdentityConvergence:
                     for root_id, similarity in spelling.get(lemma, ()):
                         if root_id != source and similarity > best.get(root_id, -1.0):
                             best[root_id] = similarity
-                ranked = sorted(best.items(), key=lambda item: (-item[1], item[0].int))
-                spelled[source] = [root_id for root_id, _ in ranked]
+                spelled[source] = best
             if settings.vector_candidates > 0:
                 nearest: dict[UUID, list[tuple[float, int, UUID]]] = {}
                 for source_id, candidate_id, similarity in connection.execute(
@@ -1556,8 +1573,17 @@ class IdentityConvergence:
             source_root = roots.get(source)
             if source_root is None or not source_root.profiled:
                 continue
-            # spelling: filter first, then keep the best name_candidates
-            named = [c for c in spelled[source] if eligible(source, c)]
+            # Rank equal spellings oldest first, then filter before the cut.
+            similarities = spelled[source]
+            ranked = sorted(
+                (candidate for candidate in similarities if candidate in roots),
+                key=lambda candidate: (
+                    -similarities[candidate],
+                    roots[candidate].created_at,
+                    candidate.int,
+                ),
+            )
+            named = [candidate for candidate in ranked if eligible(source, candidate)]
             nominated: dict[UUID, set[str]] = {
                 candidate: {"spelling"}
                 for candidate in named[: settings.name_candidates]
@@ -1656,6 +1682,7 @@ class IdentityConvergence:
                         key_hash=self._key_hash(key=key, roots=roots),
                         state_hash=decision_state,
                         answer=_stored_answer(row=row),
+                        orders_asked=int(row["orders_asked"]),
                         nominated_by=tuple(sorted(pairs[key].nominated_by)),
                         decided_at=row["decided_at"],
                         outcome=row["outcome"],
@@ -1713,7 +1740,10 @@ class IdentityConvergence:
             for source in pairs[key].sources:
                 state.fail(entity_id=source, code=code)
         outcomes: dict[tuple[UUID, UUID], Outcome] = {
-            key: self._outcome(answer=verdict.answer) for key, verdict in usable.items()
+            key: self._outcome(
+                answer=verdict.answer, low=roots[key[0]], high=roots[key[1]]
+            )
+            for key, verdict in usable.items()
         }
         # §6 write: a fresh verdict is always written; a cached one only when
         # it is not merge-worthy and either qualifies as different (the link
@@ -1741,6 +1771,7 @@ class IdentityConvergence:
                     connection=connection,
                     deployment_id=deployment_id,
                     verdicts=writes,
+                    roots=roots,
                     fresh=frozenset(asked),
                     observed=observed,
                     state=state,
@@ -1781,12 +1812,15 @@ class IdentityConvergence:
             raise raise_after
         return stop
 
-    def _outcome(self, *, answer: PairAnswer) -> Outcome:
+    def _outcome(self, *, answer: PairAnswer, low: _Root, high: _Root) -> Outcome:
         return verdict_outcome(
             choice=answer.choice,
             p_same=answer.p_same,
             p_different=answer.p_different,
             settings=self._settings,
+            same_name=is_same_name_pair(
+                low_name=low.normalized_name, high_name=high.normalized_name
+            ),
         )
 
     def _decision_state(
@@ -1831,6 +1865,7 @@ class IdentityConvergence:
         connection: Connection,
         deployment_id: UUID,
         verdicts: list[_Verdict],
+        roots: Mapping[UUID, _Root],
         fresh: frozenset[tuple[UUID, UUID]],
         observed: Mapping[tuple[UUID, UUID], datetime | None],
         state: _RunState,
@@ -1852,7 +1887,10 @@ class IdentityConvergence:
         unreached.
         """
         ordered = sorted(verdicts, key=lambda v: (v.low.int, v.high.int))
-        outcomes = [self._outcome(answer=v.answer) for v in ordered]
+        outcomes = [
+            self._outcome(answer=v.answer, low=roots[v.low], high=roots[v.high])
+            for v in ordered
+        ]
         rows = connection.execute(
             _APPLY_VERDICTS,
             {
@@ -1870,6 +1908,7 @@ class IdentityConvergence:
                 "p_different": [v.answer.p_different for v in ordered],
                 "p_insufficient": [v.answer.p_insufficient for v in ordered],
                 "confidences": [v.answer.confidence for v in ordered],
+                "orders_asked": [v.orders_asked for v in ordered],
                 "nominated_by": [",".join(v.nominated_by) for v in ordered],
                 "outcomes": [_RECORDED.get(outcome) for outcome in outcomes],
                 "reasons": [
@@ -1882,7 +1921,6 @@ class IdentityConvergence:
                 "model": self._settings.jev_release,
                 "question_version": IDENTITY_PAIR_QUESTION_VERSION,
                 "state_fingerprint": self._fingerprint,
-                "orders_asked": 2 if self._settings.ask_both_orders else 1,
                 "own_generation": self._generation,
             },
         ).all()
@@ -1935,10 +1973,9 @@ class IdentityConvergence:
         accounting error or after an unexpected error; calls already in flight
         are collected and metered first (§7.3).
         Each order is its own call and is submitted only while those
-        conditions allow; the reverse order is queued only once the forward
-        answer was collected and validated, ahead of pairs not yet started, so
-        a failed forward order is never followed by its reverse, whatever the
-        concurrency. A pair not completely submitted is left without a verdict
+        conditions allow; a valid forward ``same`` queues its reverse ahead of
+        pairs not yet started when ``ask_both_orders`` is on. A pair not
+        completely submitted is left without a verdict
         and without a failure, so its sources keep their requests for the next
         run.
         Returns the verdicts, the failure code per failed pair, whether the
@@ -1946,7 +1983,6 @@ class IdentityConvergence:
         the writes.
         """
         orders = ("ab", "ba") if self._settings.ask_both_orders else ("ab",)
-        width = len(orders)
         limit = self._settings.jev_concurrency
         questions = identity_question()
         queue: list[tuple[tuple[UUID, UUID], str, str, tuple[str, ...]]] = []
@@ -2054,8 +2090,11 @@ class IdentityConvergence:
                         failures[key] = "identity_jev_invalid_response"
                         continue
                     answers.setdefault(key, {})[index] = (parsed, usage.model_name)
-                    if index == 0 and width == 2:
-                        # the reverse order follows only a valid forward answer
+                    if (
+                        index == 0
+                        and self._settings.ask_both_orders
+                        and parsed.choice == "same"
+                    ):
                         calls.appendleft((key, 1, reverse_keys[key]))
         for key, _, _, call_keys in queue:
             if key in failures:
@@ -2063,20 +2102,23 @@ class IdentityConvergence:
         verdicts: dict[tuple[UUID, UUID], _Verdict] = {}
         for key, key_hash, pair_state_hash, _ in queue:
             found = answers.get(key, {})
-            if key in failures or len(found) != width:
-                continue  # failed, or not completely submitted or answered
-            answer = found[0][0]
-            if width == 2:
+            if key in failures or 0 not in found:
+                continue  # failed or missing forward answer
+            answer, served_model = found[0]
+            if self._settings.ask_both_orders and answer.choice == "same":
+                if 1 not in found:
+                    continue  # missing reverse answer
                 answer = combine_orders(first=answer, second=found[1][0])
             verdicts[key] = _Verdict(
                 low=key[0],
                 high=key[1],
                 low_profile_hash=str(roots[key[0]].profile_hash),
                 high_profile_hash=str(roots[key[1]].profile_hash),
-                served_model=found[0][1],
+                served_model=served_model,
                 key_hash=key_hash,
                 state_hash=pair_state_hash,
                 answer=answer,
+                orders_asked=len(found),
                 nominated_by=(),
             )
         return verdicts, failures, stop, raise_after
@@ -2346,8 +2388,8 @@ class IdentityConvergence:
                 guard = self._guard(
                     connection=connection,
                     deployment_id=deployment_id,
-                    survivor_members=members[survivor],
-                    absorbed_members=members[absorbed],
+                    survivor=locked[survivor],
+                    absorbed=locked[absorbed],
                 )
                 decision = merge_decision(
                     p_same=verdict.answer.p_same,
@@ -2501,8 +2543,8 @@ class IdentityConvergence:
                     guard = self._guard(
                         connection=connection,
                         deployment_id=deployment_id,
-                        survivor_members=roots[survivor].members,
-                        absorbed_members=roots[absorbed].members,
+                        survivor=roots[survivor],
+                        absorbed=roots[absorbed],
                     )
                     decision = merge_decision(
                         p_same=verdict.answer.p_same,
@@ -2678,47 +2720,52 @@ class IdentityConvergence:
         *,
         connection: Connection,
         deployment_id: UUID,
-        survivor_members: tuple[UUID, ...],
-        absorbed_members: tuple[UUID, ...],
+        survivor: _Root,
+        absorbed: _Root,
     ) -> _GuardFacts | None:
-        """The hub and closure guards (§8.2 rules 3–4); the hub guard first.
+        """Check the hub guard for other-name pairs, then the closure guard (§8.2).
 
         Returns the guard that fired with both sides' values and its cap, or
         None. Document counts stop at the cap + 1.
         """
-        cap = self._settings.hub_document_cap
-        documents = [
-            int(
-                connection.execute(
-                    _COUNT_CLOSURE_DOCUMENTS,
-                    {
-                        "deployment_id": deployment_id,
-                        "member_ids": list(member_ids),
-                        "limit": cap + 1,
-                    },
-                ).scalar_one()
-            )
-            for member_ids in (survivor_members, absorbed_members)
-        ]
-        if hub_guard_refuses(
-            survivor_documents=documents[0], absorbed_documents=documents[1], cap=cap
+        if not is_same_name_pair(
+            low_name=survivor.normalized_name, high_name=absorbed.normalized_name
         ):
-            return _GuardFacts(
-                kind="hub",
-                survivor_value=documents[0],
-                absorbed_value=documents[1],
+            cap = self._settings.hub_document_cap
+            documents = [
+                int(
+                    connection.execute(
+                        _COUNT_CLOSURE_DOCUMENTS,
+                        {
+                            "deployment_id": deployment_id,
+                            "member_ids": list(root.members),
+                            "limit": cap + 1,
+                        },
+                    ).scalar_one()
+                )
+                for root in (survivor, absorbed)
+            ]
+            if hub_guard_refuses(
+                survivor_documents=documents[0],
+                absorbed_documents=documents[1],
                 cap=cap,
-            )
+            ):
+                return _GuardFacts(
+                    kind="hub",
+                    survivor_value=documents[0],
+                    absorbed_value=documents[1],
+                    cap=cap,
+                )
         closure_cap = self._settings.max_closure_members
         if closure_guard_refuses(
-            survivor_members=len(survivor_members),
-            absorbed_members=len(absorbed_members),
+            survivor_members=len(survivor.members),
+            absorbed_members=len(absorbed.members),
             cap=closure_cap,
         ):
             return _GuardFacts(
                 kind="closure",
-                survivor_value=len(survivor_members),
-                absorbed_value=len(absorbed_members),
+                survivor_value=len(survivor.members),
+                absorbed_value=len(absorbed.members),
                 cap=closure_cap,
             )
         return None
@@ -3045,6 +3092,7 @@ def identity_status_on(
         {
             **parameters,
             "merge_threshold": settings.merge_threshold,
+            "same_name_merge_threshold": settings.same_name_merge_threshold,
             "guarded_merge_accept": settings.guarded_merge_accept,
             "model": settings.jev_release,
             "question_version": IDENTITY_PAIR_QUESTION_VERSION,
@@ -3346,6 +3394,7 @@ def _load_roots(
             entity_id=root_id,
             created_at=row["created_at"],
             canonical_name=str(row["canonical_name"]),
+            normalized_name=str(row["normalized_name"]),
             profile_summary=row["profile_summary"],
             profile_hash=row["embedding_text_hash"],
             profiled=bool(row["profiled"]),
@@ -3625,7 +3674,7 @@ _ROOTS_WITH_MEMBERS_SQL = """
       WHERE NOT child.entity_id = ANY(members.path)
     )
     SELECT members.root_id, members.entity_id AS member_id, root.status::text AS status,
-           root.created_at, root.canonical_name, root.profile_summary,
+           root.created_at, root.canonical_name, root.normalized_name, root.profile_summary,
            root.embedding_text_hash,
            (root.embedding IS NOT NULL
             AND root.embedding_text_hash IS NOT NULL
@@ -3783,11 +3832,12 @@ _APPLY_VERDICTS = text(
         CAST(:choices AS text[]),
         CAST(:p_same AS double precision[]), CAST(:p_different AS double precision[]),
         CAST(:p_insufficient AS double precision[]),
-        CAST(:confidences AS double precision[]), CAST(:nominated_by AS text[]),
+        CAST(:confidences AS double precision[]), CAST(:orders_asked AS integer[]),
+        CAST(:nominated_by AS text[]),
         CAST(:outcomes AS text[]), CAST(:reasons AS text[])
       ) AS v(
         low, high, low_hash, high_hash, observed, fresh, served_model, state_hash,
-        choice, p_same, p_different, p_insufficient, confidence, nominated_by,
+        choice, p_same, p_different, p_insufficient, confidence, orders_asked, nominated_by,
         outcome, reason
       )
     ), roots AS MATERIALIZED (
@@ -3843,7 +3893,7 @@ _APPLY_VERDICTS = text(
       SELECT :deployment_id, ready.low, ready.high, ready.low_hash, ready.high_hash,
              :model, ready.served_model, :question_version, :state_fingerprint,
              ready.state_hash, ready.choice, ready.p_same, ready.p_different,
-             ready.p_insufficient, ready.confidence, :orders_asked,
+             ready.p_insufficient, ready.confidence, ready.orders_asked,
              string_to_array(ready.nominated_by, ','), now(),
              ready.outcome, NULL, NULL,
              CASE WHEN ready.outcome IS NOT NULL THEN now() END
@@ -4297,7 +4347,13 @@ _CURRENT_GUARD_REFUSALS_SQL = (
       WHERE v.deployment_id = :deployment_id
         AND v.outcome = 'guard_refused'
         AND v.choice = 'same'                -- still a merge-worthy verdict
-        AND v.p_same >= :merge_threshold
+        -- SQL equivalent of is_same_name_pair and pair_merge_bar.
+        AND v.p_same >= CASE
+              WHEN low_root.normalized_name <> ''
+               AND low_root.normalized_name = high_root.normalized_name
+              THEN CAST(:same_name_merge_threshold AS double precision)
+              ELSE CAST(:merge_threshold AS double precision)
+            END
         AND (CAST(:guarded_merge_accept AS double precision) IS NULL
              OR v.p_same < CAST(:guarded_merge_accept AS double precision))
         AND v.model = :model                 -- under the current verdict key
@@ -4321,8 +4377,9 @@ CURRENT_GUARD_REFUSALS = text(_CURRENT_GUARD_REFUSALS_SQL)
 
 A refusal counts while its two roots are the active roots, on the profile
 hashes, it stood on; its verdict is still merge-worthy under the current
-thresholds and verdict key; the guarded bar still refuses it; and no standing
+pair's merge bar and verdict key; the guarded bar still refuses it; and no standing
 explicit or ``supported_different`` cannot-link separates the two closures.
+Stored hub refusals also count for same-name pairs until re-evaluated.
 D167's qualification gate and the settlement report read it.
 """
 
