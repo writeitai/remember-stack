@@ -4402,6 +4402,58 @@ def test_full_v49_fingerprints_recognition_identity_and_the_settle_step(
     assert variant.protocol_fingerprint != baseline.protocol_fingerprint
 
 
+def test_full_v49_refuses_to_continue_with_pre_d172_identity_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+    from types import MappingProxyType
+    from unittest.mock import Mock
+
+    from benchmarks.locomo import protocol
+
+    _patch_prepared_inputs(monkeypatch=monkeypatch)
+    current = protocol.PROTOCOL_REGISTRY["full-v49"]
+    environment = dict(current.execution_profile.ingest_environment)
+    del environment["REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD"]
+    bindings = dict(current.execution_profile.ingest_model_bindings)
+    settings = json.loads(bindings["identity_convergence_settings"])
+    del settings["same_name_merge_threshold"]
+    bindings["identity_convergence_settings"] = json.dumps(
+        settings, sort_keys=True, separators=(",", ":")
+    )
+    earlier = replace(
+        current,
+        execution_profile=current.execution_profile.model_copy(
+            update={
+                "ingest_environment": environment,
+                "ingest_model_bindings": bindings,
+            }
+        ),
+    )
+    run_dir = tmp_path / "run"
+    with monkeypatch.context() as previous:
+        previous.setattr(
+            protocol, "PROTOCOL_REGISTRY", MappingProxyType({earlier.key: earlier})
+        )
+        prepared = prepare_run(
+            dataset_path=tmp_path / "synthetic.json", tier="smoke", output=run_dir
+        )
+    assert prepared.protocol_name == current.name
+    assert runner.load_recorded_run(run_dir=run_dir).configuration == prepared
+    client = Mock()
+    with pytest.raises(BenchmarkRunError, match="current execution_profile differs"):
+        runner.settle_sample(
+            run_dir=run_dir,
+            sample_id="conv-test",
+            report_path=tmp_path / "report.json",
+            pre_settle_path=tmp_path / "pre.json",
+            post_settle_path=tmp_path / "post.json",
+            execute=True,
+            client=client,
+        )
+    assert not client.mock_calls
+
+
 def test_attested_source_runs_the_qualification_comparison_without_answering(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4822,9 +4874,13 @@ def test_settle_is_final_once_the_sample_has_answers(
         {"remaining": {"unparked": 2, "parked": 0}},
         {
             "generation": {
-                "target": "other",
+                "target": IDENTITY_SETTINGS.model_copy(
+                    update={"same_name_merge_threshold": 0.8}
+                ).generation(),
                 "seeded_at": "2026-12-06T10:00:00+00:00",
-                "this_process": "other",
+                "this_process": IDENTITY_SETTINGS.model_copy(
+                    update={"same_name_merge_threshold": 0.8}
+                ).generation(),
             }
         },
     ],
@@ -4851,3 +4907,5 @@ def test_a_stored_unsettled_settlement_is_refused_on_load(
     path.write_text(state.model_dump_json(), encoding="utf-8")
     with pytest.raises(BenchmarkRunError, match="unsettled identity settlement"):
         runner._load_run(run_dir=run_dir)  # noqa: SLF001
+    with pytest.raises(BenchmarkRunError, match="unsettled identity settlement"):
+        runner.load_recorded_run(run_dir=run_dir)

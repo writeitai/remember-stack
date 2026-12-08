@@ -4,12 +4,66 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 
 from benchmarks.locomo.sharding.make_shards import main
 from benchmarks.locomo.sharding.make_shards import make_shard_plan
 from benchmarks.locomo.sharding.make_shards import read_sample_sizes
 from benchmarks.locomo.sharding.make_shards import SampleSize
 import pytest
+
+
+@pytest.mark.parametrize(("actual", "status"), [("0.6", 0), ("0.8", 1), ("", 1)])
+def test_shard_attests_the_same_name_threshold(actual: str, status: int) -> None:
+    script = Path("benchmarks/locomo/sharding/run_shard.sh").read_text(encoding="utf-8")
+    attestation = script.split("attest_worker_environment() {", 1)[1].split("\n}\n", 1)[
+        0
+    ]
+    definitions = """
+fake_compose() { echo container; }
+compose=(fake_compose)
+log() { echo "$*"; }
+die() { echo "$*" >&2; exit 1; }
+REMEMBERSTACK_E2_EXTRACT_MODEL=test
+REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6
+docker() {
+  case "$3" in
+    *Config.Env*)
+      echo REMEMBERSTACK_E2_EXTRACT_MODEL=test
+      if [[ -n "$container_threshold" ]]; then
+        echo "REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=$container_threshold"
+      fi
+      ;;
+    *) echo worker ;;
+  esac
+}
+"""
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "container_threshold=$1\n"
+            + definitions
+            + "attest_worker_environment() {"
+            + attestation
+            + "\n}\n"
+            + "attest_worker_environment",
+            "shard-attestation",
+            actual,
+        ],
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == status
+    if status:
+        assert (
+            "runtime binding mismatch service=worker "
+            "variable=REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD" in result.stderr
+        )
+    else:
+        assert "runtime-bindings status=verified" in result.stdout
 
 
 def test_largest_first_plan_balances_document_and_turn_units() -> None:

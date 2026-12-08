@@ -205,6 +205,7 @@ def replay_store(
             "auto_merge_enabled": settings.auto_merge_enabled,
             "ask_both_orders": settings.ask_both_orders,
             "merge_threshold": settings.merge_threshold,
+            "same_name_merge_threshold": settings.same_name_merge_threshold,
             "different_threshold": settings.different_threshold,
             "guarded_merge_accept": settings.guarded_merge_accept,
             "jev_release": settings.jev_release,
@@ -320,6 +321,7 @@ def _current_refusals(
             {
                 "deployment_id": deployment_id,
                 "merge_threshold": settings.merge_threshold,
+                "same_name_merge_threshold": settings.same_name_merge_threshold,
                 "guarded_merge_accept": settings.guarded_merge_accept,
                 "model": settings.jev_release,
                 "question_version": IDENTITY_PAIR_QUESTION_VERSION,
