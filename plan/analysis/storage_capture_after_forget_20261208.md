@@ -64,9 +64,11 @@ check does not prove that no K worker ran. The K planner
 (`workers/knowledge_planner.py`) and the K prose compiler
 (`workers/knowledge_writer.py`) write transcripts into a transcript store
 they are given, which is the artifact store, and need no K repository. The
-catalog seeds their rows with the store role `artifacts`, so the consumer's
-K refusal (`capture_managed_k_profile_unsupported`, for the store role
-`knowledge`) does not catch them.
+catalog seeds their rows with the store role `artifacts`, and the managed
+profile has classes for them (`audit_operations`, no component). The
+consumer would therefore accept such a row while its transcript exists. A
+`knowledge_artifacts` row is different: the profile has no class for a K
+repository path, so it refuses (`capture_native_class_unknown`).
 
 What keeps K out is that no shipped composition constructs a K worker:
 nothing under `profiles/` or `surfaces/` does. A deployment the managed
@@ -117,11 +119,12 @@ These keys are written by `workers/e0.py` and `spine/references.py`. They are
 engine writer grammar that the consumer's list missed, not unknown files.
 
 The upload grammar is left as it is. The engine writes no upload key; the
-uploader chooses it. The managed runtime's upload API is the uploader of
-every deployment the managed consumer accepts, and it issues ids of 32
-characters. The engine's tests register uploads with other lengths, but no
-writer of a captured deployment does. Widening the grammar to the 16 to 128
-characters that registration accepts would name keys that nothing writes.
+uploader chooses it. The managed profile is qualified on the condition that
+the managed runtime's upload API is the only uploader and issues ids of 32
+characters. The engine's tests register uploads with other lengths, but
+under that condition no writer of a captured deployment does. Widening the
+grammar to the 16 to 128 characters that registration accepts would name
+keys that nothing writes.
 
 ### 4.1 What the grammar cannot fix
 
@@ -180,8 +183,8 @@ Nothing. A capture states what is stored at its cut; it is not a list of
 changes. A retired original is absent from the reference members and its
 bytes are absent from `canonical_object`. A forget neither changes nor
 removes a committed outcome row, so its terminal member keeps its identity
-and receipt digest, and the receiver matches it to the receipt it holds. No
-member kind, field, contract or digest domain changes.
+and receipt digest. The receiver matches it to its receipt, which can arrive
+after the capture. No member kind, field, contract or digest domain changes.
 
 No native class is added or renamed, so the rules of the classification and
 mapping documents are the same. Their digests change, because the

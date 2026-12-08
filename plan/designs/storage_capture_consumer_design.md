@@ -268,8 +268,8 @@ worker, so a deployment this consumer accepts has no K row and no K
 transcript. The rules here do not cover what a forget would leave of them.
 Such a leftover refuses the capture and is never passed over:
 
-- a `knowledge_artifacts` row refuses
-  (`capture_managed_k_profile_unsupported`);
+- a `knowledge_artifacts` row refuses, because the managed profile has no
+  class for a K repository path (`capture_native_class_unknown`);
 - a transcript that no row names any more refuses
   (`capture_writer_class_unknown`);
 - a row that names an erased transcript refuses
@@ -340,13 +340,15 @@ Shared navigation files stay `corpus.navigation` in `p3_origin`, whether or
 not the sweep has rewritten them yet.
 
 A capture can be unavailable when a sweep deletes objects around its cut.
-The provider records which objects existed at the cut. The consumer reads
-their names and their manifest bodies from the stores afterwards. An
-object that existed at the cut and is deleted before that read has no name
-(`capture_original_item_unmatched`) or no body
-(`capture_manifest_read_unavailable`), and the capture refuses. §6 applies:
-nothing repairs that cut, and the next cut is taken. A forget does not wait
-for a capture, and a capture does not wait for a forget.
+The provider records which objects existed at the cut. A row gives the
+consumer the name of the object it references. The consumer reads the names
+of all other objects, and the bodies of conversion manifests, from the stores
+afterwards. An object that no row names and that is deleted before that read
+has no name (`capture_original_item_unmatched`). A conversion manifest that
+is deleted before it is read has no body
+(`capture_manifest_read_unavailable`). In both cases the capture refuses. §6
+applies: nothing repairs that cut, and the next cut is taken. A forget does
+not wait for a capture, and a capture does not wait for a forget.
 
 **Rule 3. A capture says nothing to its receiver about a forget.** A capture
 states what is stored at its cut. It is not a list of changes. A retired
@@ -354,10 +356,11 @@ original is absent from the reference members and its bytes are absent from
 `canonical_object`. A forget neither changes nor removes a committed outcome
 row, so the terminal member of the forgotten version's ingest keeps its
 identity and receipt digest. The receiver matches it to its receipt, which
-can arrive after the capture (§5). An ingest that had no committed outcome
-at the cut has no terminal member, as for any other document. When the meter later settles such a
-measurement, its outcome is `failed` with reason `source_forgotten`. No
-member kind, field, contract or digest domain is added. No native class is
+can arrive after the capture. An ingest that had no committed outcome at
+the cut has no terminal member, as for any other document. A measurement
+that the meter settles after it finds the source forgotten gets the outcome
+`failed` with reason `source_forgotten`. No member kind, field, contract or
+digest domain is added. No native class is
 added or renamed, so the rules of the classification and mapping documents
 are the same. Their digests change with every release: the classification
 document binds the source digest, and the mapping document binds the
