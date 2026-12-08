@@ -35,14 +35,10 @@
 > one such entity replays with or without a valid anchor, and several are a
 > choice among them that never mints
 > ([entity identity §3.1.2](entity_identity_and_retrieval_design.md#312-document-local-t0-anchor-d102-amended-by-d167)).
-> The `COMMENT ON TABLE document_entity_bindings` text below states the
-> current reading. The comment stored in a deployment's catalog is the shorter
-> summary that migration `p9_74_0095` wrote under D167 ("Exactly one active
-> document-t0-v2 or explicit row ... may authorize replay; two such rows fail
-> closed"); it is not rewritten, and this document, not the catalog comment,
-> is the contract. The same holds for the `deployments` comment's words about
-> `document_binding_generation`: at any value other than `document-t0-v2` the
-> resolver now refuses recognition.
+> The table comments below and in a deployment's catalog still give D167's
+> replay conditions ("Exactly one active ... row ... may authorize replay;
+> two such rows fail closed"). They are not rewritten; that section is the
+> contract.
 
 > **Binding D98/D157 amendment (2026-11-14).** PostgreSQL 18 is also the live graph
 > execution host. Private live views over normalized authority data are the
@@ -386,13 +382,13 @@ CREATE TABLE deployments (
   artifacts_bucket text NOT NULL,              -- gs:// artifacts bucket (markdown/pageindex, mount-readable) — D37
   corpusfs_bucket text NOT NULL,               -- dedicated mutable S3-compatible corpus root — D155
   knowledge_repo_uri text,                     -- plane-K git remote (git is truth for K; PG holds provenance only) — D1
-  document_binding_generation text,            -- recognition is refused unless this is document-t0-v2 (D171), which is set only after explicit-row relabelling/verification (D167); NULL alone triggers a full rebuild
+  document_binding_generation text,            -- NULL or document-t0-v1 disables replay; document-t0-v2 (D167) only after explicit-row relabelling/verification; NULL alone triggers a full rebuild
   status          deployment_status NOT NULL DEFAULT 'active',
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
 COMMENT ON TABLE deployments IS
-  'Identity root for the independent deployment served by this Postgres instance/schema (D16/D68). Entity spaces, registries, graphs and buckets are never shared across deployments; deployment_id is constant here and participates in every scoped FK as defense in depth. document_binding_generation is NULL while D102 bindings are unavailable/rebuilding and document-t0-v2 (D167) only after a verified v2 rebuild; document-t0-v1 is a pre-D167 value; at any value other than document-t0-v2 the resolver refuses recognition (D171).';
+  'Identity root for the independent deployment served by this Postgres instance/schema (D16/D68). Entity spaces, registries, graphs and buckets are never shared across deployments; deployment_id is constant here and participates in every scoped FK as defense in depth. document_binding_generation is NULL while D102 bindings are unavailable/rebuilding and document-t0-v2 (D167) only after a verified v2 rebuild; document-t0-v1 is a pre-D167 value that disables replay.';
 
 -- D94 current-only P1 control state. This is not a search-row mirror or a
 -- generation history: exactly one row describes each target/channel now served.
@@ -1360,7 +1356,7 @@ CREATE TABLE document_entity_bindings (
   CHECK ((anchor_decision_id IS NULL) = (anchor_decided_at IS NULL))
 ) PARTITION BY HASH (doc_id);
 COMMENT ON TABLE document_entity_bindings IS
-  'D102/D167 bounded derived membership for exact T0 replay inside one document. Written by the maintain_document_entity_binding() AFTER INSERT trigger on resolution_decisions, by the live-lineage rebuild and by the setup rebuild, all with one derivation: decided_by=human (an explicit decision) -> explicit (no anchor); automatic document-t0-v2 -> document-t0-v2, anchored for t3_match/t4_match and every mint basis, never for document_replay or document_default; automatic document-t0-v1 -> document-t0-v1 with the D102 T4_small-match anchor. On conflict the contract only rises (v1 < v2 < explicit); a v2 anchor replaces a v1, missing or older (decided_at, decision_id) v2 anchor; a v1 anchor is written only onto a v1 row; a rise from v1 clears a v1 anchor; an explicit write keeps a v2 anchor. Coordinate-less (pre-D102) explicit decisions are expanded over canonical aliases as explicit rows by the setup rebuild, the live-lineage rebuild and the setup explicit pass, never by the trigger. Every resolver decision upserts membership; a document-t0-v2 confident match or mint stores its source decision id plus decided_at partition coordinate. The entities of a document for a name are the live roots of its v2-or-explicit rows (a merged entity counts as its survivor; a retired one contributes nothing): none, the next mention makes a first decision; one, it is replayed, with or without a valid anchor; several, it goes to one of them and nothing is minted (D171). document-t0-v1 rows are retained membership history (D166 counts documents per entity from all rows); alone they give a document no entity, and the entity of one joins the entities of a document for a name only when a v2-or-explicit row gives one and an explicit cannot-link separates the closure of that entity from the closure of another entity bound to the same document and name. Archive and forget delete by document; setup relabels explicit-decision rows (decided_by=human) before deployments.document_binding_generation becomes document-t0-v2.';
+  'D102/D167 bounded derived membership for exact T0 replay inside one document. Written by the maintain_document_entity_binding() AFTER INSERT trigger on resolution_decisions, by the live-lineage rebuild and by the setup rebuild, all with one derivation: decided_by=human (an explicit decision) -> explicit (no anchor); automatic document-t0-v2 -> document-t0-v2, anchored for t3_match/t4_match and every mint basis, never for document_replay; automatic document-t0-v1 -> document-t0-v1 with the D102 T4_small-match anchor. On conflict the contract only rises (v1 < v2 < explicit); a v2 anchor replaces a v1, missing or older (decided_at, decision_id) v2 anchor; a v1 anchor is written only onto a v1 row; a rise from v1 clears a v1 anchor; an explicit write keeps a v2 anchor. Coordinate-less (pre-D102) explicit decisions are expanded over canonical aliases as explicit rows by the setup rebuild, the live-lineage rebuild and the setup explicit pass, never by the trigger. Every resolver decision upserts membership; a document-t0-v2 confident match or mint stores its source decision id plus decided_at partition coordinate. Exactly one active v2-or-explicit row, carrying a still-current v2 source whose claim a live version still carries, may authorize replay; two such rows fail closed. document-t0-v1 rows are retained membership history (D166 counts documents per entity from all rows); they never authorize replay and block it only when an explicit cannot-link separates their entity's closure from the anchored one. Archive and forget delete by document; setup relabels explicit-decision rows (decided_by=human) before deployments.document_binding_generation becomes document-t0-v2.';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- document_versions — semantically append-only observed snapshots of a lineage (D55).
