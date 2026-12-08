@@ -12875,7 +12875,8 @@ The `setup` service runs before the API and workers every time you run
 5. prepares [identity convergence](https://remember.dev/docs/self-hosting/operating#identity-convergence):
    retires any identity review item an earlier release left pending,
    schedules a run when identity checks are queued, and, when the identity
-   settings generation changed, queues every entity for one check
+   settings generation changed, queues every active entity with a published
+   profile for one check
    ([settings generations](https://remember.dev/docs/self-hosting/operating#settings-generations)).
 
 Like the API and the workers, `setup` refuses to start when entity
@@ -13103,14 +13104,16 @@ until you turn automatic merging on or
 The release that brings the same-name merge threshold
 (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`, default `0.60`) changes
 the identity generation, so the first `setup` after the upgrade queues every
-entity with a published profile for one check. The upgrade by itself asks no
+active entity with a published profile for one check. The upgrade by itself asks no
 stored verdict again: for a pair the job nominates, a stored verdict that
 still matches is applied under the new rules without a Jev call. Two entities
 with the same canonical name whose stored `same` verdict reaches 0.60, or
-which the hub guard had kept apart, therefore merge when the job nominates
-them again. To keep the threshold of such pairs at 0.80, set
-`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.8` before the upgrade;
-the hub guard is not applied to them at any value.
+which the hub guard had kept apart, can therefore merge when the job
+nominates them again, if automatic merging is on and the remaining checks
+pass. To keep the earlier threshold for such pairs, set
+`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD` to your
+`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` value (`0.8` by default) before the
+upgrade; the hub guard is not applied to them at any value.
 
 The check is not free of Jev calls. The job asks about pairs it has never
 compared, including pairs nominated because equally similar spellings now
@@ -26351,7 +26354,8 @@ other than OpenRouter must pass `model_provider_settings`. See
 
 Every setting above except the last six (interval, batch size, run budget,
 concurrency and the retry settings) is part of the deployment's identity
-generation. When it changes, the next `setup` re-checks every entity once
+generation. When it changes, the next `setup` queues every active entity with
+a published profile for one check
 ([settings generations](https://remember.dev/docs/self-hosting/operating#settings-generations)).
 Changing the aliases, sources, text length, the order setting or the Jev
 release asks each nominated pair again at that check: one Jev call per pair,
@@ -27337,20 +27341,22 @@ it was merged into. The resolver version is `resolver-2026.12b`.
 This change needs no migration and no extra setup step. Documents ingested
 with 0.22.24 keep the entities they have. Identity
 convergence can merge those duplicates when a pair passes its checks and
-automatic merging is on; the others stay. The next entry lowers the bar for
-such pairs. See
+automatic merging is on; the others stay. The next entry lowers the default
+bar for two entities with the same canonical name. See
 [Entities](https://remember.dev/docs/concepts/entities#matching-a-mention-at-write-time).
 
 **Entities that share a name merge at their own threshold (D172).** Two
 entities with the same canonical name now qualify to merge at a `same`
-probability of 0.60 (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`);
-every other pair keeps 0.80. The hub guard is no longer applied to such a
-pair. Jev is asked in the reverse record order only after a first answer of
-`same`, so a pair it judges `different` or `insufficient` takes one call
-instead of two. Among equally similar spellings, the job nominates the oldest
-entities first. On the first `setup` after the upgrade every entity with a
-published profile is queued for one check, and the stored verdicts of the
-pairs it nominates are applied under the new rules without a call. See
+probability of 0.60 by default
+(`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`); every other pair keeps
+`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` (default 0.80). The hub guard is no
+longer applied to such a pair. Jev is asked in the reverse record order only
+after a first answer of `same`, so a pair whose first answer is `different`
+or `insufficient` takes one call instead of two. Among equally similar
+spellings, the job nominates the oldest entities first. On the first `setup`
+after the upgrade every active entity with a published profile is queued for
+one check, and stored verdicts that still match the pairs it nominates are
+applied under the new rules without a call. See
 [Upgrades](https://remember.dev/docs/self-hosting/upgrades#identity-merges-for-entities-that-share-a-name).
 
 ## 0.22.24 (December 2026)

@@ -46,20 +46,22 @@ it was merged into. The resolver version is `resolver-2026.12b`.
 This change needs no migration and no extra setup step. Documents ingested
 with 0.22.24 keep the entities they have. Identity
 convergence can merge those duplicates when a pair passes its checks and
-automatic merging is on; the others stay. The next entry lowers the bar for
-such pairs. See
+automatic merging is on; the others stay. The next entry lowers the default
+bar for two entities with the same canonical name. See
 [Entities](/docs/concepts/entities#matching-a-mention-at-write-time).
 
 **Entities that share a name merge at their own threshold (D172).** Two
 entities with the same canonical name now qualify to merge at a `same`
-probability of 0.60 (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`);
-every other pair keeps 0.80. The hub guard is no longer applied to such a
-pair. Jev is asked in the reverse record order only after a first answer of
-`same`, so a pair it judges `different` or `insufficient` takes one call
-instead of two. Among equally similar spellings, the job nominates the oldest
-entities first. On the first `setup` after the upgrade every entity with a
-published profile is queued for one check, and the stored verdicts of the
-pairs it nominates are applied under the new rules without a call. See
+probability of 0.60 by default
+(`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`); every other pair keeps
+`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` (default 0.80). The hub guard is no
+longer applied to such a pair. Jev is asked in the reverse record order only
+after a first answer of `same`, so a pair whose first answer is `different`
+or `insufficient` takes one call instead of two. Among equally similar
+spellings, the job nominates the oldest entities first. On the first `setup`
+after the upgrade every active entity with a published profile is queued for
+one check, and stored verdicts that still match the pairs it nominates are
+applied under the new rules without a call. See
 [Upgrades](/docs/self-hosting/upgrades#identity-merges-for-entities-that-share-a-name).
 
 ## 0.22.24 (December 2026)

@@ -328,7 +328,8 @@ other than OpenRouter must pass `model_provider_settings`. See
 
 Every setting above except the last six (interval, batch size, run budget,
 concurrency and the retry settings) is part of the deployment's identity
-generation. When it changes, the next `setup` re-checks every entity once
+generation. When it changes, the next `setup` queues every active entity with
+a published profile for one check
 ([settings generations](/docs/self-hosting/operating#settings-generations)).
 Changing the aliases, sources, text length, the order setting or the Jev
 release asks each nominated pair again at that check: one Jev call per pair,
