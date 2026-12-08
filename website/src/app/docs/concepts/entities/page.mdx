@@ -69,18 +69,23 @@ and the resolver version.
 
 A few refinements matter in practice:
 
-- Within one document, once a name has an entity, every later mention of
-  that exact name reuses it without asking the model. An entity that has
-  since been merged counts as the entity it was merged into. The one
-  exception: when a reviewer has kept that entity apart from another entity
-  recorded for the same name in the document, the mention is recognized
-  again.
-- If a document already has two or more entities for a name, a later mention
-  is placed on one of them and never starts another. The resolver uses the
-  model's confident choice among them when it has one. Otherwise it uses the
-  entity the document most recently recognized with confidence, or the one
-  with the lowest id when there is none, and records the decision as
+- Within one document, a name keeps its entity. When the document has
+  exactly one entity for a name, every later mention of that exact name
+  reuses it without asking the model. An entity that has since been merged
+  counts as the entity it was merged into. The one exception: when a
+  reviewer has kept that entity apart from another entity recorded for the
+  same name in the document, the mention is recognized again.
+- When a document has two or more entities for a name, a later mention is
+  placed on one of them and never starts another. Jev is asked only when an
+  entity other than the default has profile evidence, and only about the
+  document's own entities; its confident choice is used. Otherwise the
+  mention goes to the default: the entity named by the document's most
+  recent confident recognition that is still valid, or the one with the
+  lowest id when there is none. Such a decision is recorded as
   `document_default` with confidence 0.
+- If a document's entities for a name change while a mention of it is being
+  decided, the resolver discards that answer and decides the mention again
+  from the current state.
 - A retried claim gets back the decisions already recorded for its names, so
   a retry never asks Jev again or creates a second entity.
 - If Jev cannot answer (the route is down or does not serve the pinned

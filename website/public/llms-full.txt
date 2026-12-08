@@ -1799,18 +1799,23 @@ and the resolver version.
 
 A few refinements matter in practice:
 
-- Within one document, once a name has an entity, every later mention of
-  that exact name reuses it without asking the model. An entity that has
-  since been merged counts as the entity it was merged into. The one
-  exception: when a reviewer has kept that entity apart from another entity
-  recorded for the same name in the document, the mention is recognized
-  again.
-- If a document already has two or more entities for a name, a later mention
-  is placed on one of them and never starts another. The resolver uses the
-  model's confident choice among them when it has one. Otherwise it uses the
-  entity the document most recently recognized with confidence, or the one
-  with the lowest id when there is none, and records the decision as
+- Within one document, a name keeps its entity. When the document has
+  exactly one entity for a name, every later mention of that exact name
+  reuses it without asking the model. An entity that has since been merged
+  counts as the entity it was merged into. The one exception: when a
+  reviewer has kept that entity apart from another entity recorded for the
+  same name in the document, the mention is recognized again.
+- When a document has two or more entities for a name, a later mention is
+  placed on one of them and never starts another. Jev is asked only when an
+  entity other than the default has profile evidence, and only about the
+  document's own entities; its confident choice is used. Otherwise the
+  mention goes to the default: the entity named by the document's most
+  recent confident recognition that is still valid, or the one with the
+  lowest id when there is none. Such a decision is recorded as
   `document_default` with confidence 0.
+- If a document's entities for a name change while a mention of it is being
+  decided, the resolver discards that answer and decides the mention again
+  from the current state.
 - A retried claim gets back the decisions already recorded for its names, so
   a retry never asks Jev again or creates a second entity.
 - If Jev cannot answer (the route is down or does not serve the pinned
@@ -13052,14 +13057,19 @@ from both sides stay visible under the survivor. To keep the dry run, set
 
 ### Conservative recognition
 
-Conservative recognition (resolver `resolver-2026.12b`, document bindings
-`document-t0-v2`) needs no extra upgrade step. Stop the old processes as in
-step 4 and upgrade as usual. `setup`
+The release that brings conservative recognition (document bindings
+`document-t0-v2`) needs no extra step. Stop the old processes as in step 4
+and upgrade as usual. `setup`
 carries the reviewer-confirmed bindings over and switches the deployment to
 `document-t0-v2` before any worker starts. If that fails, `setup` logs
 `document_binding_rebuild_failed` and exits with an error; fix the cause and
 run `docker compose up -d --wait` again, and `setup` resumes where it stopped.
 You cannot roll back to the previous release afterwards.
+
+That release's resolver was `resolver-2026.12a`. `resolver-2026.12b` keeps a
+name on one entity per document. It uses the same `document-t0-v2` bindings:
+upgrading to it changes nothing in the store, and `setup` has nothing to
+rebuild.
 
 Conservative recognition leaves duplicates for identity convergence to merge.
 With `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` they stay separate

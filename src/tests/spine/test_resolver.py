@@ -934,6 +934,15 @@ def test_sole_profiled_candidate_can_t3_accept(database_engine: Engine) -> None:
     assert (decision["method"], decision["features"]["blocking_tier"]) == ("T3", "T0")
     assert decision["features"]["recognition_basis"] == "t3_match"
 
+    embedded = len(provider.embedded_texts)
+    again = _resolve(resolver, database_engine, "James Bell")
+    assert again.entity_id == james and not again.created
+    replay = _decisions(database_engine)[-1]
+    assert replay["features"]["recognition_basis"] == "document_replay"
+    assert replay["features"]["source_decision_id"] == str(repeat.decision_id)
+    assert replay["confidence"] == decision["confidence"]
+    assert jev.calls == [] and len(provider.embedded_texts) == embedded
+
 
 def test_several_profiled_candidates_require_t4_in_score_order(
     database_engine: Engine,
@@ -1825,6 +1834,32 @@ def test_retired_match_target_requires_fresh_resolution(
     assert result.entity_id != original and result.created
     assert len(jev.calls) == 1
     assert _bases(database_engine) == ["mint_no_candidates"]
+
+
+def test_a_retired_document_entity_gives_the_name_a_first_decision(
+    database_engine: Engine,
+) -> None:
+    """A counted row whose entity was retired leads to no entity, so the next
+    mention takes the ordinary cascade and later mentions replay its entity."""
+    resolver = _resolver(engine=database_engine)
+    retired = _resolve(resolver, database_engine, "Morgan")
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE entities SET status='retired' WHERE entity_id=:id"),
+            {"id": retired.entity_id},
+        )
+    fresh = _resolve(resolver, database_engine, "Morgan")
+    assert fresh.created and fresh.entity_id != retired.entity_id
+    replayed = _resolve(resolver, database_engine, "Morgan")
+    assert replayed.entity_id == fresh.entity_id and not replayed.created
+    assert _bases(database_engine) == [
+        "mint_no_candidates",
+        "mint_no_candidates",
+        "document_replay",
+    ]
+    assert _decisions(database_engine)[-1]["features"]["source_decision_id"] == str(
+        fresh.decision_id
+    )
 
 
 def test_a_source_removed_during_inference_publishes_nothing(
