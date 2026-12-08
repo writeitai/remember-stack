@@ -24,9 +24,9 @@ set to the commit it ran on.
 
 D167 changes recognition on purpose, so its branch replaced only the
 baseline's ``resolution_decisions`` rows with what these stages persist under
-D167 (the same entities; a second mention in the document is a
-``document_replay`` at ``T0`` instead of a ``T4_small`` match, under
-``resolver-2026.12a``). Every other table, the convergence count and
+D167 (the same entities, with later mentions recorded as T0
+``document_replay`` decisions). D171 advances those rows' resolver version to
+``resolver-2026.12b``. Every other table, the convergence count and
 ``origin_main_sha`` are still main's.
 """
 

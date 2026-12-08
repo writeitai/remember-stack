@@ -22,6 +22,11 @@ and [superseded protocol history](../analysis/locomo-protocol-history-through-v3
 > **Amended by D171 (2026-12-07).** Full-v49's `resolver_version` pin is
 > `resolver-2026.12b`; the protocol name is unchanged
 > ([§8.2](#82-d167-recognition-qualification)).
+>
+> **Amended by D172 (2026-12-08).** Full-v49's identity environment also pins
+> `REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`, the merge bar for two
+> entities with the same name; the protocol name is unchanged
+> ([§5.1](#51-identity-settlement-d166), [§8.2](#82-d167-recognition-qualification)).
 
 ## 1. Acceptance boundary
 
@@ -74,6 +79,9 @@ branches are removed from preparation and execution; no runtime fallback to a
 historical implementation is supplied. Historical run files retain their exact
 models, generations, fingerprints and outcomes and may be inspected or
 summarized against their own recorded identity without becoming executable.
+One exception is stated in [§8.2](#82-d167-recognition-qualification): a
+Full-v49 run that settled before D172 is read with the revision that
+produced it.
 
 The query-surface hash, prompt/schema hashes, repository revision, manifests,
 rendered documents, complete tool-catalog hash and expected component generations
@@ -494,9 +502,10 @@ change which entity `resolve_entity` and the graph return, so answers must not s
 while it is still working. The protocol therefore:
 
 1. pins `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=true` (the engine default, pinned
-   explicitly), the thresholds the D166 flip ships (chosen by the owner from the
-   latest passing calibration record, never below its passing cutoff; D166 design
-   §11 item 5) and the `ask_both_orders` value it ships in **one identity environment
+   explicitly), the thresholds the engine ships — `merge_threshold` and
+   `different_threshold` from the D166 flip and D172's `same_name_merge_threshold`,
+   each chosen by the owner and never below the latest passing calibration record's
+   cutoff (D166 design §11 item 5) — and the `ask_both_orders` value it ships in **one identity environment
    shared by setup, the workers and the settle command**, so all three compute the same
    convergence generation (a mismatch would make the workers and the settle command
    yield, D166 design §4.1), and requires the identity bindings (configured Jev
@@ -898,6 +907,40 @@ protocol, so a run started on the earlier pin cannot be continued, and runs
 are pooled under one recorded identity only when their fingerprints are
 equal.
 
+**The same exception covers D172's pin, and no more.** The first `conv-42`
+ingestion on Full-v49 also showed that D166's job, as Full-v49 pinned it, did
+not join the entities D167 splits: 1 % of the `same` verdicts in force
+between two entities of one name reached the single merge bar, and the hub
+guard recorded five refusals of pairs between one speaker's entities that did
+([analysis](../analysis/same_name_merge_bar.md)). D172 gives same-name pairs
+their own bar, and the identity environment of §5.1 gains
+`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`. Both corrections are
+made before any Full-v49 result exists, so the current Full-v49 is one set of
+pins: `resolver-2026.12b`, the identity environment with the new threshold,
+and the convergence generation they give under
+`IDENTITY_CONVERGENCE_VERSION = identity-convergence-2026.12b`. The paid run
+starts from a revision that holds both: D171's WP-R.8
+([plan](../plans/conservative_recognition.md)) and D172's slice 8
+([plan](../plans/periodic_identity_convergence.md#8-same-name-merge-bar-hub-guard-exemption-and-one-order-refusal-d172)).
+From here a change to any of these pins is a new protocol identity.
+
+The fingerprint hashes the execution profile, which holds the identity
+environment and the identity bindings, so the paragraph above applies to them
+too: a run recorded with the earlier pins cannot be continued. `prepare`
+checks the local checkout and never talks to a deployment; `ingest` refuses a
+deployment whose readiness reports other identity bindings; `settle` accepts
+a report only under the pinned convergence generation.
+
+**A run that settled before D172 is not loaded by the current checkout.** A
+stored settlement is validated against the current convergence generation
+whenever a run is loaded, so such a run is refused by every command, those
+that only summarize a finished run included. This is the exception to §2's
+rule that a historical run can be summarized against its own recorded
+identity, and no reader for earlier generations is added: no result was
+published on those pins. The one such run is the 2026-12-07 `conv-42`
+ingestion; its measurements are recorded in the two analyses, and its
+artifacts are read with the revision that produced them.
+
 **Models and depths.** Ingestion uses the protocol's ingestion bindings
 unchanged except recognition: T4 uses the pinned Jev release instead of the
 former generative simple-model seat. To be comparable with the baseline,
@@ -934,7 +977,9 @@ It passes when all of these hold:
    stayed below `guarded_merge_accept`) involves a speaker.
    `guard_merged` pairs (a guard tripped, merged at the stricter bar) are
    reported, not gated; and
-4. the D22 same-name canaries stay at zero false merges.
+4. the D22 same-name canaries stay at zero false merges. A
+   `document_default` assignment (D171) is not a merge; the run reports it
+   in the `recognition_basis` distribution.
 
 The run also reports active entities before and after settle, merges applied,
 guard refusals by kind, the `recognition_basis` distribution, Jev T4 and

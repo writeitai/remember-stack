@@ -245,14 +245,19 @@ from both sides stay visible under the survivor. To keep the dry run, set
 
 ### Conservative recognition
 
-The release that brings conservative recognition (resolver
-`resolver-2026.12a`, document bindings `document-t0-v2`) needs no extra
-step. Stop the old processes as in step 4 and upgrade as usual. `setup`
+The release that brings conservative recognition (document bindings
+`document-t0-v2`) needs no extra step. Stop the old processes as in step 4
+and upgrade as usual. `setup`
 carries the reviewer-confirmed bindings over and switches the deployment to
 `document-t0-v2` before any worker starts. If that fails, `setup` logs
 `document_binding_rebuild_failed` and exits with an error; fix the cause and
 run `docker compose up -d --wait` again, and `setup` resumes where it stopped.
 You cannot roll back to the previous release afterwards.
+
+That release's resolver was `resolver-2026.12a`. `resolver-2026.12b` keeps a
+name on one entity per document. It uses the same `document-t0-v2` bindings:
+upgrading to it changes nothing in the store, and `setup` has nothing to
+rebuild.
 
 Conservative recognition leaves duplicates for identity convergence to merge.
 With `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` they stay separate

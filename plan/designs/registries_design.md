@@ -273,8 +273,9 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   through the cascade. With one, it is replayed, whether or not the row's
   anchor is still valid, unless an effective explicit cannot-link separates
   that entity's closure from the closure of another entity bound to the
-  document and name under any contract; the mention then takes the cascade,
-  as before D171. With several, those entities are the candidates (the
+  document and name under any contract; the mention then takes the cascade.
+  That is the released check, now applied to a sole entity whether or not
+  its anchor is valid. With several, those entities are the candidates (the
   default, then those with profile evidence, then the rest, cut at the
   blocking limit but never below two). T4 is asked when one other than the
   default has profile evidence: its confident match is committed, otherwise
@@ -838,7 +839,10 @@ it never decides anything. (2) *Decide*: for each candidate pair, Jev — the ca
 System One model D126 already uses for fact adjudication — answers one typed question,
 `same`, `different` or `insufficient`, over both entities' names, profile summaries,
 salient facts, source claims and any facts that relate them to each other. The answer
-carries a probability per option. Only `same` above a calibrated threshold can merge;
+carries a probability per option. Only `same` at or above the pair's merge bar can
+merge. The bar is lower for two entities with the same canonical name, where the
+question is whether one name was split, than for two different names, where related
+things are easily mistaken for one (D172; D166 design §8.1).
 `different` above its threshold records a cannot-link that stands while its verdict does
 (threshold met under the same verdict key, both profiles unchanged, both entities active;
 D166 design §2); everything else waits.
@@ -908,13 +912,23 @@ profile evidence, T4's calibrated threshold (D167), and convergence's pair verdi
 combined size/connectedness of the two entities (their mention counts + graph degree); it
 is recorded on every merge event. Wrongly merging two *hubs* is the worst case of all; for
 the automatic decision a hub is an entity whose evidence spans many independent documents,
-so when **both** entities are mentioned in more than a few documents (starting 3) the pair
+so when **both** entities are mentioned in more than a few documents (starting 3), and
+they are not two entities with the same canonical name as defined below, the pair
 merges only above a higher, separately calibrated bar (`guarded_merge_accept`, unset — so
 no such merge — until its calibration passes) and otherwise stays separate, with the
 refusal recorded (D166). Mention count is not the test, because one long conversation can mention
 a single-session fragment a hundred times. A large entity absorbing a fragment confined to
-one document — the common case of a main "Caroline" and a session's "Caroline" — is not a
-hub merge and may proceed automatically.
+one document — a main "Caroline" and a session's "Caro" — is not a
+hub merge and may proceed automatically. Two entities with the same canonical name
+(equal and not empty in the resolver's match form;
+[D166 design §2](periodic_identity_convergence_design.md#2-vocabulary)) are
+not subject to this rule (D172): conservative recognition splits one name into
+fragments that each pass the document count before the merge job compares them, so
+the rule would keep apart exactly the entities the job exists to join. They merge at
+their own bar, and the risk of joining two different things that share a name and
+both span several documents is accepted and stated in the
+[D166 design §8.2 rule 3](periodic_identity_convergence_design.md#82-merges-direct-one-step-at-a-time-guarded).
+The limit on merging two large groups of already merged entities applies to every pair.
 
 **Reversal is explicit.** An applied merge is never split automatically. An explicit
 unmerge (HTTP, CLI or MCP, by an agent or a person) replays the merge's snapshot and records

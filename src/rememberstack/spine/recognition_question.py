@@ -258,7 +258,9 @@ def recognition_basis(
     """The decision rule of §3.2: match only a candidate at or above the bar.
 
     ``NEW`` records ``t4_new``; ``UNSURE``, or a candidate below
-    ``t4_match_accept``, records ``t4_unsure``. Both mint.
+    ``t4_match_accept``, records ``t4_unsure``. These outcomes mint in the
+    ordinary cascade and select the default when the document has several
+    entities for the name (§3.1.2).
     """
     if answer.choice == NEW:
         return "t4_new"

@@ -1152,7 +1152,7 @@ def test_pre_d167_backup_restores_its_small_model_seat(
     }
     bindings["entity_resolution"] = "google/gemini-4-neon-lite"
     if d167:
-        bindings["resolver_version"] = "resolver-2026.12a"
+        bindings["resolver_version"] = "resolver-2026.12b"
     (run_dir / "state.json").write_text(
         json.dumps({"readiness": {"conv-1": {"model_bindings": bindings}}})
     )

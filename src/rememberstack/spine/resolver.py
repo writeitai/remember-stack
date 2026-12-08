@@ -1,4 +1,4 @@
-"""The ER cascade (D17/D20/D95/D102/D151/D167): block, then mint, T3 or one Jev T4.
+"""Entity recognition by document and name, with T0–T4 for a first decision.
 
 Block-loose / decide-tight: T0 (exact), T1 (trigram), and T2
 (Daitch-Mokotoff phonetic) only GENERATE candidates. Recognition is
@@ -7,19 +7,19 @@ candidate that carries profile evidence, it mints without any provider call;
 otherwise T3 accepts a sole candidate whose current profile embedding is
 close enough, or one System One Jev ``Choice`` (the candidates with profile
 evidence, ``NEW`` and ``UNSURE``) matches only at or above the calibrated
-``t4_match_accept``. Every other answer mints an ordinary, merge-eligible
-entity that D166's convergence may merge later. Every verdict lands
+``t4_match_accept``. In the ordinary cascade every other answer mints an
+ordinary entity that D166's convergence may merge later. Every verdict lands
 append-only in ``resolution_decisions`` with one ``recognition_basis``, its
 tier, scores and the resolver version whose thresholds were in force.
-Registry-self-contained: no external authority tier (D20). D102's sole narrow
-exception replays the document's first confident match or mint for an exact
-canonical lemma inside the same document lineage (contract ``document-t0-v2``).
+For an exact canonical lemma within a document, the resolver replays a sole
+bound entity or chooses among several without minting (D171).
 """
 
 from collections.abc import Iterator
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from hashlib import sha256
 import json
 from typing import Final
@@ -84,12 +84,18 @@ class ResolverVersionConflictError(Exception):
 
 
 class ResolutionContendedError(RuntimeError):
-    """Identity membership or target liveness changed through bounded attempts."""
+    """Document entities, candidate membership or target liveness kept changing."""
 
 
-RESOLVER_VERSION: Final = "resolver-2026.12a"
+RESOLVER_VERSION: Final = "resolver-2026.12b"
 """The cascade generation whose thresholds stamp every decision (D17/D22).
-12a is D167's conservative recognition: T4 is one System One Jev Choice over
+12b implements D171: a document and exact name use the live roots of their
+counted bindings. A sole entity replays without a valid anchor, subject to
+explicit separation. Several entities never mint: a confident T4 match
+selects one, otherwise ``document_default`` records the default with zero
+confidence. An unlocked outcome commits only against an unchanged set of
+document entities, binding generation and explicit separation.
+12a introduced D167's conservative recognition: T4 is one System One Jev Choice over
 the bounded candidates (selectable when they carry profile evidence), NEW and
 UNSURE, matching only when the chosen candidate's probability reaches
 ``t4_match_accept`` against the pinned ``t4_release``; candidates without
@@ -137,34 +143,55 @@ class _CandidateSnapshot:
 
 
 @dataclass(frozen=True)
-class _DocumentBindingState:
-    """One counted (v2 or explicit) membership and its possibly valid anchor."""
+class _DocumentAnchor:
+    """A current, live-carried anchor from a counted binding row."""
 
-    entity_id: UUID
-    anchor_decision_id: UUID | None
-    anchor_confidence: float | None
-    anchor_valid: bool
+    decision_id: UUID
+    decided_at: datetime
+    confidence: float
 
 
 @dataclass(frozen=True)
-class _DocumentBindingSnapshot:
-    """Bounded D102/D167 authority included in optimistic revalidation.
+class _DocumentEntity:
+    """A live root and the most recent valid anchor among its counted rows."""
 
-    ``states`` are at most two counted rows of active entities; ``separated``
-    says an explicit cannot-link keeps the anchored entity's closure apart from
-    another entity bound to the document and lemma (replay rule 2).
-    """
+    entity_id: UUID
+    anchor: _DocumentAnchor | None
+
+    @property
+    def source_features(self) -> dict[str, object]:
+        """Cite the source decision when this entity has a valid anchor."""
+        if self.anchor is None:
+            return {}
+        return {"source_decision_id": str(self.anchor.decision_id)}
+
+
+@dataclass(frozen=True)
+class _DocumentPair:
+    """The live roots bound to a document and exact name, ordered by entity id."""
 
     generation: str | None
-    states: tuple[_DocumentBindingState, ...]
+    entities: tuple[_DocumentEntity, ...]
     separated: bool
 
     @property
-    def replay(self) -> _DocumentBindingState | None:
-        """Return the sole valid anchor, failing closed on any conflict."""
-        if self.separated or len(self.states) != 1 or not self.states[0].anchor_valid:
-            return None
-        return self.states[0]
+    def entity_ids(self) -> frozenset[UUID]:
+        """Return the membership that an unlocked outcome must commit against."""
+        return frozenset(entity.entity_id for entity in self.entities)
+
+    @property
+    def default(self) -> _DocumentEntity:
+        """Choose the newest valid anchor, or the lowest id in a nonempty pair."""
+        latest = max(
+            (
+                (entity.anchor.decided_at, entity.anchor.decision_id, entity)
+                for entity in self.entities
+                if entity.anchor is not None
+            ),
+            key=lambda anchored: (anchored[0], anchored[1]),
+            default=None,
+        )
+        return self.entities[0] if latest is None else latest[2]
 
 
 @dataclass(frozen=True)
@@ -172,7 +199,7 @@ class _ResolutionSnapshot:
     """The decision's candidate evidence and document membership at preparation."""
 
     candidates: _CandidateSnapshot
-    document_binding: _DocumentBindingSnapshot
+    document_pair: _DocumentPair
 
 
 @dataclass(frozen=True)
@@ -231,7 +258,7 @@ class PairJudgement:
 
 
 class CascadeResolver:
-    """T0-T4 resolution over one deployment's registry, minting when unsure."""
+    """Resolve document-local names and use T0–T4 for ordinary recognition."""
 
     def __init__(
         self,
@@ -271,12 +298,14 @@ class CascadeResolver:
     ) -> ResolvedEntity:
         """Resolve one reference, committing provider-free outcomes immediately.
 
-        Replays, candidate-free and names-only mints commit in the first
-        lemma-locked transaction. Otherwise T3/T4 run outside any transaction
-        and a second transaction checks the match's canonical target or a
-        mint's bounded memberships (D151). With a recognition ``coordinate``
-        the mention id is deterministic and both transactions first return an
-        already-committed decision for the same reference (§3.3.4).
+        Read the document's entities under the lemma lock. Replay a sole
+        non-separated entity, and limit a conflict to its own entities.
+        T3/T4 run outside the transaction. Before committing any such outcome,
+        recheck the document's entity set, its binding generation and a sole
+        entity's explicit separation, then check the canonical target or
+        candidate membership for the ordinary cascade
+        (D151/D171). With a recognition ``coordinate`` both transactions first
+        return any already-committed decision for the reference (§3.3.4).
         """
         self._ensure_registered(deployment_id=deployment_id)
         lemma = normalized_lemma(surface=reference.name)
@@ -301,16 +330,14 @@ class CascadeResolver:
                 )
                 if committed is not None:
                     return committed
-                binding = self._document_binding_snapshot(
+                pair = self._document_pair(
                     connection=connection,
                     deployment_id=deployment_id,
                     doc_id=claim.doc_id,
                     lemma=lemma,
                 )
-                replay = binding.replay
-                if replay is not None:
-                    assert replay.anchor_decision_id is not None
-                    assert replay.anchor_confidence is not None
+                if len(pair.entities) == 1 and not pair.separated:
+                    entity = pair.entities[0]
                     return self._record(
                         connection=connection,
                         decision_id=uuid4(),
@@ -319,65 +346,76 @@ class CascadeResolver:
                         reference=reference,
                         claim=claim,
                         lemma=lemma,
-                        entity_id=replay.entity_id,
+                        entity_id=entity.entity_id,
                         method="T0",
-                        confidence=replay.anchor_confidence,
+                        confidence=(
+                            entity.anchor.confidence
+                            if entity.anchor is not None
+                            else 1.0
+                        ),
                         features={
                             "recognition_basis": "document_replay",
-                            "source_decision_id": str(replay.anchor_decision_id),
+                            **entity.source_features,
                         },
                         created=False,
                     )
-                candidates = self._candidate_snapshot(
-                    connection=connection, deployment_id=deployment_id, lemma=lemma
-                )
-                if not any(
-                    state.candidate.has_profile_evidence for state in candidates.states
-                ):
-                    basis = (
-                        "mint_names_only" if candidates.states else "mint_no_candidates"
-                    )
-                    return self._mint(
+                several = len(pair.entities) > 1
+                if several:
+                    default = pair.default
+                    candidates = self._document_candidates(
                         connection=connection,
-                        decision_id=uuid4(),
-                        mention_id=mention_id,
                         deployment_id=deployment_id,
-                        reference=reference,
-                        claim=claim,
-                        lemma=lemma,
-                        method="T0",
-                        confidence=1.0,
-                        features={
-                            "recognition_basis": basis,
-                            "search_complete": candidates.search_complete,
-                            "candidate_count": len(candidates.states),
-                            "t3_outcome": (
-                                "profile_missing"
-                                if not candidates.states
-                                else _t3_outcome(
-                                    scored=tuple(
-                                        _T3Score(
-                                            candidate=state.candidate,
-                                            score=None,
-                                            gate=state.profile_gate,
-                                        )
-                                        for state in candidates.states
-                                    )
-                                )
-                            ),
-                            "candidates": [
-                                {
-                                    "entity_id": str(state.candidate.entity_id),
-                                    "blocking_tier": state.candidate.blocking_tier,
-                                    "t3_gate": state.profile_gate,
-                                    "selectable": False,
-                                }
-                                for state in candidates.states
-                            ],
-                        },
+                        pair=pair,
+                        default_id=default.entity_id,
                     )
+                    if not any(
+                        state.candidate.has_profile_evidence
+                        for state in candidates.states[1:]
+                    ):
+                        return self._record_document_default(
+                            connection=connection,
+                            mention_id=mention_id,
+                            deployment_id=deployment_id,
+                            reference=reference,
+                            claim=claim,
+                            lemma=lemma,
+                            entity=default,
+                            features=_provider_free_candidate_features(
+                                snapshot=candidates
+                            ),
+                        )
+                else:
+                    candidates = self._candidate_snapshot(
+                        connection=connection, deployment_id=deployment_id, lemma=lemma
+                    )
+                    if not any(
+                        state.candidate.has_profile_evidence
+                        for state in candidates.states
+                    ):
+                        basis = (
+                            "mint_names_only"
+                            if candidates.states
+                            else "mint_no_candidates"
+                        )
+                        return self._mint(
+                            connection=connection,
+                            decision_id=uuid4(),
+                            mention_id=mention_id,
+                            deployment_id=deployment_id,
+                            reference=reference,
+                            claim=claim,
+                            lemma=lemma,
+                            method="T0",
+                            confidence=1.0,
+                            features={
+                                "recognition_basis": basis,
+                                **_provider_free_candidate_features(
+                                    snapshot=candidates
+                                ),
+                            },
+                        )
                 snapshot = _ResolutionSnapshot(
-                    candidates=candidates, document_binding=binding
+                    candidates=candidates, document_pair=pair
                 )
             outcome = self._decide(
                 deployment_id=deployment_id,
@@ -398,22 +436,33 @@ class CascadeResolver:
                 )
                 if committed is not None:
                     return committed
+                current_pair = self._document_pair(
+                    connection=connection,
+                    deployment_id=deployment_id,
+                    doc_id=claim.doc_id,
+                    lemma=lemma,
+                )
+                if (
+                    current_pair.generation != pair.generation
+                    or current_pair.entity_ids != pair.entity_ids
+                    or current_pair.separated != pair.separated
+                ):
+                    continue
                 decision_features = {
                     **outcome.decision_features,
-                    "recognition_basis": outcome.basis,
-                    "commit_policy": "snapshot-match-membership-mint-v1",
+                    "commit_policy": "document-pair-v1",
                     "input_snapshot_sha256": _snapshot_digest(snapshot=snapshot),
                 }
                 if outcome.accepted is not None:
-                    canonical_id = connection.execute(
-                        _ACTIVE_CANONICAL_ENTITY,
-                        {
-                            "deployment_id": deployment_id,
-                            "entity_id": outcome.accepted.entity_id,
-                        },
-                    ).scalar_one_or_none()
-                    if canonical_id is None:
-                        continue
+                    selected_id = outcome.accepted.entity_id
+                    canonical_id = selected_id
+                    if not several:
+                        canonical_id = connection.execute(
+                            _ACTIVE_CANONICAL_ENTITY,
+                            {"deployment_id": deployment_id, "entity_id": selected_id},
+                        ).scalar_one_or_none()
+                        if canonical_id is None:
+                            continue
                     return self._record(
                         connection=connection,
                         decision_id=uuid4(),
@@ -427,17 +476,28 @@ class CascadeResolver:
                         confidence=outcome.confidence,
                         features={
                             **decision_features,
-                            "selected_entity_id": str(outcome.accepted.entity_id),
+                            "recognition_basis": outcome.basis,
+                            "selected_entity_id": str(selected_id),
                             "committed_entity_id": str(canonical_id),
                         },
                         created=False,
                     )
-                if not self._creation_membership_unchanged(
+                if several:
+                    return self._record_document_default(
+                        connection=connection,
+                        mention_id=mention_id,
+                        deployment_id=deployment_id,
+                        reference=reference,
+                        claim=claim,
+                        lemma=lemma,
+                        entity=current_pair.default,
+                        features={**decision_features, "model_basis": outcome.basis},
+                    )
+                if not self._candidate_membership_unchanged(
                     connection=connection,
                     deployment_id=deployment_id,
-                    doc_id=claim.doc_id,
                     lemma=lemma,
-                    snapshot=snapshot,
+                    snapshot=snapshot.candidates,
                 ):
                     continue
                 return self._mint(
@@ -452,6 +512,7 @@ class CascadeResolver:
                     confidence=outcome.confidence,
                     features={
                         **decision_features,
+                        "recognition_basis": outcome.basis,
                         "considered": [
                             str(candidate.entity_id)
                             for candidate in snapshot.candidates.candidates
@@ -459,8 +520,8 @@ class CascadeResolver:
                     },
                 )
         raise ResolutionContendedError(
-            f"identity membership or target for {lemma!r} changed during "
-            f"{RESOLUTION_MAX_ATTEMPTS} resolver attempts"
+            f"document entities, candidate membership or target for {lemma!r} "
+            f"changed during {RESOLUTION_MAX_ATTEMPTS} resolver attempts"
         )
 
     @contextmanager
@@ -526,16 +587,15 @@ class CascadeResolver:
             decision_id=row["decision_id"],
         )
 
-    def _creation_membership_unchanged(
+    def _candidate_membership_unchanged(
         self,
         *,
         connection: Connection,
         deployment_id: UUID,
-        doc_id: UUID,
         lemma: str,
-        snapshot: _ResolutionSnapshot,
+        snapshot: _CandidateSnapshot,
     ) -> bool:
-        """Recheck only bounded candidate IDs and local identity memberships."""
+        """Check the ordinary cascade's bounded candidate IDs before minting."""
         parameters = {
             "deployment_id": deployment_id,
             "lemma": lemma,
@@ -549,31 +609,17 @@ class CascadeResolver:
             row["entity_id"] for row in rows[: self._config.blocking_limit]
         )
         previous_ids = frozenset(
-            candidate.entity_id for candidate in snapshot.candidates.candidates
+            candidate.entity_id for candidate in snapshot.candidates
         )
-        if current_ids != previous_ids:
-            return False
-        current = self._document_binding_snapshot(
-            connection=connection,
-            deployment_id=deployment_id,
-            doc_id=doc_id,
-            lemma=lemma,
-        )
-        previous = snapshot.document_binding
-        return (
-            current.generation == previous.generation
-            and current.separated == previous.separated
-            and frozenset(state.entity_id for state in current.states)
-            == frozenset(state.entity_id for state in previous.states)
-        )
+        return current_ids == previous_ids
 
-    def _document_binding_snapshot(
+    def _document_pair(
         self, *, connection: Connection, deployment_id: UUID, doc_id: UUID, lemma: str
-    ) -> _DocumentBindingSnapshot:
-        """Load at most two counted memberships and validate replay's two rules."""
+    ) -> _DocumentPair:
+        """Read all counted live roots, then check explicit separation for a sole root."""
         rows = tuple(
             connection.execute(
-                _DOCUMENT_BINDING_ROWS,
+                _DOCUMENT_PAIR_ENTITIES,
                 {
                     "deployment_id": deployment_id,
                     "doc_id": doc_id,
@@ -585,28 +631,24 @@ class CascadeResolver:
             ).mappings()
         )
         generation = rows[0]["document_binding_generation"]
-        if generation != DOCUMENT_BINDING_GENERATION:
-            return _DocumentBindingSnapshot(
-                generation=generation, states=(), separated=False
-            )
-        states = tuple(
-            _DocumentBindingState(
+        entities = tuple(
+            _DocumentEntity(
                 entity_id=row["entity_id"],
-                anchor_decision_id=row["anchor_decision_id"],
-                anchor_confidence=(
-                    None
-                    if row["anchor_confidence"] is None
-                    else float(row["anchor_confidence"])
+                anchor=(
+                    _DocumentAnchor(
+                        decision_id=row["anchor_decision_id"],
+                        decided_at=row["anchor_decided_at"],
+                        confidence=float(row["anchor_confidence"]),
+                    )
+                    if row["anchor_decision_id"] is not None
+                    else None
                 ),
-                anchor_valid=bool(row["anchor_valid"]),
             )
             for row in rows
             if row["entity_id"] is not None
         )
         separated = False
-        if len(states) == 1 and states[0].anchor_valid:
-            # Rule 2 runs only when replay would otherwise be allowed, so a
-            # document with a single entity for the name pays one probe.
+        if len(entities) == 1:
             separated = bool(
                 connection.execute(
                     _EXPLICITLY_SEPARATED,
@@ -614,12 +656,12 @@ class CascadeResolver:
                         "deployment_id": deployment_id,
                         "doc_id": doc_id,
                         "lemma": lemma,
-                        "anchored": states[0].entity_id,
+                        "anchored": entities[0].entity_id,
                     },
                 ).scalar_one()
             )
-        return _DocumentBindingSnapshot(
-            generation=generation, states=states, separated=separated
+        return _DocumentPair(
+            generation=generation, entities=entities, separated=separated
         )
 
     def _ensure_registered(self, *, deployment_id: UUID) -> None:
@@ -743,6 +785,42 @@ class CascadeResolver:
             connection=connection, deployment_id=deployment_id, lemma=lemma
         )
 
+    def _document_candidates(
+        self,
+        *,
+        connection: Connection,
+        deployment_id: UUID,
+        pair: _DocumentPair,
+        default_id: UUID,
+    ) -> _CandidateSnapshot:
+        """Load the pair's evidence before bounding it by default, evidence and id."""
+        rows = (
+            connection.execute(
+                _DOCUMENT_PAIR_CANDIDATES,
+                {"deployment_id": deployment_id, "entity_ids": list(pair.entity_ids)},
+            )
+            .mappings()
+            .all()
+        )
+        snapshot = self._snapshot_from_rows(
+            connection=connection,
+            deployment_id=deployment_id,
+            rows=rows,
+            search_complete=True,
+        )
+        ordered = sorted(
+            snapshot.states,
+            key=lambda state: (
+                state.candidate.entity_id != default_id,
+                not state.candidate.has_profile_evidence,
+                state.candidate.entity_id,
+            ),
+        )
+        limit = max(self._config.blocking_limit, 2)
+        return _CandidateSnapshot(
+            states=tuple(ordered[:limit]), search_complete=len(ordered) <= limit
+        )
+
     def _exact_snapshot(
         self, *, connection: Connection, deployment_id: UUID, lemma: str
     ) -> _CandidateSnapshot:
@@ -762,7 +840,7 @@ class CascadeResolver:
         return self._snapshot_from_rows(
             connection=connection,
             deployment_id=deployment_id,
-            rows=rows,
+            rows=rows[: self._config.blocking_limit],
             search_complete=len(rows) <= self._config.blocking_limit,
         )
 
@@ -786,7 +864,7 @@ class CascadeResolver:
         return self._snapshot_from_rows(
             connection=connection,
             deployment_id=deployment_id,
-            rows=rows,
+            rows=rows[: self._config.blocking_limit],
             search_complete=len(rows) <= self._config.blocking_limit,
         )
 
@@ -798,9 +876,8 @@ class CascadeResolver:
         rows: Sequence[RowMapping],
         search_complete: bool,
     ) -> _CandidateSnapshot:
-        """Attach current profile evidence to one deterministic bounded prefix."""
-        bounded_rows = rows[: self._config.blocking_limit]
-        entity_ids = tuple(row["entity_id"] for row in bounded_rows)
+        """Attach current profile evidence and aliases to the supplied rows."""
+        entity_ids = tuple(row["entity_id"] for row in rows)
         profiles = load_entity_profile_evidence_many(
             connection=connection, deployment_id=deployment_id, entity_ids=entity_ids
         )
@@ -821,7 +898,7 @@ class CascadeResolver:
                     alias_row["alias_text"]
                 )
         states: list[_CandidateState] = []
-        for row in bounded_rows:
+        for row in rows:
             entity_id = row["entity_id"]
             profile = profiles.get(entity_id)
             facts = profile.salient_facts if profile is not None else ()
@@ -1104,6 +1181,38 @@ class CascadeResolver:
                 "probabilities": answer.probabilities,
                 "threshold": threshold,
             },
+        )
+
+    def _record_document_default(
+        self,
+        *,
+        connection: Connection,
+        mention_id: UUID | None,
+        deployment_id: UUID,
+        reference: EntityRef,
+        claim: ClaimForNormalization,
+        lemma: str,
+        entity: _DocumentEntity,
+        features: dict[str, object],
+    ) -> ResolvedEntity:
+        """Assign a mention to the document's default with zero confidence."""
+        return self._record(
+            connection=connection,
+            decision_id=uuid4(),
+            mention_id=mention_id,
+            deployment_id=deployment_id,
+            reference=reference,
+            claim=claim,
+            lemma=lemma,
+            entity_id=entity.entity_id,
+            method="T0",
+            confidence=0.0,
+            features={
+                **features,
+                "recognition_basis": "document_default",
+                **entity.source_features,
+            },
+            created=False,
         )
 
     def _mint(
@@ -1413,6 +1522,30 @@ def _t3_outcome(*, scored: tuple[_T3Score, ...]) -> str:
     return "below_threshold"
 
 
+def _provider_free_candidate_features(
+    *, snapshot: _CandidateSnapshot
+) -> dict[str, object]:
+    """Audit the candidate evidence on a decision made without T3 or T4."""
+    scored = tuple(
+        _T3Score(candidate=state.candidate, score=None, gate=state.profile_gate)
+        for state in snapshot.states
+    )
+    return {
+        "search_complete": snapshot.search_complete,
+        "candidate_count": len(scored),
+        "t3_outcome": _t3_outcome(scored=scored) if scored else "profile_missing",
+        "candidates": [
+            {
+                "entity_id": str(item.candidate.entity_id),
+                "blocking_tier": item.candidate.blocking_tier,
+                "t3_gate": item.gate,
+                "selectable": item.candidate.has_profile_evidence,
+            }
+            for item in scored
+        ],
+    }
+
+
 def _cosine(a: tuple[float, ...], b: tuple[float, ...] | None) -> float:
     """Cosine similarity; a candidate without a profile vector scores 0."""
     if b is None or len(a) != len(b):
@@ -1436,20 +1569,21 @@ def _snapshot_digest(*, snapshot: _ResolutionSnapshot) -> str:
             }
             for state in snapshot.candidates.states
         ],
-        "document_binding_generation": snapshot.document_binding.generation,
-        "document_binding_separated": snapshot.document_binding.separated,
-        "document_memberships": [
+        "document_binding_generation": snapshot.document_pair.generation,
+        "document_binding_separated": snapshot.document_pair.separated,
+        "document_entities": [
             {
-                "entity_id": str(state.entity_id),
+                "entity_id": str(entity.entity_id),
                 "anchor_decision_id": (
-                    str(state.anchor_decision_id)
-                    if state.anchor_decision_id is not None
+                    str(entity.anchor.decision_id)
+                    if entity.anchor is not None
                     else None
                 ),
-                "anchor_confidence": state.anchor_confidence,
-                "anchor_valid": state.anchor_valid,
+                "anchor_confidence": (
+                    entity.anchor.confidence if entity.anchor is not None else None
+                ),
             }
-            for state in snapshot.document_binding.states
+            for entity in snapshot.document_pair.entities
         ],
     }
     return sha256(
@@ -1515,68 +1649,79 @@ _ACTIVE_CANONICAL_ENTITY = text(
     """
 )
 
-_DOCUMENT_BINDING_ROWS = text(
+_DOCUMENT_PAIR_ENTITIES: Final = text(
     f"""
-    WITH deployment AS MATERIALIZED (
+    WITH RECURSIVE deployment AS MATERIALIZED (
       SELECT document_binding_generation
       FROM deployments
       WHERE deployment_id = :deployment_id
-    ), binding_rows AS MATERIALIZED (
-      SELECT binding.entity_id,
-           binding.anchor_decision_id,
-           source.confidence AS anchor_confidence,
-           coalesce(
-             source.decision_id IS NOT NULL
-             AND source.superseded_by IS NULL
-             AND source.decided_by = 'auto'
-             AND source.entity_id = binding.entity_id
-             AND source.features ->> 'recognition_basis'
-                 = ANY(CAST(:anchor_bases AS text[]))
-             AND source.features -> 'document_t0' ->> 'contract' = :contract
-             AND source.features -> 'document_t0' ->> 'doc_id' = CAST(:doc_id AS text)
-             AND source.features -> 'document_t0' ->> 'canonical_lemma' = :lemma
-             AND EXISTS (
-               SELECT 1
-               FROM mentions mention
-               JOIN claims cl
-                 ON cl.deployment_id = mention.deployment_id
-                AND cl.claim_id = mention.claim_id
-               WHERE mention.deployment_id = source.deployment_id
-                 AND mention.mention_id = source.mention_id
-                 AND {LIVE_CARRIAGE_SQL}
-             ),
-             false
-           ) AS anchor_valid
+    ), counted_bindings AS MATERIALIZED (
+      SELECT binding.entity_id, binding.anchor_decision_id, binding.anchor_decided_at
       FROM document_entity_bindings binding
       JOIN deployment
         ON deployment.document_binding_generation = :contract
-      JOIN entities entity
-        ON entity.deployment_id = binding.deployment_id
-       AND entity.entity_id = binding.entity_id
-       AND entity.status = 'active'
-      LEFT JOIN resolution_decisions source
-        ON source.deployment_id = binding.deployment_id
-       AND source.decision_id = binding.anchor_decision_id
-       AND source.decided_at = binding.anchor_decided_at
       WHERE binding.deployment_id = :deployment_id
         AND binding.doc_id = :doc_id
         AND binding.canonical_lemma = :lemma
         AND binding.recorded_contract = ANY(CAST(:counted AS text[]))
-      ORDER BY binding.entity_id
-      LIMIT 2
+    ), chain AS (
+      SELECT binding.entity_id AS bound_entity_id,
+             entity.entity_id, entity.merged_into, entity.status,
+             ARRAY[entity.entity_id] AS path
+      FROM counted_bindings binding
+      JOIN entities entity
+        ON entity.deployment_id = :deployment_id
+       AND entity.entity_id = binding.entity_id
+      UNION ALL
+      SELECT chain.bound_entity_id, entity.entity_id, entity.merged_into,
+             entity.status, chain.path || entity.entity_id
+      FROM entities entity JOIN chain ON entity.entity_id = chain.merged_into
+      WHERE entity.deployment_id = :deployment_id
+        AND chain.status = 'merged' AND NOT entity.entity_id = ANY(chain.path)
+    ), pair_entities AS (
+      SELECT DISTINCT ON (chain.entity_id)
+             chain.entity_id, source.decision_id AS anchor_decision_id,
+             source.decided_at AS anchor_decided_at,
+             source.confidence AS anchor_confidence
+      FROM chain
+      JOIN counted_bindings binding ON binding.entity_id = chain.bound_entity_id
+      LEFT JOIN resolution_decisions source
+        ON source.deployment_id = :deployment_id
+       AND source.decision_id = binding.anchor_decision_id
+       AND source.decided_at = binding.anchor_decided_at
+       AND source.superseded_by IS NULL
+       AND source.decided_by = 'auto'
+       AND source.entity_id = binding.entity_id
+       AND source.features ->> 'recognition_basis' = ANY(CAST(:anchor_bases AS text[]))
+       AND source.features -> 'document_t0' ->> 'contract' = :contract
+       AND source.features -> 'document_t0' ->> 'doc_id' = CAST(:doc_id AS text)
+       AND source.features -> 'document_t0' ->> 'canonical_lemma' = :lemma
+       AND EXISTS (
+         SELECT 1
+         FROM mentions mention
+         JOIN claims cl
+           ON cl.deployment_id = mention.deployment_id
+          AND cl.claim_id = mention.claim_id
+         WHERE mention.deployment_id = source.deployment_id
+           AND mention.mention_id = source.mention_id
+           AND {LIVE_CARRIAGE_SQL}
+       )
+      WHERE chain.status = 'active' AND chain.merged_into IS NULL
+      ORDER BY chain.entity_id, source.decided_at DESC NULLS LAST,
+               source.decision_id DESC NULLS LAST
     )
     SELECT deployment.document_binding_generation,
-           binding_rows.entity_id, binding_rows.anchor_decision_id,
-           binding_rows.anchor_confidence, binding_rows.anchor_valid
+           pair_entities.entity_id, pair_entities.anchor_decision_id,
+           pair_entities.anchor_decided_at, pair_entities.anchor_confidence
     FROM deployment
-    LEFT JOIN binding_rows ON true
-    ORDER BY binding_rows.entity_id
+    LEFT JOIN pair_entities ON true
+    ORDER BY pair_entities.entity_id
     """
 )
-"""Counted (v2/explicit) memberships of active entities; anchors valid only while
-their current v2 source still has a confident-match or mint basis and a live
-version still carries its claim (§3.1.2 rule 1). The lineage row is already
-held ``FOR SHARE``, so no removal, archive or forget can commit meanwhile."""
+"""Live roots of counted bindings and each root's newest valid anchor (§3.1.2).
+
+The shared identity epoch stabilizes merge redirects, and the lineage lock
+serializes the read with changes to the document's live carriage."""
 
 _EXPLICITLY_SEPARATED = text(
     """
@@ -1643,8 +1788,8 @@ _EXPLICITLY_SEPARATED = text(
     )
     """
 )
-"""Replay rule 2 (§3.1.2): an explicit cannot-link between any member of the
-anchored closure and any member of the closure of another entity bound to the
+"""Explicit separation (§3.1.2): a cannot-link between any member of the
+sole root's closure and any member of the closure of another entity bound to the
 document and lemma, under any contract. D166's cross-closure lookup restricted
 to its explicit arm; the identity epoch held shared keeps closures still."""
 
@@ -1674,6 +1819,16 @@ _T0_CANDIDATES = text(
       AND entities.status = 'active'
     ORDER BY exact.first_seen, entities.entity_id
     LIMIT :limit
+    """
+)
+
+_DOCUMENT_PAIR_CANDIDATES: Final = text(
+    """
+    SELECT entity_id, canonical_name, 1.0::double precision AS trigram_score,
+           'T0'::text AS blocking_tier
+    FROM entities
+    WHERE deployment_id = :deployment_id
+      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
     """
 )
 
