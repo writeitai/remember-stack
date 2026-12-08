@@ -1,8 +1,10 @@
 # D166 and D167 before and after: LoCoMo conv-42 and a brain re-ingestion
 
 Status: complete (runs of 2026-12-06 and 2026-12-07). A conv-42 re-run is
-planned once the engine changes that follow from §4 are released. It will
-route Jev through OpenRouter, where these runs used TypeSafe's direct route.
+planned once two engine changes are released: D171, one entity per document
+and name ([#789](https://github.com/writeitai/remember-stack/pull/789)), and
+a change to the merge job. It will route Jev through OpenRouter, where these
+runs used TypeSafe's direct route.
 
 The owner asked for two checks on D166 (periodic identity convergence with
 auto-merge) and D167 (conservative recognition). First, that accuracy is not
@@ -34,8 +36,8 @@ Terms used below:
 | --- | --- |
 | Is accuracy not significantly worse? | **It is worse in this comparison.** 173 of 199 correct with the native judge (baseline 182) and 186 of 199 with the Mem0-style judge (baseline 191). The net losses are in multi-hop questions (4 under each judge), open-domain (3 native, 1 Mem0-style) and single-hop (2 native). The baseline is the published 2026-11-16 re-answer over older ingestion, with different documents, answer prompt and query surface, and each side is one answer run. The scores show a decline. They do not show how much of it D166 and D167 caused (§1.2, §2.1). |
 | Is the system much more efficient? | **No.** Billed ingestion spend fell 23 % on conv-42 and 4 % on the brain corpus, while provider calls in the cost ledgers rose 31 % and 29 %. The brain figures are spend incurred up to an unfinished snapshot: identity checks were still open and 36 fact-adjudication rows had failed (§3.2). Fact adjudication got cheaper on both corpora. Recognition got cheaper on the brain corpus and 31 % dearer on conv-42. The additional spend on identity checks took back half to two thirds of what those two tiers saved (§2.2, §3.2). |
-| What changed in identity? | **The tested bad-join patterns no longer match, and entities are now split.** On the brain corpus no entity has more than 16 spellings (before: up to 194), and the five alias patterns that matched 16, 44, 1, 0 and 2 entities before match none. That is a pattern count at an unfinished snapshot, not proof that no wrong join remains. Active entities rose from 1,910 to 7,455 at that snapshot. 89 merges had been applied and 659 further `same` verdicts at or above the merge bar had not; applying those could bring the count to about 7,000 (§3.2). On conv-42 the two speakers are 37 and 19 active entities after settlement instead of one each (§2.3). |
-| Why are entities split? | **On conv-42 three things add up (§2.3).** Recognition was unsure at Joanna's first decision in 19 of 29 documents and minted an entity. A defect then switched the same-document rule off in 13 document-and-name pairs, which minted 99 entities where the rule allows 13. The merge job joined 78 fragments; most pairs with a one-mention fragment stayed below its 0.80 bar, and its hub guard refused to join the speakers' larger fragments. **On the brain corpus that defect is rare** (42 pairs), and most of the growth is between entities with different names: 2,010 of the 7,455 entities share a name with another one (§3.2). |
+| What changed in identity? | **The tested bad-join patterns no longer match, and entities are now split.** On the brain corpus no entity has more than 16 spellings (before: up to 194), and the five alias patterns that matched 16, 44, 1, 0 and 2 entities before match none. That is a pattern count at an unfinished snapshot, not proof that no wrong join remains. Active entities rose from 1,910 to 7,455, the count observed at that unfinished snapshot. 89 merges had been applied. 659 further `same` verdicts at or above the merge bar, between active entities, had not; on their own they could remove at most 462 entities, a lower bound of 6,993 (§3.2). On conv-42 the two speakers are 37 and 19 active entities after settlement instead of one each (§2.3). |
+| Why are entities split? | **On conv-42 three things add up (§2.3).** Recognition was unsure at Joanna's first decision in at least 19 of 29 documents and minted an entity. In 13 document-and-name pairs the same-document rule did not hold: they minted 99 entities where the rule allows 13. A race between concurrent matches explains it in the one document that was traced. The merge job joined 78 fragments; most pairs with a one-mention fragment stayed below its 0.80 bar, and its hub guard refused to join the speakers' larger fragments. **On the brain corpus such pairs are rare** (42), and most of the growth is between entities with different names: merging every same-name group would still leave 6,115 entities, 3.2 times the "before" count (§3.2). |
 
 The conv-42 run fails the pass criteria the D167 design set for itself (§2.4).
 
@@ -275,7 +277,9 @@ closure-guard refusals.
 entities hold 24, 13, 8, 6, 5 and 4, and the other 13 hold one each. The two
 kinds stay apart for different reasons. The figures below come from an export
 of the same store after settle, with each verdict's two sides mapped to the
-surviving entities:
+surviving entities. Mapped this way the verdicts cover 165 pairs of surviving
+speaker entities, 124 of them Joanna pairs; the 91 Joanna pairs above are
+those with a verdict directly between two surviving entities:
 
 - **The hub guard keeps the larger fragments apart.** All five refusals are
   between two of a speaker's larger entities: for Joanna the entities with 53
@@ -284,8 +288,8 @@ surviving entities:
 - **One-mention fragments score low.** 1,056 verdicts are between two
   different surviving entities of one speaker: 964 `same` and 92
   `insufficient`. 514 of the `same` verdicts have a one-mention entity on one
-  side; their median `p_same` is 0.64 and 38 reach 0.80. So do 80 of the 92
-  `insufficient` verdicts.
+  side; their median `p_same` is 0.64 and 38 reach 0.80. 80 of the 92
+  `insufficient` verdicts also have a one-mention entity on one side.
 
 **Where the fragments come from.** A read-only follow-up on the same store,
 made for the engine fix, counted recognition decisions by name. Its counts of
@@ -295,23 +299,26 @@ new entities add up to the 361 mints in the table above (128 + 62 + 171):
   mints and one mint without a call. That is 87 new entities over 29
   documents. Nate has 399: 342 replays, 10 T4 matches, 46 `unsure` mints and
   one mint without a call, so 47 new entities.
-- **Recognition is unsure across documents.** In 19 of 29 documents the first
-  decision for Joanna was `unsure`, which mints an entity. Minting when
+- **Recognition is unsure across documents.** In at least 19 of 29 documents
+  the first decision for Joanna was `unsure`, which mints an entity (the
+  follow-up lists the first decisions of 28 documents). Minting when
   unsure is D167's design, which relies on convergence to merge the entities
   later. The 29 documents were uploaded within 16 seconds and processed in
   parallel, so how much evidence the other Joanna entities carried at that
   moment is not known.
-- **The same-document rule switches itself off.** 262 document-and-name pairs
+- **The same-document rule does not hold.** 262 document-and-name pairs
   minted one entity and 27 minted none. 13 pairs minted 2, 2, 4, 5, 5, 7, 8,
   8, 10, 10, 12, 12 and 14: 99 entities where the rule allows 13.
-  [#789](https://github.com/writeitai/remember-stack/pull/789) describes the
+  [#789](https://github.com/writeitai/remember-stack/pull/789) describes a
   mechanism and proposes the fix (D171, one entity per document and name).
-  Two mentions of one name in one document are resolved at the same time.
-  The first commits a match to one entity; the second, working from an
-  earlier snapshot, commits a match to another. The document then holds two
-  entities for the name, replay fails closed on the conflict, and every
-  later mention of that name in the document asks T4 again and mints
-  whenever the answer is unsure.
+  The follow-up traced it in the document that minted 14. Two mentions of
+  one name in one document are resolved at the same time. The first commits
+  a match to one entity; the second, working from an earlier snapshot,
+  commits a match to another. The document then holds two entities for the
+  name, and replay fails closed on the conflict. Later mentions of that name
+  in the document go through the recognition cascade again, where an unsure
+  T4 answer mints. The counts show that 13 pairs exceeded one mint. They do
+  not show that this race caused every one of them.
 
 ### 2.4 The D167 design's pass criteria
 
@@ -392,7 +399,7 @@ incurred up to the snapshot, not the cost of a finished run.
 
 | Measure | Before (v0.22.18) | After (convergence unfinished) |
 | --- | ---: | ---: |
-| Active entities | 1,910 | 7,455; the recorded verdicts not yet applied could bring this to about 7,000 (see above) |
+| Active entities | 1,910 | 7,455 observed at the unfinished snapshot; the recorded verdicts not yet applied give a lower bound of 6,993 (see above) |
 | Entities with >30 distinct spellings | 35 (max 194) | 0 (max 16) |
 | Entities with 11–30 spellings | 97 | 2 |
 | Entities with 2–10 spellings | 804 | 1,167 |
@@ -403,7 +410,7 @@ incurred up to the snapshot, not the cost of a finished run.
 | T4 matches / T4 new entity | 7,425 / 1,013 | 610 / 5,129 (4,903 `unsure`, 226 `new`) |
 | T4 matches <0.5 / 0.5–0.7 / 0.7–0.9 / ≥0.9 | 317 / 1,523 / 2,263 / 3,322 | 0 / 321 / 208 / 81 |
 | T4 matches that were names-only | 1,416 | 0 |
-| Merges | 0 (auto-merge off) | 89, all automatic. 659 further `same` verdicts at or above the bar were not applied, so this is not the merge job's settled result |
+| Merges | 0 (auto-merge off) | 89, all automatic. 659 further `same` verdicts at or above the bar, between active entities, were not applied, so this is not the merge job's settled result |
 | Convergence pair verdicts: different / same / insufficient | 8,306 / 29 / 7 (dry run) | 18,320 / 2,238 / 2,340 |
 | Guard refusals | not recorded by this release | 0 |
 | Provider calls / spend (cost ledgers) | 82,967 / $7.9207 | 106,876 / $7.6070 |
@@ -464,20 +471,21 @@ store, before teardown, gave these aggregates for "after":
 | Canonical names shared by two or more active entities | 670 names, 2,010 entities, 3,786 possible pairs |
 | Of those 2,010 entities: with a published profile / in at least one pair verdict / holding one mention | 1,506 / 1,382 / 1,062 |
 | Same-name pairs with a verdict | 1,331 of 3,786 |
-| Pair verdicts, each pair asked once | 22,898 |
+| Stored pair verdicts, one row per pair | 22,898 |
 | Nominated by spelling only / by vector only / by both | 20,412 / 1,704 / 782 |
 | Verdicts between entities with different names | 21,448: 18,292 `different`, 2,229 `insufficient`, 927 `same` (37 merged, 138 at or above the bar and not applied) |
 | Verdicts between entities with the same name | 1,450: 1,311 `same` (52 merged, 578 at or above the bar and not applied, 681 below it), 111 `insufficient`, 28 `different` |
 | `unsure` mints with no candidate / at least one candidate from the exact-name blocking tier | 3,671 / 1,232 |
 
-- **The same-document defect of §2.3 is rare here.** 42 pairs minted 109
-  entities, 67 more than one each.
+- **Few pairs exceed one mint here.** 42 document-and-name pairs minted 109
+  entities, 67 more than one each. The aggregates do not show what caused
+  them.
 - **Most of the growth is between different names.** 2,010 of the 7,455
   entities share their name with another one. If every same-name group
   became one entity, 6,115 would remain, 3.2 times the "before" count. Three
-  quarters of the `unsure` mints (3,671 of 4,903) had no exact-name
-  candidate: T4 was shown only candidates with other names and declined
-  them. The aggregates cannot say how many of those entities are separate
+  quarters of the `unsure` mints (3,671 of 4,903) had no candidate from the
+  exact-name blocking tier, and no match was accepted. The aggregates cannot
+  say how many of those entities are separate
   things that "before" had joined wrongly, and how many are aliases of one
   thing that are now apart.
 - **The merge job compares mostly different names.** 94 % of the pair
@@ -527,11 +535,13 @@ comparable either: an embedding rate limit (§4) stalled one document for
   calls), $3.47 of it in the "after" runs (64,211 calls), where identity
   pair checks are the largest Jev tier. The
   account's balance was not checked before the run.
-- **The same-document rule switches itself off (new, "after").** A
-  concurrent match gives a document two entities for one name. Replay then
-  fails closed, and every later mention of the name asks T4 and may mint. On
-  conv-42, 13 document-and-name pairs minted 99 entities this way; on the
-  brain corpus 42 pairs minted 109 (§2.3, §3.2).
+- **The same-document rule does not hold (new, "after").** 13
+  document-and-name pairs on conv-42 minted 99 entities, and 42 pairs on the
+  brain corpus minted 109, where the rule allows one each. In the one conv-42
+  document that was traced, a concurrent match gave the document two entities
+  for one name; replay then failed closed and later mentions went through
+  the cascade again, where unsure answers minted. Whether that race caused
+  every such pair was not established (§2.3, §3.2).
   [#789](https://github.com/writeitai/remember-stack/pull/789) proposes the
   fix as D171.
 - **The hub guard keeps a speaker's larger fragments apart (new, "after").**
