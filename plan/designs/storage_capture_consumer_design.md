@@ -297,16 +297,20 @@ resource observation and adds nothing to a component:
   `<document>/<content hash>/original<extension>`, with an optional attempt
   folder before the file name;
 - `raw.unregistered_upload`, purpose `staging`: a direct upload
-  `uploads/<id>`, where the id has the 16 to 128 characters that upload
-  registration accepts;
+  `uploads/<id>` with an id of 32 characters. The engine writes no upload
+  key itself: the uploader chooses it. The managed runtime's upload API is
+  the uploader of every deployment this consumer accepts, and it issues ids
+  of 32 characters. Upload registration accepts 16 to 128, but a key of
+  another length has no known writer here and refuses;
 - `artifacts.unregistered_representation`, purpose `staging`: every file the
   engine writes under a version's artifact prefix
   `<document>/<content hash>/`, except checkpoints. Under
   `<representation>/` these are `document.md`, `blocks.json`,
   `conversion.json`, `meta.json`, `source_map.json`, `media/` assets, the
-  structure sidecar `structure/<generation>/pageindex.json` and the sidecar's
-  earlier location `pageindex.json`. Beside the representations it is a
-  supplied reference body `references/<input hash>.ndjson`;
+  structure sidecar `structure/<generation>/pageindex.json` and
+  `pageindex.json`, where the engine wrote the sidecar before D79 and where
+  the D79 migration left it. Beside the representations it is a supplied
+  reference body `references/<input hash>.ndjson`;
 - `artifacts.conversion_checkpoint`, purpose `paid_checkpoint`. No row ever
   names a checkpoint, so a forget does not change its class;
 - `corpus.incomplete_or_orphan`, purpose `staging`: files in the document's
@@ -533,9 +537,8 @@ staging/failed/card/no-op/forget paths; exact committed-set holes; duplicate/
 lost ACK and persistence failure; current authority/expiry; deletion during
 extraction; and fixed ordinary LOGIN authority without owner credentials.
 The forget path is a real forget, not a soft-deleted row (§4.1). The
-forgotten document has a structure sidecar, a supplied reference body and a
-direct upload whose id is not 32 characters long. A capture after the forget
-completes is complete. A capture after the sweep's transaction, while the
+forgotten document has a structure sidecar and a supplied reference body. A
+capture after the forget completes is complete. A capture after the sweep's transaction, while the
 document's objects are still stored, is complete and puts those objects in no
 component. An original that the forgotten document shares with a surviving
 document stays a reference. Removing an object that a live row names still

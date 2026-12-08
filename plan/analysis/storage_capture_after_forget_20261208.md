@@ -89,7 +89,7 @@ own key grammar (`_unreferenced_class`). For such a document:
 | Object | Grammar today |
 | --- | --- |
 | Raw original | `raw.unregistered_original` |
-| Direct upload `uploads/<id>` | `raw.unregistered_upload` when the id has exactly 32 characters. Upload registration accepts 16 to 128 (`workers/e0.py`). **Other lengths refuse.** |
+| Direct upload `uploads/<id>` | `raw.unregistered_upload` when the id has exactly 32 characters, the length the managed runtime's upload API issues. Upload registration accepts 16 to 128 (`workers/e0.py`); see below |
 | `document.md`, `blocks.json`, `conversion.json`, `meta.json`, `source_map.json`, `media/…` | `artifacts.unregistered_representation` |
 | Conversion checkpoints | `artifacts.conversion_checkpoint` |
 | Corpus folder files, shared navigation | `corpus.incomplete_or_orphan`, `corpus.navigation` |
@@ -105,6 +105,13 @@ retry.
 
 These keys are written by `workers/e0.py` and `spine/references.py`. They are
 engine writer grammar that the consumer's list missed, not unknown files.
+
+The upload grammar is left as it is. The engine writes no upload key; the
+uploader chooses it. The managed runtime's upload API is the uploader of
+every deployment the managed consumer accepts, and it issues ids of 32
+characters. The engine's tests register uploads with other lengths, but no
+writer of a captured deployment does. Widening the grammar to the 16 to 128
+characters that registration accepts would name keys that nothing writes.
 
 ### 4.1 What the grammar cannot fix
 

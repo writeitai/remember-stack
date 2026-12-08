@@ -9839,9 +9839,8 @@ such objects.
 2. An object that a sweep has not deleted yet is classified by the writer
    grammar like any other object that no row names: observed, in no
    component. The grammar names every file the engine writes under a
-   version's artifact prefix, which adds the structure sidecar, its earlier
-   location and the supplied reference body, and it accepts every upload id
-   that upload registration accepts.
+   version's artifact prefix, which adds the structure sidecar, its location
+   before D79 and the supplied reference body.
 3. A capture tells its receiver nothing about a forget. A committed ingest
    outcome of the forgotten version stays a terminal member, unchanged.
 
