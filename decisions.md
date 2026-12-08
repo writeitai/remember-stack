@@ -9232,6 +9232,29 @@ amendment.
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
 
+> **Superseded in part by [D172](#d172-same-name-pairs-their-own-merge-bar-no-hub-guard-one-order-to-refuse) (2026-12-08).**
+> This entry gives every pair one merge bar, refuses any pair whose two roots
+> are both hubs, and asks both record orders for every pair. The first
+> evaluation on real data showed the job could then not join the
+> duplicates D167 creates. Under D172 two roots with the same canonical name
+> merge at their own bar, `same_name_merge_threshold` (starting 0.60), and are
+> never refused by the hub guard; every other pair keeps `merge_threshold` and
+> both guards. With `ask_both_orders` the reverse order is asked only after the
+> forward order answered `same`. Spelling candidates of equal similarity are
+> ranked oldest first instead of by entity id. Superseded clauses, kept for the
+> record:
+> - *superseded:* "`same` at `p_same ≥ 0.95` merges the two current roots" as
+>   one bar for all pairs (0.80 since the flip) — now the pair's merge bar;
+> - *superseded:* "refused only when both roots are hubs" for two roots with the
+>   same name — the hub guard applies to pairs of different names only; the
+>   closure guard is unchanged;
+> - *superseded:* "if swapping the two entities changes more than 2 % of labelled
+>   outcomes, both orders are asked and must agree" — a merge still needs both
+>   orders to answer `same`; a first answer of `different` or `insufficient` is
+>   the verdict, so an automatic `pair_different` link rests on one order.
+>
+> Everything else in this entry stands.
+
 > **Amended 2026-12-03 (simplification, owner; binding when merged).** After the
 > post-merge review of the 2026-12-02 amendment found one ordering defect and four
 > major defects in reversible fact consolidation, the owner cut scope. **Fact
@@ -9463,6 +9486,17 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 > `document_default`, and point 7's provider-free decisions gain a
 > `document_default` that needs no model call. The resolver generation is
 > `resolver-2026.12b`. Everything else in this entry stands.
+
+> **Superseded in part by [D172](#d172-same-name-pairs-their-own-merge-bar-no-hub-guard-one-order-to-refuse) (2026-12-08).**
+> The consequences below accept that "two parts of one referent that each grew
+> past the cap before being linked" stay separate as a guard refusal. The
+> first evaluation showed this is the common case, not a residual: recognition
+> joins an existing same-name entity often enough, and the job merges into
+> several entities of one name, so a speaker's entities pass the cap before
+> the merge job compares them with each other. Under D172 two entities
+> with the same canonical name are not subject to the hub guard and merge at
+> their own bar; the residual remains only for two parts that carry different
+> names.
 
 > **Post-merge review fixes and D166 simplification (2026-12-03).** A GPT-6.2
 > sol review of the alignment found six majors, fixed in the designs with the
@@ -9981,6 +10015,197 @@ and [§3.3.2](plan/designs/entity_identity_and_retrieval_design.md#332-parallel-
 [registries §3](plan/designs/registries_design.md#3-resolution-cascade--t0t4-block-loose--decide-tight-d17).
 **Analysis.** [One entity per document and name](plan/analysis/one_entity_per_document_and_name.md).
 **Sequencing.** [Conservative recognition plan, WP-R.8](plan/plans/conservative_recognition.md).
+
+## D172. Same-name pairs: their own merge bar, no hub guard, one order to refuse
+
+**Status:** accepted 2026-12-08, binding when merged.
+**Date:** 2026-12-08.
+**Amends:** D166 (one merge bar for every pair; the hub guard on every pair;
+both record orders asked for every pair; equal spelling candidates ordered by
+entity id), D167 (the accepted residual that two same-name parts of one
+referent that both passed the hub cap stay separate).
+
+**Context.** D167 creates a new entity whenever recognition is unsure, and
+relies on D166's periodic job to merge the duplicates later. Release 0.22.24
+was the first to run both, and was measured on LoCoMo `conv-42` (29
+documents, ingested on 2026-12-07) and on a private store of 85 documents. The job left most
+duplicates in place. On `conv-42` the two speakers ended as 37 and 19 entities
+instead of one each: at the end, 827 verdicts between two entities of the
+same name said `same`, with a median `p_same` of 0.65, and 1 % reached the
+0.80 merge bar. The hub guard recorded 5 refusals, all between entities of
+one speaker judged `same` at 0.83 to 0.86, and all between entities the job
+had itself built: the six entities in those pairs were the survivors of 72
+of the run's 78 merges. Fewer than a quarter of the possible pairs among a
+speaker's entities had a verdict at all. On the private store 670 names
+were shared by 2,010 entities, and about half of the same-name `same`
+verdicts led to no merge (recorded `no_action`, which the evaluation reads
+as below 0.80). The identity checks had also become the largest
+group of provider calls: 47,853 of 106,876 on the private store (9,709 in the
+release before), with every pair asked in both record orders and four pairs
+in five ending `different`.
+
+**Decision.** A **same-name pair** is a pair of roots with equal, non-empty
+`entities.normalized_name`, the canonical name in the resolver's match form.
+Closures' aliases are not compared, and two roots with an empty normalized
+name are not a same-name pair.
+
+1. **Its own merge bar.** A same-name pair is merge-worthy when Jev answers
+   `same` with `p_same` at or above the new setting
+   `same_name_merge_threshold` (starting 0.60). Every other pair keeps
+   `merge_threshold` (0.80).
+2. **No hub guard.** The hub guard is not applied to a same-name pair. It
+   stays for other pairs, and the closure guard stays for every pair.
+3. **One order to refuse.** With `ask_both_orders`, the job asks the forward
+   order and asks the reverse order only when the forward answer is `same`. A
+   merge still needs both orders to answer `same`, with the smaller `p_same`
+   at or above the pair's bar. A forward `different` or `insufficient` is the
+   verdict, and a forward `different` at or above `different_threshold`
+   writes the `pair_different` link.
+4. **Equal spellings are ranked oldest first.** Among spelling candidates of
+   equal similarity, nomination keeps the oldest roots (`created_at`, then
+   entity id) instead of the lowest entity ids. Every root of one name ties
+   at the top similarity, and the star rule merges into the oldest root, so
+   the order prefers the roots that others merge into. It is a preference,
+   not a guarantee (see the consequences).
+5. **Nomination sources are unchanged.** The stores did not record `same`
+   verdicts and merges per nomination source, so no cut can be justified. The
+   design lists the counts the next evaluation captures.
+
+**Why.** The two kinds of pair ask different questions. In a labelled sample
+of pairs Jev judged `same` on the private store, same-name pairs at or above
+0.60 held 35 right, none wrong and 7 the labeller could not decide, of 42;
+the one wrong same-name row was below 0.60. Pairs of different names were
+still wrong 3 times in 14 between 0.70 and 0.80. On the public calibration
+fixture, none of the 62 constructed pairs of different things sharing a name
+was judged `same` in either order, and all 75 same-name pairs at or above
+0.60 are correct. 0.60 is above 0.34, the lowest cutoff the 2026-12-03
+calibration record passed, which D166 sets as the floor for a default; it is
+a provisional starting value that the calibration procedure has not selected.
+On `conv-42` the same-name `same` verdicts between a speaker's entities have
+a median `p_same` of 0.65 where one side is an entity with one mention that
+absorbed nothing and 0.69 otherwise, and their stored `p_different` averages
+0.01: they show little doubt between two referents.
+
+The hub guard was designed on the assumption that a fragment spans one
+document; recognition joins an existing same-name entity about one time in
+five, so fragments of a name that appears in 29 documents grow past the cap
+before the job compares them, and then no verdict can merge them. No
+calibration record covers the exemption, and the risk is accepted with that
+stated: of the fixture's 31 same-name pairs the hub guard would refuse, all
+synthetic, the 19 judged `same` in both orders at or above 0.60 are correct
+and none of the 11 pairs of two established records sharing a name was judged
+`same`; the five refusals on real data were all wrong; and a wrong merge is
+reversed by an explicit unmerge.
+
+The second record order exists to protect merges from order sensitivity. A
+first answer other than `same` cannot lead to a merge, so its second call can
+only decide whether a cannot-link is written.
+
+A verdict on a pair that was waiting when one of its roots was absorbed is
+never read again, by design: a merge needs a verdict on the two roots as they
+are. Whether the root that was left is compared with the survivor depended on
+entity ids, which are random; ranking oldest first makes it likely, because
+the survivor is the oldest root of its group.
+
+**Alternatives.** 0.60 for every pair (the sample has 7 wrong rows of 28
+between 0.60 and 0.80 for different names); `guarded_merge_accept` as the
+lower bar (it is read only above `merge_threshold`, after a guard refused);
+a higher `hub_document_cap`, or a stricter bar for same-name hubs (any cap or
+bar leaves a name that appears in enough documents split); shared aliases as
+"same name" (weaker evidence, and not what was measured); bars by type of
+name (needs a classifier; the sample is too small); skipping the reverse
+order whenever the forward `p_same` is below the pair's bar (saves little
+more, and a stored `same` would then rest on one order whenever a bar is
+later lowered); both orders for a cannot-link (keeps the second call for
+every pair that ends `different`), or no link from one order (known-different
+neighbours would keep their candidate slots); carrying a waiting verdict over
+to the survivor (a merge on a verdict about an entity that no longer exists
+on its own); queueing again every root whose verdict against a changed
+survivor is out of date, comparing every same-name root with every other, or
+a larger candidate limit (new machinery or more calls at every check, for a
+case not measured yet); cutting spelling nomination (no yield data); merging
+entities that have no profile by name (the join by name alone that D167
+removed).
+
+**Consequences.** Same-name duplicates merge when Jev says `same` in both
+orders at 0.60 or above, however many documents each side spans. Replaying
+the calibration fixture's recorded answers with `guarded_merge_accept` unset,
+145 pairs can merge under D172 where 112 could before, all labelled `same`
+(by score alone, before any guard: 234 and 216). For given answers the order
+rule leaves each pair's eligibility unchanged and cuts the fixture's calls
+from 1,756 to 1,254; on the private store's stored verdicts it removes 40 %
+to 45 % of their calls.
+
+Costs and effects that are accepted:
+
+- More automatic cannot-links rest on one order: 366 on the fixture where
+  both orders wrote 346. The 20 added are all on pairs labelled `different`;
+  one link, the same under both rules, is on a pair labelled `same`. A link
+  keeps a pair out of nomination until either profile changes, also when an
+  alias or a linking fact changed without one, which previously led such a
+  pair to be asked again.
+- More qualifying pairs change the order of merges. A same-name pair that
+  qualifies at 0.60 can absorb a root before that root's other-name pair is
+  applied; the other entity is then compared with the survivor afresh, and
+  that verdict decides.
+- The upgrade's reseed is not free of calls: the new order nominates pairs
+  that were never asked (at most ten per root, where more eligible
+  candidates tie than the limit keeps), and a merge normally leads to its
+  survivor's pairs being asked again.
+- Oldest first gives up some comparisons. By spelling, two roots that are
+  both younger than the ten oldest of their name are mostly no longer
+  compared with each other, where the order by id compared some of them; a
+  merge whose only qualifying pair is between two such roots is found only
+  through the vector candidates or where a cannot-link freed a slot. Older
+  roots of other names that hold the name as an alias take
+  slots too.
+- A `guarded_merge_accept` set below `merge_threshold` would merge two large
+  same-name groups on a `p_same` between the two bars. The setting is unset.
+  The record that sets it counts a pair as accepted only at or above both
+  the pair's own bar and the value, and reports how many accepted pairs are
+  of this kind; no separate minimum is set for them.
+
+What stays split: entities without a published profile, which the job never
+compares; same-name pairs below 0.60 or `insufficient`, until a profile
+changes; and, where more than eleven roots share a name, a younger root that
+did not qualify against the oldest root is compared with the grown survivor
+again only when its own profile changes or the survivor's candidates reach
+it (stated in the design as a boundary, with no mechanism added). For pairs
+of different names the bar and both guards are unchanged; which of them are
+compared, and in which order they merge, can change as described above.
+
+**Identity and reuse boundaries (Rule 4).** `IDENTITY_CONVERGENCE_VERSION`
+becomes `identity-convergence-2026.12b` and `same_name_merge_threshold` joins
+the convergence generation, so setup reseeds every profiled root once. The
+verdict key, the state fingerprint (which contains `ask_both_orders`), the
+question version and the pinned Jev release are unchanged, so no stored
+verdict is asked again because of this decision: a nominated pair whose
+stored verdict has a matching key and decision state costs **no provider
+call**, and its outcome follows the ordinary rules (the star rule, the
+closure guard and a pending evidence withdrawal still apply). Calls are made
+for pairs that were never asked, for pairs whose aliases or linking facts
+changed since their verdict, and for pairs of a root whose profile a merge
+changed. A stored verdict whose pair is not nominated is not read. No table, column, index or
+migration. LoCoMo Full-v49 keeps its name and pins the new threshold under
+the one stated exception that also covers D171's pin (no Full-v49 result is
+published; the protocol fingerprint hashes the identity pins, so a run
+recorded with the earlier pins cannot be continued, and the current
+checkout does not load a run that settled under the earlier generation).
+No extraction,
+chunking, embedding, normalizer or resolver identity changes; the only new
+work is the merges themselves and the survivor refresh each merge already
+causes.
+
+**Design.** [Periodic identity convergence §2](plan/designs/periodic_identity_convergence_design.md#2-vocabulary),
+[§5](plan/designs/periodic_identity_convergence_design.md#5-nomination),
+[§7.2](plan/designs/periodic_identity_convergence_design.md#72-question),
+[§8.1](plan/designs/periodic_identity_convergence_design.md#81-outcomes),
+[§8.2](plan/designs/periodic_identity_convergence_design.md#82-merges-direct-one-step-at-a-time-guarded),
+[§11](plan/designs/periodic_identity_convergence_design.md#11-calibration-d22);
+[entity identity §3.3.1](plan/designs/entity_identity_and_retrieval_design.md#331-profile-publication-queues-identity-convergence-d166);
+[LoCoMo §5.1 and §8.2](plan/designs/locomo_benchmark_design.md#51-identity-settlement-d166).
+**Analysis.** [Same-name merge bar](plan/analysis/same_name_merge_bar.md).
+**Sequencing.** [Periodic identity convergence plan, slice 8](plan/plans/periodic_identity_convergence.md#8-same-name-merge-bar-hub-guard-exemption-and-one-order-refusal-d172).
 
 ## D173. A forgotten document leaves nothing a storage capture must match
 

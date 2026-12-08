@@ -9,6 +9,14 @@
 > ([design](periodic_identity_convergence_design.md)). HAC neighborhood re-decision
 > and merged rows' member-local profiles are removed. §3.3.1 is the current summary.
 > D166 leaves recognition (§3.1–§3.3, §3.3.2) unchanged; D167 (below) rewrites it.
+>
+> **Amended by D172 (2026-12-08).** The periodic job merges two entities with the
+> same canonical name at a lower bar than two entities with different names, never
+> refuses such a pair for the number of documents each side spans, asks the
+> second record order only after the first answered `same`, and compares an entity
+> with the oldest entities of its name first. Recognition is unchanged.
+> §3.3.1 carries the summary; the reasoning is in the
+> [analysis](../analysis/same_name_merge_bar.md).
 
 > **D118 amendment (2026-09-07; effective when merged).** Profiles are date-qualified historical summaries with mutation-driven repair (§6). D110 temporal deadline/certificate requirements are withdrawn; stale mutation-derived inputs still require existing revalidation.
 > [Authoritative contract and supersession map](mutable_fact_windows_design.md#10-authority-and-supersession-map).
@@ -80,11 +88,11 @@
 > P2 rebuild. The D95–D97 identity, profile, and retrieval behavior is otherwise
 > unchanged.
 
-**Status:** accepted as operator-directed 2026-08-26 and amended through D171
-on 2026-12-07. Dual implementation review still applies before code lands;
+**Status:** accepted as operator-directed 2026-08-26 and amended through D172
+on 2026-12-08. Dual implementation review still applies before code lands;
 this document is the *how*, not a phased MVP.
 **Date:** 2026-08-26
-**Decision log:** D95, D96, D97, D99, D100, D102, D151, D166, D167, D171
+**Decision log:** D95, D96, D97, D99, D100, D102, D151, D166, D167, D171, D172
 **Analysis:**
 [`entity_identity_and_retrieval_analysis.md`](../analysis/entity_identity_and_retrieval_analysis.md),
 [`entity_resolution_uncertainty_and_convergence.md`](../analysis/entity_resolution_uncertainty_and_convergence.md),
@@ -93,7 +101,8 @@ this document is the *how*, not a phased MVP.
 [`document_local_t0_anchor.md`](../analysis/document_local_t0_anchor.md),
 [`periodic_identity_convergence_analysis.md`](../analysis/periodic_identity_convergence_analysis.md),
 [`conservative_recognition_split_early_merge_late.md`](../analysis/conservative_recognition_split_early_merge_late.md),
-[`one_entity_per_document_and_name.md`](../analysis/one_entity_per_document_and_name.md)
+[`one_entity_per_document_and_name.md`](../analysis/one_entity_per_document_and_name.md),
+[`same_name_merge_bar.md`](../analysis/same_name_merge_bar.md)
 **D99 review:**
 [`Claude Opus — identity uncertainty`](../../design/reviews/REVIEW_claude_opus_d99_identity_uncertainty_2026-08-28.md),
 [`Claude Opus — proposal coalescing`](../../design/reviews/REVIEW_claude_opus_d99_proposal_coalescing_2026-08-28.md)
@@ -1030,16 +1039,30 @@ this section states how it meets recognition and profiles.
   Jev one Choice question per pair — `same`, `different` or `insufficient` — over both
   entities' names, profiles, salient facts, source claims and any facts that link them.
   Similarity only nominates; profile-embedding cosine never decides identity, because it
-  measures topical relatedness (two related entities share mirrored facts).
+  measures topical relatedness (two related entities share mirrored facts). At most ten
+  spelling candidates are kept per check; among equally similar spellings, which
+  includes every entity of the same name, the oldest are kept, because the oldest
+  entity of a group is the one the others merge into (D172; a preference, not a
+  guarantee: D166 design §5).
 - **Pair decision log.** Each verdict is keyed by both entities' profile hashes, the Jev
   model, the question version and the state configuration; an unchanged pair is never
   asked again.
-- **Act conservatively.** `same` above a calibrated threshold merges the two current
-  roots directly (never by chaining), star-shaped into the oldest root of each group of
-  qualifying pairs (one merge per group per run). When both sides are hubs or both
-  closures are already large, the pair merges only above a higher, separately
-  calibrated bar (`guarded_merge_accept`, unset until that calibration passes) and
-  otherwise stays separate, recorded as a guard refusal.
+- **Act conservatively.** `same` at or above the pair's merge bar merges the two
+  current roots directly (never by chaining), star-shaped into the oldest root of each
+  group of qualifying pairs (one merge per group per run). The bar is
+  `same_name_merge_threshold` (starting 0.60) when the two roots have the same
+  canonical name in the resolver's match form (equal and not empty; D166 design §2),
+  which is the pair D167's split-early recognition creates, and `merge_threshold`
+  (starting 0.80) otherwise (D172). When
+  both closures are already large, or the pair is not such a same-name pair and both
+  sides are hubs, the
+  pair merges only above a higher, separately calibrated bar (`guarded_merge_accept`,
+  unset until that calibration passes) and otherwise stays separate, recorded as a
+  guard refusal. Two roots with the same name are never refused for being hubs; no
+  calibration covers that exemption, and its risk is accepted in the D166 design
+  (§8.2 rule 3).
+  With both record orders asked (the default), the second order is asked only after
+  the first answered `same`; any other first answer is the verdict.
   Auto-merge is on by default; switched off, the job is a dry run (D166 design §8.3):
   it changes no entity or merge and records what it would merge or what a guard would
   refuse, and it still records `pair_different` links. No outcome waits for review. `different` above its threshold writes
