@@ -563,7 +563,7 @@ def test_full_v49_pins_d167_recognition_as_readiness_reports_it(
     assert EXPECTED_DOCUMENT_BINDING_GENERATION == "document-t0-v2"
     assert dict(RECOGNITION_BINDINGS) == {
         "entity_resolution": "jev-1.14",
-        "resolver_version": "resolver-2026.12a",
+        "resolver_version": "resolver-2026.12b",
         "t4_match_accept": "0.5",
     }
     assert RECOGNITION_BINDINGS.items() <= EXPECTED_INGEST_MODEL_BINDINGS.items()

@@ -30,9 +30,9 @@ An entity has no type. See [No entity types](#no-entity-types).
 
 ## Matching a mention at write time
 
-Every relation or observation names its entities. For each name, the
-resolver works through a cascade, cheapest step first. The first three steps
-only *find candidates*; they never decide on their own.
+Every relation or observation names its entities. When a document mentions
+a name for the first time, the resolver works through the steps below,
+cheapest first. The first three steps only *find candidates*.
 
 1. **Exact alias.** Is there an entity with exactly this cleaned-up name?
    An exact match lists every such entity, which may be several (two people
@@ -69,11 +69,23 @@ and the resolver version.
 
 A few refinements matter in practice:
 
-- Within one document, once a name has been recognized, the same exact name
-  in the same document reuses that entity rather than asking again, as long
-  as the first decision's source is still live, only one entity is bound to
-  that name in the document, and no reviewer has kept two of the document's
-  entities for that name apart.
+- Within one document, a name keeps its entity. When the document has
+  exactly one entity for a name, every later mention of that exact name
+  reuses it without asking the model. An entity that has since been merged
+  counts as the entity it was merged into. The one exception: when a
+  reviewer has kept that entity apart from another entity recorded for the
+  same name in the document, the mention is recognized again.
+- When a document has two or more entities for a name, a later mention is
+  placed on one of them and never starts another. Jev is asked only when an
+  entity other than the default has profile evidence, and only about the
+  document's own entities; its confident choice is used. Otherwise the
+  mention goes to the default: the entity that the document most recently
+  matched with confidence or created, if that decision is still valid, or
+  the one with the lowest id when there is none. Such a decision is recorded
+  as `document_default` with confidence 0.
+- If a document's entities for a name change while a mention of it is being
+  decided, the resolver discards that answer and decides the mention again
+  from the current state.
 - A retried claim gets back the decisions already recorded for its names, so
   a retry never asks Jev again or creates a second entity.
 - If Jev cannot answer (the route is down or does not serve the pinned
@@ -93,18 +105,24 @@ A few refinements matter in practice:
 ## Parallel ingestion
 
 Workers can resolve mentions concurrently. Each identity decision uses a bounded
-snapshot of candidate evidence, and Jev calls hold no database locks. Adding
-facts or aliases to a candidate while a decision is running does not automatically
+snapshot of candidate evidence, and Jev calls hold no database locks.
+
+When two workers resolve mentions of a new name in the same document at the
+same time, the first decision recorded wins. The other mention reuses its
+entity without asking the model again, even if the model had answered
+differently for it. The answer it had already paid for is discarded.
+
+Adding facts or aliases to a candidate while a decision is running does not
 repeat a completed match. Before recording it, the engine checks that its source
 is live and follows the selected entity's merge redirects to an active identity.
 The audit retains the original selection and the committed canonical ID.
 
-Creating a new entity has an additional check: if the candidate identities or
-local document memberships changed during the decision, the worker reconsiders
-those identities before creating another. This protects competing same-name
-creation without treating all people with one name as the same person. Structural
-races still have bounded retries and can surface as processing failures. Profile
-embeddings retain their separate exact-input checks.
+Creating a new entity has an additional check: if the candidate identities
+changed during the decision, the worker reconsiders those identities before
+creating another. This protects competing same-name creation without treating
+all people with one name as the same person. Structural races still have bounded
+retries and can surface as processing failures. Profile embeddings retain their
+separate exact-input checks.
 
 A completed match describes the evidence shown to the model. Newly added evidence
 can influence later decisions; the engine does not promise that all candidate

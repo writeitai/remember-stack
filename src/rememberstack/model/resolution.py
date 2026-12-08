@@ -66,7 +66,9 @@ class ResolutionThresholds(BaseModel):
 
     T3 cosine >= ``t3_accept`` may match a sole candidate with a current
     profile. T4 commits a match only when Jev chooses a selectable candidate
-    with probability >= ``t4_match_accept``; every other answer mints.
+    with probability >= ``t4_match_accept``. Every other answer mints in the
+    ordinary cascade and commits the default when the document already has
+    several entities for the name (D171).
     Recognition never rejects on a low cosine: ``t3_reject`` is only the query
     surface's candidate floor. Blocking remains a recall ceiling, never a
     verdict.
