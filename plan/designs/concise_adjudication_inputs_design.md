@@ -200,14 +200,19 @@ account-level Safety Retention settings, and the opt-in `openai_decisions`
 backup when enabled on non-ZDR deployments), URL-valued
 locations (`<scheme>://` and scheme-relative `//`) strip
 credentials/queries/fragments, and provider error diagnostics, validation
-errors, exception chains, logs, and `processing_state.last_error` across
+errors, exception chains (`__cause__` / `__context__`), logs,
+`processing_state.last_error`, and `cost_ledger.model_name` across
 `TypeSafeSystemOneClient`, `OpenAIDecisionsClient`, and `FactAdjudicator` are
-content-free (status, typed error code, field name/expected constraint, route,
-and request ID only — never raw response bodies or rejected provider output
-values; in-memory `jev_model_unknown` classification runs before redaction) so
-an error or invalid HTTP 200 answer echoing document B's metadata while
-processing document A cannot persist B's data outside forget ownership. Because
-fact adjudication runs exclusively on `SystemOnePort` (D175) and neither
+content-free (status, typed error code/flag, field name/expected constraint,
+validated model ID, route, and request ID only — never raw response bodies,
+transport exception prose, JSON fragments, or rejected provider output values;
+in-memory `jev_model_unknown` classification populates a typed attribute on
+`ProviderCallError` before redaction, both adapters sanitize exception chains
+via `from None` or content-free causes, and both validate `body["model"]`
+against a strict bounded model-ID grammar before persisting usage) so an error,
+invalid HTTP 200 answer, or malformed model field echoing document B's metadata
+while processing document A cannot persist B's data outside forget ownership.
+Because fact adjudication runs exclusively on `SystemOnePort` (D175) and neither
 `TypeSafeSystemOneClient` nor `OpenAIDecisionsClient` calls
 `OpenRouterModelProvider`, OpenRouter's opt-in chat debug capture
 (`adapters/openrouter.py`) is never invoked on fact adjudication calls.
@@ -229,9 +234,13 @@ apply. No new data store, model call, lock spanning inference or scheduler.
   and a late reply to an earlier mixed-source attempt fails revalidation),
   multi-version lineage and unresolved-carrier omission on conflict, URL
   sanitization for both `<scheme>://` and scheme-relative `//` URLs,
-  content-free diagnostics on both HTTP error bodies and invalid HTTP 200
-  answers echoing synthetic source markers across `TypeSafeSystemOneClient`,
-  `OpenAIDecisionsClient`, and `FactAdjudicator`,
+  content-free diagnostics on HTTP error bodies, invalid HTTP 200 answers,
+  malformed `response.model`, and transport exceptions echoing synthetic source
+  markers across `TypeSafeSystemOneClient`, `OpenAIDecisionsClient`, and
+  `FactAdjudicator` (asserting zero leakage in exception strings,
+  `__cause__`/`__context__`, `processing_state.last_error` through
+  `workers/base.py`, logs, and `cost_ledger.model_name`, while preserving
+  `jev_model_unknown` 400/404 classification),
   per-delivery hash-driven retry cap (3, covering both publish losses and
   `apply()` mismatches, deferring via `defer_fact_stream` even on the final
   ordinary delivery below the ledger's `smallint` ceiling `32767` without

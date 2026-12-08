@@ -1260,12 +1260,15 @@ decision↔evidence-snapshot links) remain documented non-goals.
 > **Superseded in part by [D118](#d118-immutable-claims-mutable-facts-one-world-time-window) and [D175](#d175-decision-api-only-adjudication) (2026-12-08).**
 > D118 replaced direct observation writes with `FactAdjudicator` and mutable
 > windows; D175 deletes the retired `ObservationAdjudicator` generative
-> pair-verdict ladder (`observation_adjudication.py`), its legacy
-> `eval/contradiction.py` suite, `ObservationOutcome`/`ObservationVerdict`, and
-> orphaned `RankEmbedCache`. Observation adjudication runs exclusively through
-> `FactAdjudicator` over `SystemOnePort`. The two canonical layers
-> (`relations` and `observations`), the `observation_adjudications` audit table,
-> and D43's semantic separation remain binding.
+> pair-verdict ladder (`observation_adjudication.py`), `ObservationOutcome` /
+> `ObservationVerdict`, orphaned `RankEmbedCache`, and **supersedes and removes
+> D43's bare-pair contradiction precision/recall eval gate (`eval/contradiction.py`)**.
+> Observation adjudication runs exclusively through `FactAdjudicator` over
+> `SystemOnePort`, qualified by `FactAdjudicator` / `apply_fact_decision` unit
+> and PostgreSQL integration tests, D120 assertion-preservation scenarios, and
+> LoCoMo regression benchmarks. The two canonical layers (`relations` and
+> `observations`), the `observation_adjudications` audit table, and D43's
+> semantic separation remain binding.
 
 **Decision.** Plane E keeps **two** canonical fact layers, split by what they *are*, not merged:
 
@@ -7473,13 +7476,25 @@ tests cover born-digital, scanned and mixed PDFs without a text-layer escape.
 > occurrence selection, the evidence gate and `scope_pending` semantics are unchanged, except
 > that `scope_pending` gains `complete` (false when a replayed nomination stopped on a bound).
 
-> **D175 refinement (2026-12-08).** With `REMEMBERSTACK_FACT_MODEL` removed by
-> [D175](#d175-decision-api-only-adjudication), D140 §8.2's post-hoc
-> `FactWindowReviewer` (item 3) stays generative on `ModelProviderPort` and
-> takes its model from `E3Settings.normalize_model`
-> (`REMEMBERSTACK_E3_NORMALIZE_MODEL`, default `openai/gpt-6-luna`) while
-> continuing to read `FactAdjudicationSettings.confidence_floor` and meter on
-> `tier="fact_adjudication"`. Everything else in D140 stands.
+> **D175 refinement (2026-12-08).** With `REMEMBERSTACK_FACT_MODEL` and the
+> generative fact prompt (`_IN_FORCE_GUIDANCE`) removed by
+> [D175](#d175-decision-api-only-adjudication):
+> - Ordinary streaming placement dates single-interval periodised new facts
+>   (including the first fact, with 0 network calls) via `_jev_new_fact()` and
+>   leaves multi-fact `updates = ()`; when a later edition ends an earlier
+>   edition's derived `source_in_force`, stale `period_basis` queues
+>   `FactWindowReviewer` to close the earlier fact's window.
+> - D140 §8.2's post-hoc `FactWindowReviewer` (item 3) stays generative on
+>   `ModelProviderPort` (inheriting the deployment's chat provider and ZDR
+>   routing) and takes its model from `E3Settings.normalize_model`
+>   (`REMEMBERSTACK_E3_NORMALIZE_MODEL`, default `openai/gpt-6-luna`) while
+>   continuing to read `FactAdjudicationSettings.confidence_floor` and meter
+>   successful calls on `tier="fact_adjudication"`. Completed answers stored in
+>   `fact_window_review_attempts` remain reused by their existing `digest`;
+>   propagated `ProviderCallError`s carrying usage are metered once at the worker
+>   boundary (`workers/base.py`), removing duplicate failure metering in
+>   `FactWindowReviewer._infer()`.
+> Everything else in D140 stands.
 
 **Status:** accepted when merged. **Date:** 2026-09-30. **Refines:** D36, D55, D56,
 D79, D134 (in-entry notes mark each); D118 is unchanged and gains one adjudication
@@ -9925,12 +9940,15 @@ and [binding client design](plan/designs/typescript_client_design.md#11-command-
 
 ## D170. Metered conversion by URL proves what it read and runs paid requests only against pre-issued slots
 
-> **Settings-schema note ([D175](#d175-decision-api-only-adjudication), 2026-12-08).**
+> **Settings-schema & rollout note ([D175](#d175-decision-api-only-adjudication), 2026-12-08).**
 > Removing the obsolete prompt-mode fields from `FactAdjudicationSettings` and
 > `TypeSafeSettings` changes the serialized JSON hashed by
 > `_provider_dispatch_profile()`, changing the `provider_dispatch_profile`
-> SHA-256 digest on release (recomputed by hosted control-plane release
-> automation). D170's custody, slot, and tariff rules are unchanged.
+> SHA-256 digest on release. Because `provider_cost.py` raises non-retryable
+> `ProviderDispatchDenied` on digest mismatch, managed v4 deployments must
+> perform a **quiescent cutover** (drain in-flight managed v4 admissions before
+> replacing workers and updating the hosted control plane's pinned digest).
+> D170's custody, slot, and tariff rules are unchanged.
 
 **Date.** 2026-12-05. **Status:** accepted. **Authority.** Engine owner for the
 prod-ready push, Autoboard d1a436e1-c9f7-4249-bbe5-a60af30e0ba4. **Amends:**
@@ -10424,8 +10442,12 @@ version or ingestion identity changes (CLAUDE.md Rule 4).
 >   which calls `OpenRouterModelProvider`.
 > - D174's content-free provider and validation diagnostics contract remains
 >   binding in full and explicitly covers `TypeSafeSystemOneClient`,
->   `OpenAIDecisionsClient`, `FactAdjudicator`, exception chains, logs, and
->   `processing_state.last_error`.
+>   `OpenAIDecisionsClient`, `FactAdjudicator`, exception chains
+>   (`__cause__`/`__context__` sanitized via `from None` or content-free causes),
+>   logs, `processing_state.last_error`, and validated `cost_ledger.model_name`
+>   (bounded model-ID grammar), while carrying a typed `model_unknown` /
+>   error-code attribute on `ProviderCallError` (populated before redaction) so
+>   D166/D167 `jev_model_unknown` 400/404 classification stays exact.
 > Everything else in D174 stands.
 
 **Date.** 2026-12-08.
@@ -10726,11 +10748,11 @@ and [D170](#d170-metered-conversion-by-url-proves-what-it-read-and-runs-paid-req
 **Context.** All three model-decided classification stages in RememberStack
 already run on the Decision API (`SystemOnePort`): T4 entity recognition
 (D167), periodic identity convergence (D166/D172), and fact/observation
-adjudication (D126, default since 2026-11-25). Both the hosted service and
-LoCoMo (including the published 94.09% Nov 16, 2026 run and Full-v49) ran Jev
-exclusively with `fallback_to_prompt=false`. Yet the codebase still carried two
-dormant generative LLM decision paths: `FactAdjudicator`'s `engine="prompt"`
-and `fallback_to_prompt` machinery, and the retired `ObservationAdjudicator`
+adjudication (D126, default since 2026-11-25). Both the published 94.09% Nov 16,
+2026 LoCoMo run and Full-v49 were configured to run Jev exclusively with
+`fallback_to_prompt=false`. Yet the codebase still carried two dormant
+generative LLM decision paths: `FactAdjudicator`'s `engine="prompt"` and
+`fallback_to_prompt` machinery, and the retired `ObservationAdjudicator`
 pair-verdict ladder (`observation_adjudication.py`, `eval/contradiction.py`).
 Maintaining those paths forced D174 to carry dual-engine prompt versioning
 (`fact-prompt-v2`), dual ZDR checks, and OpenRouter chat debug-capture
@@ -10749,7 +10771,11 @@ shims is cleaner and safer.
      opt-in Decision API availability backup
      (`REMEMBERSTACK_TYPESAFE_BACKUP=openai_decisions`) for fact adjudication
      only (still refused under ZDR or provider-cost tariffs, and never used for
-     T4 recognition or D166 convergence).
+     T4 recognition or D166 convergence). When `backup == "openai_decisions"`,
+     `OpenAIDecisionsSettings` (including HTTPS `base_url`, custom-endpoint
+     `pricing_multiplier`, and non-blank native API key) is validated at
+     profile build via `validate_systemone_routing` so readiness can never
+     advertise an enabled backup whose credential is missing or invalid.
    - All non-decision generative LLM stages (E0 structure fallback, skeleton
      check, roles, summaries, vision/image description; E2 Selection and
      Claimify; E3 normalization; D140 §8.2 post-hoc `FactWindowReviewer`; query
@@ -10772,26 +10798,44 @@ shims is cleaner and safer.
      from `compose.yaml`.
    - Remove `model_provider: ModelProviderPort` from `FactAdjudicator.__init__`
      and make `systemone_provider: SystemOnePort` required (fail closed if
-     missing/`None`, matching D166/D167). `ProviderCallError` propagates
-     directly to the worker boundary for single metering and retry/DLQ.
+     missing/`None`, matching D166/D167). Preserve both empty-candidate
+     zero-network short-circuits (`_sole_new_fact` in `prepare()` for undated
+     claims and `_jev_new_fact()` in `_adjudicate_jev()` for single-interval
+     periodised claims). `ProviderCallError` propagates directly to the worker
+     boundary for single metering and retry/DLQ.
    - In `profiles/selfhost.py`, unconditionally run `validate_systemone_routing`
+     (including `OpenAIDecisionsSettings` validation when `backup == "openai_decisions"`)
      and the tariff backup check at profile build; remove the OpenRouter
      `fallback_to_prompt` ZDR check and `_checked_fact_settings()`;
      unconditionally wire `_jev_systemone_provider()` and `_model_bindings()`.
    - Remove `FACT_ENGINE_TEST_PIN` and `pin_prompt_fact_engine` from
-     `src/tests/conftest.py` so tests exercise `SystemOnePort` directly.
+     `src/tests/conftest.py` so tests exercise `SystemOnePort` directly while
+     preserving full `CLAUDE.md` Rule 4 reuse and text-origin proofs
+     (`test_reuse_lifecycle.py`, `test_d140_text_origin_pg.py`), retiring
+     prompt-retry assertions in `test_fact_rejection_retry.py` (keeping
+     provider-error non-retry and single-CAS proofs), and updating D66 operator
+     docs (`models`, `configuration`, `facts`, `upgrades`) in the
+     implementation PR.
    - Decouple D140 §8.2 `FactWindowReviewer` (`spine/fact_window_review.py`)
      from `FactAdjudicationSettings.model` onto `E3Settings.normalize_model`
-     (`REMEMBERSTACK_E3_NORMALIZE_MODEL`, default `openai/gpt-6-luna`) while
-     keeping `FactAdjudicationSettings.confidence_floor` and
-     `tier="fact_adjudication"` metering.
+     (`REMEMBERSTACK_E3_NORMALIZE_MODEL`, default `openai/gpt-6-luna`),
+     inheriting the deployment's chat provider and ZDR routing, keeping
+     `FactAdjudicationSettings.confidence_floor` and successful
+     `tier="fact_adjudication"` metering, preserving cached answers in
+     `fact_window_review_attempts` via their existing `digest`, and removing
+     duplicate failed-usage metering from `FactWindowReviewer._infer()` so
+     propagated `ProviderCallError`s are metered once at `workers/base.py`.
 3. **Delete retired `ObservationAdjudicator` and its legacy callers.**
    - Delete `src/rememberstack/spine/observation_adjudication.py`
      (`ObservationAdjudicator`, `OBSERVATION_ADJUDICATOR_VERSION`, `_date_text`,
      `_VERDICT_PROMPT`, `_ladder`) and remove its exports from
      `src/rememberstack/spine/__init__.py`.
    - Delete `src/rememberstack/eval/contradiction.py` and remove its lazy
-     exports from `src/rememberstack/eval/__init__.py`.
+     exports from `src/rememberstack/eval/__init__.py`, explicitly superseding
+     D43's legacy bare-pair contradiction eval gate (live adjudication is
+     qualified by `FactAdjudicator` / `apply_fact_decision` unit and PostgreSQL
+     integration tests, D120 assertion-preservation scenarios, and LoCoMo
+     regression benchmarks).
    - Delete dead companions `ObservationOutcome` / `ObservationVerdict`
      (`model/adjudication.py`, `model/__init__.py`) and orphaned
      `RankEmbedCache` (`spine/rank_embed_cache.py`,
@@ -10804,7 +10848,7 @@ shims is cleaner and safer.
    - `SupersessionAdjudicator` / `PipelineStage.ADJUDICATE_SUPERSESSION`
      (`spine/supersession.py`, zero LLM calls, carries live follow-up work and
      Full-v49 stage pins) stays out of scope and untouched.
-4. **Preserve durable Jev keys and simplify D174.**
+4. **Preserve durable Jev keys and harden/simplify D174.**
    - Delete the prompt-mode durable version strings
      (`RELATION_APPLICATION_VERSION` / `OBSERVATION_APPLICATION_VERSION`
      `2026.09d:...`) and `fact-prompt-v1`/`fact-prompt-v2`. Keep
@@ -10812,49 +10856,72 @@ shims is cleaner and safer.
      and `OBSERVATION_APPLICATION_VERSION_JEV = "obs-adjudicator-2026.09a:jev-choice-match-3"`
      unchanged; point `FACT_FLUSH_VERSION` / `OBS_FLUSH_VERSION` and
      parameterless `active_adjudicator_versions()`, `active_question_identity()`,
-     and `active_flush_version()` at those exact Jev strings.
-   - Simplify `snapshot_hash()` to drop `engine` and the legacy `"fact-prompt-v1"`
-     branch while retaining `f"{PROMPT_RENDERER_VERSION}:jev:{question_identity}"`
-     so all live Jev receipts, queued flushes, pending heads, and in-flight
-     fingerprints stay 100% compatible with zero schema migration.
+     and `active_flush_version()` (including `FactApplicationCatalog.admit_head()`
+     in `fact_applications.py:506`) at those exact Jev strings.
+   - Simplify `snapshot_hash(*, snapshot: Mapping[str, Any], question_identity: str)`
+     to drop `engine` and the legacy `"fact-prompt-v1"` branch, requiring
+     `question_identity` explicitly (avoiding a circular import from
+     `fact_adjudication.py`) while retaining
+     `f"{PROMPT_RENDERER_VERSION}:jev:{question_identity}"` so already-applied
+     Jev receipts, reused claims, and Jev fingerprints stay 100% compatible with
+     zero schema migration.
    - Reconcile D174 before implementation: drop `fact-prompt-v2` and OpenRouter
      chat debug-capture suppression (neither `TypeSafeSystemOneClient` nor
-     `OpenAIDecisionsClient` calls `OpenRouterModelProvider`), and explicitly
-     cover `OpenAIDecisionsClient` alongside `TypeSafeSystemOneClient`,
-     `FactAdjudicator`, and `processing_state.last_error` under D174's
-     content-free diagnostics contract.
+     `OpenAIDecisionsClient` calls `OpenRouterModelProvider`); explicitly cover
+     `TypeSafeSystemOneClient`, `OpenAIDecisionsClient`, `FactAdjudicator`,
+     sanitized exception chains (`from None` / content-free causes), logs,
+     `processing_state.last_error`, and validated `cost_ledger.model_name`
+     (strict bounded model-ID grammar) under D174's content-free diagnostics
+     contract while carrying a typed `model_unknown` / error-code attribute on
+     `ProviderCallError` (populated before redaction) so D166/D167
+     `jev_model_unknown` classification remains exact.
 
 **Alternatives.** *Keep `engine="prompt"` / `fallback_to_prompt` behind a
-deprecation flag.* Rejected: pre-launch, neither production nor LoCoMo uses it,
+deprecation flag.* Rejected: pre-launch, production targets Jev exclusively,
 and keeping it saddles D174 with dual prompts and OpenRouter capture
-suppression. *Remove `OpenAIDecisionsClient` too.* Rejected: it is a typed
-Decision API backup behind `SystemOnePort`, not a generative chat fallback.
-*Move D140 `FactWindowReviewer` to `SystemOnePort`.* Rejected: window review
-synthesizes arbitrary canonical UTC bounds across multi-interval periodised
-claims rather than selecting from closed candidates. *Retire
+suppression. *Add dual-digest or re-admission machinery for in-flight managed
+v4 admissions across the D170 digest change.* Rejected (YAGNI): pre-launch,
+quiescent cutover (draining in-flight managed v4 admissions before worker
+replacement) is simpler and avoids dead settings or multi-digest branches in
+`provider_cost.py`. *Remove `OpenAIDecisionsClient` too.* Rejected: it is a
+typed Decision API backup behind `SystemOnePort`, not a generative chat
+fallback. *Move D140 `FactWindowReviewer` to `SystemOnePort`.* Rejected: window
+review synthesizes arbitrary canonical UTC bounds across multi-interval
+periodised claims rather than selecting from closed candidates. *Retire
 `ADJUDICATE_SUPERSESSION` / `SupersessionAdjudicator` now.* Rejected: that
 stage shell makes no LLM calls and is pinned in Full-v49's stage list.
 
 **Consequences and stated boundaries.**
-- **Zero schema migrations; zero E0/E1/E2 rework.** Existing Jev
-  `fact_applications` rows, queued flush units, pending heads, and
-  `fact_adjudication_jev` receipts stay 100% compatible.
+- **Zero schema migrations; zero E0/E1/E2 rework.** Already-applied Jev
+  `fact_applications` receipts, reused claims, and `fact_adjudication_jev`
+  receipts stay 100% compatible.
+- **D170 `provider_dispatch_profile` digest & quiescent managed v4 cutover.**
+  Removing obsolete fields from `FactAdjudicationSettings` and `TypeSafeSettings`
+  changes the serialized JSON hashed by `_provider_dispatch_profile()`, changing
+  the SHA-256 digest on release. Because `provider_cost.py` raises non-retryable
+  `ProviderDispatchDenied` on digest mismatch, managed v4 deployments must
+  drain/quiesce in-flight managed v4 admissions and their fact work before
+  replacing workers with D175 and updating the hosted control plane's pinned
+  digest (distinguishing already-applied receipts, which are 100% preserved,
+  from in-flight managed v4 admissions under the old digest, which must drain
+  before cutover).
 - **Readiness & LoCoMo Full-v49.** `_model_bindings()` and
   `_expected_components()` stay byte-identical for Jev deployments, and
   `FactAdjudicationSettings` (`extra="ignore"`) ignores leftover deleted env
-  vars. Full-v49's fingerprint and the 94.09% Nov 16, 2026 baseline are
-  unaffected. `run_shard.sh` drops the three removed variables from its
-  container attestation list and `store_backup.py` maps `"fact_adjudication"`
-  to `"REMEMBERSTACK_TYPESAFE_MODEL"` while keeping `--unset` of legacy
-  variables for historical-image restore hygiene; the next LoCoMo protocol
-  identity drops the deleted env vars from `INGEST_ENVIRONMENT`.
-- **D170 `provider_dispatch_profile` digest.** Removing obsolete fields from
-  `FactAdjudicationSettings` and `TypeSafeSettings` changes the serialized JSON
-  hashed by `_provider_dispatch_profile()`, so the digest changes on release
-  and is recomputed by hosted control-plane release automation.
-- **No production prompt-mode rows.** Pre-launch, both hosted deployments and
-  LoCoMo Full-v49 ran Jev exclusively; any hypothetical unapplied prompt-mode
-  row in a dev store is simply not admitted by `admit_head()`.
+  vars. The published 94.09% Nov 16, 2026 baseline is unaffected. Historical
+  Full-v49 (and earlier pre-D175) backups replay against their recorded
+  historical engine image **and** matching historical `compose.yaml` revision,
+  keeping `store_backup.py`'s legacy no-profile restore branch intact. When D175
+  removes the three retired variables from current `compose.yaml` and
+  `run_shard.sh`, the next executable LoCoMo protocol identity (qualified with
+  D175/D174) omits them from `INGEST_ENVIRONMENT`.
+- **Pre-launch prompt-mode assumption.** D175 assumes deployments already run
+  `engine="jev"` with no active prompt-mode heads requiring migration; any
+  leftover unapplied prompt-mode row is simply not admitted by `admit_head()`.
+- **`FactWindowReviewer` override cutover.** Deployments that previously set a
+  distinct `REMEMBERSTACK_FACT_MODEL` now route new window reviews through
+  `REMEMBERSTACK_E3_NORMALIZE_MODEL` (default `openai/gpt-6-luna`); completed
+  answers in `fact_window_review_attempts` remain reused via their `digest`.
 
 **Identity and reuse boundaries (Rule 4).**
 - **Unchanged (zero paid re-work):** `E0_CONVERT_VERSION`,

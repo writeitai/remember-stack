@@ -928,14 +928,20 @@ concise-handles-2` and `adjudicate_observations` flush component in
 `benchmarks/locomo/protocol.py`. Both the published 94.09% Nov 16, 2026 run and
 Full-v49 already ran Jev exclusively with `fallback_to_prompt=false`, so
 [D175](../../decisions.md#d175-decision-api-only-adjudication)'s removal of the
-legacy prompt engine leaves Full-v49's readiness bindings, component versions,
-and fingerprint unchanged while removing the obsolete environment variables from
-Compose and the next protocol identity. Accordingly,
+legacy prompt engine leaves Full-v49's readiness bindings and component versions
+unchanged. Because `store_backup.py` validates every saved `execution_profile`
+environment key against rendered Compose and pins the recorded API image
+revision, historical Full-v49 (and earlier pre-D175) backups replay against
+their recorded historical image **and** matching historical `compose.yaml`
+revision (keeping `store_backup.py`'s legacy no-profile restore branch intact).
+When D175 removes the three retired fact environment variables from current
+`compose.yaml` and `run_shard.sh`, the next executable LoCoMo protocol identity
+(qualified with D175 and
 [D174](../../decisions.md#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication)'s
 `resolver-2026.12c`, `recognition-t4-2026.12b`, `identity-convergence-2026.12c`,
 `identity-pair-2026.12a`, `identity-state-2026.12a`, `concise-handles-3`, and
-`jev-adjudicator-2026.12a:choice-match-4` do not modify Full-v49; when qualified
-on LoCoMo they define a new protocol identity.)
+`jev-adjudicator-2026.12a:choice-match-4`) omits those three variables from
+`INGEST_ENVIRONMENT` rather than modifying Full-v49.)
 
 The fingerprint hashes the execution profile, which holds the identity
 environment and the identity bindings, so the paragraph above applies to them

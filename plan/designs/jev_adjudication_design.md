@@ -310,11 +310,14 @@ To preserve the strict architectural separation where `spine` never imports
    On the direct `typesafe` route, if `TypeSafeSettings.api_key` is missing or
    blank, `TypeSafeSystemOneClient.__init__` raises `ConfigurationError`; on the
    `openrouter` route the same check applies to the deployment's OpenRouter
-   key. The client's key check runs when a handler builds its client, as a
-   second guard: the profile build already checks both routes' keys (item 4) —
-   routing, ZDR, and backup (`validate_systemone_routing`), the OpenRouter key
-   through the `OpenRouterSettings` it resolves, and the TypeSafe key on the
-   direct route (D166).
+   key. When `REMEMBERSTACK_TYPESAFE_BACKUP=openai_decisions`,
+   `OpenAIDecisionsSettings` (HTTPS `base_url`, custom-endpoint
+   `pricing_multiplier`, and non-blank `REMEMBERSTACK_OPENAI_DECISIONS_API_KEY`
+   / `OPENAI_API_KEY`) is validated at profile build via
+   `validate_systemone_routing` (raising `ConfigurationError` on failure) so
+   readiness can never advertise an enabled backup with a missing or invalid
+   credential, and `OpenAIDecisionsClient.__init__` repeats the key check as a
+   second guard.
 3. **Spine (`src/rememberstack/spine/fact_adjudication.py`):**
    `FactAdjudicator.__init__` accepts:
    - `engine: Engine`
@@ -325,11 +328,13 @@ To preserve the strict architectural separation where `spine` never imports
 4. **Composition Root (`src/rememberstack/profiles/selfhost.py`):**
    When the profile is built it reads `FactAdjudicationSettings` and
    `TypeSafeSettings`, unconditionally validates routing, ZDR, and opt-in
-   backup (`validate_systemone_routing`), checks that `backup == "none"` under
-   provider-cost tariff evidence (`meter_supplier_tariffs`), validates the
-   pinned Jev release mappings (D166/D167), and keeps those checked settings. A
-   route that is not configured or fails the routing, ZDR, backup, or release
-   check refuses the profile at build before serving readiness or taking a task.
+   backup (`validate_systemone_routing`, including `OpenAIDecisionsSettings`
+   and its non-blank native API key when `backup == "openai_decisions"`),
+   checks that `backup == "none"` under provider-cost tariff evidence
+   (`meter_supplier_tariffs`), validates the pinned Jev release mappings
+   (D166/D167), and keeps those checked settings. A route or backup that is not
+   configured or fails the routing, ZDR, credential, backup, or release check
+   refuses the profile at build before serving readiness or taking a task.
    The API key depends on the route: the deployment's OpenRouter settings are
    resolved at build on every route (they carry the ZDR policy) and
    `OpenRouterSettings` requires its key, which the build also requires to be
@@ -382,9 +387,19 @@ No keys are discarded, filtered, or reconstructed. Passing the full presentation
 dictionary preserves complete semantic evidence (D121) for System One evaluation.
 
 ### B. Empty Candidate Short-Circuit
-If `presentation["facts"]` is empty (a new entity or first assertion), the
-adjudicator short-circuits immediately in code to the deterministic `_sole_new_fact`
-path, bypassing the network call entirely (0 tokens, 0 latency).
+When `presentation["facts"]` is empty (a new entity or first assertion), no
+System One network call is made (0 tokens, 0 latency):
+- **Undated claims (`not _periodised(snapshot["claims"])`):** `prepare()`
+  short-circuits immediately to the deterministic `_sole_new_fact` decision
+  (`method="novelty_gate"`).
+- **Periodised claims (`_periodised(snapshot["claims"])`, D140 §8.2):**
+  `prepare()` leaves `decision=None` so `drain()` enters `_adjudicate_jev()`,
+  which short-circuits locally via `_jev_new_fact()` (still 0 network calls):
+  an undated incoming claim whose text was in force over exactly one interval
+  receives that interval as its grounded window (`_single_in_force_window`:
+  midnight UTC bounds at `day` precision; missing `until` as `open`), citing
+  the incoming claim in `window_claim_ids`, and `apply()` records the fact's
+  `period_basis`.
 
 ### C. Typed Questions (`POST {base_url}/systemone`)
 
@@ -597,7 +612,8 @@ in `src/rememberstack/spine/fact_adjudication.py` (no `engine` selector):
    - Maps `_expected_components[PipelineStage.ADJUDICATE_OBSERVATIONS] = active_flush_version()`.
    - Constructs `FactAdjudicator` at both handler sites (`NORMALIZE_RELATIONS` and `ADJUDICATE_OBSERVATIONS`), unconditionally wiring `systemone_provider=self._jev_systemone_provider()`.
 5. **`spine/work_ledger.py`** and **`spine/fact_applications.py`**:
-   - Compare and enqueue `obs_flush_component_version` against `active_flush_version()`, and pass `relation_version=active_rel`, `observation_version=active_obs` from `active_adjudicator_versions()` to `register_version_applications_on` and `version_applications_ready_on`.
+   - In `spine/work_ledger.py`: compare and enqueue `obs_flush_component_version` against `active_flush_version()`, and pass `relation_version=active_rel`, `observation_version=active_obs` from `active_adjudicator_versions()` to `register_version_applications_on` and `version_applications_ready_on`.
+   - In `spine/fact_applications.py` (`FactApplicationCatalog.admit_head()`): pass `component_version = active_flush_version()` when retiring managed application memberships (`retire_managed_application_memberships_on`).
 
 ### B. Snapshot Hash & Attempt Fingerprinting
 `snapshot_hash` binds:
@@ -605,13 +621,16 @@ in `src/rememberstack/spine/fact_adjudication.py` (no `engine` selector):
 def snapshot_hash(
     *,
     snapshot: Mapping[str, Any],
-    question_identity: str = JEV_ADJUDICATOR_VERSION,
+    question_identity: str,
 ) -> str:
     renderer_version = f"{PROMPT_RENDERER_VERSION}:jev:{question_identity}"
     return sha256(canonical_json({"renderer_version": renderer_version, "snapshot": dict(snapshot)}).encode()).hexdigest()
 ```
-Keeping the `:jev:` segment in `renderer_version` preserves byte-identical
-in-flight attempt fingerprints across D175 while D174 (`concise-handles-3`,
+`question_identity` is an explicit required parameter (never defaulted from
+`spine/fact_adjudication.py`, avoiding a circular import between
+`fact_applications.py` and `fact_adjudication.py`). Keeping the `:jev:` segment
+in `renderer_version` preserves byte-identical in-flight attempt fingerprints
+across D175 while D174 (`concise-handles-3`,
 `jev-adjudicator-2026.12a:choice-match-4`) cleanly re-prepares pre-D174
 unapplied attempts without bumping durable `adjudicator_version`. Both
 `prepare()` and `apply()` compute `snapshot_hash` over the **budgeted**
@@ -625,6 +644,19 @@ expected_hash = snapshot_hash(
 )
 ```
 
+**Managed v4 rollout boundary (D170/D175).** Removing the obsolete prompt-mode
+fields from `FactAdjudicationSettings` and `TypeSafeSettings` changes the
+serialized JSON hashed by `SelfHostProfile._provider_dispatch_profile()`. On
+managed v4 deployments (`meter_receipt_version == "v4"` with
+`meter_supplier_tariffs`), `provider_cost.py` rejects any queued admission whose
+`provider_dispatch_profile` differs from the running worker's digest with
+non-retryable `ProviderDispatchDenied` before any stage handler runs. Managed
+v4 deployments therefore perform a **quiescent cutover**: stop admitting new
+v4 work and drain in-flight managed v4 admissions and their fact work before
+replacing workers with D175 and updating the hosted control plane's pinned
+digest. Already-applied Jev receipts and reused claims (`applied_at IS NOT NULL`)
+remain 100% preserved across the cutover.
+
 ### C. Meter Key Namespace
 The `:jev` suffix is preserved as the `call_key` namespace suffix for
 `meter.record(call_key=f"{base_receipt_key}:jev", tier="fact_adjudication_jev", usage=usage)`
@@ -634,9 +666,15 @@ so existing Jev receipt keys stay stable across D175.
 The TypeSafe client constructs the real, canonical `ProviderCallUsage`:
 - If TypeSafe returns a response lacking `usage` or `input_tokens`, it raises
   `ProviderAccountingError("TypeSafe response carries no token usage")`.
-- `model_name` uses the reported serving model in the `typesafe/` namespace.
-  On the direct `typesafe` route it falls back to the requested model only when
-  the provider omits its model name.
+- `model_name`: validated against a strict bounded model-ID grammar
+  (`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`; rejecting whitespace, control
+  characters, or arbitrary prose with a content-free `ProviderAccountingError`
+  so untrusted provider text cannot reach `cost_ledger.model_name` outside D159
+  forget ownership). On the direct `typesafe` route it uses the reported serving
+  model in the `typesafe/` namespace (falling back to the requested model only
+  when omitted); on the `openrouter` route it records the validated serving
+  `model` verbatim (for example `typesafe/jev-1.13-20260917`).
+  `OpenAIDecisionsClient` enforces its stricter configured-model regex.
 - `tokens_in = int(usage["input_tokens"])`
 - `tokens_out = int(usage.get("output_tokens", 0))` on the direct route. On the
   `openrouter` route `output_tokens` and the serving `model` are required (its
@@ -680,19 +718,27 @@ Invalid native answers follow the same ownership rule.
        apply. There is no generative prompt fallback.
    - **Content-free diagnostics (D174, D175):** `TypeSafeSystemOneClient`,
      `OpenAIDecisionsClient`, `FactAdjudicator` validation/translation
-     exceptions and warning logs, exception chains, and persisted
-     `processing_state.last_error` record only HTTP status code, typed error
-     code/class, field name/expected constraint, route/provider identifier, and
-     provider request ID — never raw HTTP response bodies, rejected provider
-     output values, or echoed request/state text. Error classification
-     (including `jev_model_unknown` in
+     exceptions and warning logs, exception chains (`__cause__` /
+     `__context__`), persisted `processing_state.last_error`, and
+     `cost_ledger.model_name` record only HTTP status code, typed error
+     code/class, field name/expected constraint, validated model ID,
+     route/provider identifier, and provider request ID — never raw HTTP
+     response bodies, transport exception prose, JSON parse fragments,
+     rejected provider output values, or echoed request/state text. Both
+     Decision API adapters sanitize exception chains (`from None` or
+     content-free causes) so `workers/base.py` (`traceback.format_exception`)
+     cannot format raw transport/JSON/provider text into
+     `processing_state.last_error`. Error classification (including
+     `jev_model_unknown` in
      [D166 §7.3](periodic_identity_convergence_design.md#73-provider-routing-and-metering))
      runs in memory over the parsed response **before** redacting provider
-     error text into the raised exception, so classification accuracy is
-     preserved while preventing an error or invalid HTTP 200 answer echoing
-     document B's metadata while processing document A from persisting B's
-     content outside D159 forget ownership. Because neither
-     `TypeSafeSystemOneClient` nor `OpenAIDecisionsClient` calls
+     error text into the raised exception, and records a typed attribute
+     (`model_unknown: bool` / typed error code) on `ProviderCallError` so
+     `jev_model_unknown` preserves exact 400/404 unknown-model outage
+     classification without inspecting raw provider wording in `str(error)`.
+     Both adapters validate `body["model"]` against a strict bounded model-ID
+     grammar before persisting `ProviderCallUsage` to `cost_ledger`. Because
+     neither `TypeSafeSystemOneClient` nor `OpenAIDecisionsClient` calls
      `OpenRouterModelProvider`, OpenRouter's opt-in chat raw-completion debug
      capture (`adapters/openrouter.py`) is never invoked on fact adjudication,
      T4 recognition, or D166 convergence calls. Outbound provenance follows the
@@ -713,10 +759,10 @@ Invalid native answers follow the same ownership rule.
 
 ## 7. Acceptance evidence
 
-1. **Unit tests (`src/tests/spine/test_jev_adjudication.py`, `src/tests/adapters/test_openai_decisions.py`, `src/tests/profiles/test_engine_settings.py`):**
-   - Deterministic translation from System One choices into valid `PromptFactDecision`.
+1. **Unit & integration tests (`src/tests/spine/test_jev_adjudication.py`, `src/tests/adapters/test_openai_decisions.py`, `src/tests/profiles/test_engine_settings.py`, `src/tests/spine/test_d140_period_adjudication_pg.py`, `src/tests/spine/test_fact_rejection_retry.py`):**
+   - Deterministic translation from System One choices into valid `PromptFactDecision`, plus both empty-candidate short-circuits (`_sole_new_fact` for undated claims and `_jev_new_fact` for single-interval periodised claims with 0 network calls).
    - Complete `window_action` translation (`keep`, `use_claim`, `clear`) using `fact_window_from_raw`, C-name derivation, and bare `FactWindow()`.
-   - Fail-closed construction: `FactAdjudicator` refuses missing/`None` `systemone_provider`; `SelfHostProfile` refuses missing API keys, unsafe ZDR combinations, or invalid routes at profile build (`ConfigurationError(ValueError)`).
+   - Fail-closed construction: `FactAdjudicator` refuses missing/`None` `systemone_provider`; `SelfHostProfile` refuses missing API keys (including missing/invalid `OpenAIDecisionsSettings` / `REMEMBERSTACK_OPENAI_DECISIONS_API_KEY` at profile build whenever `backup="openai_decisions"`), unsafe ZDR combinations, or invalid routes at profile build (`ConfigurationError(ValueError)`).
    - `ProviderInvalidResponseError` on unrecognized handles, invalid stances, or invalid window actions.
    - Sub-floor confidence handling and integration with `apply()`.
    - Decision API availability backup (`AvailabilityFallbackSystemOne` + `OpenAIDecisionsClient`) on classified primary outages, and refusal under ZDR or provider-cost tariffs.
@@ -731,22 +777,39 @@ Invalid native answers follow the same ownership rule.
      evidence membership, hide-to-sweep exclusion (bare `{"handle": "S<n>"}`
      for hidden sources; late reply to mixed-source attempt fails revalidation),
      D159 forget's `_CLEAR_APPLICATION_INPUTS` clears `prepared`, content-free
-     provider and validation diagnostics tested against both HTTP error bodies
-     and invalid HTTP 200 answers echoing a synthetic source marker across
-     `TypeSafeSystemOneClient`, `OpenAIDecisionsClient`, and `FactAdjudicator`,
-     per-delivery hash-driven retry cap (3, covering both publish losses and
-     `apply()` mismatches, deferring via `defer_fact_stream` even on the final
-     ordinary delivery below the ledger's `smallint` ceiling `32767` without
-     dead-lettering) under flapping tag writes, and rollout tests covering
-     pending/reused `fact_applications` and overlapping old/new workers
-     recovering cleanly via `defer_fact_stream` (including on the final
+     provider and validation diagnostics tested end-to-end against HTTP error
+     bodies, invalid HTTP 200 answers, malformed `response.model`, and
+     transport exceptions echoing a synthetic source marker across
+     `TypeSafeSystemOneClient`, `OpenAIDecisionsClient`, and `FactAdjudicator`
+     — asserting zero marker leakage in exception strings, `__cause__`/`__context__`,
+     `processing_state.last_error` (through `workers/base.py`), logs, and
+     `cost_ledger.model_name` while preserving `jev_model_unknown` 400/404
+     classification — per-delivery hash-driven retry cap (3, covering both
+     publish losses and `apply()` mismatches, deferring via `defer_fact_stream`
+     even on the final ordinary delivery below the ledger's `smallint` ceiling
+     `32767` without dead-lettering) under flapping tag writes, and rollout
+     tests covering pending/reused `fact_applications` and overlapping old/new
+     workers recovering cleanly via `defer_fact_stream` (including on the final
      ordinary delivery below the ledger's `smallint` ceiling `32767`) from
      repeated attempt replacement without corrupting facts or stranding the head
      under unchanged `adjudicator_version` / `active_flush_version()`.
+   - D140 periodised adjudication regression proofs: preserve
+     `test_jev_first_periodised_fact_is_dated_by_its_single_period` (0 network
+     calls) and verify that a later edition's new value opens its own fact via
+     `_jev_new_fact` while `FactWindowReviewer` closes the superseded edition's
+     fact window on stale `period_basis` with single failed-usage metering at
+     the worker boundary.
    - Clean removal of retired `ObservationAdjudicator` (`observation_adjudication.py`),
-     `eval/contradiction.py`, generative fact prompt helpers, and
-     `src/tests/conftest.py`'s `pin_prompt_fact_engine` fixture, with
-     `FactWindowReviewer` decoupled onto `REMEMBERSTACK_E3_NORMALIZE_MODEL`.
+     `eval/contradiction.py`, generative fact prompt helpers, prompt-retry
+     assertions in `test_fact_rejection_retry.py` (preserving provider-error
+     non-retry and single-CAS publication proofs over `SystemOnePort`), and
+     `src/tests/conftest.py`'s `pin_prompt_fact_engine` fixture — while keeping
+     full `CLAUDE.md` Rule 4 reuse and text-origin proofs
+     (`test_reuse_lifecycle.py`, `test_d140_text_origin_pg.py`), decoupling
+     `FactWindowReviewer` onto `REMEMBERSTACK_E3_NORMALIZE_MODEL`, and updating
+     D66 operator docs (`website/src/app/docs/self-hosting/models/page.mdx`,
+     `reference/configuration/page.mdx`, `concepts/facts/page.mdx`,
+     `self-hosting/upgrades/page.mdx`) in the implementation PR.
 2. **Regression benchmarks:**
    - Nate tournament win (`a80e17f7`) vs "fun experience" (`1104873b`): classified as `NEW`.
    - Nate Valorant final win (`58724598`) vs "in the final" (`3add09d3`): classified as `NEW`.

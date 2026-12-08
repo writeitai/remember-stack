@@ -976,33 +976,30 @@ in-force intervals, as UTC bounds with exclusive ends (`until` absent = still in
 from the current-belief projection `document_version_scope` and counting only occurrences in a
 non-deleted version's current reading. `source_in_force_also_undated` is added when the same
 claim also occurs in a lineage without declared periods. A claim from undated lineages only
-gets neither key, and the prompt's *IN-FORCE PERIODS* section is rendered only when some
-supplied claim carries `source_in_force`. An attempt in a corpus without declared periods is
-therefore byte-for-byte the attempt it was before D140: same inputs, same fingerprint, same
-prompt, no extra model call. The section tells the adjudicator when the periods are world
-dates (a rule, rate, obligation or definition the document establishes holds because the
-text is in force) and when they are not (an event the text merely reports keeps its own
-date); a later version stating a different value ends the earlier fact at that version's
-in-force start, never at publication time.
+gets neither key. An attempt in a corpus without declared periods is therefore byte-for-byte
+the attempt it was before D140: same inputs, same fingerprint, no extra model call.
 
-**The first fact is adjudicated too.** Ordinary adjudication skips the model when an entity
-has no candidate fact (the D118 novelty gate records a new, undated fact). That shortcut is
-kept only for attempts with no periodised claim: an attempt whose claims carry
-`source_in_force` goes to adjudication even with no candidates, so its first fact gets a
-window decision grounded in the periods. Otherwise a single-edition rule ("the allowance is
-45 per day") would be recorded undated and, its basis already current, never reviewed.
-
-The deterministic adjudication engine (D121 `jev`) uses the same input in its existing
-`use_claim` window action and in every new fact it records, including the first: a claim
-with no dates of its own whose text was in force over exactly one interval is dated by that
-interval (midnight bounds at day precision; an open interval as `open`). Several intervals
-(text that left and came back) are left unchanged — that engine cannot choose among them.
-
-Example (a price list, or a statute): the 2015 and 2020 editions say "VAT on books is 15%",
-the 2024 edition says 10%. When the 10% claim arrives, the adjudicator sees the 15% claim
-with `source_in_force = [2015-01-01, 2024-01-01)` and the 10% claim with
-`[2024-01-01, open)`, and can record the 10% fact from 2024-01-01 while capping the 15% fact
-there — both grounded windows citing the claims, as any D118 window replacement.
+**How Decision-API adjudication dates periodised facts (D126, D175).** Ordinary fact
+adjudication runs exclusively on `SystemOnePort` (D175; single-assertion placement with
+`updates = ()`). Its deterministic period rule applies both on `use_claim` for a matched fact
+and on every new fact it records, including the first:
+- **First fact (no candidates):** for an undated attempt, `prepare()` short-circuits to
+  `_sole_new_fact` (`method="novelty_gate"`). For a periodised attempt, `prepare()` leaves
+  `decision=None` so `_adjudicate_jev()` short-circuits locally via `_jev_new_fact()` (still
+  zero network calls): a claim with no dates of its own whose text was in force over exactly
+  one interval is dated by that interval (midnight UTC bounds at `day` precision; an open
+  interval as `open`), citing the claim in `window_claim_ids`, and `apply()` records the
+  fact's `period_basis`. Several intervals (text that left and came back) are left undated on
+  the streaming path because the deterministic rule cannot choose among them.
+- **Later edition changing a rule (example: a price list or statute):** the 2015 and 2020
+  editions say "VAT on books is 15%", and the 2024 edition says 10%. When the 10% claim
+  arrives, Jev chooses `match = NEW` (distinct value), and `_jev_new_fact()` opens the new
+  10% fact with `[2024-01-01, open)` grounded in the 10% claim. Simultaneously, declaring and
+  reconciling the 2024 edition shortens the 15% claim's derived `source_in_force` to
+  `[2015-01-01, 2024-01-01)`, making the 15% fact's stored `period_basis` stale and queuing
+  `REVIEW_FACT_WINDOWS` (`FactWindowReviewer` below), which closes the 15% fact's window to
+  `[2015-01-01, 2024-01-01)` grounded in its own 15% claim. Both facts end with grounded
+  windows and current `period_basis`.
 
 **Window review when periods move later.** Ordinary adjudication runs when a claim arrives.
 Periods can change afterwards without any new assertion: a declaration is corrected or
@@ -1118,9 +1115,19 @@ application would ever reach the adjudicator again. A **window review** closes t
   `small_model`, version `fact-window-review-…`) with the before/after window and both bases,
   and stores the new basis. Because window review synthesizes arbitrary
   canonical UTC bounds rather than choosing among closed candidates, it remains
-  generative on `ModelProviderPort`, using the deployment's E3 generative model
-  (`REMEMBERSTACK_E3_NORMALIZE_MODEL`) and `FactAdjudicationSettings.confidence_floor`
-  (ordinary fact adjudication uses the Decision API exclusively, D175).
+  generative on `ModelProviderPort` (inheriting the deployment's chat provider
+  and ZDR routing), using `E3Settings.normalize_model`
+  (`REMEMBERSTACK_E3_NORMALIZE_MODEL`, default `openai/gpt-6-luna`) and
+  `FactAdjudicationSettings.confidence_floor` (ordinary fact adjudication uses
+  the Decision API exclusively, D175). Deployments that previously set a
+  distinct `REMEMBERSTACK_FACT_MODEL` now route new window reviews through
+  `REMEMBERSTACK_E3_NORMALIZE_MODEL`; completed answers stored in
+  `fact_window_review_attempts` remain preserved and reused because their
+  `digest` hashes `FACT_WINDOW_REVIEW_VERSION`, `basis`, `stored_basis`, and
+  `presentation` (not the model name). Successful calls meter on
+  `tier="fact_adjudication"`; propagated `ProviderCallError`s carrying usage
+  are metered **once** at the worker boundary (`workers/base.py`), never
+  double-recorded inside `FactWindowReviewer._infer()`.
 - **Only the window changes.** A fact's label and vector are computed from its statement
   (the vector attests only the label text), never from its window, so a review never clears,
   relabels or re-embeds the fact. Entity profiles render fact windows: a profile lists its
