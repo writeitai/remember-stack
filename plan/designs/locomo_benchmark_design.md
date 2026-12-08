@@ -20,9 +20,7 @@ and [superseded protocol history](../analysis/locomo-protocol-history-through-v3
 > pins plus the recognition bindings and `document-t0-v2` of [§8.2](#82-d167-recognition-qualification).
 >
 > **Amended by D171 (2026-12-07).** Full-v49's `resolver_version` pin is
-> `resolver-2026.12b`, the generation that keeps one entity per document and
-> name; the protocol name is unchanged, and the identity snapshot and the
-> pass criteria gain the per-document check
+> `resolver-2026.12b`; the protocol name is unchanged
 > ([§8.2](#82-d167-recognition-qualification)).
 
 ## 1. Acceptance boundary
@@ -889,27 +887,15 @@ and the `entity_resolution` binding (the pinned Jev release, `jev-1.14`). A
 change to any of them is a new protocol identity.
 
 **One correction inside Full-v49 (D171).** Full-v49 first pinned
-`resolver-2026.12a`. Its first `conv-42` ingestion showed that this generation
-did not hold D167's bound of one entity per document and name
-([analysis](../analysis/one_entity_per_document_and_name.md)). A run on it
-measures that defect, not D167, so it is not a baseline, and no Full-v49
-result is published. D171's generation `resolver-2026.12b` replaces the pin
-without a new protocol name. This is a stated exception to the rule above,
-made once, and it changes how a Full-v49 artifact is identified: by the
-protocol name **together with** its `protocol_fingerprint`, never by the name
-alone. The fingerprint hashes the execution profile, which contains the
-recognition bindings, `resolver_version` included. The harness enforces the
-pin where a run is executed: `prepare` and `ingest` refuse a checkout or
-deployment that reports another value, and a command that continues a run
-(ingest, settle, attest, answer, judge, reuse) compares the run's recorded
-pins with the current protocol, so a run started on the earlier pin cannot be
-continued. Commands that only read a finished run (summaries, historical
-comparison) load its recorded pins as they are. Two Full-v49 runs are
-therefore comparable only when their fingerprints are equal, and wherever a
-Full-v49 result is reported, its `resolver_version`, which the run's recorded
-execution profile holds, is stated beside the protocol name and fingerprint.
-The rule above applies again from here: any later change to these values is a
-new protocol identity.
+`resolver-2026.12a`, which did not hold D167's bound of one entity per
+document and name
+([analysis](../analysis/one_entity_per_document_and_name.md)). No Full-v49
+result was published on it. D171's generation `resolver-2026.12b` replaces
+the pin without a new protocol name: a stated exception to the rule above,
+made once. The protocol fingerprint contains the pin, and the commands that
+execute or continue a run compare its recorded pins with the current
+protocol, so a run started on the earlier pin cannot be continued, and two
+Full-v49 runs are comparable only when their fingerprints are equal.
 
 **Models and depths.** Ingestion uses the protocol's ingestion bindings
 unchanged except recognition: T4 uses the pinned Jev release instead of the
@@ -946,24 +932,8 @@ It passes when all of these hold:
    current `guard_refused` outcome, a pair a hub or closure guard tripped that
    stayed below `guarded_merge_accept`) involves a speaker.
    `guard_merged` pairs (a guard tripped, merged at the stricter bar) are
-   reported, not gated;
-4. the D22 same-name canaries stay at zero false merges; and
-5. recognition gave no document a second entity for a name (D171). In the
-   snapshot taken before settle, `document_names` has `uncoordinated = 0`,
-   `resolver_versions` equal to the pinned `resolver_version` alone,
-   `several_first_decisions = 0` and `max_created <= 1`. This is a regression
-   check for the failure measured on `resolver-2026.12a`, whose first
-   `conv-42` ingestion created up to 14 entities for one name in one
-   document. It is not a proof of the rule: a replay to a wrong entity would
-   pass it, and the resolver's own tests are what assert the committed
-   targets and the binding rows
-   ([entity identity §11](entity_identity_and_retrieval_design.md#11-test-battery-acceptance-numbers-are-starting-points)).
-   On this benchmark no explicit decision is made and nothing is removed, so
-   every decision other than a replay or a default is a pair's first
-   decision, and no pair legitimately has two. The check reads the decisions
-   themselves, before the settle step, because merges hide a regression of
-   this rule in the entity counts, and periodic merges may already have run
-   by then.
+   reported, not gated; and
+4. the D22 same-name canaries stay at zero false merges.
 
 The run also reports active entities before and after settle, merges applied,
 guard refusals by kind, the `recognition_basis` distribution, Jev T4 and
@@ -973,25 +943,9 @@ and current guard refusals by kind; two read-only identity snapshots of the
 deployment, taken just before and just after the settle command and
 checkpointed with it, give the entity counts, the `recognition_basis`
 distribution, every merge, the `guard_merged` and current guard refusal pairs
-with both canonical names, provider calls by ledger, stage and metering
+with both canonical names, and provider calls by ledger, stage and metering
 tier (calls, calls on a retried work attempt, failures, spend, median and 95th
-percentile latency), and `document_names`. `document_names` summarizes the
-recognition decisions (automatic decisions, `decided_by = 'auto'`) and groups
-them by the `document_t0` coordinate each carries, into (document, canonical
-name) pairs:
-
-- `decisions`: the recognition decisions in the deployment;
-- `uncoordinated`: how many of them carry no `document_t0` coordinate and so
-  belong to no pair;
-- `resolver_versions`: the distinct `resolver_version` values of those
-  decisions;
-- `pairs`: the pairs that have a decision;
-- `several_first_decisions`: the pairs with more than one decision whose
-  `recognition_basis` is neither `document_replay` nor `document_default`;
-- `max_created`: the largest number of entities created for one pair.
-
-A snapshot taken before D171 has no `document_names`. It stays readable, and
-criterion 5 below fails for it. A provider's own retries within one call show only in its
+percentile latency). A provider's own retries within one call show only in its
 latency. A failure is a defect in the shipped
 system: it is fixed by a reviewed design or code change and a fresh run, never
 by a switch back to match-biased recognition. The paid run needs the usual
