@@ -29,9 +29,14 @@
 
 **Status:** accepted 2026-09-17, binding when merged.
 **Amended by D174 (2026-12-08):** `presentation["sources"]` carries bounded
-document provenance (`source_kind`, `title`, `location`, `tags`, `authors`) as
-untrusted source data, `match` instructions explain how to weigh cross-source
-provenance, and the renderer/adjudicator generations advance (§3, §5).
+document provenance (`source_kind`, `title`, `location`, `tags`, `authors`;
+tombstoned sources omitted, URLs sanitized, 8,000-char aggregate budget) as
+untrusted source data, `match` and prompt instructions explain cross-source
+provenance, provider diagnostics are content-free, and the **attempt**
+contract advances (`PROMPT_RENDERER_VERSION = concise-handles-3`,
+`JEV_ADJUDICATOR_VERSION = jev-adjudicator-2026.12a:choice-match-4`,
+`fact-prompt-v2`) while durable `adjudicator_version` and
+`active_flush_version()` stay unchanged (§3, §5, §6, §7).
 **Scope:** Fact and observation adjudication in RememberStack (`FactAdjudicator`,
 D118/D121/v38). Providing a dedicated, alternate adjudication engine powered by
 TypeSafe AI's System One model (`jev-latest`), the default engine, alongside the
@@ -514,13 +519,28 @@ and idempotency checks identically to generative decisions.
 ### A. Generation Identity and Unified Call Sites
 To prevent cross-engine contamination and ensure that prompt and Jev cannot share
 prepared attempts or complete each other's in-flight rows, Jev binds distinct plane
-adjudicator versions (bumped by D174 for bounded `sources[]` provenance and
-`PROMPT_RENDERER_VERSION = "concise-handles-3"`):
-- `RELATION_APPLICATION_VERSION = "relation-adjudicator-2026.12a:concise-handles-6:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1"`
-- `OBSERVATION_APPLICATION_VERSION = "obs-adjudicator-2026.12a:concise-handles-6:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1"`
-- `RELATION_APPLICATION_VERSION_JEV = "relation-adjudicator-2026.12a:jev-choice-match-4"`
-- `OBSERVATION_APPLICATION_VERSION_JEV = "obs-adjudicator-2026.12a:jev-choice-match-4"`
-- `JEV_ADJUDICATOR_VERSION = "jev-adjudicator-2026.12a:choice-match-4"`
+adjudicator versions:
+- `RELATION_APPLICATION_VERSION = "relation-adjudicator-2026.09d:concise-handles-5:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1"`
+- `OBSERVATION_APPLICATION_VERSION = "obs-adjudicator-2026.09d:concise-handles-5:d123-context-nom-2:output-fields-1:new-fact-refs-1:target-discipline-1:rej-feedback-1"`
+- `RELATION_APPLICATION_VERSION_JEV = "relation-adjudicator-2026.09a:jev-choice-match-3"`
+- `OBSERVATION_APPLICATION_VERSION_JEV = "obs-adjudicator-2026.09a:jev-choice-match-3"`
+- `JEV_ADJUDICATOR_VERSION = "jev-adjudicator-2026.12a:choice-match-4"` (D174)
+
+**Attempt-only versioning under D174.** Because `adjudicator_version` is part
+of the durable `fact_applications` key and `active_flush_version()` gates
+queued flush units, D174 keeps `RELATION_APPLICATION_VERSION`,
+`OBSERVATION_APPLICATION_VERSION`, `RELATION_APPLICATION_VERSION_JEV`,
+`OBSERVATION_APPLICATION_VERSION_JEV`, and `active_flush_version()` unchanged
+so applied receipts for reused claims, queued flush work, and admitted pending
+heads remain compatible without stranding. Instead, D174 versions the attempt
+contract already hashed by `snapshot_hash()` (§5B):
+`PROMPT_RENDERER_VERSION = "concise-handles-3"`,
+`JEV_ADJUDICATOR_VERSION = "jev-adjudicator-2026.12a:choice-match-4"`, and
+prompt question identity `"fact-prompt-v2"`. Any unapplied in-flight attempt
+prepared under `concise-handles-2` fails `input_hash` matching cleanly and is
+re-prepared with provenance; already-applied facts (`applied_at IS NOT NULL`)
+are untouched. No extraction, chunking, embedding, normalizer or schema
+migration changes.
 
 All engine-aware pipeline components derive versions from single helper authorities
 defined in `src/rememberstack/spine/fact_adjudication.py`:
@@ -535,11 +555,6 @@ defined in `src/rememberstack/spine/fact_adjudication.py`:
    - Computes:
      `rel_ver, obs_ver = active_adjudicator_versions(engine)`
      `f"e3-obs-flush:entity-fanout-1:{FACT_NORMALIZER_VERSION}:{rel_ver}:{obs_ver}"`.
-
-Already-applied facts (`applied_at IS NOT NULL`) are not retroactively
-re-adjudicated when these generations advance; only newly staged and unapplied
-applications use the new provenance-bearing renderer and question versions.
-No extraction, chunking, embedding, normalizer or schema migration changes.
 
 **Every live call site is wired to these helpers:**
 1. **`FactAdjudicator.prepare()` (`src/rememberstack/spine/fact_adjudication.py`)**:
@@ -582,9 +597,11 @@ def snapshot_hash(
     )
     return sha256(canonical_json({"renderer_version": renderer_version, "snapshot": dict(snapshot)}).encode()).hexdigest()
 ```
-This guarantees that existing in-flight prompt attempts prepared before deployment
-keep their exact hash formula and are never wiped, while Jev attempts are strictly
-fingerprinted and isolated from prompt attempts. Both `prepare()` and `apply()`
+This isolates prompt and Jev attempts — and under D174 (`concise-handles-3`,
+`fact-prompt-v2`, `jev-adjudicator-2026.12a:choice-match-4`), both engines take
+the `f"{PROMPT_RENDERER_VERSION}:{engine}:{question_identity}"` branch so
+pre-D174 unapplied attempts are cleanly re-prepared without bumping durable
+`adjudicator_version`. Both `prepare()` and `apply()`
 call `snapshot_hash` with the exact same arguments:
 ```python
 expected_hash = snapshot_hash(
@@ -645,6 +662,17 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
      - If `fallback_to_prompt=True`: log warning and delegate attempt to prompt engine (using `self._provider`).
      - If `fallback_to_prompt=False`: raise `ProviderCallError` with parsed usage. Standard
        worker backstop retries or DLQ policies apply.
+   - **Content-free diagnostics (D174):** `TypeSafeSystemOneClient`, `FactAdjudicator`
+     warning logs, and persisted `processing_state.last_error` record only HTTP
+     status code, typed error code/class, route/provider identifier, and provider
+     request ID — never raw HTTP response bodies or echoed request/state text.
+     In-memory error classification (`jev_model_unknown`) inspects parsed error
+     codes without embedding raw bodies into exception messages, so an error
+     echoing document B's metadata while processing document A never persists
+     B's content outside D159 forget ownership. Outbound provenance follows the
+     deployment's configured provider retention policy (including System One
+     ZDR, `openai_decisions` backup when enabled, and `ModelProviderPort` on
+     prompt mode or `fallback_to_prompt`).
 2. **Sub-floor confidence:**
    - Evaluated within Jev as `NEW` fact fail-safe. Does NOT fall back to prompt.
 3. **Network isolation:**
@@ -664,11 +692,18 @@ call has its own receipt. Invalid native answers follow the same ownership rule.
    - `ProviderInvalidResponseError` on unrecognized handles, invalid stances, or invalid window actions.
    - Sub-floor confidence handling and integration with `apply()`.
    - Engine isolation: hash mismatch when comparing prompt and Jev attempts.
-   - Document provenance in `presentation["sources"]`: populated via
-     `chunks.version_id` before `documents.current_version_id` advances, SHA-256
-     `source_ref` skipped on `upload`, `ingest_principals` excluded, and
-     D159 forget's `_CLEAR_APPLICATION_INPUTS` clears `prepared` when a
-     referenced source document is forgotten.
+   - Document provenance in `presentation["sources"]` (D174): visible carrying
+     version resolution (`chunks.version_id` or deterministic eligible
+     `chunk_claims` occurrence), conflicting version-level fields omitted on
+     multi-version lineages, SHA-256 `source_ref` skipped on `upload`, URL
+     credentials/query/fragment stripped, `ingest_principals` excluded,
+     8,000-char aggregate budget with deterministic trimming preserving handle
+     and evidence membership, hide-to-sweep exclusion (bare `{"handle": "S<n>"}`
+     for hidden sources; late reply to mixed-source attempt fails revalidation),
+     D159 forget's `_CLEAR_APPLICATION_INPUTS` clears `prepared`, content-free
+     provider diagnostics tested against an error echoing a synthetic source
+     marker, and pending/reused `fact_applications` drain cleanly with unchanged
+     `adjudicator_version` / `active_flush_version()`.
 2. **Regression benchmarks:**
    - Nate tournament win (`a80e17f7`) vs "fun experience" (`1104873b`): classified as `NEW`.
    - Nate Valorant final win (`58724598`) vs "in the final" (`3add09d3`): classified as `NEW`.

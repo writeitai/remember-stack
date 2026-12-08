@@ -32,10 +32,10 @@
 > **Binding D174 amendment (2026-12-08).** Both T4 recognition and D166
 > periodic identity convergence receive bounded document provenance
 > (`source_kind`, `title`, `location`, `tags`, `authors`, `date`; excluding
-> `ingest_principals`) alongside profile evidence so cross-source homonyms
+> `ingest_principals`) alongside profile evidence so cross-container homonyms
 > (such as numbered decisions or local services across repositories) are
-> distinguished without changing E0/E1/E2 reuse keys or `entity-profile-v2`
-> embeddings
+> distinguished without changing E0/E1/E2 reuse keys or
+> `entity-profile-v3:dated-history` embeddings
 > ([entity identity §3.2](entity_identity_and_retrieval_design.md#32-same-lemma-two-idsor-one-confidently-selected-candidate),
 > [periodic identity convergence §7.1](periodic_identity_convergence_design.md#71-state)).
 

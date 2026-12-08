@@ -12,10 +12,12 @@ from the hub guard (§8.2 rule 3), the reverse record order is asked only after 
 forward `same` (§7.2), and spelling candidates of equal similarity are ranked oldest
 first (§5 step 1).
 Amended 2026-12-08 by [D174](../../decisions.md#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication):
-`sources[]` carries bounded document provenance (`source_kind`, `title`, `location`,
-`tags`, `authors`, `date`; excluding `ingest_principals`), `identity_question` adds
-cross-source provenance rules, and the renderer/question/convergence versions bump
-(declared one-time re-key, §7.1, §7.2, §11, §13).
+`sources[]` carries bounded document provenance (`source_kind`, `title`, `location`
+with URL sanitization, `tags`, `authors`, `date`; excluding `ingest_principals`,
+hydrated only on cache misses, capped at 2,000 provenance chars per side),
+`identity_question` adds container-scoped provenance rules, provider diagnostics are
+content-free, and the renderer/question/convergence versions bump (declared one-time
+re-key, §7.1, §7.2, §11, §12, §13).
 **Decision:** [D166](../../decisions.md#d166-periodic-identity-convergence-decided-by-jev-with-a-pair-decision-log),
 amended by [D172](../../decisions.md#d172-same-name-pairs-their-own-merge-bar-no-hub-guard-one-order-to-refuse)
 and [D174](../../decisions.md#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication).
@@ -779,23 +781,34 @@ high one.
     `documents.source_ref` **only when `documents.source_kind != 'upload'`**
     (one-shot uploads store a SHA-256 content hash in `source_ref`), (3)
     `documents.source_uri`, (4) `document_metadata.file_name`, trimmed, control
-    chars collapsed, max 256 chars (omitted when absent);
+    chars collapsed, with **URL sanitization** (if `<scheme>://` authority, strip
+    userinfo, query string, and fragment before clipping), max 256 chars (omitted
+    when absent);
   - `tags`: distinct `tags.name` values on `doc_id` via `document_tags`, sorted by
     `(lower(name), name)`, capped at 16 (each max 128 chars; omitted when empty);
   - `authors`: distinct formatted strings from `document_people` (`role = 'author'`)
-    on the claim's resolved version, ordered by `ordinal ASC`
+    on the claim's resolved carrying version, ordered by `ordinal ASC`
     (`"{display_name} <{address}>"` when both are non-blank and distinct, else
     whichever is present), control chars collapsed, capped at 5 (each max 128 chars;
     omitted when empty).
-  Version-level fields (`document_metadata`, `document_people`) resolve from the
-  claim's origin chunk (`chunks.version_id`), falling back to
-  `documents.current_version_id` when no origin chunk row survives (the carried
-  periodised arm). `ingest_principals` (`kind`, `external_ref`) is never included.
+  Version-level fields (`document_metadata`, `document_people`) resolve from a
+  visible carrying version (`document_versions.deleted_at IS NULL`): the claim's
+  origin chunk (`chunks.version_id`) when live and visible, else a deterministically
+  selected eligible carrying occurrence in `chunk_claims` (ready current
+  representation, ordered by `version_no DESC, version_id DESC LIMIT 1`).
+  `ingest_principals` (`kind`, `external_ref`) is never included.
   Only claims that are current testimony and eligible under D153 qualify — a claim
   whose origin is visible (`memory_v1.claims_live`), or one of a periodised lineage
   whose origin version is gone but which a live, ready version still carries
   (`v_memory_claim_carried_periodised`) — in a document neither archived nor deleted.
   Archived or forgotten text and metadata never reach Jev.
+  **Separate eligibility check from provenance hydration (D174).** The lightweight
+  `_fact_sources` / `_awaiting_withdrawal` pending-archive check (which runs on
+  cache hits `usable` and inside `_merge_pair` under the exclusive identity-epoch
+  lock) keeps its minimal join with **no** joins to `document_metadata`,
+  `document_people`, or `document_tags`. Full provenance hydration runs in a
+  separate batched query **only for cache-miss pairs (`to_ask`)** that passed the
+  pending-archive check and are about to be sent to Jev.
 - `facts_linking_a_and_b`: up to 3 distinct salient relations of either root whose other
   end lies in the other root's closure, as published with their time annotations, the
   low root's first, each in its profile's rank order — so a function of the two
@@ -805,10 +818,18 @@ high one.
   things.
 - Every string is truncated to `max_chars_per_text` (starting 400; provenance fields
   apply `min(field_cap, max_chars_per_text)`).
+- **Aggregate provenance budget (D174):** Total serialized provenance string
+  characters per side (`entity_a.sources` and `entity_b.sources`, budgeted
+  independently to preserve forward/reverse swap symmetry) are capped at
+  **2,000 chars** (4,000 chars per pair; starting point). When a side's entries
+  exceed 2,000 chars, fields are trimmed deterministically from the last `sources[]`
+  entry backward without dropping any source entry or claim: (1) drop `authors`,
+  (2) trim `tags` from the tail to empty, (3) drop `title`, (4) drop `location`
+  (keeping `source_kind`).
 
 `state_fingerprint` is the SHA-256 of these limits, `ask_both_orders` (§7.2) and the
 state renderer version (`IDENTITY_STATE_RENDERER_VERSION`, `identity-state-2026.12a`
-under D174, which pins the fixed provenance caps and schema).
+under D174, which pins the fixed provenance caps, aggregate budget, and schema).
 
 ### 7.2 Question
 
@@ -821,11 +842,14 @@ One Choice question per call (`questions = {"identity": …}`):
   instructions. Shared topics, shared context, co-occurrence in the same documents,
   shared repositories or tags, or one record appearing in the other's facts are not
   identity; a fact that relates the two records to each other usually means they are
-  two different things. Different repositories, projects, paths or source tags in
-  `sources` are strong evidence that local or project-scoped names (such as numbered
-  decisions, local services or internal components) are different referents; people,
-  external organizations, shared tools or explicitly cross-referenced referents may
-  still be the same across sources when their facts agree. Spelling variants,
+  two different things. Distinct repositories, projects, workspaces or organizational
+  containers in `sources` (as shown by container-level tags or distinct
+  repository/workspace roots in `location`) weigh against identity for local or
+  project-scoped names (such as numbered decisions, local services or internal
+  components), whereas different files, folders, document kinds or authors within
+  the same project or repository commonly refer to the same entity. People, external
+  organizations, shared tools or explicitly cross-referenced referents may still be
+  the same across different projects when their facts agree. Spelling variants,
   nicknames, abbreviations, possessive or inflected forms, and one record knowing
   fewer facts than the other are compatible with being the same."
 - **criteria:**
@@ -1784,12 +1808,15 @@ Thresholds are measured, not assumed:
    labelled `same`; counted by score alone, before any guard, they are 216 and 234.
    The next calibration run selects the two bars as item 3 says. Under D174
    (`identity-pair-2026.12a` and `identity-state-2026.12a`), the labelled pair
-   fixture is extended with cross-source same-name hard negatives (project-scoped
-   names such as numbered decisions or services across distinct repositories/tags),
-   cross-source same-referent positives (people, external organizations or shared
-   tools across distinct sources), and same-source same-name hard negatives, and a
-   fresh record in `benchmarks/d166.md` selects `same_name_merge_threshold`,
-   `merge_threshold`, `different_threshold`, `ask_both_orders`, and (if passing)
+   fixture is extended with four provenance strata: (1) same-container,
+   different-file/path/kind positives (same local referent across different files
+   and `kind:*` tags within one repository), (2) cross-container same-name hard
+   negatives (project-scoped names such as numbered decisions or services across
+   distinct repositories/containers), (3) cross-container same-referent positives
+   (people, external organizations or shared tools across distinct containers), and
+   (4) same-container same-name hard negatives; a fresh record in
+   `benchmarks/d166.md` selects `same_name_merge_threshold`, `merge_threshold`,
+   `different_threshold`, `ask_both_orders`, and (if passing)
    `guarded_merge_accept`. A new question
    version or release needs a new record. **Residual, owned by the
    operator:** the thresholds are settings, not tied to the release they were
@@ -1929,10 +1956,14 @@ exact attribution per call, the decision adds the capture.
   the batch's alias read is decided on the set read, and the next check asks again.
   *Aliases under a standing link:* the `pair_different` arm (§2) does not compare alias
   digests, because nomination evaluates it before any alias set is read. *Source
-  claims and provenance (D174):* read when asking, not in the decision state (§6,
-  §7.1); a new source claim, a D156 tag change (`update_document_tags`, `update_tag`,
-  `delete_tag`), or a D134 metadata-only rename on unchanged bytes is shown at the
-  pair's next decision and neither invalidates cached verdicts nor queues the entity.
+  claims and provenance (D174):* read when asking (cache misses only), not in the
+  decision state (§6, §7.1); a new source claim or a D156 tag change
+  (`update_document_tags`, `update_tag`, `delete_tag`) neither invalidates cached
+  verdicts nor queues the entity, and reaches Jev for that pair only on a later
+  cache miss (profile, alias, linking-fact, or verdict-key change — a reseed with
+  the same verdict key still reuses cached answers). A D134 same-byte rename
+  appends only to `document_names` and does not update `document_metadata`, so it
+  stays invisible even on a fresh ask until a new version writes new metadata.
   *Published profiles:* a merge
   is judged on the latest published profiles, which can be one mutation behind; that
   publication re-queues the entity, but an applied merge is not re-judged — explicit
@@ -1947,8 +1978,10 @@ exact attribution per call, the decision adds the capture.
     whose profile it clears (their hashes describe a profile built with the forgotten
     document); a cleared entity's pair is asked again once its profile republishes.
   - Explicit decisions store no caller identity and no caller-written text (§8.4).
-  - States are sent only through the deployment's System One route, under D126's ZDR
-    rules, and are not stored.
+  - States are sent through the deployment's configured System One route under its
+    configured retention policy (D126), and are not stored. Provider error
+    diagnostics and `processing_state.last_error` are content-free (status, typed
+    error code, route, and request ID only — never raw response bodies).
   - Forget's existing scrubs (merge-event evidence, exclusion reasons) cover the other
     rows; they never clear `merge_events.reversed_by` (§8.4). Two sweeps hold the
     epoch shared and can run together, so the merge-event scrub locks the
@@ -2044,8 +2077,8 @@ reseeds every profiled root once (§9). Because both `state_fingerprint` and
 nominated pair is **re-asked once** (one Jev call, plus a second reverse-order call
 only when forward answers `same` under D172) rather than silently reusing pre-D174
 verdicts decided without provenance. No table, column, index or migration changes;
-no E0/E1/E2 extraction, chunking, embedding, normalizer, or `entity-profile-v2`
-reuse key changes.
+no E0/E1/E2 extraction, chunking, embedding, normalizer, or
+`entity-profile-v3:dated-history` reuse key changes.
 
 Changed beside it: the online partitioned index on `document_entity_bindings`; the
 outcome columns, their check and `ix_identity_pair_verdicts_guard_refused` (§6);
@@ -2086,8 +2119,9 @@ re-embedding and label repair any merge already causes.
 - No attribution of explicit decisions (§8.4), and no `ingest_principals` in pair
   states (§7.1, §12).
 - No tag-change invalidation of cached `identity_pair_verdicts` (§6, §12): tag writes
-  keep D156's zero-processing cost; updated tags appear on the next pair check after
-  a profile, alias, linking-fact, or generation change.
+  keep D156's zero-queue cost; updated tags appear for a pair only on a later cache
+  miss (profile, alias, linking-fact, or verdict-key change; a reseed with the same
+  verdict key still reuses cached answers).
 - Entities that never had a published profile are not compared. Under D167 such an
   entity enters the needs-check set once its facts land and its first profile is
   published, so "no profile" is a waiting state; an entity whose mentions never produce
@@ -2117,9 +2151,12 @@ re-embedding and label repair any merge already causes.
 
 **Unit.** Canonical pair ordering; byte-deterministic state rendering and truncation
 (including D174 document provenance fallback `source_path` → non-upload `source_ref`
-→ `source_uri` → `file_name`, SHA-256 upload skip, case-insensitive sorted tags cap
-16, ordered authors cap 5, control-char collapsing, and exclusion of
-`ingest_principals`);
+→ `source_uri` → `file_name`, SHA-256 upload skip, URL credential/query/fragment
+sanitization, case-insensitive sorted tags cap 16, ordered authors cap 5,
+control-char collapsing, 2,000-char-per-side aggregate budget with deterministic
+trimming preserving forward/reverse swap symmetry, provenance hydrated only on
+cache misses and never inside `_merge_pair`, content-free provider error
+diagnostics on echoed markers, and exclusion of `ingest_principals`);
 verdict-key, decision-state (exactly the §6 tuple, linking facts included when the
 pair has any; the alias digest independent of order and repeats) and generation
 hashing; the reverse order asked only after a valid forward `same` — never after a

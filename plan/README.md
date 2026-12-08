@@ -63,10 +63,10 @@ filtering every read — including the context operations — by them, see
 [D156 document tags](designs/document_tags_design.md), its
 [analysis](analysis/document_tags_analysis.md) and [delivery order](plans/document_tags.md).
 [D174](../decisions.md#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication)
-amends D156 §3.4 so T4 recognition, D166 identity convergence and fact
-adjudication read current lineage tags alongside document `source_kind`,
-`title`, `location` and `authors` (excluding `ingest_principals`) while keeping
-E0/E1/E2 reuse keys and tag-write processing cost at zero; see its
+amends D156 §3.4 so T4 recognition, D166 identity convergence (on cache misses)
+and fact adjudication read current lineage tags alongside document
+`source_kind`, `title`, `location` and `authors` (excluding `ingest_principals`)
+while keeping E0/E1/E2 reuse keys untouched and tag writes job-free; see its
 [analysis](analysis/source_metadata_in_adjudication.md).
 Automatic tagging is the unchosen
 [classification rules proposal](proposals/tag_classification_rules.md).

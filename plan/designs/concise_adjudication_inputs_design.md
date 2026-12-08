@@ -35,6 +35,13 @@ can affect the decision.
 distinct `doc_id` referenced by the snapshot's `claims[]` (first-seen claim
 order, `S1`, `S2`, …) and carries the shared compact provenance shape alongside
 `handle`:
+- **Tombstone exclusion (D159 hide-to-sweep safety):** Only non-tombstoned
+  lineages (`documents.deleted_at IS NULL`) with at least one non-tombstoned
+  carrying version (`document_versions.deleted_at IS NULL`) populate provenance
+  fields. If a `doc_id` in the snapshot is tombstoned (for example, a withdrawn
+  claim on a shared fact between D159 hide and sweep), `sources[]` emits the
+  bare `{"handle": "S<n>"}` with **no** metadata fields and never falls back to
+  `documents.current_version_id`.
 - `source_kind`: `documents.source_kind` (control chars collapsed, max 64 chars).
 - `title`: first non-blank of `(document_metadata.title, documents.title)`,
   trimmed, control chars collapsed, max 200 chars; omitted when absent.
@@ -42,27 +49,45 @@ order, `S1`, `S2`, …) and carries the shared compact provenance shape alongsid
   `documents.source_ref` **only when `documents.source_kind != 'upload'`**
   (one-shot uploads store a SHA-256 content hash in `source_ref`), (3)
   `documents.source_uri`, (4) `document_metadata.file_name`, trimmed, control
-  chars collapsed, max 256 chars; omitted when absent.
+  chars collapsed, with **URL sanitization** (if the value carries a
+  `<scheme>://` authority, strip userinfo, query string, and fragment before
+  clipping), max 256 chars; omitted when absent.
 - `tags`: distinct `tags.name` values attached to `doc_id` via `document_tags`,
   sorted by `(lower(name), name)`, capped at 16 (each max 128 chars); omitted
   when empty.
 - `authors`: distinct formatted strings from `document_people`
-  (`role = 'author'`) on the resolved version, ordered by `ordinal ASC`,
-  formatted as `"{display_name} <{address}>"` when both are non-blank and
-  distinct or whichever is present, control chars collapsed, capped at 5 (each
-  max 128 chars); omitted when empty.
+  (`role = 'author'`) on the resolved carrying version, ordered by
+  `ordinal ASC`, formatted as `"{display_name} <{address}>"` when both are
+  non-blank and distinct or whichever is present, control chars collapsed,
+  capped at 5 (each max 128 chars); omitted when empty.
 
-Version-level fields (`document_metadata`, `document_people`) are resolved from
-the newest live version (`version_no DESC, version_id DESC`) among the
-snapshot's claims for that `doc_id` (via `chunks.version_id`), falling back to
-`documents.current_version_id` when no origin chunk row survives (such as a
-D140 carried periodised claim). Resolving via `chunks.version_id` ensures newly
-ingested versions carry full provenance while E3 runs before
-`documents.current_version_id` advances. `ingest_principals` (`kind` and
-`external_ref`) is **never** included: `external_ref` is opaque erasable PII
-whose deletion does not run `_CLEAR_APPLICATION_INPUTS`, and machine
-credentials are not document authors. Provenance is written once per `S`-handle
-rather than repeated on every claim row (`source_said_at` remains per claim).
+**Version attribution and multi-version conflicts.** For each claim in the
+snapshot, its carrying version is its origin chunk's version
+(`chunks.version_id`) when that version is live and visible
+(`document_versions.deleted_at IS NULL` and ready current representation), else
+a deterministically chosen eligible live carrying version from `chunk_claims`
+(`document_versions.deleted_at IS NULL`, ready current representation, ordered
+by `version_no DESC, version_id DESC LIMIT 1`). When claims for one `doc_id` in
+a snapshot resolve to multiple distinct live carrying versions, lineage-level
+fields (`source_kind`, `tags`) stay, and any version-level field (`title`,
+`location`, `authors`) whose resolved values disagree across those represented
+versions is **omitted** rather than attributing one version's author or path to
+older claims. `ingest_principals` (`kind` and `external_ref`) is **never**
+included: `external_ref` is opaque erasable PII whose deletion does not run
+`_CLEAR_APPLICATION_INPUTS`, and machine credentials are not document authors.
+Provenance is written once per `S`-handle rather than repeated on every claim
+row (`source_said_at` remains per claim).
+
+**Aggregate request provenance budget.** Across all entries of `sources[]`,
+total serialized provenance string characters are capped at **8,000 chars**
+(starting point, versioned under `PROMPT_RENDERER_VERSION`). Priority order is
+the incoming assertion's source handle first (if present), then remaining
+handles in deterministic order (`S1`, `S2`, …). When total characters exceed
+the cap, fields are trimmed deterministically from lowest-priority entries
+backward without ever dropping any `S`-handle, candidate fact, or claim:
+(1) drop `authors`, (2) trim `tags` from the end of each list to empty,
+(3) drop `title`, (4) drop `location` (and, if needed at extreme source counts,
+`source_kind`), preserving bare handles and complete evidence membership.
 
 This projection adds no context-only or opposite-plane
 fact payload: D123 does not produce one, and the prepared snapshot contains only
@@ -98,8 +123,11 @@ A reply for another attempt is rejected by that attempt's compare-and-swap and
 input fingerprint, not by the spelling F1.
 
 The renderer/response-adapter version (`PROMPT_RENDERER_VERSION`,
-`concise-handles-3` under D174) is included in the adjudicator generation
-and prepared-input fingerprint; no new registry is required. Deterministically
+`concise-handles-3` under D174) is included in the prepared-input fingerprint
+(`snapshot_hash`) together with the engine and question identity; D174 keeps
+durable `adjudicator_version` and `active_flush_version()` unchanged so applied
+receipts, reused claims, queued flush work, and pending heads remain
+compatible with zero rollout ceremony. No new registry is required. Deterministically
 rebuild mappings from frozen inputs, or store them as part of the same prepared
 payload if necessary; no independently mutable mapping table or second content
 cache. A retry of an attempt preserves mappings. A new attempt cannot consume a
@@ -122,9 +150,17 @@ forget ownership; the projection must not create an untracked durable copy.
 Every `doc_id` in `snapshot["sources"]` has at least one `claim_id` in
 `fact_applications.input_claim_ids`, so D159 forget's `_CLEAR_APPLICATION_INPUTS`
 automatically clears `prepared`, `decision`, `attempt_id`, and `input_hash`
-whenever any referenced source document is forgotten. Because `ingest_principals`
-is excluded, principal deletion cannot strand erasable PII in
-`fact_applications.prepared`.
+whenever any referenced source document is forgotten; and during the D159
+hide-to-sweep interval, the `deleted_at IS NULL` check prevents hidden sources'
+metadata from entering any new attempt. Outbound provenance follows the
+deployment's configured provider retention policy (including both Jev, prompt,
+and optional backup paths), URL-valued locations strip credentials/queries/fragments,
+and provider error diagnostics/logs/`processing_state.last_error` are
+content-free (status, typed error code, route, and request ID only — never raw
+response bodies) so an error echoing document B's metadata while processing
+document A cannot persist B's data outside forget ownership. Because
+`ingest_principals` is excluded, principal deletion cannot strand erasable PII
+in `fact_applications.prepared`.
 If diagnostic fixtures retain source text, existing deletion and fixture policies
 apply. No new data store, model call, lock spanning inference or scheduler.
 
@@ -135,7 +171,15 @@ apply. No new data store, model call, lock spanning inference or scheduler.
 - Compare semantic field membership before/after projection, including identical
   text in different sources, attributed/withdrawn claims and correction witnesses.
 - Exercise support moves, new handles, explicit date clearing, contradictions,
-  snapshot changes, source deletion and late provider answers under PostgreSQL.
+  snapshot changes, source deletion and late provider answers under PostgreSQL,
+  including D174 hide-to-sweep tests (a new attempt on a surviving document
+  during hide-to-sweep emits bare `{"handle": "S<n>"}` for the hidden source,
+  and a late reply to an earlier mixed-source attempt fails revalidation),
+  multi-version lineage field omission on conflict, URL sanitization,
+  content-free provider diagnostics on errors echoing synthetic source markers,
+  and maximum-size plus instruction-like metadata tests under the 8,000-char
+  aggregate budget through both engines while preserving complete evidence
+  membership.
 - Measure complete rendered input plus schema tokens against the full snapshot
   on representative small/large inputs. Label reconstructed fixtures honestly.
 - Run D120 assertion-preservation scenarios. Mock outputs prove translation and
