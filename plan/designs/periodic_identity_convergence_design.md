@@ -1638,8 +1638,9 @@ re-embedding and label repair any merge already causes.
 
 ## 14. Non-goals and documented boundaries
 
-- Recognition is not changed (T0–T4, D102, D151; policy is D167). Mention-level
-  reassignment is not convergence.
+- Recognition is not changed (T0–T4, D102, D151; policy is D167, with D171's
+  rule of one entity per document and name). Mention-level reassignment is
+  not convergence.
 - No automatic split of an applied merge (analysis §5.8); reversal is an explicit
   unmerge (§8.4). `keep_apart` never reverses a merge: inside one closure it is refused
   with the merges the caller may unmerge.

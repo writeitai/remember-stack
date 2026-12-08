@@ -4,6 +4,12 @@
 
 **Status:** analysis; non-binding evidence for D102
 
+> **Superseded in part by D167 and D171.** D167 changed what anchors a
+> document; D171 (2026-12-07) replaced the conflict behaviour below (a second
+> row sends later mentions to the cascade) and the rule that a merged anchor
+> is ignored. See
+> [one entity per document and name](one_entity_per_document_and_name.md).
+
 ## Question
 
 D100 made T4 converge repeated names, but a repeated canonical name can still
