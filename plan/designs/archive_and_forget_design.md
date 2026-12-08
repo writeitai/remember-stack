@@ -200,7 +200,13 @@ success, so a sweep can be interrupted and run again at any point.
      `content_objects` row is marked retired in this transaction and its object key is kept on
      the record; an ingest that attaches to a content row locks that existing row, so it either
      attached before (and the hash is still in use) or sees it retired and stores a fresh
-     original under its own key. Retired objects are purged in step 2.
+     original under its own key. Retired objects are purged in step 2. A retired row names no
+     object: its `purged_at` is set and its locator becomes `forgotten/<content hash>`, a
+     marker under which nothing is ever stored. A reader that needs the bytes or their
+     size must not take that marker for a key. The storage capture skips a retired row
+     that no surviving version uses, and refuses when a surviving version still uses one
+     (D173,
+     [storage capture design §4.1](storage_capture_consumer_design.md#41-a-capture-during-and-after-a-forget)).
    - Clear content in rows that must stay: the document's current pointers and incoming D140
      references from other documents are unbound; metering receipts and cost rows keep their
      counts, their foreign keys to the erased document and versions are dropped before the
