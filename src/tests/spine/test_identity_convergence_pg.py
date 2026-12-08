@@ -1690,6 +1690,38 @@ def test_a_same_name_merge_leaves_a_waiting_other_name_pair_for_a_new_verdict(
     assert world.outcome(b, c) == (None, None, None)
 
 
+def test_a_cached_waiting_pair_keeps_its_stored_outcome(
+    database_engine: Engine,
+) -> None:
+    """§8.2 rule 2: a waiting pair's row is not written. A dry run recorded
+    both pairs ``would_merge``. With auto-merge on, the cached same-name
+    verdict merges CAROLINE into Caroline, the oldest root, with no call; the
+    (CAROLINE, Cameron) row waits and stays exactly as the dry run left it."""
+    world = _World(
+        database_engine,
+        auto_merge_enabled=False,
+        vector_candidates=0,
+        merge_threshold=0.80,
+    )
+    a = world.entity("Caroline")
+    b = world.entity("CAROLINE", aliases=("Cameron",))
+    c = world.entity("Cameron")
+    world.publish()
+    world.script.set("Caroline", "CAROLINE", _answer("same", 0.65))
+    world.script.set("CAROLINE", "Cameron", _answer("same", 0.86))
+    world.run()
+    assert world.outcome(a, b) == world.outcome(b, c) == ("would_merge", None, None)
+    stored = world.verdict(b, c)
+    calls = len(world.jev.calls)
+    world.settings = world.settings.model_copy(update={"auto_merge_enabled": True})
+    _requeue(world, a, b, c)
+    assert len(world.jev.calls) == calls
+    assert world.merges() == [(a, b)]
+    assert world.outcome(a, b) == ("merged", None, None)
+    assert world.verdict(b, c) == stored
+    assert world.root_of(c) == c
+
+
 def test_guard_refused_anchor_pair_is_recorded_and_next_best_merges(
     database_engine: Engine,
 ) -> None:
@@ -1940,6 +1972,26 @@ def test_empty_normalized_names_use_the_other_name_bar_and_hub_guard(
     assert _current_refusals(world) == [(*canonical_pair(a, b), "hub")]
 
 
+def test_a_shared_alias_does_not_make_a_same_name_pair(database_engine: Engine) -> None:
+    """§2: the pair kind compares canonical names, never aliases. Jo holds
+    "Joanna" as an alias, which nominates the pair, but a ``same`` between the
+    two bars merges nothing, and at the other-name bar the hub guard applies."""
+    world = _World(database_engine, vector_candidates=0, merge_threshold=0.80)
+    jo = world.entity("Jo", aliases=("Joanna",), documents=5)
+    joanna = world.entity("Joanna", documents=5)
+    world.publish()
+    world.script.set("Jo", "Joanna", _answer("same", 0.70))
+    world.run()
+    assert world.outcome(jo, joanna) == ("no_action", None, None)
+    assert world.merges() == []
+    world.settings = world.settings.model_copy(update={"merge_threshold": 0.70})
+    calls = len(world.jev.calls)
+    _requeue(world, jo, joanna)
+    assert len(world.jev.calls) == calls
+    assert world.outcome(jo, joanna) == ("guard_refused", "hub", None)
+    assert world.merges() == []
+
+
 def test_auto_merge_disabled_is_a_dry_run(database_engine: Engine) -> None:
     """§8.3: with auto-merge off every merge-worthy pair, collected whatever
     the setting, is evaluated without the star rule and recorded
@@ -2006,7 +2058,7 @@ def test_auto_merge_disabled_is_a_dry_run(database_engine: Engine) -> None:
     assert world.outcome(s1, s2) == ("would_merge", None, None)
     assert world.outcome(x, y) == ("no_action", None, None)
     assert {x, y} <= set(world.requests())  # the skip: not reached
-    assert {a, b, c, h1, h2, k1, k2}.isdisjoint(world.requests())
+    assert {a, b, c, h1, h2, k1, k2, s1, s2}.isdisjoint(world.requests())
     lowered = [" ".join(statement.split()).lower() for statement in statements]
     assert not any("pg_advisory_xact_lock(" in st for st in lowered)  # no exclusive
     assert any("pg_advisory_xact_lock_shared(" in st for st in lowered)
@@ -6661,6 +6713,7 @@ def test_reseed_reuses_old_verdicts_at_the_same_name_bar(
     assert set(world.merges()) == {(a, b), (h1, h2)}
     assert world.outcome(a, b) == world.outcome(h1, h2) == ("merged", None, None)
     assert world.verdict(d1, d2) == old_different
+    assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") == 1
     assert world.verdict(x, y) == old_other_name
     assert world.verdict(unrelated1, unrelated2) == unnom_before
     assert _current_refusals(world) == []

@@ -357,16 +357,6 @@ def test_same_name_pair_uses_nonempty_normalized_canonical_names(
     )
 
 
-def test_shared_alias_does_not_make_a_same_name_pair() -> None:
-    low_names = ("Jo", "Joanna")
-    high_names = ("Joanna",)
-    assert set(low_names) & set(high_names) == {"Joanna"}
-    assert not is_same_name_pair(
-        low_name=normalized_lemma(surface=low_names[0]),
-        high_name=normalized_lemma(surface=high_names[0]),
-    )
-
-
 @pytest.mark.parametrize("auto_merge", [True, False])
 def test_merge_phase_outcome_table_at_the_guarded_bar(auto_merge: bool) -> None:
     """§8.2 rule 5, §8.3: no guard merges (``would_merge`` in a dry run); a

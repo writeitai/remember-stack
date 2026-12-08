@@ -331,8 +331,9 @@ concurrency and the retry settings) is part of the deployment's identity
 generation. When it changes, the next `setup` re-checks every entity once
 ([settings generations](/docs/self-hosting/operating#settings-generations)).
 Changing the aliases, sources, text length, the order setting or the Jev
-release asks each nominated pair again at that check, one Jev call per pair
-(two with `ASK_BOTH_ORDERS`). Changing a threshold, a guard,
+release asks each nominated pair again at that check: one Jev call per pair,
+and with `ASK_BOTH_ORDERS` a second one when the first answer is `same`.
+Changing a threshold, a guard,
 `GUARDED_MERGE_ACCEPT` or `AUTO_MERGE_ENABLED` asks nothing again: the stored
 probabilities are judged against the new values. Keep these settings the
 same for `setup`, the workers and `remember ops`; a process on another
@@ -340,10 +341,10 @@ generation does no identity work.
 
 Verdicts stored before the job asked a pinned release are keyed by the value
 of `REMEMBERSTACK_TYPESAFE_MODEL` they were asked with. The first start on a
-release that pins `jev-1.14` therefore asks each nominated pair again once,
-one paid Jev call per pair (two with `ASK_BOTH_ORDERS`), unless
-`REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`: then every cached
-verdict is reused and no call is made.
+release that pins `jev-1.14` therefore asks each nominated pair again once
+(one paid Jev call per pair, and with `ASK_BOTH_ORDERS` a second one when the
+first answer is `same`), unless `REMEMBERSTACK_TYPESAFE_MODEL` was already
+`jev-1.14`: then every cached verdict is reused and no call is made.
 
 ## Operations
 

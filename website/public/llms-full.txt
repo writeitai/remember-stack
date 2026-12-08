@@ -1856,6 +1856,7 @@ them one pair at a time:
    members' spellings included), and entities whose profile embeddings are
    close. When spelling candidates are equally similar, the oldest come
    first. If they share a creation time, the job uses their entity IDs.
+   Nomination never decides anything.
 3. **Ask Jev.** For each candidate pair, Jev (the System One model fact
    adjudication uses) answers one question: are the two records the `same`
    referent, `different` referents, or is the evidence `insufficient`? Jev
@@ -1880,11 +1881,12 @@ them one pair at a time:
      or the threshold, the Jev release, the question or what Jev is shown
      changes.
    - A `same` verdict qualifies to merge at a probability of at least 0.60
-     when both entities have the same non-empty canonical name after folding
-     case and whitespace and removing accents. Aliases play no part in this
-     comparison. Every other pair qualifies at 0.80. With automatic merging
-     on, the default, the two entities merge (`merged`) unless a guard stops
-     it (below). With automatic merging off, the pair is
+     (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`) when both entities
+     have the same non-empty canonical name after folding case and whitespace
+     and removing accents. Aliases play no part in this comparison. Every
+     other pair qualifies at 0.80 (`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD`).
+     With automatic merging on, the default, the two entities merge
+     (`merged`) unless a guard stops it (below). With automatic merging off, the pair is
      recorded as `would_merge` and nothing merges.
    - Anything else records `no_action` and waits until either entity's
      profile or spellings change.
@@ -13028,7 +13030,8 @@ pairs without review. Two things change on the upgrade:
   generation queues every profiled entity for one check, and the earlier
   verdicts were recorded under `REMEMBERSTACK_TYPESAFE_MODEL` rather than the
   pinned release, so each nominated pair is asked again: one Jev call per
-  pair, two with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS`. If
+  pair, and with `REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS` a second one when
+  the first answer is `same`. If
   `REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`, the earlier verdicts
   are reused, except that a pair shown linking facts (relations between the two
   entities) is asked once more, because those facts are now part of the
@@ -13045,12 +13048,29 @@ From this release identity convergence merges on its own:
 `REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` now default to `true`, `true` and
 `0.80`. A deployment that does not set them changes its identity generation on
 the upgrade, so `setup` queues every profiled entity for one check. Because the
-order setting changed, each nominated pair is asked again, in both record
-orders: two Jev calls per pair. Pairs Jev then judges `same` with a probability
-of at least 0.80 in both orders are merged, unless a guard stops them; facts
-from both sides stay visible under the survivor. To keep the dry run, set
+order setting changed, each nominated pair is asked again: one Jev call, and a
+second one in the reverse record order when the first answer is `same`. Pairs
+Jev then judges `same` in both orders, with a probability that reaches the
+pair's merge threshold, are merged unless a guard stops them; facts from both
+sides stay visible under the survivor. To keep the dry run, set
 `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` before the upgrade. See
 [merges and reversibility](https://remember.dev/docs/concepts/entities#merges-and-reversibility).
+
+### Conservative recognition
+
+The release that brings conservative recognition (resolver
+`resolver-2026.12a`, document bindings `document-t0-v2`) needs no extra
+step. Stop the old processes as in step 4 and upgrade as usual. `setup`
+carries the reviewer-confirmed bindings over and switches the deployment to
+`document-t0-v2` before any worker starts. If that fails, `setup` logs
+`document_binding_rebuild_failed` and exits with an error; fix the cause and
+run `docker compose up -d --wait` again, and `setup` resumes where it stopped.
+You cannot roll back to the previous release afterwards.
+
+Conservative recognition leaves duplicates for identity convergence to merge.
+With `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` they stay separate
+until you turn automatic merging on or
+[decide the pairs yourself](https://remember.dev/docs/concepts/entities#merges-and-reversibility).
 
 ### Identity merges for entities that share a name
 
@@ -13071,22 +13091,6 @@ compared, including pairs nominated because equally similar spellings now
 rank oldest first, and it asks again when a stored verdict no longer matches,
 for example after a merge changed a profile. See
 [merges and reversibility](https://remember.dev/docs/concepts/entities#merges-and-reversibility).
-
-### Conservative recognition
-
-The release that brings conservative recognition (resolver
-`resolver-2026.12a`, document bindings `document-t0-v2`) needs no extra
-step. Stop the old processes as in step 4 and upgrade as usual. `setup`
-carries the reviewer-confirmed bindings over and switches the deployment to
-`document-t0-v2` before any worker starts. If that fails, `setup` logs
-`document_binding_rebuild_failed` and exits with an error; fix the cause and
-run `docker compose up -d --wait` again, and `setup` resumes where it stopped.
-You cannot roll back to the previous release afterwards.
-
-Conservative recognition leaves duplicates for identity convergence to merge.
-With `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` they stay separate
-until you turn automatic merging on or
-[decide the pairs yourself](https://remember.dev/docs/concepts/entities#merges-and-reversibility).
 
 ## Several deployments on one PostgreSQL server
 
@@ -26324,8 +26328,9 @@ concurrency and the retry settings) is part of the deployment's identity
 generation. When it changes, the next `setup` re-checks every entity once
 ([settings generations](https://remember.dev/docs/self-hosting/operating#settings-generations)).
 Changing the aliases, sources, text length, the order setting or the Jev
-release asks each nominated pair again at that check, one Jev call per pair
-(two with `ASK_BOTH_ORDERS`). Changing a threshold, a guard,
+release asks each nominated pair again at that check: one Jev call per pair,
+and with `ASK_BOTH_ORDERS` a second one when the first answer is `same`.
+Changing a threshold, a guard,
 `GUARDED_MERGE_ACCEPT` or `AUTO_MERGE_ENABLED` asks nothing again: the stored
 probabilities are judged against the new values. Keep these settings the
 same for `setup`, the workers and `remember ops`; a process on another
@@ -26333,10 +26338,10 @@ generation does no identity work.
 
 Verdicts stored before the job asked a pinned release are keyed by the value
 of `REMEMBERSTACK_TYPESAFE_MODEL` they were asked with. The first start on a
-release that pins `jev-1.14` therefore asks each nominated pair again once,
-one paid Jev call per pair (two with `ASK_BOTH_ORDERS`), unless
-`REMEMBERSTACK_TYPESAFE_MODEL` was already `jev-1.14`: then every cached
-verdict is reused and no call is made.
+release that pins `jev-1.14` therefore asks each nominated pair again once
+(one paid Jev call per pair, and with `ASK_BOTH_ORDERS` a second one when the
+first answer is `same`), unless `REMEMBERSTACK_TYPESAFE_MODEL` was already
+`jev-1.14`: then every cached verdict is reused and no call is made.
 
 ## Operations
 

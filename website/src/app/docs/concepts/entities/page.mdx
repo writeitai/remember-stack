@@ -126,6 +126,7 @@ them one pair at a time:
    members' spellings included), and entities whose profile embeddings are
    close. When spelling candidates are equally similar, the oldest come
    first. If they share a creation time, the job uses their entity IDs.
+   Nomination never decides anything.
 3. **Ask Jev.** For each candidate pair, Jev (the System One model fact
    adjudication uses) answers one question: are the two records the `same`
    referent, `different` referents, or is the evidence `insufficient`? Jev
@@ -150,11 +151,12 @@ them one pair at a time:
      or the threshold, the Jev release, the question or what Jev is shown
      changes.
    - A `same` verdict qualifies to merge at a probability of at least 0.60
-     when both entities have the same non-empty canonical name after folding
-     case and whitespace and removing accents. Aliases play no part in this
-     comparison. Every other pair qualifies at 0.80. With automatic merging
-     on, the default, the two entities merge (`merged`) unless a guard stops
-     it (below). With automatic merging off, the pair is
+     (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`) when both entities
+     have the same non-empty canonical name after folding case and whitespace
+     and removing accents. Aliases play no part in this comparison. Every
+     other pair qualifies at 0.80 (`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD`).
+     With automatic merging on, the default, the two entities merge
+     (`merged`) unless a guard stops it (below). With automatic merging off, the pair is
      recorded as `would_merge` and nothing merges.
    - Anything else records `no_action` and waits until either entity's
      profile or spellings change.
