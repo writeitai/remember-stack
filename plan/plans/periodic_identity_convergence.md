@@ -268,7 +268,7 @@ unmerges and decides merges must be reachable before it is the default.
 
 ## 8. Same-name merge bar, hub-guard exemption and one-order refusal (D172)
 
-**Delivery state:** not started.
+**Delivery state:** implemented in this pull request.
 [D172](../../decisions.md#d172-same-name-pairs-their-own-merge-bar-no-hub-guard-one-order-to-refuse);
 [analysis](../analysis/same_name_merge_bar.md); design §2 (same-name pair, merge bar),
 §5 step 1, §7.2, §8.1, §8.2 rules 2 to 5, §8.3, §10, §11, §13, §14 and §15.

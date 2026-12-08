@@ -928,8 +928,9 @@ The fingerprint hashes the execution profile, which holds the identity
 environment and the identity bindings, so the paragraph above applies to them
 too: a run recorded with the earlier pins cannot be continued. `prepare`
 checks the local checkout and never talks to a deployment; `ingest` refuses a
-deployment whose readiness reports other identity bindings; `settle` accepts
-a report only under the pinned convergence generation.
+deployment whose build information (`GET /deployment`) reports other identity
+bindings; `settle` requires the deployment's readiness to match the protocol
+and accepts a report only under the pinned convergence generation.
 
 **A run that settled before D172 is not loaded by the current checkout.** A
 stored settlement is validated against the current convergence generation

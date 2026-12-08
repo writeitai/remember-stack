@@ -18,9 +18,15 @@ resolver-2026.12a` and `t4_match_accept = 0.5` (the calibrated threshold of
 `prepare` refuses a checkout whose recognition identity differs, and `ingest`
 refuses a deployment that reports `document-t0-v1` or other recognition
 bindings. The settle step also records identity snapshots just before and
-just after it (see [Identity settlement](#identity-settlement)). Full-v49
-also pins `REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6` in the
-identity environment and readiness bindings (D172).
+just after it (see [Identity settlement](#identity-settlement)).
+
+D172 adds one identity pin to Full-v49:
+`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.6`, in the identity
+environment and the readiness bindings beside the Full-v48 identity settings
+below. It was added before any Full-v49 result was published, under the same
+protocol name. A run recorded with the earlier pins cannot be continued, and a
+run that settled under them is not loaded by this checkout
+([design §8.2](../../plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification)).
 
 Full-v48 kept Full-v47's models, processing generations, reader and corpus
 attestation. It measures the current (D163) query surface and identity

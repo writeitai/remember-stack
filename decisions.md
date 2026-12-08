@@ -10081,10 +10081,11 @@ was judged `same` in either order, and all 75 same-name pairs at or above
 0.60 are correct. 0.60 is above 0.34, the lowest cutoff the 2026-12-03
 calibration record passed, which D166 sets as the floor for a default; it is
 a provisional starting value that the calibration procedure has not selected.
-On `conv-42` the same-name `same` verdicts between a speaker's entities have
-a median `p_same` of 0.65 where one side is an entity with one mention that
-absorbed nothing and 0.69 otherwise, and their stored `p_different` averages
-0.01: they show little doubt between two referents.
+On `conv-42` the same-name `same` verdicts between two entities of one
+speaker that were still separate at the end have a median `p_same` of 0.65
+where one side is an entity with one mention that absorbed nothing and 0.69
+otherwise, and their stored `p_different` averages 0.01: they show little
+doubt between two referents.
 
 The hub guard was designed on the assumption that a fragment spans one
 document; recognition joins an existing same-name entity about one time in
@@ -10146,8 +10147,8 @@ Costs and effects that are accepted:
   pair to be asked again.
 - More qualifying pairs change the order of merges. A same-name pair that
   qualifies at 0.60 can absorb a root before that root's other-name pair is
-  applied; the other entity is then compared with the survivor afresh, and
-  that verdict decides.
+  applied; the other entity is then compared with the survivor afresh when
+  one of the two nominates the other, and that verdict decides.
 - The upgrade's reseed is not free of calls: the new order nominates pairs
   that were never asked (at most ten per root, where more eligible
   candidates tie than the limit keeps), and a merge normally leads to its
