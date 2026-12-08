@@ -44,7 +44,8 @@ The `setup` service runs before the API and workers every time you run
 5. prepares [identity convergence](/docs/self-hosting/operating#identity-convergence):
    retires any identity review item an earlier release left pending,
    schedules a run when identity checks are queued, and, when the identity
-   settings generation changed, queues every entity for one check
+   settings generation changed, queues every active entity with a published
+   profile for one check
    ([settings generations](/docs/self-hosting/operating#settings-generations)).
 
 Like the API and the workers, `setup` refuses to start when entity
@@ -258,10 +259,13 @@ You cannot roll back to the previous release afterwards.
 
 That release's resolver was `resolver-2026.12a`. `resolver-2026.12b` keeps a
 name on one entity per document. It uses the same `document-t0-v2` bindings:
-upgrading to it changes nothing in the store, and `setup` has nothing to
-rebuild.
+the upgrade does not rebuild them and does not reprocess existing documents.
+A document that already holds several entities for a name keeps them. While
+several remain, a new mention of the name is placed on one of them.
 
 Conservative recognition leaves duplicates for identity convergence to merge.
+It merges a pair only when the pair passes its checks, so some duplicates can
+remain.
 With `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` they stay separate
 until you turn automatic merging on or
 [decide the pairs yourself](/docs/concepts/entities#merges-and-reversibility).
@@ -271,14 +275,16 @@ until you turn automatic merging on or
 The release that brings the same-name merge threshold
 (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`, default `0.60`) changes
 the identity generation, so the first `setup` after the upgrade queues every
-entity with a published profile for one check. The upgrade by itself asks no
+active entity with a published profile for one check. The upgrade by itself asks no
 stored verdict again: for a pair the job nominates, a stored verdict that
 still matches is applied under the new rules without a Jev call. Two entities
 with the same canonical name whose stored `same` verdict reaches 0.60, or
-which the hub guard had kept apart, therefore merge when the job nominates
-them again. To keep the threshold of such pairs at 0.80, set
-`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.8` before the upgrade;
-the hub guard is not applied to them at any value.
+which the hub guard had kept apart, can therefore merge when the job
+nominates them again, if automatic merging is on and the remaining checks
+pass. To keep the earlier threshold for such pairs, set
+`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD` to your
+`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` value (`0.8` by default) before the
+upgrade; the hub guard is not applied to them at any value.
 
 The check is not free of Jev calls. The job asks about pairs it has never
 compared, including pairs nominated because equally similar spellings now

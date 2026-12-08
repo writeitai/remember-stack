@@ -504,8 +504,8 @@ is reachable from this machine only. To open it to others, see
 - **curl**: use curl 7.87 or later for the upload examples.
 
 The current release is
-[v0.22.24](https://github.com/writeitai/remember-stack/releases/tag/v0.22.24)
-([on PyPI](https://pypi.org/project/remember/0.22.24/)).
+[v0.22.25](https://github.com/writeitai/remember-stack/releases/tag/v0.22.25)
+([on PyPI](https://pypi.org/project/remember/0.22.25/)).
 
 ## 3. Point the client at your endpoint
 
@@ -9648,8 +9648,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.24` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.24` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.25` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.25` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -9846,7 +9846,7 @@ that ship in the repository. Check [Requirements](https://remember.dev/docs/self
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.24
+git checkout v0.22.25
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -9858,7 +9858,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.24`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.22.25`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -12875,7 +12875,8 @@ The `setup` service runs before the API and workers every time you run
 5. prepares [identity convergence](https://remember.dev/docs/self-hosting/operating#identity-convergence):
    retires any identity review item an earlier release left pending,
    schedules a run when identity checks are queued, and, when the identity
-   settings generation changed, queues every entity for one check
+   settings generation changed, queues every active entity with a published
+   profile for one check
    ([settings generations](https://remember.dev/docs/self-hosting/operating#settings-generations)).
 
 Like the API and the workers, `setup` refuses to start when entity
@@ -13087,10 +13088,13 @@ You cannot roll back to the previous release afterwards.
 
 That release's resolver was `resolver-2026.12a`. `resolver-2026.12b` keeps a
 name on one entity per document. It uses the same `document-t0-v2` bindings:
-upgrading to it changes nothing in the store, and `setup` has nothing to
-rebuild.
+the upgrade does not rebuild them and does not reprocess existing documents.
+A document that already holds several entities for a name keeps them. While
+several remain, a new mention of the name is placed on one of them.
 
 Conservative recognition leaves duplicates for identity convergence to merge.
+It merges a pair only when the pair passes its checks, so some duplicates can
+remain.
 With `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` they stay separate
 until you turn automatic merging on or
 [decide the pairs yourself](https://remember.dev/docs/concepts/entities#merges-and-reversibility).
@@ -13100,14 +13104,16 @@ until you turn automatic merging on or
 The release that brings the same-name merge threshold
 (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`, default `0.60`) changes
 the identity generation, so the first `setup` after the upgrade queues every
-entity with a published profile for one check. The upgrade by itself asks no
+active entity with a published profile for one check. The upgrade by itself asks no
 stored verdict again: for a pair the job nominates, a stored verdict that
 still matches is applied under the new rules without a Jev call. Two entities
 with the same canonical name whose stored `same` verdict reaches 0.60, or
-which the hub guard had kept apart, therefore merge when the job nominates
-them again. To keep the threshold of such pairs at 0.80, set
-`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.8` before the upgrade;
-the hub guard is not applied to them at any value.
+which the hub guard had kept apart, can therefore merge when the job
+nominates them again, if automatic merging is on and the remaining checks
+pass. To keep the earlier threshold for such pairs, set
+`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD` to your
+`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` value (`0.8` by default) before the
+upgrade; the hub guard is not applied to them at any value.
 
 The check is not free of Jev calls. The job asks about pairs it has never
 compared, including pairs nominated because equally similar spellings now
@@ -13493,7 +13499,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.24/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.25/openapi.json).
 
 ## Base URL
 
@@ -24216,7 +24222,7 @@ agents.
   before publication, use the [SDK tarball instructions](https://remember.dev/docs/reference/typescript-sdk#build-and-install)
   and run `npx @rememberdev/client --help` in the project where you installed it.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
-  `remember` CLI (v0.22.24). To keep a `remember` executable on PATH, use
+  `remember` CLI (v0.22.25). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
 
 The examples use the executable name `remember`. Substitute
@@ -26348,7 +26354,8 @@ other than OpenRouter must pass `model_provider_settings`. See
 
 Every setting above except the last six (interval, batch size, run budget,
 concurrency and the retry settings) is part of the deployment's identity
-generation. When it changes, the next `setup` re-checks every entity once
+generation. When it changes, the next `setup` queues every active entity with
+a published profile for one check
 ([settings generations](https://remember.dev/docs/self-hosting/operating#settings-generations)).
 Changing the aliases, sources, text length, the order setting or the Jev
 release asks each nominated pair again at that check: one Jev call per pair,
@@ -27312,19 +27319,59 @@ published as `rememberstack`.
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
 
-## Unreleased
+## 0.22.25 (December 2026)
+
+**One entity per name in a document (D171).** In 0.22.24 a name repeated in
+one document was meant to keep its entity. It did not always. When two
+mentions of a new name were resolved at the same time, the document could end
+with two entities for the name. While the document had several entities for
+the name, it stopped reusing one: each later mention was recognized again and
+could create another entity. A document ingested in parallel could collect
+more than ten entities for one person.
+
+The resolver now reads a document's entities for a name again before it
+commits a decision that was made while other mentions could commit. If they
+changed, it decides the mention again. If the document has one entity for the
+name, later mentions get it without a model call, unless a reviewer has kept
+that entity apart from another entity recorded for the name in the document.
+If the document has several, a mention is placed on one of them and never
+starts another. An entity merged by identity convergence counts as the entity
+it was merged into. The resolver version is `resolver-2026.12b`.
+
+This change needs no migration and no extra setup step. Documents ingested
+with 0.22.24 keep the entities they have. Identity
+convergence can merge those duplicates when a pair passes its checks and
+automatic merging is on; the others stay. The next entry lowers the default
+bar for two entities with the same canonical name. See
+[Entities](https://remember.dev/docs/concepts/entities#matching-a-mention-at-write-time).
 
 **Entities that share a name merge at their own threshold (D172).** Two
 entities with the same canonical name now qualify to merge at a `same`
-probability of 0.60 (`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`);
-every other pair keeps 0.80. The hub guard is no longer applied to such a
-pair. Jev is asked in the reverse record order only after a first answer of
-`same`, so a pair it judges `different` or `insufficient` takes one call
-instead of two. Among equally similar spellings, the job nominates the oldest
-entities first. On the first `setup` after the upgrade every entity with a
-published profile is queued for one check, and the stored verdicts of the
-pairs it nominates are applied under the new rules without a call. See
+probability of 0.60 by default
+(`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`); every other pair keeps
+`REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD` (default 0.80). The hub guard is no
+longer applied to such a pair. Jev is asked in the reverse record order only
+after a first answer of `same`, so a pair whose first answer is `different`
+or `insufficient` takes one call instead of two. Among equally similar
+spellings, the job nominates the oldest entities first. On the first `setup`
+after the upgrade every active entity with a published profile is queued for
+one check, and stored verdicts that still match the pairs it nominates are
+applied under the new rules without a call. See
 [Upgrades](https://remember.dev/docs/self-hosting/upgrades#identity-merges-for-entities-that-share-a-name).
+
+**Native storage capture after a forget (D173).** In 0.22.24 a native storage
+capture of a deployment refused with `capture_native_reference_unmatched`
+once a forget had retired an original. A forget retires the record of an
+original that no surviving version uses and rewrites its locator to
+`forgotten/<content hash>`, under which nothing is stored; the capture catalog
+still required that locator as an object. The catalog now skips a retired
+original when no surviving version uses its content. The consumer also
+classifies three artifact keys that can still be present while a forget
+deletes them as unregistered representations: a structure sidecar, its
+pre-D79 location, and a supplied reference body. A missing object of a live
+record, a retired original that a surviving version still uses, and an unknown
+key still refuse. No migration. Native storage capture operators install the
+matching catalog helper and register the regenerated capture profile.
 
 ## 0.22.24 (December 2026)
 
