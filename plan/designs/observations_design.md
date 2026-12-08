@@ -70,17 +70,22 @@ literal-object arm. (A unified typed table *was* designed and rejected — see �
 - **Doc B** (a 2024 filing): *"Acme's headcount was 500 at year-end 2023; revenue was \$5M for FY2023."*
 - **Doc C** (a 2025 report): *"Acme now employs around 600 people."*
 - **Doc D** (a different 2024 source): *"Acme's FY2023 revenue was \$7M."*
+- **Periodised policy editions** (D140 §8.2): a 2024 fee schedule says *"Acme's standard filing fee is \$50"* (in force from `2024-01-01`), and a 2025 edition updates it to *"\$75"* (in force from `2025-01-01`).
 
 On the streaming Decision-API path (`FactAdjudicator`, `updates = ()`,
 `contradict_with = ()`), E3 writes:
-- **Headcount:** O1 ("Acme's headcount was 500", `valid_from = 2023-12-31`, open)
+- **Headcount measurements:** O1 ("Acme's headcount was 500", `valid_from = 2023-12-31`, open)
   from Doc B, and O2 ("Acme now employs around 600 people", `valid_from = 2025-01`,
-  open) as a distinct `NEW` observation from Doc C. Both stand in history
-  ordered by `valid_from`; when Doc B and Doc C are successive versions of a
-  **periodised** lineage (D140 §8.2, declared effective periods),
-  `FactWindowReviewer` closes O1's `valid_until` at Doc C's effective start
-  (`2025-01`) so *"headcount mid-2024?"* returns **500** and *"headcount now?"*
-  returns **600**.
+  open) as a distinct `NEW` observation from Doc C. Both dated observations
+  stand in history ordered by `valid_from` (a later report does not silently
+  overwrite or cap an earlier reported measurement).
+- **Periodised policy rule (D140 §8.2):** when the 2025 fee schedule takes
+  effect on `2025-01-01`, the 2025 assertion opens a new observation for \$75
+  with `[2025-01-01, open)` via `_jev_new_fact()`, while the 2024 claim's
+  derived `source_in_force` shortens to `[2024-01-01, 2025-01-01)`, making the
+  \$50 fact's `period_basis` stale and queuing `FactWindowReviewer` to close
+  its `valid_until` at `2025-01-01` — so *"fee in mid-2024?"* returns **\$50**
+  and *"fee now?"* returns **\$75**.
 - **FY2023 revenue conflict:** Doc B writes revenue-\$5M (FY2023). When Doc D
   ("FY2023 revenue was \$7M") arrives, System One either matches the \$5M
   observation with `stance = contradicts` (attaching Doc D's claim to

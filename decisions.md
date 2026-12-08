@@ -10442,16 +10442,17 @@ version or ingestion identity changes (CLAUDE.md Rule 4).
 >   which calls `OpenRouterModelProvider`.
 > - D174's content-free provider and validation diagnostics contract remains
 >   binding in full and explicitly covers `TypeSafeSystemOneClient`,
->   `OpenAIDecisionsClient`, `FactAdjudicator`, exception chains (ensuring
->   **neither** `__cause__` **nor** `__context__` retains a raw exception, e.g.
->   raising outside `except` or clearing `__context__ = None` alongside
->   `from None`), logs, `processing_state.last_error`, and trusted
->   `cost_ledger.model_name` validation against the requested/configured route
->   model (`jev_served_as_requested` / strict `typesafe/jev-*` family grammar on
->   `TypeSafeSystemOneClient`; exact or dated `backup_model` on
->   `OpenAIDecisionsClient`), while carrying a typed `model_unknown` /
->   error-code attribute on `ProviderCallError` (populated before redaction) so
->   D166/D167 `jev_model_unknown` 400/404 classification stays exact.
+>   `OpenAIDecisionsClient`, `FactAdjudicator`, exception chains (capturing
+>   typed status/error fields inside `except` and raising the sanitized
+>   exception **outside** the `except` block so Python attaches **neither**
+>   `__cause__` **nor** `__context__`), logs, `processing_state.last_error`,
+>   and trusted `cost_ledger.model_name` validation against the
+>   requested/configured route model (`jev_served_as_requested` / strict
+>   `typesafe/jev-*` family grammar on `TypeSafeSystemOneClient`; exact or
+>   dated `backup_model` on `OpenAIDecisionsClient`), while carrying a typed
+>   `model_unknown` / error-code attribute on `ProviderCallError` (populated
+>   before redaction) so D166/D167 `jev_model_unknown` 400/404 classification
+>   stays exact.
 > Everything else in D174 stands.
 
 **Date.** 2026-12-08.
@@ -10873,10 +10874,10 @@ shims is cleaner and safer.
      chat debug-capture suppression (neither `TypeSafeSystemOneClient` nor
      `OpenAIDecisionsClient` calls `OpenRouterModelProvider`); explicitly cover
      `TypeSafeSystemOneClient`, `OpenAIDecisionsClient`, `FactAdjudicator`,
-     sanitized exception chains (ensuring **neither** `__cause__` **nor**
-     `__context__` retains a raw exception — raising outside `except` or
-     clearing `__context__ = None` alongside `from None`), logs,
-     `processing_state.last_error`, and trusted `cost_ledger.model_name`
+     sanitized exception chains (capturing typed status/error fields inside
+     `except` and raising the sanitized exception **outside** the `except`
+     block so Python attaches **neither** `__cause__` **nor** `__context__`),
+     logs, `processing_state.last_error`, and trusted `cost_ledger.model_name`
      validation against the requested/configured route model
      (`jev_served_as_requested` / strict `typesafe/jev-*` family grammar on
      `TypeSafeSystemOneClient`; exact or dated `backup_model` on

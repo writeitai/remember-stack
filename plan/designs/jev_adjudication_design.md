@@ -750,13 +750,13 @@ Invalid native answers follow the same ownership rule.
      response bodies, transport exception prose, JSON parse fragments,
      rejected provider output values, or echoed request/state text. Because
      Python's `raise SanitizedError(...) from None` suppresses formatting of
-     `__cause__` while still attaching the raw original exception to
-     `__context__`, both `TypeSafeSystemOneClient` and `OpenAIDecisionsClient`
-     (and `FactAdjudicator`) must ensure every raised exception has **neither**
-     a raw `__cause__` **nor** a raw `__context__` (raising outside the
-     `except` block after capturing typed status/error fields, or clearing
-     `exc.__context__ = None` alongside `from None`), so `workers/base.py`
-     (`traceback.format_exception`) and any telemetry/logger inspecting
+     `__cause__` while still attaching the active exception to `__context__`
+     whenever raised inside an `except` block, both `TypeSafeSystemOneClient`
+     and `OpenAIDecisionsClient` (and `FactAdjudicator`) must capture typed
+     status/error fields into local variables inside `except` and raise the
+     sanitized exception **outside** the `except` block, so Python attaches
+     neither a raw `__cause__` nor a raw `__context__` and `workers/base.py`
+     (`traceback.format_exception`) plus any telemetry/logger inspecting
      `__context__` can never see or persist raw transport/JSON/provider text.
      Error classification (including `jev_model_unknown` in
      [D166 §7.3](periodic_identity_convergence_design.md#73-provider-routing-and-metering))

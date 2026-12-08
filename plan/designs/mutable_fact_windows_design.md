@@ -143,9 +143,13 @@ In particular:
 - Dated and undated claims can describe the same event or tenure.
 - Claim temporal kinds can help explain testimony to the model. No copied fact
   category can veto a supported identity or update.
-- High-confidence semantic adjudication can attach evidence, create a distinct
-  fact, revise a fact, cap a predecessor, or preserve incompatible testimony.
-  Existing confidence thresholds and conservative coexistence rules still apply.
+- High-confidence streaming adjudication (`FactAdjudicator` over `SystemOnePort`,
+  D126/D175) attaches supporting or contradicting evidence to one matched fact,
+  replaces or clears that matched fact's window from the incoming claim, or
+  creates a distinct `NEW` fact; existing confidence thresholds and
+  conservative coexistence rules still apply. Multi-fact predecessor caps and
+  multi-claim window synthesis belong to D140 §8.2 `FactWindowReviewer` and
+  writer-level `apply_fact_decision.py` primitives (§3.1–§3.2).
 - A claim that occurs in versions with declared effective periods (D140) is shown
   with its **in-force intervals** — the union of those versions' intervals — as
   another dated input, beside the claim's own dates. It can justify or bound a
@@ -180,8 +184,13 @@ date-correction queue, operation taxonomy or review workflow is required.
 
 Changing a window requires a nonempty rationale and at least one admissible
 claim supplied to the adjudicator. Validate target membership, evidence scope,
-UTC values and interval shape. The model may infer dates from wording and
-several claims; an endpoint need not equal a single extracted timestamp.
+UTC values and interval shape. On the streaming Decision-API path (D126/D175),
+`window_action` updates only the single matched target's window from the
+incoming claim's own dates or single in-force interval (`use_claim`) or clears
+it (`clear`); multi-claim date synthesis across a fact's evidence belongs to
+D140 §8.2 `FactWindowReviewer` (`REVIEW_FACT_WINDOWS`), while
+`apply_fact_decision.py` retains the general grounded window-replacement writer
+contract.
 
 The transcript records before/after values and supporting claims in the same
 transaction as the changed fact and evidence. An evidence attachment does not

@@ -981,8 +981,10 @@ the attempt it was before D140: same inputs, same fingerprint, no extra model ca
 
 **How Decision-API adjudication dates periodised facts (D126, D175).** Ordinary fact
 adjudication runs exclusively on `SystemOnePort` (D175; single-assertion placement with
-`updates = ()`). Its deterministic period rule applies both on `use_claim` for a matched fact
-and on every new fact it records, including the first:
+`updates = ()`). Its deterministic period rule applies on `use_claim` for a matched fact, on
+the first-fact empty-candidate shortcut, and on high-confidence `NEW` cases (the sub-floor
+coexistence path leaves `window = None`, matching
+[System One fact adjudication §4](jev_adjudication_design.md#4-response-translation-and-writer-contract)):
 - **First fact (no candidates):** for an undated attempt, `prepare()` short-circuits to
   `_sole_new_fact` (`method="novelty_gate"`). For a periodised attempt, `prepare()` leaves
   `decision=None` so `_adjudicate_jev()` short-circuits locally via `_jev_new_fact()` (still

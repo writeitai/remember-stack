@@ -215,13 +215,13 @@ content-free (status, typed error code/flag, field name/expected constraint,
 validated serving model ID, route, and request ID only — never raw response
 bodies, transport exception prose, JSON fragments, or rejected provider output
 values; in-memory `jev_model_unknown` classification populates a typed
-attribute on `ProviderCallError` before redaction, both adapters ensure neither
-`__cause__` nor `__context__` carries a raw exception — e.g., raising outside
-the `except` block or clearing `__context__ = None` alongside `from None` — and
-both validate `body["model"]` against the requested/configured route model via
-`jev_served_as_requested` / strict `typesafe/jev-*` family grammar or
-configured `backup_model` before persisting usage) so an error, invalid HTTP
-200 answer, or forged/slug-shaped model field echoing document B's metadata
+attribute on `ProviderCallError` before redaction, both adapters capture typed
+status/error fields inside `except` and raise the sanitized exception
+**outside** the `except` block so neither `__cause__` nor `__context__` carries
+a raw exception, and both validate `body["model"]` against the
+requested/configured route model via `jev_served_as_requested` / strict
+`typesafe/jev-*` family grammar or configured `backup_model` before persisting
+usage) so an error, invalid HTTP 200 answer, or forged/slug-shaped model field echoing document B's metadata
 while processing document A cannot persist B's data outside forget ownership.
 Because fact adjudication runs exclusively on `SystemOnePort` (D175) and neither
 `TypeSafeSystemOneClient` nor `OpenAIDecisionsClient` calls
@@ -238,7 +238,8 @@ apply. No new data store, model call, lock spanning inference or scheduler.
   handles. Stale replies fail the existing attempt/CAS/fingerprint checks.
 - Compare semantic field membership before/after projection, including identical
   text in different sources, attributed/withdrawn claims and correction witnesses.
-- Exercise support moves, new handles, explicit date clearing, contradictions,
+- Exercise writer-level (`apply_fact_decision.py`) support moves alongside
+  streaming-adjudication new handles, explicit date clearing, contradictions,
   snapshot changes, source deletion and late provider answers under PostgreSQL,
   including D174 hide-to-sweep tests (a new attempt on a surviving document
   during hide-to-sweep emits bare `{"handle": "S<n>"}` for the hidden source,
