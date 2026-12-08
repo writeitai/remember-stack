@@ -8837,11 +8837,6 @@ every failure; a central code registry.
 
 ## D159. Archive and forget replace delete; forget hides at once and sweeps until clean
 
-**Amended by [D173](#d173-a-forgotten-document-leaves-nothing-a-storage-capture-must-match)**
-(2026-12-08): no row that the sweep keeps names an object it erases. This adds
-one clause, the transcript locator of a kept superseded K compilation.
-Everything else in this entry stays binding.
-
 **Decision (2026-11-24, owner).** A caller has exactly two ways to remove a document's
 contribution, on the API, SDK, CLI and MCP; the public delete is removed outright (pre-launch,
 no deprecation).
@@ -9818,51 +9813,57 @@ and the binding rule in
 
 ## D173. A forgotten document leaves nothing a storage capture must match
 
-**Date.** 2026-12-08. **Amends.** [D152](#d152-engine-owned-storage-capture-consumes-complete-provider-evidence)
-and [D159](#d159-archive-and-forget-replace-delete-forget-hides-at-once-and-sweeps-until-clean).
-**Design.** [Storage capture §4.1](plan/designs/storage_capture_consumer_design.md#41-a-capture-during-and-after-a-forget),
-[forget §3.3](plan/designs/archive_and_forget_design.md#33-the-sweep).
+**Date.** 2026-12-08. **Amends.** [D152](#d152-engine-owned-storage-capture-consumes-complete-provider-evidence).
+**Design.** [Storage capture §4.1](plan/designs/storage_capture_consumer_design.md#41-a-capture-during-and-after-a-forget).
 **Analysis.** [Storage capture during and after a forget](plan/analysis/storage_capture_after_forget_20261208.md).
 
-**Context.** A forget retires the `content_objects` row of an original that no
-surviving version uses: it sets `purged_at` and rewrites the locator to
-`forgotten/<content hash>`, under which nothing is stored. The capture's
+**Context.** A forget (D159) retires the `content_objects` row of an original
+that no surviving version uses: it sets `purged_at` and rewrites the locator
+to `forgotten/<content hash>`, under which nothing is stored. The capture's
 reference catalog read that row as a required reference to a stored object,
 so every capture of a deployment with a completed forget refused with
 `capture_native_reference_unmatched`. The capture test had only modelled a
 soft-deleted document. Reading what a forget leaves for every other catalog
-seed found two more gaps. A superseded K compilation that the sweep keeps
-still named its erased transcript. And a capture that cut between the sweep's
-transaction and its object deletes met two engine-written artifact keys that
-its grammar did not name.
+seed found one more gap. When a sweep's object delete fails and waits for its
+retry, the document's objects are stored with no row, and three
+engine-written artifact keys were missing from the grammar that classifies
+such objects.
 
 **Decision.**
 
-1. A row is a reference only while it names an object the engine keeps. The
-   capture catalog seeds a raw original only where `purged_at IS NULL`. The
-   forget sweep clears the transcript locator of a compilation row it keeps.
-2. An object that a forget has not deleted yet is classified by the writer
+1. A retired original is not a reference. The catalog seeds a raw original
+   unless its row is retired and no surviving version uses its content, which
+   is the sweep's own condition for retiring a row. A retired row that a
+   surviving version still uses is a lost original and still refuses the
+   capture.
+2. An object that a sweep has not deleted yet is classified by the writer
    grammar like any other object that no row names: observed, in no
-   component. The class `artifacts.unregistered_representation` covers every
-   file the engine writes under a version's artifact prefix except
-   checkpoints, which adds the structure sidecar and the supplied reference
-   body.
-3. A capture tells its receiver nothing about a forget. The forgotten
-   version's ingest outcome stays a terminal member, unchanged.
+   component. The grammar names every file the engine writes under a
+   version's artifact prefix, which adds the structure sidecar, its earlier
+   location and the supplied reference body, and it accepts every upload id
+   that upload registration accepts.
+3. A capture tells its receiver nothing about a forget. A committed ingest
+   outcome of the forgotten version stays a terminal member, unchanged.
 
 **Alternatives.** *Seed the retired row as a non-required reference.*
 Rejected: nothing can ever match it. *Delete the row in the sweep.* Rejected:
 a later ingest of the same bytes locks that row, which decides its race with
 the sweep. *Let a capture skip unmatched references or unknown keys.*
 Rejected: a lost object would be measured as zero. *Read the forget record in
-the capture.* Rejected: `purged_at` already says the bytes are gone.
+the capture.* Rejected: the row itself says it is retired. *Skip every row
+whose `purged_at` is set.* Rejected: data upgraded from the earlier forget
+(D74) can hold a retired row that an archived document still uses, and that
+loss must not pass.
 
-**Consequences.** A deployment that has forgotten documents is captured, and
-a cut that falls inside a sweep completes. A row that is not retired and
-whose object is missing still refuses the capture, and so does a store item
-whose key the grammar does not name. No native class is added or renamed, so
-the classification and mapping documents of an accepted profile are
-unchanged. The installed catalog function changes and is reinstalled with the
-release, as for every release. No wire contract, member kind or digest domain
-changes. No reuse key, component version or ingestion identity changes
-(CLAUDE.md Rule 4).
+**Consequences.** A deployment that has forgotten documents is captured. A
+row that is not retired and whose object is missing still refuses the
+capture, and so does a store item whose key the grammar does not name. A
+capture can still be unavailable when a sweep deletes objects in the minutes
+after its cut, because the consumer reads object names and manifest bodies
+from the stores after the cut; the next cut is taken (design §6). K is
+outside this decision: the managed adapter refuses a deployment with a K
+repository. No native class is added or renamed. The profile's digests change
+with the source digest, as for every release. The installed catalog function
+changes and is reinstalled with the release. No wire contract, member kind or
+digest domain changes. No reuse key, component version or ingestion identity
+changes (CLAUDE.md Rule 4).

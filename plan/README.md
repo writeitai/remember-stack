@@ -167,7 +167,7 @@ matching and exact storage evidence acknowledgement, see the
 substrate evidence boundary without adopting the broader financial-permission
 proposal or claiming that capture is implemented or qualified.
 [D173](../decisions.md#d173-a-forgotten-document-leaves-nothing-a-storage-capture-must-match)
-states what a forget leaves for a capture, at any point of the forget: see
+states what a capture does with what a forget leaves: see
 [§4.1](designs/storage_capture_consumer_design.md#41-a-capture-during-and-after-a-forget)
 and its [analysis](analysis/storage_capture_after_forget_20261208.md).
 

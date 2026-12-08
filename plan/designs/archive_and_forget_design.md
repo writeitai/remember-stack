@@ -203,19 +203,14 @@ success, so a sweep can be interrupted and run again at any point.
      original under its own key. Retired objects are purged in step 2. A retired row names no
      object: its `purged_at` is set and its locator becomes `forgotten/<content hash>`, a
      marker under which nothing is ever stored. A reader that needs the bytes or their
-     size must skip a row whose `purged_at` is set.
+     size must skip a retired row. The storage capture does (D173,
+     [storage capture design §4.1](storage_capture_consumer_design.md#41-a-capture-during-and-after-a-forget)).
    - Clear content in rows that must stay: the document's current pointers and incoming D140
      references from other documents are unbound; metering receipts and cost rows keep their
      counts, their foreign keys to the erased document and versions are dropped before the
      versions are deleted, and a receipt keeps the erased version's UUID only as billing
      metadata so outstanding receipts are still delivered; entity-resolution audit text for entities this document touched is cleared;
      work-ledger error text of the document's work items is cleared.
-   - No kept row names an erased object (D173). Besides the retired originals above, this
-     covers a superseded compilation of a K page that no longer cites the document: the row
-     stays, and the sweep clears its summary, its suggestions and its transcript locator
-     (`session_transcript_uri`) while step 2 erases the transcript. A storage capture can
-     therefore cut at any point of a forget
-     ([storage capture design §4.1](storage_capture_consumer_design.md#41-a-capture-during-and-after-a-forget)).
 2. **Objects.** Delete every object (and every retained object version) under the document's
    prefix that no surviving version references (this also catches an original an ingest wrote
    but never registered), and the retired originals kept on the record or collected as opaque

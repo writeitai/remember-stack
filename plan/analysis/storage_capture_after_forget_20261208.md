@@ -3,8 +3,7 @@
 Non-binding analysis for
 [D173](../../decisions.md#d173-a-forgotten-document-leaves-nothing-a-storage-capture-must-match).
 The binding rules are in the
-[storage capture design §4.1](../designs/storage_capture_consumer_design.md#41-a-capture-during-and-after-a-forget)
-and the [forget design §3.3](../designs/archive_and_forget_design.md#33-the-sweep).
+[storage capture design §4.1](../designs/storage_capture_consumer_design.md#41-a-capture-during-and-after-a-forget).
 
 ## 1. What happened
 
@@ -49,44 +48,84 @@ of the schema. "After" means after the sweep's PostgreSQL transaction.
 | `document_structure_generations.pageindex_uri` | Deleted | Purged with the prefix | No seed |
 | `document_reference_generations.artifact_uri` | Deleted | Purged with the prefix | No seed |
 | `documents` (corpus paths and served reading) | Deleted | Folder deleted, shared navigation files rewritten | No seed |
-| `knowledge_compilations.session_transcript_uri` | Deleted for each compiled page the sweep rebuilds. **Kept** for a superseded compilation of a page that no longer cites the document; only its summary and suggestions are cleared | Transcript purged in both cases | **Would refuse**: the kept row still names the purged transcript |
-| `knowledge_plan_runs.session_transcript_uri` | All of the deployment's plan runs are deleted | Purged | No seed |
-| `knowledge_artifacts.*` | Compiled pages marked stale and rebuilt | K repository | The managed consumer refuses any K reference |
-| Terminal members (`managed_ingest_outcomes`) | Kept, unchanged. A measurement without an outcome ends as `failed`, reason `source_forgotten` | None | Members as before |
+| Terminal members (`managed_ingest_outcomes`) | Kept, unchanged | None | Members as before |
+| K: `knowledge_artifacts.git_path`, `curation_path` | The row and its paths are kept; a compiled page is marked stale | The K step deletes the compiled file until it is rebuilt | Not reached: see §3.1 |
+| K: `knowledge_compilations.session_transcript_uri` | Deleted for each compiled page the sweep rebuilds. Kept for a superseded compilation of a page that no longer cites the document; only its summary and suggestions are cleared | Transcript purged in both cases | Not reached: see §3.1 |
+| K: `knowledge_plan_runs.session_transcript_uri` | All of the deployment's plan runs are deleted | Purged | Not reached: see §3.1 |
 
-Two rows survive a sweep while naming an object the sweep erases: the retired
-original and the kept superseded compilation. The second cannot occur on the
-managed consumer today, because that consumer refuses a deployment with a K
-repository. It is the same defect and is fixed with the first.
+For the raw, artifact and corpus stores, the retired original is the only
+row that survives a sweep while naming an object the sweep erases.
 
-## 4. The window between the transaction and the purge
+### 3.1 K rows
+
+The managed adapter binds no K store. It refuses a deployment whose
+`deployments.knowledge_repo_uri` is set (`_check_native_bindings`), and a
+deployment without a K repository has no K rows. So the K rows above cannot
+reach this consumer, and D173 makes no rule for them.
+
+They are recorded here because a consumer that binds a K store would meet
+them:
+
+- A stale compiled page keeps `git_path` and `curation_path` while its file
+  is gone.
+- A kept superseded compilation still has the locator of its erased
+  transcript.
+- Writer and planner transcripts are written before their rows, and their
+  key layouts have no unreferenced class, although the profile lists
+  `artifacts.session_transcript`.
+
+## 4. Objects that outlive the sweep's transaction
 
 One sweep commits its PostgreSQL transaction, then refreshes the profiles of
 entities it cleared (model calls), then purges objects from the raw and
 artifact stores, then deletes the corpus folder (`ForgetHandler.sweep`). If a
-purge fails, the next sweep retries it after a delay. A capture that cuts in
-between sees the document's objects with no row.
+purge fails, a later sweep retries it; the delay doubles per failure, from
+the quiet period up to 64 times it. Until the purge succeeds the document's
+objects are stored and no row names them.
 
 The consumer classifies a store item that no reference names by the engine's
-own key grammar (`_unreferenced_class`). For a document in this window:
+own key grammar (`_unreferenced_class`). For such a document:
 
 | Object | Grammar today |
 | --- | --- |
-| Raw original, direct upload | `raw.unregistered_original`, `raw.unregistered_upload` |
+| Raw original | `raw.unregistered_original` |
+| Direct upload `uploads/<id>` | `raw.unregistered_upload` when the id has exactly 32 characters. Upload registration accepts 16 to 128 (`workers/e0.py`). **Other lengths refuse.** |
 | `document.md`, `blocks.json`, `conversion.json`, `meta.json`, `source_map.json`, `media/…` | `artifacts.unregistered_representation` |
 | Conversion checkpoints | `artifacts.conversion_checkpoint` |
 | Corpus folder files, shared navigation | `corpus.incomplete_or_orphan`, `corpus.navigation` |
-| Structure sidecar `…/<representation>/structure/<generation>/pageindex.json` | **None: refuses** with `capture_writer_class_unknown` |
-| Supplied reference body `…/<content hash>/references/<input hash>.ndjson` | **None: refuses** with `capture_writer_class_unknown` |
+| Structure sidecar `<document>/<content hash>/<representation>/structure/<generation>/pageindex.json` | **None: refuses** with `capture_writer_class_unknown` |
+| Earlier sidecar location `<document>/<content hash>/<representation>/pageindex.json`, which the D79 migration kept as the locator of generations that existed then | **None: refuses** |
+| Supplied reference body `<document>/<content hash>/references/<input hash>.ndjson` | **None: refuses** |
 
-Every converted document has a structure sidecar, so a cut in this window
-refuses for almost any forgotten document. The window is normally seconds to
-a few minutes per sweep. The reference body has a second way to be
-unreferenced: it is written before its row, so a worker that stops in between
-leaves it until the retry.
+Every converted document has a structure sidecar. So while a forgotten
+document's objects wait for a retried purge, every capture of the deployment
+refuses. The reference body has a second way to be unreferenced: it is
+written before its row, so a worker that stops in between leaves it until the
+retry.
 
-These two keys are written by `workers/e0.py` and `spine/references.py`. They
-are engine writer grammar that the consumer's list missed, not unknown files.
+These keys are written by `workers/e0.py` and `spine/references.py`. They are
+engine writer grammar that the consumer's list missed, not unknown files.
+
+### 4.1 What the grammar cannot fix
+
+The provider's evidence lists the objects that existed at the cut by opaque
+path identity, without names. The consumer derives the identity of each key
+it knows from a row. For the remaining items it lists the stores' current
+keys after the cut, and it reads conversion manifests from the stores after
+the cut. An object that existed at the cut and is deleted before those reads
+therefore has no name, or no body, and the capture refuses
+(`capture_original_item_unmatched`, `capture_manifest_read_unavailable`).
+
+A sweep that deletes objects in the minutes after a cut has this effect, with
+or without the changes of D173. Design §6 already settles it: a failed cut is
+not repaired and the next cut is taken. Closing it would need the names of
+deleted objects from somewhere other than the stores, which the erasure
+contract does not keep. A sweep's deletes are short, so the exposure is a cut
+that coincides with one.
+
+The same holds for a row that is committed before its object is written. The
+structure stage records a generation and then uploads its sidecar; a cut in
+between refuses with `capture_native_reference_unmatched`.
 
 ## 5. Alternatives
 
@@ -102,23 +141,32 @@ are engine writer grammar that the consumer's list missed, not unknown files.
    for a class. Rejected. A lost object would then be measured as zero, which
    is the failure the two checks exist to prevent.
 4. **Make the capture read the forget record** and subtract what it lists.
-   Rejected. It couples the capture to forget's bookkeeping and is not needed:
-   `purged_at` already says the bytes are gone, and three other readers use
-   it that way (corpus export, the work ledger, re-ingest).
-5. **Chosen.** A row is a reference only while it names a kept object: the
-   catalog skips retired originals, and the sweep clears the transcript
-   locator of a compilation it keeps. Objects not yet purged are classified
-   by the writer grammar, completed with the two missing keys.
+   Rejected. It couples the capture to forget's bookkeeping and is not
+   needed: the row itself says that it is retired.
+5. **Skip every row whose `purged_at` is set.** Rejected as too wide. The
+   sweep retires a row only when no surviving version uses its content, and
+   an ingest that attaches to a retired row revives it. So a retired row with
+   a surviving version cannot arise from the current forget. It can exist in
+   data upgraded from the earlier forget (D74), which did not count a
+   soft-deleted lineage as a user of shared bytes; the archive migration then
+   made that lineage a readable archived document. Its original is lost, and
+   a capture that skipped the row would pass over the loss.
+6. **Chosen.** The catalog skips a row only when it is retired and no
+   surviving version uses its content, which is the sweep's own condition for
+   retiring it. Objects that outlive the sweep's transaction are classified
+   by the writer grammar, completed with the missing keys.
 
 ## 6. What the receiver needs
 
 Nothing. A capture states what is stored at its cut; it is not a list of
 changes. A purged original is absent from the reference members and its bytes
-are absent from `canonical_object`. The terminal outcome of its ingest is
-still a committed row, so it stays a terminal member with the same identity
-and receipt digest, and the receiver matches it to the receipt it already
-holds. No member kind, field, contract or digest domain changes.
+are absent from `canonical_object`. A forget neither changes nor removes a
+committed outcome row, so its terminal member keeps its identity and receipt
+digest, and the receiver matches it to the receipt it holds. No member kind,
+field, contract or digest domain changes.
 
-The classification rules do not change either: no native class is added or
-renamed, so the classification and mapping digests of an accepted profile are
-the same. The source digest changes, as it does with every release.
+No native class is added or renamed, so the rules of the classification and
+mapping documents are the same. Their digests change, because the
+classification document binds the source digest and the mapping document
+binds the classification digest. That happens with every release; the
+operator generates and registers the new release's profile as usual.
