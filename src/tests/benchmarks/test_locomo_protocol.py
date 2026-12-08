@@ -523,11 +523,11 @@ def test_answer_agent_prompt_temporal_and_attribute_discipline_rules() -> None:
         )
 
 
-def test_full_v49_keeps_the_d166_identity_environment_and_bindings(
+def test_full_v49_pins_the_identity_environment_and_bindings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """LoCoMo design §5.1: auto-merge on and the flip's thresholds and order
-    rule, pinned explicitly in one environment, and the readiness bindings
+    """LoCoMo design §5.1: auto-merge on, the order rule and both merge bars,
+    pinned explicitly in one environment, and the readiness bindings
     that environment produces; ``guarded_merge_accept`` stays unset."""
     for name in IDENTITY_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
@@ -541,6 +541,11 @@ def test_full_v49_keeps_the_d166_identity_environment_and_bindings(
     assert composed.auto_merge_enabled is True
     assert composed.ask_both_orders is True
     assert (composed.merge_threshold, composed.different_threshold) == (0.8, 0.9)
+    assert composed.same_name_merge_threshold == 0.6
+    assert (
+        IDENTITY_ENVIRONMENT["REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD"]
+        == "0.6"
+    )
     assert composed.guarded_merge_accept is None
     assert IDENTITY_ENVIRONMENT.items() <= INGEST_ENVIRONMENT.items()
     assert composed.bindings().items() <= EXPECTED_INGEST_MODEL_BINDINGS.items()

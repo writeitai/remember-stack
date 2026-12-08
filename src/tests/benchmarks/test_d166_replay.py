@@ -4,14 +4,19 @@
 import argparse
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 from uuid import UUID
 
 from benchmarks.d166_calibration import __main__ as cli
+from benchmarks.d166_calibration import replay
 from benchmarks.d166_calibration.replay import _one_closure
 from benchmarks.d166_calibration.replay import CallLimitReachedError
 from benchmarks.d166_calibration.replay import CappedSystemOne
 from benchmarks.d166_calibration.replay import store_labels
 import pytest
+
+from rememberstack.adapters.testing import FakeModelProvider
+from rememberstack.adapters.testing import RecordingSystemOne
 
 _A = UUID("00000000-0000-0000-0000-00000000000a")
 _B = UUID("00000000-0000-0000-0000-00000000000b")
@@ -65,6 +70,44 @@ def test_one_closure_needs_both_entities_on_one_active_root() -> None:
     assert not _one_closure(pair=pair, root={_A: _A, _B: _B})
     # entities absent from the store are not a merge
     assert not _one_closure(pair=pair, root={})
+
+
+def test_replay_reports_and_binds_the_shipped_same_name_bar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = MagicMock()
+    execute = engine.connect.return_value.__enter__.return_value.execute
+    execute.return_value.scalar_one.return_value = _A
+    monkeypatch.setenv("REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD", "0.75")
+    monkeypatch.setattr(replay, "identity_convergence_held", lambda **_: False)
+    monkeypatch.setattr(replay, "prepare_identity_convergence", lambda **_: None)
+    monkeypatch.setattr(
+        replay,
+        "_closures",
+        lambda **_: replay._Closures(root={}, members={}, duplicates={}),
+    )
+    monkeypatch.setattr(replay, "_merges", lambda **_: {})
+    settled = MagicMock()
+    settled.as_dict.return_value = {"settled": True, "stopped_because": None}
+    monkeypatch.setattr(replay, "converge_identities", lambda **_: settled)
+
+    report = replay.replay_store(
+        engine=engine,
+        store="conv-1",
+        fixture=[],
+        systemone=CappedSystemOne(
+            client=RecordingSystemOne(script=MagicMock(side_effect=AssertionError)),
+            max_calls=1,
+        ),
+        wire_model="typesafe/jev-1.14",
+        model_provider=FakeModelProvider(),
+        embedding_model="fake-embed",
+        max_wait_s=60.0,
+    )
+    assert report["settings"]["same_name_merge_threshold"] == 0.60
+    query, parameters = execute.call_args.args
+    assert query is replay.CURRENT_GUARD_REFUSALS
+    assert parameters["same_name_merge_threshold"] == 0.60
 
 
 @pytest.mark.parametrize(

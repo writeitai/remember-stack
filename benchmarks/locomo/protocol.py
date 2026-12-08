@@ -62,17 +62,19 @@ IDENTITY_ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
         "REMEMBERSTACK_IDENTITY_ASK_BOTH_ORDERS": "true",
         "REMEMBERSTACK_IDENTITY_JEV_RELEASE": "jev-1.14",
         "REMEMBERSTACK_IDENTITY_MERGE_THRESHOLD": "0.8",
+        "REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD": "0.6",
         "REMEMBERSTACK_IDENTITY_DIFFERENT_THRESHOLD": "0.9",
     }
 )
 """The one identity environment setup, the workers and the settle command share
-(LoCoMo design §5.1): the D166 flip's values, pinned explicitly.
+(LoCoMo design §5.1): the D166 flip's values and the D172 same-name bar.
 ``guarded_merge_accept`` stays unset, which the bindings below also pin."""
 IDENTITY_SETTINGS: Final = IdentityConvergenceSettings.model_construct(
     auto_merge_enabled=True,
     ask_both_orders=True,
     jev_release="jev-1.14",
     merge_threshold=0.8,
+    same_name_merge_threshold=0.6,
     different_threshold=0.9,
     guarded_merge_accept=None,
 )

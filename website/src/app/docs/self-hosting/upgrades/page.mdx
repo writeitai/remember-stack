@@ -243,6 +243,26 @@ from both sides stay visible under the survivor. To keep the dry run, set
 `REMEMBERSTACK_IDENTITY_AUTO_MERGE_ENABLED=false` before the upgrade. See
 [merges and reversibility](/docs/concepts/entities#merges-and-reversibility).
 
+### Identity merges for entities that share a name
+
+The release that brings the same-name merge threshold
+(`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD`, default `0.60`) changes
+the identity generation, so the first `setup` after the upgrade queues every
+entity with a published profile for one check. The upgrade by itself asks no
+stored verdict again: for a pair the job nominates, a stored verdict that
+still matches is applied under the new rules without a Jev call. Two entities
+with the same canonical name whose stored `same` verdict reaches 0.60, or
+which the hub guard had kept apart, therefore merge when the job nominates
+them again. To keep the threshold of such pairs at 0.80, set
+`REMEMBERSTACK_IDENTITY_SAME_NAME_MERGE_THRESHOLD=0.8` before the upgrade;
+the hub guard is not applied to them at any value.
+
+The check is not free of Jev calls. The job asks about pairs it has never
+compared, including pairs nominated because equally similar spellings now
+rank oldest first, and it asks again when a stored verdict no longer matches,
+for example after a merge changed a profile. See
+[merges and reversibility](/docs/concepts/entities#merges-and-reversibility).
+
 ### Conservative recognition
 
 The release that brings conservative recognition (resolver

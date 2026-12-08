@@ -1258,6 +1258,53 @@ def test_spelling_and_vector_nomination_with_filters(database_engine: Engine) ->
     assert "spelling" in ",".join(nominated)
 
 
+def test_spelling_nomination_prefers_the_oldest_equal_matches(
+    database_engine: Engine,
+) -> None:
+    world = _World(database_engine, vector_candidates=0)
+    roots = sorted(
+        (world.entity("Caroline", key=f"root-{index}") for index in range(12)),
+        key=lambda entity_id: entity_id.int,
+        reverse=True,
+    )
+    with database_engine.begin() as connection:
+        for index, entity_id in enumerate(roots):
+            connection.execute(
+                text("UPDATE entities SET created_at = :created WHERE entity_id = :e"),
+                {"e": entity_id, "created": datetime(2026, 1, index + 2, tzinfo=UTC)},
+            )
+    world.publish()
+    job = world.job()
+    sources = dict.fromkeys(roots, frozenset({"caroline"}))
+    _, pairs = job._nominate(  # pyright: ignore[reportPrivateUsage]
+        deployment_id=_DEPLOYMENT, sources=sources
+    )
+    for source in roots:
+        nominated = {
+            high if low == source else low
+            for (low, high), pair in pairs.items()
+            if source in pair.sources
+        }
+        assert nominated == set([root for root in roots if root != source][:10])
+    assert canonical_pair(*roots[-2:]) not in pairs
+
+    older_aliases = [
+        world.entity(f"Person {index}", aliases=("Caroline",)) for index in range(10)
+    ]
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE entities SET created_at = :created WHERE entity_id = ANY(:ids)"
+            ),
+            {"ids": older_aliases, "created": datetime(2026, 1, 1, tzinfo=UTC)},
+        )
+    world.publish(*older_aliases)
+    _, pairs = job._nominate(  # pyright: ignore[reportPrivateUsage]
+        deployment_id=_DEPLOYMENT, sources={roots[0]: frozenset({"caroline"})}
+    )
+    assert set(pairs) == {canonical_pair(roots[0], alias) for alias in older_aliases}
+
+
 # --- 4. the pair decision log -----------------------------------------------
 
 
@@ -1562,6 +1609,87 @@ def test_eight_fragments_split_across_batches_converge_in_seven_runs(
     assert all(survivor == fragments[0] for survivor, _ in world.merges())
 
 
+@pytest.mark.parametrize(("same_name", "score"), [(True, 0.70), (False, 0.98)])
+def test_eight_hubs_merge_only_when_they_share_a_name(
+    database_engine: Engine, same_name: bool, score: float
+) -> None:
+    world = _World(
+        database_engine, batch_entities=4, vector_candidates=0, merge_threshold=0.80
+    )
+    names = ["Caroline" if same_name else f"Caroline {n}" for n in range(8)]
+    fragments = [
+        world.entity(
+            name,
+            aliases=("Caroline",) if not same_name else (),
+            documents=4,
+            key=f"root-{n}",
+        )
+        for n, name in enumerate(names)
+    ]
+    for left in names:
+        for right in names:
+            world.script.set(left, right, _answer("same", score))
+    world.publish()
+    document_reads: list[str] = []
+
+    def capture(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        if "SELECT DISTINCT per_member.doc_id" in statement:
+            document_reads.append(statement)
+
+    event.listen(database_engine, "before_cursor_execute", capture)
+    try:
+        for run in range(7 if same_name else 2):
+            report = world.run()
+            assert report.merges == int(same_name), run
+    finally:
+        event.remove(database_engine, "before_cursor_execute", capture)
+    if same_name:
+        assert {world.root_of(root) for root in fragments} == {fragments[0]}
+        assert {absorbed for _, absorbed in world.merges()} == set(fragments[1:])
+        assert all(
+            world.outcome(fragments[0], root) == ("merged", None, None)
+            for root in fragments[1:]
+        )
+        assert not document_reads
+        assert _current_refusals(world) == []
+    else:
+        assert {world.root_of(root) for root in fragments} == set(fragments)
+        assert world.merges() == []
+        assert document_reads
+        assert len(_current_refusals(world)) == 28
+        assert {kind for _, _, kind in _current_refusals(world)} == {"hub"}
+    assert world.review_items() == 0
+
+
+@pytest.mark.parametrize("both_sources", [True, False])
+def test_a_same_name_merge_leaves_a_waiting_other_name_pair_for_a_new_verdict(
+    database_engine: Engine, both_sources: bool
+) -> None:
+    world = _World(database_engine, vector_candidates=0, merge_threshold=0.80)
+    a = world.entity("Caroline")
+    b = world.entity("CAROLINE", aliases=("Cameron",))
+    c = world.entity("Cameron")
+    world.publish()
+    world.script.set("Caroline", "CAROLINE", _answer("same", 0.65))
+    world.script.set("CAROLINE", "Cameron", _answer("same", 0.86))
+    if not both_sources:
+        with database_engine.begin() as connection:
+            connection.execute(text("DELETE FROM identity_check_requests"))
+        _requeue(world, b)
+    else:
+        world.run()
+    assert world.merges() == [(a, b)]
+    assert world.outcome(b, c) == (None, None, None)
+    assert (c in world.requests()) is both_sources
+    assert world.root_of(c) == c
+    calls = len(world.jev.calls)
+    world.script.set("Caroline", "Cameron", _answer("same", 0.86))
+    world.run()
+    assert frozenset({"Caroline", "Cameron"}) in _pair_calls(world.jev)[calls:]
+    assert world.merges() == [(a, b), (a, c)]
+    assert world.outcome(b, c) == (None, None, None)
+
+
 def test_guard_refused_anchor_pair_is_recorded_and_next_best_merges(
     database_engine: Engine,
 ) -> None:
@@ -1631,6 +1759,7 @@ def _current_refusals(world: _World) -> list[tuple[UUID, UUID, str]]:
                 {
                     "deployment_id": _DEPLOYMENT,
                     "merge_threshold": world.settings.merge_threshold,
+                    "same_name_merge_threshold": world.settings.same_name_merge_threshold,
                     "guarded_merge_accept": world.settings.guarded_merge_accept,
                     "model": "jev-1.14",
                     "question_version": "identity-pair-2026.11a",
@@ -1756,6 +1885,61 @@ def test_a_guarded_merge_accepts_at_or_above_the_bar(database_engine: Engine) ->
     assert world.root_of(y) == x
 
 
+def test_same_name_closure_refusal_replaces_an_old_hub_refusal(
+    database_engine: Engine,
+) -> None:
+    world = _World(database_engine, max_closure_members=1, merge_threshold=0.80)
+    a = world.entity("Caroline", documents=5)
+    b = world.entity("CAROLINE", documents=5)
+    world.merge_member(a, world.entity("Member One"))
+    world.merge_member(b, world.entity("Member Two"))
+    world.publish(a, b)
+    world.script.set("Caroline", "CAROLINE", _answer("same", 0.70))
+    world.run()
+    pair = canonical_pair(a, b)
+    assert world.outcome(a, b) == ("guard_refused", "closure", None)
+    assert _current_refusals(world) == [(*pair, "closure")]
+    with database_engine.begin() as connection:
+        connection.execute(text("UPDATE identity_pair_verdicts SET guard_kind = 'hub'"))
+    world.settings = world.settings.model_copy(
+        update={"name_candidates": 0, "vector_candidates": 0}
+    )
+    assert _requeue(world, a, b).pairs_nominated == 0
+    assert _current_refusals(world) == [(*pair, "hub")]
+    world.settings = world.settings.model_copy(update={"name_candidates": 10})
+    calls = len(world.jev.calls)
+    _requeue(world, a, b)
+    assert len(world.jev.calls) == calls
+    assert world.outcome(a, b) == ("guard_refused", "closure", None)
+    world.settings = world.settings.model_copy(update={"guarded_merge_accept": 0.70})
+    assert _current_refusals(world) == []
+    _requeue(world, a, b)
+    assert len(world.jev.calls) == calls
+    assert world.outcome(a, b) == ("guard_merged", "closure", 0.70)
+    assert world.merges() == [(a, b)]
+    assert world.review_items() == 0
+
+
+def test_empty_normalized_names_use_the_other_name_bar_and_hub_guard(
+    database_engine: Engine,
+) -> None:
+    world = _World(database_engine, merge_threshold=0.80)
+    a = world.entity("Caroline", documents=5)
+    b = world.entity("Carolina", documents=5)
+    with database_engine.begin() as connection:
+        connection.execute(text("UPDATE entities SET normalized_name = ''"))
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.70))
+    world.run()
+    assert world.outcome(a, b) == ("no_action", None, None)
+    world.settings = world.settings.model_copy(update={"merge_threshold": 0.70})
+    calls = len(world.jev.calls)
+    _requeue(world, a, b)
+    assert len(world.jev.calls) == calls
+    assert world.outcome(a, b) == ("guard_refused", "hub", None)
+    assert _current_refusals(world) == [(*canonical_pair(a, b), "hub")]
+
+
 def test_auto_merge_disabled_is_a_dry_run(database_engine: Engine) -> None:
     """§8.3: with auto-merge off every merge-worthy pair, collected whatever
     the setting, is evaluated without the star rule and recorded
@@ -1773,6 +1957,8 @@ def test_auto_merge_disabled_is_a_dry_run(database_engine: Engine) -> None:
     k2 = world.entity("Kate R", documents=5)
     x = world.entity("Melanie")
     y = world.entity("Melanie Y")
+    s1 = world.entity("Dana", documents=5)
+    s2 = world.entity("DANA", documents=5)
     world.publish()
     for left, right in (
         ("Caroline", "Carolina"),
@@ -1783,6 +1969,7 @@ def test_auto_merge_disabled_is_a_dry_run(database_engine: Engine) -> None:
         world.script.set(left, right, _answer("same", 0.97))
     world.script.set("Gina", "Gina R", _answer("same", 0.995))
     world.script.set("Kate", "Kate R", _answer("same", 0.98))
+    world.script.set("Dana", "DANA", _answer("same", 0.70))
 
     def keep_apart(left: str, right: str) -> None:
         if {left, right} == {"Melanie", "Melanie Y"}:
@@ -1816,6 +2003,7 @@ def test_auto_merge_disabled_is_a_dry_run(database_engine: Engine) -> None:
         assert world.outcome(*pair) == ("would_merge", None, None)
     assert world.outcome(h1, h2) == ("would_merge", "hub", 0.99)
     assert world.outcome(k1, k2) == ("guard_refused", "hub", 0.99)
+    assert world.outcome(s1, s2) == ("would_merge", None, None)
     assert world.outcome(x, y) == ("no_action", None, None)
     assert {x, y} <= set(world.requests())  # the skip: not reached
     assert {a, b, c, h1, h2, k1, k2}.isdisjoint(world.requests())
@@ -2069,6 +2257,7 @@ def test_an_overlapping_skip_leaves_another_runs_merge_outcome_intact(
         key_hash="k",
         state_hash=str(merged["state_hash"]),
         answer=PairAnswer("same", 0.99, 0.005, 0.005, 0.99),
+        orders_asked=int(merged["orders_asked"]),
         nominated_by=("spelling",),
         decided_at=merged["decided_at"],
         outcome=None,  # what the overlapping run read before the merge
@@ -2687,19 +2876,24 @@ def test_backoff_slot_never_wakes_before_retry_and_parked_enqueues_nothing(
 # --- 22. order rule ------------------------------------------------------------------
 
 
-def test_both_orders_disagreeing_yield_insufficient(database_engine: Engine) -> None:
-    """With ask_both_orders a merge needs both orders above the threshold."""
-    world = _World(database_engine, ask_both_orders=True)
+@pytest.mark.parametrize("reverse_choice", ["different", "insufficient"])
+def test_both_orders_disagreeing_yield_insufficient(
+    database_engine: Engine, reverse_choice: str
+) -> None:
+    """The lower answer must reach the applicable bar when both answers say same."""
+    world = _World(
+        database_engine, ask_both_orders=True, same_name_merge_threshold=0.60
+    )
     world.entity("Caroline")
-    world.entity("Carolina")
+    world.entity("CAROLINE")
     world.publish()
     low_name, high_name = (
-        ("Caroline", "Carolina")
-        if world.ids["Caroline"].int < world.ids["Carolina"].int
-        else ("Carolina", "Caroline")
+        ("Caroline", "CAROLINE")
+        if world.ids["Caroline"].int < world.ids["CAROLINE"].int
+        else ("CAROLINE", "Caroline")
     )
     world.script.ordered[(low_name, high_name)] = _answer("same", 0.99)
-    world.script.ordered[(high_name, low_name)] = _answer("insufficient", 0.6)
+    world.script.ordered[(high_name, low_name)] = _answer(reverse_choice, 0.9)
     world.run()
     assert len(world.jev.calls) == 2
     assert world.merges() == []
@@ -2708,17 +2902,76 @@ def test_both_orders_disagreeing_yield_insufficient(database_engine: Engine) -> 
             text("SELECT choice, orders_asked FROM identity_pair_verdicts")
         ).one()
     assert (choice, orders) == ("insufficient", 2)
-    world.script.ordered[(high_name, low_name)] = _answer("same", 0.97)
-    with database_engine.begin() as connection:
-        connection.execute(text("UPDATE identity_pair_verdicts SET model = 'old'"))
-        request_identity_checks_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            entity_ids=(world.ids["Caroline"],),
-            interval_s=_HOUR,
-        )
+    for score in (0.59, 0.60):
+        world.script.ordered[(high_name, low_name)] = _answer("same", score)
+        with database_engine.begin() as connection:
+            connection.execute(text("UPDATE identity_pair_verdicts SET model = 'old'"))
+        _requeue(world, world.ids["Caroline"])
+        row = world.verdict(world.ids["Caroline"], world.ids["CAROLINE"])
+        assert (row["choice"], row["p_same"], row["orders_asked"]) == ("same", score, 2)
+        assert len(world.merges()) == int(score == 0.60)
+    assert len(world.jev.calls) == 6
+
+
+def test_forward_different_and_insufficient_are_stored_with_one_order(
+    database_engine: Engine,
+) -> None:
+    world = _World(database_engine, ask_both_orders=True, vector_candidates=0)
+    a = world.entity("Caroline")
+    b = world.entity("Carolina")
+    c = world.entity("Nate")
+    d = world.entity("Nathan")
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("different", 0.90))
+    world.script.set("Nate", "Nathan", _answer("insufficient", 0.85))
     world.run()
-    assert len(world.merges()) == 1
+    assert len(world.jev.calls) == 2
+    different = world.verdict(a, b)
+    assert (
+        different["choice"],
+        different["p_different"],
+        different["orders_asked"],
+    ) == ("different", 0.90, 1)
+    assert world.outcome(a, b) == ("pair_different", None, None)
+    assert _count(database_engine, "SELECT count(*) FROM resolution_exclusions") == 1
+    insufficient = world.verdict(c, d)
+    assert (
+        insufficient["choice"],
+        insufficient["p_insufficient"],
+        insufficient["orders_asked"],
+    ) == ("insufficient", 0.85, 1)
+    _add_alias(database_engine, a, "Caro")
+    assert _requeue(world, a).pairs_nominated == 0
+    assert len(world.jev.calls) == 2
+    assert world.verdict(a, b) == different
+    _add_observation(database_engine, a, "Caroline adopted a dog")
+    world.publish(a)
+    assert world.run().pairs_asked == 1
+    assert len(world.jev.calls) == 3
+    assert world.verdict(a, b)["decided_at"] > different["decided_at"]
+
+
+def test_a_failed_reverse_order_stores_no_verdict(database_engine: Engine) -> None:
+    world = _World(database_engine, ask_both_orders=True)
+    a = world.entity("Caroline")
+    b = world.entity("Carolina")
+    reverse_first = "Caroline" if a.int > b.int else "Carolina"
+    world.publish()
+    world.script.set("Caroline", "Carolina", _answer("same", 0.99))
+
+    def reject_reverse(first: str, second: str) -> None:
+        del second
+        if first == reverse_first:
+            raise ProviderCallError("rejected", status_code=400)
+
+    world.script.side_effect = reject_reverse
+    report = world.run()
+    assert len(world.jev.calls) == 2
+    assert report.pairs_asked == 1 and report.pairs_recorded == 0
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 0
+    assert world.merges() == []
+    assert set(world.requests()) == {a, b}
+    assert {row["failed_attempts"] for row in world.requests().values()} == {1}
 
 
 # --- measured-shape load test ---------------------------------------------------------
@@ -3187,6 +3440,7 @@ def _verdicts_on_current_state(
                 key=(low, high), roots=roots, aliases=aliases, salient=salient
             ),
             answer=answer,
+            orders_asked=1,
             nominated_by=("spelling",),
         )
         for low, high in keys
@@ -3203,12 +3457,12 @@ def _apply_verdicts(
     observed: dict[tuple[UUID, UUID], Any] | None = None,
 ) -> frozenset[tuple[UUID, UUID]]:
     """One batch apply statement in its own transaction; the pairs written."""
-    del roots  # the statement reads the roots it locks
     with engine.begin() as connection:
         written = job._apply(  # pyright: ignore[reportPrivateUsage]
             connection=connection,
             deployment_id=_DEPLOYMENT,
             verdicts=verdicts,
+            roots=roots,
             fresh=frozenset((v.low, v.high) for v in verdicts),
             observed=observed or {(v.low, v.high): None for v in verdicts},
             state=state
@@ -3836,24 +4090,30 @@ def test_gather_matches_a_per_lemma_oracle(database_engine: Engine) -> None:
         connection.execute(text("ANALYZE aliases"))
 
 
-def test_probabilities_round_trip_at_the_thresholds(database_engine: Engine) -> None:
+@pytest.mark.parametrize(
+    ("other_name", "score"), [("Carolina", 0.9500000001), ("CAROLINE", 0.6000000001)]
+)
+def test_probabilities_round_trip_at_the_thresholds(
+    database_engine: Engine, other_name: str, score: float
+) -> None:
     """§6: stored probabilities compare exactly as the fresh answer did."""
     world = _World(
         database_engine,
         auto_merge_enabled=False,
         merge_threshold=0.95000000005,
+        same_name_merge_threshold=0.60000000005,
         different_threshold=0.90000000005,
     )
     caroline = world.entity("Caroline")
-    world.entity("Carolina")
+    other = world.entity(other_name)
     nate = world.entity("Nate")
     world.entity("Nathan")
     world.publish()
-    world.script.set("Caroline", "Carolina", _answer("same", 0.9500000001))
+    world.script.set("Caroline", other_name, _answer("same", score))
     world.script.set("Nate", "Nathan", _answer("different", 0.9000000001))
     world.run()
-    carolina, nathan = world.ids["Carolina"], world.ids["Nathan"]
-    assert world.outcome(caroline, carolina) == ("would_merge", None, None)
+    nathan = world.ids["Nathan"]
+    assert world.outcome(caroline, other) == ("would_merge", None, None)
     assert world.outcome(nate, nathan) == ("pair_different", None, None)
     with database_engine.connect() as connection:
         stored = {
@@ -3862,7 +4122,7 @@ def test_probabilities_round_trip_at_the_thresholds(database_engine: Engine) -> 
                 text("SELECT choice, p_same, p_different FROM identity_pair_verdicts")
             )
         }
-    assert stored["same"][0] == 0.9500000001
+    assert stored["same"][0] == score
     assert stored["different"][1] == 0.9000000001
     calls = len(world.jev.calls)
     with database_engine.begin() as connection:
@@ -3875,7 +4135,7 @@ def test_probabilities_round_trip_at_the_thresholds(database_engine: Engine) -> 
     world.run()
     assert len(world.jev.calls) == calls  # cached
     # the reloaded probabilities still qualify
-    assert world.outcome(caroline, carolina) == ("would_merge", None, None)
+    assert world.outcome(caroline, other) == ("would_merge", None, None)
     assert world.outcome(nate, nathan) == ("pair_different", None, None)
 
 
@@ -4123,11 +4383,11 @@ def test_forget_scrub_and_cannot_link_upsert_lock_exclusions_in_one_order(
             deadline=0.0,
             intake_deadline=0.0,
         )
-        del roots
         job._apply(  # pyright: ignore[reportPrivateUsage]
             connection=connection,
             deployment_id=_DEPLOYMENT,
             verdicts=verdicts,
+            roots=roots,
             fresh=frozenset({(low, high)}),
             observed={(low, high): None},
             state=state,
@@ -4384,6 +4644,10 @@ def test_the_second_order_is_never_submitted_after_the_deadline(
     )
     for n in range(3):
         world.entity(f"Caroline {n}", aliases=("Caroline",))
+        for earlier in range(n):
+            world.script.set(
+                f"Caroline {earlier}", f"Caroline {n}", _answer("same", 0.98)
+            )
     world.publish()
 
     def tick(left: str, right: str) -> None:
@@ -5515,9 +5779,10 @@ def test_a_taken_root_found_stale_later_keeps_its_request(
     clock = _Clock()
     monkeypatch.setattr(module, "time", clock)
     world = _World(database_engine, batch_entities=1, name_candidates=1)
-    first = world.entity("Caroline", key="caroline-a")
-    second = world.entity("Caroline", key="caroline-b")
-    caroline, twin = sorted((first, second), key=lambda value: value.int)
+    # Caroline is the older of the two, so she is Carolina's one candidate
+    # (equal spellings rank oldest first, §5 step 1).
+    caroline = world.entity("Caroline", key="caroline-a")
+    world.entity("Caroline", key="caroline-b")  # the twin
     carolina = world.entity("Carolina")
     world.publish()
     with database_engine.begin() as connection:
@@ -5625,22 +5890,14 @@ def test_queueing_a_parked_candidate_enqueues_no_slot(database_engine: Engine) -
 
 
 def test_spelling_nomination_filters_before_it_caps(database_engine: Engine) -> None:
-    """§5: twelve roots share Caroline's spelling exactly. The ten lowest ids
+    """§5: twelve roots share Caroline's spelling exactly. The ten oldest
     are unprofiled or cannot-linked, so they are dropped before the cap of
     ten, and the two eligible roots behind them are still nominated."""
-    world = _World(database_engine)
+    world = _World(database_engine, vector_candidates=0)
     caroline = world.entity("Caroline")
-    for n in range(12):
-        world.entity(f"Person {n}", aliases=("Caroline",))
-    by_id = sorted(
-        (
-            (entity_id, name)
-            for name, entity_id in world.ids.items()
-            if name != "Caroline"
-        ),
-        key=lambda item: item[0].int,
-    )
-    blocked, eligible = by_id[:10], by_id[10:]
+    names = [f"Person {n}" for n in range(12)]
+    by_age = [(world.entity(name, aliases=("Caroline",)), name) for name in names]
+    blocked, eligible = by_age[:10], by_age[10:]
     unprofiled = {
         entity_id for index, (entity_id, _) in enumerate(blocked) if index % 2
     }
@@ -6323,6 +6580,92 @@ def test_setup_seeds_a_changed_generation_with_zero_calls(
     assert _target(database_engine) == (target, seeded_at)
 
 
+def test_reseed_reuses_old_verdicts_at_the_same_name_bar(
+    database_engine: Engine,
+) -> None:
+    from rememberstack.spine.identity_convergence import prepare_identity_convergence
+
+    world = _World(
+        database_engine,
+        auto_merge_enabled=False,
+        ask_both_orders=True,
+        merge_threshold=0.80,
+        same_name_merge_threshold=0.80,
+        vector_candidates=0,
+    )
+    a = world.entity("Caroline")
+    b = world.entity("CAROLINE")
+    h1 = world.entity("Nate", documents=5)
+    h2 = world.entity("NATE", documents=5)
+    d1 = world.entity("Melanie")
+    d2 = world.entity("MELANIE")
+    x = world.entity("Pillow")
+    y = world.entity("Pillows")
+    alias1 = world.entity("Gina")
+    alias2 = world.entity("GINA")
+    unrelated1 = world.entity("Zebra")
+    unrelated2 = world.entity("Quasar")
+    world.publish()
+    world.script.set("Caroline", "CAROLINE", _answer("same", 0.70))
+    world.script.set("Nate", "NATE", _answer("same", 0.85))
+    world.script.set("Melanie", "MELANIE", _answer("different", 0.92))
+    world.script.set("Pillow", "Pillows", _answer("same", 0.70))
+    world.run()
+    assert world.outcome(a, b) == world.outcome(x, y) == ("no_action", None, None)
+
+    # Seed outcomes a previous release could have recorded under the same key.
+    hub_low, hub_high = canonical_pair(h1, h2)
+    different_low, different_high = canonical_pair(d1, d2)
+    roots, unnom = _verdicts_on_current_state(
+        engine=database_engine,
+        job=world.job(),
+        keys=[canonical_pair(unrelated1, unrelated2)],
+        choice="same",
+    )
+    _apply_verdicts(
+        engine=database_engine, job=world.job(), verdicts=unnom, roots=roots
+    )
+    unnom_before = world.verdict(unrelated1, unrelated2)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE identity_pair_verdicts SET outcome = 'guard_refused',"
+                " guard_kind = 'hub' WHERE entity_id_low = :l AND entity_id_high = :h"
+            ),
+            {"l": hub_low, "h": hub_high},
+        )
+        connection.execute(
+            text(
+                "UPDATE identity_pair_verdicts SET orders_asked = 2"
+                " WHERE entity_id_low = :l AND entity_id_high = :h"
+            ),
+            {"l": different_low, "h": different_high},
+        )
+        # A nominated cached different still writes its link if missing.
+        connection.execute(text("DELETE FROM resolution_exclusions"))
+    old_different = world.verdict(d1, d2)
+    old_other_name = world.verdict(x, y)
+    _add_alias(database_engine, alias1, "Gigi")
+    calls = len(world.jev.calls)
+    world.settings = world.settings.model_copy(
+        update={"auto_merge_enabled": True, "same_name_merge_threshold": 0.60}
+    )
+    prepare_identity_convergence(
+        engine=database_engine, deployment_id=_DEPLOYMENT, settings=world.settings
+    )
+    assert _target(database_engine)[0] == world.settings.generation()
+    report = world.run()
+    assert report.pairs_asked == 1
+    assert _pair_calls(world.jev)[calls:] == [frozenset({"Gina", "GINA"})]
+    assert world.verdict(alias1, alias2)["choice"] == "insufficient"
+    assert set(world.merges()) == {(a, b), (h1, h2)}
+    assert world.outcome(a, b) == world.outcome(h1, h2) == ("merged", None, None)
+    assert world.verdict(d1, d2) == old_different
+    assert world.verdict(x, y) == old_other_name
+    assert world.verdict(unrelated1, unrelated2) == unnom_before
+    assert _current_refusals(world) == []
+
+
 def test_a_rolling_generation_change_and_an_interrupted_seed(
     database_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -6792,6 +7135,7 @@ def test_replay_qualification_settles_the_shipped_settings_and_checks_labels(
 
     assert report["settings"]["auto_merge_enabled"] is True
     assert report["settings"]["merge_threshold"] == 0.80
+    assert report["settings"]["same_name_merge_threshold"] == 0.60
     assert report["settle"]["settled"] is True
     assert world.root_of(b) == a
     assert world.root_of(d) == d
@@ -6805,9 +7149,12 @@ def test_replay_qualification_settles_the_shipped_settings_and_checks_labels(
     assert report["duplicate_current_facts"] == [
         {"survivor": str(a), "members": 2, "before": 0, "after": 1}
     ]
-    # both orders of every asked pair, counted against the limit
+    # Both orders of the two forward same answers and one for the different.
     assert jev.calls == report["settle"]["jev_calls"] == len(world.jev.calls)
-    assert jev.calls % 2 == 0
+    asked = _pair_calls(world.jev)
+    assert asked.count(frozenset({"Melanie", "Melanie G"})) == 2
+    assert asked.count(frozenset({"Caroline", "Caroline B"})) == 2
+    assert asked.count(frozenset({"Nate", "Nate B"})) == 1
     assert report["passed"] is False
 
 

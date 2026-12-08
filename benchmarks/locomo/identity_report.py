@@ -149,6 +149,11 @@ def identity_report_sql(*, deployment_id: UUID) -> str:
         bindparam("deployment_id", str(deployment_id), type_=String),
         bindparam("merge_threshold", IDENTITY_SETTINGS.merge_threshold, type_=Float),
         bindparam(
+            "same_name_merge_threshold",
+            IDENTITY_SETTINGS.same_name_merge_threshold,
+            type_=Float,
+        ),
+        bindparam(
             "guarded_merge_accept", IDENTITY_SETTINGS.guarded_merge_accept, type_=Float
         ),
         bindparam("model", IDENTITY_SETTINGS.jev_release, type_=String),

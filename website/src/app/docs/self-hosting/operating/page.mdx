@@ -163,16 +163,17 @@ hours, and the backlog resumes by itself once the route works.
 
 ### Settings generations
 
-The settings that decide how pairs are nominated, asked and judged make up the
-deployment's identity **generation**: automatic merging, the thresholds, the
-guards and `REMEMBERSTACK_IDENTITY_GUARDED_MERGE_ACCEPT`, the candidate
-counts and similarity, what Jev is shown, the order setting and the Jev
-release. `setup` records the generation of its own settings as the target.
+The deployment's identity **generation** identifies the rules and settings in
+use. It includes the job and question versions, the Jev release, what Jev is
+shown and the record order setting. It also includes the two merge thresholds,
+the threshold for marking pairs different, the threshold for overriding a
+guard, both guard limits, the candidate counts and similarity cutoff, and
+whether automatic merging is on. `setup` records its generation as the target.
 When the target changes, or an earlier seed did not finish, `setup` queues
 every entity with a published profile for one check. Cached verdicts are
-reused wherever Jev's question is unchanged, so changing a threshold or a
-guard costs no Jev calls; changing the release, what Jev is shown or the order
-setting asks each nominated pair again.
+reused wherever they still match, so a threshold or guard can be applied to a
+stored verdict without a Jev call. Changing the release, what Jev is shown or
+the order setting asks each nominated pair again.
 
 A worker whose settings give another generation than the target does no
 identity work: its runs take no check, and it logs
@@ -220,7 +221,7 @@ The command prints one JSON report:
 | `stopped_early` | A run stopped at its time budget (`REMEMBERSTACK_IDENTITY_RUN_BUDGET_S`) or on an outage. |
 | `verdicts` | The deployment's pairs by their latest outcome: `merged`, `guard_merged`, `guard_refused`, `would_merge`, `pair_different`, `no_action`. A `would_merge` pair that a standing "not the same" link now separates is not counted. |
 | `released_parked` | Checks `--retry-parked` released. |
-| `current_guard_refusals` | Pairs a guard is holding apart now, by guard: `{"hub": n, "closure": n}`. A refusal stops counting when either entity's profile changes, or when its verdict no longer qualifies under the current settings. |
+| `current_guard_refusals` | Pairs a guard is holding apart now, by guard: `{"hub": n, "closure": n}`. A refusal stops counting when either entity's profile changes, or when its verdict no longer qualifies under the current settings, read at the pair's own merge threshold. |
 | `error_codes` | Remaining checks per last failure code, for example `{"identity_jev_model_unknown": 412}`. |
 | `generation` | `target` (recorded by `setup`, or `null` before any), `seeded_at` (when its seed finished, or `null` while it runs) and `this_process`. |
 | `remaining` | The queued identity checks that keep the deployment from being settled: `{"unparked": n, "parked": n}`. |
@@ -230,6 +231,11 @@ The command prints one JSON report:
 `remember ops inspect` reports `requests`, `oldest_request_age_s`,
 `remaining`, `error_codes`, `generation` and `current_guard_refusals` under
 `identity_convergence`, without running anything.
+
+A refusal recorded for two entities with the same canonical name comes from
+the closure guard: the hub guard is not applied to such a pair. A `hub`
+refusal that an earlier release stored for such a pair is still counted until
+the job nominates the pair again and decides it under the current rules.
 
 If a `converge_identities` slot dead-letters, for example on a provider
 accounting error, the queued checks are kept. The next profile change, or the
