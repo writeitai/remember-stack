@@ -617,6 +617,42 @@ def test_explicit_cannot_link_across_closures_refuses_replay(
     assert _bases(database_engine)[-2:] == ["document_replay", "mint_names_only"]
 
 
+def test_explicit_separation_holds_for_a_sole_entity_without_a_valid_anchor(
+    database_engine: Engine,
+) -> None:
+    """The separation check does not depend on the sole entity's anchor."""
+    resolver = _resolver(engine=database_engine)
+    anchored = _resolve(resolver, database_engine, "Jan")
+    _redecide(
+        database_engine, decision_id=anchored.decision_id, entity_id=anchored.entity_id
+    )
+    with database_engine.begin() as connection:
+        other = _seed_entity(connection=connection, name="Jan B", alias_text="Jan")
+        connection.execute(
+            text(
+                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+                " canonical_lemma, entity_id) VALUES (:d, :doc, 'jan', :entity)"
+            ),
+            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "entity": other},
+        )
+    replayed = _resolve(resolver, database_engine, "Jan")
+    assert replayed.entity_id == anchored.entity_id and not replayed.created
+    assert "source_decision_id" not in _decisions(database_engine)[-1]["features"]
+    with database_engine.begin() as connection:
+        upsert_explicit_cannot_link_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            entity_a=anchored.entity_id,
+            entity_b=other,
+            reason="keep_apart",
+        )
+    refused = _resolve(resolver, database_engine, "Jan")
+    assert refused.created
+    assert [
+        row["features"]["recognition_basis"] for row in _decisions(database_engine)[-2:]
+    ] == ["document_replay", "mint_names_only"]
+
+
 def test_v1_and_unready_bindings_do_not_replay_but_a_superseded_anchor_does(
     database_engine: Engine,
 ) -> None:
@@ -3318,6 +3354,119 @@ def test_an_unprofiled_default_keeps_the_profiled_entity_inside_the_cut(
             item["entity_id"]: item["selectable"] for item in features["candidates"]
         } == {str(default.entity_id): False, str(profiled): True}
         assert _count(database_engine, "entities") == entities_before
+
+
+def test_replay_and_a_provider_free_default_stay_in_the_first_transaction(
+    database_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither reaches the unlocked path or reads the document's entities twice."""
+    resolver = _resolver(engine=database_engine)
+    reads = 0
+    read_pair = getattr(resolver, "_document_pair")  # noqa: B009 - private by design
+
+    def counted_read(**arguments: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        return read_pair(**arguments)
+
+    def unlocked_path(**_: object) -> None:
+        raise AssertionError("a provider-free decision left the first transaction")
+
+    monkeypatch.setattr(resolver, "_document_pair", counted_read)
+    monkeypatch.setattr(resolver, "_decide", unlocked_path)
+    first = _resolve(resolver, database_engine, "Alex")
+    replay = _resolve(resolver, database_engine, "Alex")
+    with database_engine.begin() as connection:
+        other = _seed_entity(
+            connection=connection, name="Alex Other", alias_text="Alex"
+        )
+        _bind_explicitly(connection=connection, lemma="alex", entity_id=other)
+    defaulted = _resolve(resolver, database_engine, "Alex")
+    assert replay.entity_id == defaulted.entity_id == first.entity_id
+    assert _bases(database_engine) == [
+        "mint_no_candidates",
+        "document_replay",
+        "document_default",
+    ]
+    assert reads == 3
+
+
+def test_a_binding_generation_change_during_t4_discards_the_outcome(
+    database_engine: Engine,
+) -> None:
+    """The generation read at commit differs from the attempt's, so it retries."""
+    caroline = _profiled_caroline(database_engine)
+    cleared = Event()
+
+    def clear_generation_then_match(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Unset the binding generation during the first call only."""
+        if not cleared.is_set():
+            cleared.set()
+            with database_engine.begin() as connection:
+                connection.execute(
+                    text("UPDATE deployments SET document_binding_generation = NULL")
+                )
+        return _match_first(state)
+
+    jev = _jev(clear_generation_then_match)
+    result = _resolve(
+        _resolver(engine=database_engine, systemone=jev), database_engine, "Caroline"
+    )
+    assert result.entity_id == caroline and not result.created
+    assert len(jev.calls) == 2
+    assert _bases(database_engine) == ["t4_match"]
+
+
+def test_a_separation_that_ends_during_t4_discards_the_outcome(
+    database_engine: Engine,
+) -> None:
+    """A separated sole entity sends the mention to the cascade. When the
+    cannot-link is retired while T4 decides, the document's entities are the
+    same but the separation is not: the answer is discarded and the mention
+    replays the sole entity."""
+    caroline = _profiled_caroline(database_engine)
+    resolver = _resolver(engine=database_engine)
+    anchor = _resolve(resolver, database_engine, "Caroline")
+    assert anchor.entity_id == caroline
+    with database_engine.begin() as connection:
+        other = _seed_entity(
+            connection=connection, name="Caroline B", alias_text="Caroline"
+        )
+        connection.execute(
+            text(
+                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+                " canonical_lemma, entity_id) VALUES (:d, :doc, 'caroline', :entity)"
+            ),
+            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "entity": other},
+        )
+        upsert_explicit_cannot_link_on(
+            connection=connection,
+            deployment_id=_DEPLOYMENT_ID,
+            entity_a=caroline,
+            entity_b=other,
+            reason="keep_apart",
+        )
+
+    def retire_link_then_answer_new(state: Mapping[str, Any]) -> ScriptedAnswer:
+        """Retire the cannot-link, then give an answer that would mint."""
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE resolution_exclusions SET is_effective = false,"
+                    " retired_at = now(), retired_by_decision_id = gen_random_uuid()"
+                )
+            )
+        return _answer("NEW")(state)
+
+    jev = _jev(retire_link_then_answer_new)
+    entities_before = _count(database_engine, "entities")
+    result = _resolve(
+        _resolver(engine=database_engine, systemone=jev), database_engine, "Caroline"
+    )
+    assert result.entity_id == caroline and not result.created
+    assert len(jev.calls) == 1
+    assert _bases(database_engine)[-1] == "document_replay"
+    assert _count(database_engine, "entities") == entities_before
 
 
 def test_a_change_outside_the_cut_list_discards_the_answer(

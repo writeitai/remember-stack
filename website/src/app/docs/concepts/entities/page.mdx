@@ -79,10 +79,10 @@ A few refinements matter in practice:
   placed on one of them and never starts another. Jev is asked only when an
   entity other than the default has profile evidence, and only about the
   document's own entities; its confident choice is used. Otherwise the
-  mention goes to the default: the entity named by the document's most
-  recent confident recognition that is still valid, or the one with the
-  lowest id when there is none. Such a decision is recorded as
-  `document_default` with confidence 0.
+  mention goes to the default: the entity that the document most recently
+  matched with confidence or created, if that decision is still valid, or
+  the one with the lowest id when there is none. Such a decision is recorded
+  as `document_default` with confidence 0.
 - If a document's entities for a name change while a mention of it is being
   decided, the resolver discards that answer and decides the mention again
   from the current state.
