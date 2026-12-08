@@ -744,11 +744,15 @@ def _presented_periods(presentation: Mapping[str, Any]) -> bool:
 
 
 def _jev_new_fact(
-    *, presentation: Mapping[str, Any], mapping: Any, confidence: float, rationale: str
+    *,
+    presentation: Mapping[str, Any],
+    mapping: AttemptMapping,
+    confidence: float,
+    rationale: str,
 ) -> PromptFactDecision:
     """A new fact for the incoming assertion, dated by one in-force period if any.
 
-    The ``jev`` engine's deterministic dating rule (D140 §8.2): an incoming
+    System One's deterministic dating rule (D140 §8.2): an incoming
     claim with no dates of its own whose text was in force over exactly one
     interval gets that interval as its window, citing the claim.
     """

@@ -335,9 +335,9 @@ or fallback policy: some stages retry the work item, while optional steps,
 such as section summaries, continue without the model's answer. Valid replies
 and the capacity retries above work as before.
 
-Lowering reasoning effort makes extraction faster and cheaper; the comment
-in `.env.example` notes that `none` can reduce adjudication quality and
-that some models reject it. A map sets the effort for one model id only:
+Lowering reasoning effort makes extraction faster and cheaper. As noted in
+`.env.example`, `none` can reduce extraction, normalisation, or window-review
+quality. Some models reject `none`. A map sets the effort for one model id only:
 
 ```bash
 REMEMBERSTACK_OPENROUTER_REASONING_EFFORT_MAP={"openai/gpt-6-luna":"high"}
