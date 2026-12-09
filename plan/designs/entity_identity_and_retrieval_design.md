@@ -69,9 +69,10 @@
 > `title`, `location` (URL-sanitized), `tags`, `authors`, and `date` (excluding
 > `ingest_principals`, capped at 4,000 provenance chars per request).
 > `RECOGNITION_QUESTION_VERSION` advances to `recognition-t4-2026.12b` and
-> `RESOLVER_VERSION` to `resolver-2026.12c`, requiring a fresh D22 calibration
-> record before `t4_match_accept` is set. T3 (`entity-profile-v3:dated-history`)
-> is unchanged. §3.2, §3.3, §3.4, §9 and §11 carry the current contract;
+> `RESOLVER_VERSION` originally advanced to `resolver-2026.12c` (unqualified;
+> superseded by `resolver-2026.12d` under D176), requiring a fresh D22
+> calibration record before `t4_match_accept` is set. T3
+> (`entity-profile-v3:dated-history`) is unchanged (ranking only under D176). §3.2, §3.3, §3.4, §9 and §11 carry the current contract;
 > reasoning is in
 > [source metadata in adjudication](../analysis/source_metadata_in_adjudication.md).
 >
@@ -183,9 +184,9 @@ query planner.
 One `entity_id` per real-world thing. A name generates **candidates**.
 Globally, T0 never auto-merges (exact lemma only lists ids); D102 and D171
 permit only a same-document replay of the entity that the document already
-holds for the name. T3 may accept a repeat when
-a profile exists; T4 decides the rest when at least one candidate has profile
-evidence. The same spelling may be two ids. Profile is T3/T4 evidence, never
+holds for the name. T3 ranks profiled candidates only (D176 removed T3
+auto-accept); T4 decides every snapshot that reaches inference under D171. The
+same spelling may be two ids. Profile is T3/T4 evidence, never
 the lookup key. Relatedness is a relation. No common-name list. Exact-lemma
 auto-accept as a default-off “large corpus” switch is **rejected**; a narrower
 opt-in (closed unique namespace, not entity count) remains an
@@ -307,8 +308,8 @@ replays, and Jev T4 costs fractions of a cent per thousand calls).
 **Not the default, not WP-I.5:** an operator flag that turns exact-lemma
 auto-accept back on. A large store has **more** `Jan`s, not fewer
 (birthday paradox). Enabling the old exact-hit *because* the corpus is
-large is backwards. Outside D102's document anchor, the cheap path
-for repeats is T3+profile, not global T0-as-verdict. The idea of keeping exact-hit as a
+large is backwards. Outside D102's document anchor, the scale path
+for repeats is T3-ranked Jev T4 (and D166 convergence), not global T0-as-verdict. The idea of keeping exact-hit as a
 **manual, default-off** switch is recorded as an unchosen proposal
 ([`optional-exact-t0-accept.md`](../../design/proposals/optional-exact-t0-accept.md));
 its adoption trigger is a closed unique namespace (SKUs, employee
@@ -1050,9 +1051,9 @@ original and later evidence.
 Father/son and two employees in different cities are this path: their claims
 carry distinguishing evidence, so T4 chooses `NEW`, or `UNSURE` when the
 distinction is not yet visible, and either way they stay apart until D166 sees
-otherwise. SAP shorthand stays one id because T3 or a confident T4 sees one
-referent, or because D166 later merges the shorthand's mint, not because T0
-auto-merged the string.
+otherwise. SAP shorthand stays one id because a confident provenance-aware T4
+sees one referent (with T3 ranking), or because D166 later merges the
+shorthand's mint, not because T0 auto-merged the string.
 
 ### 3.3 Profile is T4 evidence (amends registries §2 as implemented)
 
@@ -1431,8 +1432,8 @@ are equal. Same-name non-matches are first-class eval cases. Without
 that, D22 cannot see the failure this design exists to fix.
 
 Thresholds are **one global** precision/recall curve (types are gone).
-The harness still **records the deciding tier** (T0 / T3 / T4) so a
-false merge can be blamed on the right step. “One curve” does not mean
+The harness still **records the deciding tier** (T0 / T4; T3 retained only for
+historical pre-D176 records) so a false merge can be blamed on the right step. “One curve” does not mean
 deleting per-tier diagnostics. A passing run must measure both positive
 and negative labels and at least one same-lemma/T0 negative canary,
 identified from the normalized surfaces rather than the optional expected-tier
@@ -1899,7 +1900,7 @@ generations are abandoned, not dual-run. Sequencing:
 | Add a second unresolved identity store | Adds another serving state for facts whose subject is unknown; an ordinary merge-eligible mint is simpler |
 | Recognition writes cannot-links on `NEW` | A judgment between one mention and a few thin profiles would block later repair; pair verdicts belong to convergence |
 | Distinctive lemma + common-name stoplist | Second `Jan` still glues; thousands of locale-dependent names; uniqueness is a table property, not a name property |
-| Exact-T0 auto-accept as a default-off flag, enabled once the corpus is “large” | Large stores have more collisions, not fewer; T3+profile is the scale path. The flag itself is an [unchosen proposal](../../design/proposals/optional-exact-t0-accept.md) whose trigger is **not** entity count |
+| Exact-T0 auto-accept as a default-off flag, enabled once the corpus is “large” | Large stores have more collisions, not fewer; document-local T0 replay plus T3-ranked Jev T4 is the scale path. The flag itself is an [unchosen proposal](../../design/proposals/optional-exact-t0-accept.md) whose trigger is **not** entity count |
 | `(name, type)` unique | Forks SAP |
 | Required extract class | Error space; first-mint law |
 | D18 pre-resolve on emitted types | Not independent |
@@ -1937,7 +1938,8 @@ generations are abandoned, not dual-run. Sequencing:
   validation diagnostics when an HTTP error body or invalid HTTP 200 answer
   echoes a synthetic source marker.
 - In one document, the first decision for a name anchors it: a later exact
-  repeat after a mint, a T3 match or a confident T4 match uses document-local T0
+  repeat after a mint or a confident T4 match (or a historical pre-D176 T3
+  match) uses document-local T0
   with no provider call. A first-session "Caroline" produces one entity, not one
   per mention.
 - Same exact name in another document, and similar/phonetic/possessive names in
@@ -2117,7 +2119,8 @@ generations are abandoned, not dual-run. Sequencing:
 - A NULL-generation repair removes a stale v2 anchor and rows of removed
   testimony, including in a document with rows but no live decisions.
 - Calibration rejects a set whose hard `different` or multi-candidate quota is
-  met only by cases that end at blocking, names-only minting or T3. Two overlapping attempts on one reference that both
+  met only by cases that end at blocking or names-only minting (historical
+  pre-D176 decisions could also end at T3). Two overlapping attempts on one reference that both
   pass the first check leave exactly one live decision and one mention: the
   second commit finds the first under the lemma lock. The explicit pass, its
   verifier and the full rebuild ignore archived documents. Without a
@@ -2139,9 +2142,11 @@ generations are abandoned, not dual-run. Sequencing:
   explicit separation repeats any outcome reached outside the lock (§3.3.2).
   Exhausted in-call retries enter ordinary work-ledger backoff and remain
   replayable if the outer attempt budget reaches DLQ.
-- Every non-T3 decision records why T3 did not accept; multiple candidates,
-  stale profiles, missing/wrong-generation vectors, hash mismatch, and an
-  evaluated below-threshold score remain distinguishable.
+- Every inference decision records a bounded `t3_outcome` diagnostic (`scored`
+  for a scored sole candidate, `multiple_candidates`, `profile_missing`,
+  `profile_stale`, `embedding_missing_or_wrong_generation`, or
+  `embedding_hash_mismatch`; `accepted` and `below_threshold` remain historical
+  pre-D176 values).
 - A profile refresh that writes a new profile queues exactly that entity for D166
   identity convergence; an unchanged refresh queues nothing and no stage runs any
   gather or clustering statement. Equivalent replay neither duplicates a request nor
