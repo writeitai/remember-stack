@@ -954,7 +954,7 @@ CREATE TABLE resolver_versions (
   deployment_id   uuid NOT NULL REFERENCES deployments,
   resolver_version text NOT NULL,              -- e.g. 'resolver-2026-03a'
   tier_config     jsonb NOT NULL,              -- T0–T4 order, trigram floor, blocking limit; no identity review-routing keys (D166)
-  thresholds jsonb NOT NULL,                   -- one global accept/reject band set (t3_accept, t3_reject, D167 t4_match_accept), golden-set measured; starting points, not constants
+  thresholds jsonb NOT NULL,                   -- one global threshold set (query-surface t3_reject and D167/D176 t4_match_accept; historical pre-D176 rows also hold t3_accept), golden-set measured; starting points, not constants
   configured_at   timestamptz NOT NULL DEFAULT now(),
   notes           text,
   PRIMARY KEY (deployment_id, resolver_version)
@@ -1355,8 +1355,10 @@ CREATE TABLE document_entity_bindings (
     REFERENCES entities (deployment_id, entity_id) ON DELETE CASCADE,
   CHECK ((anchor_decision_id IS NULL) = (anchor_decided_at IS NULL))
 ) PARTITION BY HASH (doc_id);
--- D171: the replay sentences of this stored comment are historical catalog
--- text; the current rule is entity identity §3.1.2.
+-- D171/D176: the replay and t3_match sentences of this stored comment are
+-- historical catalog text (D176 removed new t3_match decisions while keeping
+-- historical t3_match rows as valid anchors); the current rule is entity
+-- identity §3.1.2.
 COMMENT ON TABLE document_entity_bindings IS
   'D102/D167 bounded derived membership for exact T0 replay inside one document. Written by the maintain_document_entity_binding() AFTER INSERT trigger on resolution_decisions, by the live-lineage rebuild and by the setup rebuild, all with one derivation: decided_by=human (an explicit decision) -> explicit (no anchor); automatic document-t0-v2 -> document-t0-v2, anchored for t3_match/t4_match and every mint basis, never for document_replay; automatic document-t0-v1 -> document-t0-v1 with the D102 T4_small-match anchor. On conflict the contract only rises (v1 < v2 < explicit); a v2 anchor replaces a v1, missing or older (decided_at, decision_id) v2 anchor; a v1 anchor is written only onto a v1 row; a rise from v1 clears a v1 anchor; an explicit write keeps a v2 anchor. Coordinate-less (pre-D102) explicit decisions are expanded over canonical aliases as explicit rows by the setup rebuild, the live-lineage rebuild and the setup explicit pass, never by the trigger. Every resolver decision upserts membership; a document-t0-v2 confident match or mint stores its source decision id plus decided_at partition coordinate. Exactly one active v2-or-explicit row, carrying a still-current v2 source whose claim a live version still carries, may authorize replay; two such rows fail closed. document-t0-v1 rows are retained membership history (D166 counts documents per entity from all rows); they never authorize replay and block it only when an explicit cannot-link separates their entity's closure from the anchored one. Archive and forget delete by document; setup relabels explicit-decision rows (decided_by=human) before deployments.document_binding_generation becomes document-t0-v2.';
 

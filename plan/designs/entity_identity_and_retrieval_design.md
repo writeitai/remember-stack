@@ -50,16 +50,29 @@
 > reasoning is in the
 > [analysis](../analysis/one_entity_per_document_and_name.md).
 >
-> **Binding D174 amendment (2026-12-08).** T4 recognition sees bounded document
+> **Binding D176 amendment (2026-12-09).** T3 auto-accept (`t3_accept` /
+> `t3_match`) is removed. Every candidate snapshot that reaches inference under
+> D171 (after same-document T0 replay, the names-only mint rule, and D171's
+> provider-free `document_default` branch) is decided by one provenance-aware
+> Jev T4 call; T3 embeddings (`entity-profile-v3:dated-history`) rank
+> candidates for T4 only (`t3_outcome = "scored"` for a scored sole candidate;
+> `"accepted"` and `"below_threshold"` remain historical).
+> `RESOLVER_VERSION` advances to `resolver-2026.12d` (`t3_accept` removed from
+> `ResolutionThresholds`; historical `t3_match` rows remain valid in
+> `document_bindings.py`'s `ANCHOR_BASES`). §3.1, §3.1.1, §3.3, §3.3.3, §3.4,
+> and §9 carry the current contract.
+
+> **Binding D174 amendment (2026-12-08; amended by D176).** T4 recognition sees bounded document
 > provenance on both sides: `mention.source` for the incoming claim's document
 > and `candidates[].sources` (up to 3 distinct live, unarchived source documents
 > backing each selectable candidate's salient facts), carrying `source_kind`,
 > `title`, `location` (URL-sanitized), `tags`, `authors`, and `date` (excluding
 > `ingest_principals`, capped at 4,000 provenance chars per request).
 > `RECOGNITION_QUESTION_VERSION` advances to `recognition-t4-2026.12b` and
-> `RESOLVER_VERSION` to `resolver-2026.12c`, requiring a fresh D22 calibration
-> record before `t4_match_accept` is set. T3 (`entity-profile-v3:dated-history`)
-> is unchanged. §3.2, §3.3, §3.4, §9 and §11 carry the current contract;
+> `RESOLVER_VERSION` originally advanced to `resolver-2026.12c` (unqualified;
+> superseded by `resolver-2026.12d` under D176), requiring a fresh D22
+> calibration record before `t4_match_accept` is set. T3
+> (`entity-profile-v3:dated-history`) is unchanged (ranking only under D176). §3.2, §3.3, §3.4, §9 and §11 carry the current contract;
 > reasoning is in
 > [source metadata in adjudication](../analysis/source_metadata_in_adjudication.md).
 >
@@ -171,9 +184,9 @@ query planner.
 One `entity_id` per real-world thing. A name generates **candidates**.
 Globally, T0 never auto-merges (exact lemma only lists ids); D102 and D171
 permit only a same-document replay of the entity that the document already
-holds for the name. T3 may accept a repeat when
-a profile exists; T4 decides the rest when at least one candidate has profile
-evidence. The same spelling may be two ids. Profile is T3/T4 evidence, never
+holds for the name. T3 ranks profiled candidates only (D176 removed T3
+auto-accept); T4 decides every snapshot that reaches inference under D171. The
+same spelling may be two ids. Profile is T3/T4 evidence, never
 the lookup key. Relatedness is a relation. No common-name list. Exact-lemma
 auto-accept as a default-off “large corpus” switch is **rejected**; a narrower
 opt-in (closed unique namespace, not entity count) remains an
@@ -233,9 +246,9 @@ name has been recorded.
   no candidate; it does not prove that an entity outside T1/T2's recall ceiling
   cannot be the same referent. Convergence (D166) can still find it later.
 - **1 or more, none with profile evidence** → **mint without T4** (§3.1.1).
-- **1 or more, at least one with profile evidence** → T3 or one Jev T4 call
-  (§3.1.1). T4 either confidently selects a supplied candidate or the resolver
-  mints (§3.2).
+- **1 or more, at least one with profile evidence** → one Jev T4 call with T3
+  ranking (§3.1.1; D176 removed T3 auto-accept). T4 either confidently selects
+  a supplied candidate or the resolver mints (§3.2).
 
 These three cases are a document's **first decision** for a name. Once the
 document has an entity for the name, §3.1.2 decides the mention instead.
@@ -252,10 +265,11 @@ completeness remains audit evidence; neither creates a separate decision outcome
 
 A thousand mentions of the same James are **not** a thousand T4 calls.
 Inside one document, the first decision for the name anchors later exact
-repeats (§3.1.2); outside that document, repeats may use T3 once a profile
-exists, or one T4 call.
+repeats (§3.1.2); outside that document, repeats with profile evidence take
+one provenance-aware Jev T4 call (T3 ranks candidates only; D176 removed T3
+auto-accept).
 
-### 3.1.1 Who actually decides (T3 cheap, T4 residue)
+### 3.1.1 Who actually decides (T3 ranking, T4 decision)
 
 | Situation | Verdict | `recognition_basis` | Why |
 |---|---|---|---|
@@ -263,8 +277,7 @@ exists, or one T4 call.
 | The document has several entities for the name (§3.1.2) | One of them, never a mint: T4's confident match among them, otherwise the document's default | `t4_match` or `document_default` | Recognition must not add another entity to a document that already has several for the name |
 | No candidates | Mint, no provider | `mint_no_candidates` | The configured blocking pass surfaced no candidate, without claiming perfect blocking recall |
 | Candidates exist, **none has profile evidence** | Mint, no provider | `mint_names_only` | Only names are available; a shared name is not identity |
-| One candidate, **current profile vector**, mention+claim embedding at or above `t3_accept` (starting 0.88, calibrated by D22) | **Accept, no T4** | `t3_match` | Repeat “James” after we know him |
-| Otherwise, at least one candidate has profile evidence | **One Jev T4 call** | see below | Father/son, second employee, first clash, several candidates |
+| Otherwise, at least one candidate has profile evidence | **One Jev T4 call** (candidates ordered by T3 cosine) | see below | Every cross-document match with profile evidence sees provenance and facts (D176 removed `t3_match` auto-accept) |
 | T4 chooses a candidate with probability ≥ `t4_match_accept` | That supplied `entity_id` | `t4_match` | Positive identifying evidence, calibrated |
 | T4 chooses `NEW` | Mint | `t4_new` | Evidence distinguishes the referent from every supplied candidate |
 | T4 chooses `UNSURE`, or a candidate below the threshold | Mint | `t4_unsure` | Not enough evidence; convergence decides later |
@@ -287,15 +300,16 @@ adds no hook of its own. The fixed
 `recognition_basis` vocabulary above is recorded on every decision and is safe
 as a metric label; names and ids remain audit fields.
 
-This is how father/son stays possible (they reach T4 with different
-facts) **and** how a clean table stays affordable (repeats of a known
-person are embeddings, not judges, and same-document repeats are replays).
+This is how father/son and cross-container homonyms stay separated (every
+evidence-bearing cross-document mention reaches provenance-aware T4) **and**
+how a clean table stays affordable (same-document repeats are zero-cost T0
+replays, and Jev T4 costs fractions of a cent per thousand calls).
 
 **Not the default, not WP-I.5:** an operator flag that turns exact-lemma
 auto-accept back on. A large store has **more** `Jan`s, not fewer
 (birthday paradox). Enabling the old exact-hit *because* the corpus is
-large is backwards. Outside D102's document anchor, the cheap path
-for repeats is T3+profile, not global T0-as-verdict. The idea of keeping exact-hit as a
+large is backwards. Outside D102's document anchor, the scale path
+for repeats is T3-ranked Jev T4 (and D166 convergence), not global T0-as-verdict. The idea of keeping exact-hit as a
 **manual, default-off** switch is recorded as an unchosen proposal
 ([`optional-exact-t0-accept.md`](../../design/proposals/optional-exact-t0-accept.md));
 its adoption trigger is a closed unique namespace (SKUs, employee
@@ -317,8 +331,9 @@ resolver generation string, defines compatibility, so an unrelated future
 generation bump does not vacate bindings.
 
 **What anchors.** A `document-t0-v2` decision whose `recognition_basis` is a
-confident match (`t3_match`, `t4_match`) or a mint (`mint_no_candidates`,
-`mint_names_only`, `t4_new`, `t4_unsure`) records `anchor_decision_id` plus its
+confident match (`t4_match`, or historical `t3_match` from pre-D176 releases)
+or a mint (`mint_no_candidates`, `mint_names_only`, `t4_new`, `t4_unsure`)
+records `anchor_decision_id` plus its
 `anchor_decided_at` partition coordinate on that entity's row. Replays,
 `document_default` decisions and explicit decisions create membership rows
 but do not anchor. An anchor is **valid** while its source pair still
@@ -405,8 +420,8 @@ The number of entities decides the mention:
    profile evidence, also on a decision made without a model call. T4 is
    asked (§3.2) exactly when an entity other than the default has profile
    evidence; the order guarantees that such an entity is on the list. T3
-   scores the candidates, which orders them for T4, and accepts nothing,
-   because it accepts only a sole candidate (§3.1.1). T4's confident match (`t4_match` at the threshold) is committed.
+   scores the candidates, which orders them for T4, and accepts nothing
+   (D176 removed T3 auto-accept; §3.1.1). T4's confident match (`t4_match` at the threshold) is committed.
    `NEW`, `UNSURE` and a candidate below the threshold commit the pair's
    **default** entity with `recognition_basis = document_default`. When no
    entity other than the default has profile evidence, no answer could name
@@ -626,7 +641,7 @@ decisions and passes an empty alias map; it takes the same inputs as setup):
 |---|---|---|
 | `decided_by = 'human'`: an explicit decision, such as an unmerge's snapshot replay ([D166 §8.4](periodic_identity_convergence_design.md#84-explicit-decisions); `keep_apart` never reverses a merge), with a `document_t0` coordinate of any contract | `explicit`, at that coordinate | no |
 | `decided_by = 'human'` without a coordinate (pre-D102 rows) | not written by the trigger (it has no document/lemma); the setup rebuild, the live-lineage rebuild and the v1 → v2 explicit pass expand it conservatively over the entity's canonical aliases in the mention's document, as D102's rebuild does, as `explicit` | no |
-| automatic, `document_t0.contract = 'document-t0-v2'` | `document-t0-v2` | yes when `recognition_basis` is `t3_match`, `t4_match`, `mint_no_candidates`, `mint_names_only`, `t4_new` or `t4_unsure`; never for `document_replay` or `document_default` |
+| automatic, `document_t0.contract = 'document-t0-v2'` | `document-t0-v2` | yes when `recognition_basis` is `t4_match`, historical `t3_match` (pre-D176), `mint_no_candidates`, `mint_names_only`, `t4_new` or `t4_unsure`; never for `document_replay` or `document_default` |
 | automatic, `document_t0.contract = 'document-t0-v1'` (historical: written before the cutover, so only the two rebuilds meet it) | `document-t0-v1` | the D102 rule: `T4_small` and not new |
 | automatic, no `document_t0` coordinate (pre-D102) | not written by the trigger; the conservative alias expansion of both rebuilds writes `document-t0-v1` | no |
 
@@ -730,9 +745,10 @@ Upgrading an existing deployment:
 No row is deleted and no provider is called. On the first upgrade no row is
 `v2` yet, so the projection authorizes nothing until new decisions arrive.
 After it, the first mention of each name in the changed content of an existing
-lineage pays one ordinary recognition (a T3 embedding, a Jev call, or a free
-mint) instead of a v1 replay; that cost is bounded by the distinct names in
-changed chunks and happens once per document and name.
+lineage pays one ordinary recognition (a T3-ranked Jev T4 call when the
+snapshot reaches inference under D171, or a provider-free mint) instead of a v1
+replay; that cost is bounded by the distinct names in changed chunks and happens
+once per document and name.
 
 Clearing the generation disables the shortcut during repair. Rebuild from
 decision features restores exact rows, their recorded contract and anchor
@@ -800,7 +816,7 @@ representation, ordered by `version_no DESC, version_id DESC LIMIT 1`). For
 each selectable candidate's `sources[]`, the resolver loads salient fact rows
 (`load_salient_fact_rows_many` alongside profile evidence) and issues one
 batched read query **only when T4 will actually run** (never on T0 replay,
-names-only mint, or T3 accept), picking up to 3 distinct live, unarchived
+names-only mint, or provider-free `document_default`), picking up to 3 distinct live, unarchived
 source documents in salient-fact rank order (deterministic tie-break by
 `doc_id`) using D153's live/carried eligibility predicate
 (`claims.is_current_testimony`, `documents.archived_at IS NULL AND
@@ -867,7 +883,7 @@ only when the chosen option is a selectable candidate handle and `p` is at
 least `ResolutionThresholds.t4_match_accept` (`T4_MATCH_ACCEPT`, the value the
 §3.4 calibration measured on the D22 recognition set and recorded in
 [`benchmarks/d167.md`](../../benchmarks/d167.md), versioned with the resolver
-generation like `t3_accept`). The same `p` is stored in `resolution_decisions.confidence`; the
+generation). The same `p` is stored in `resolution_decisions.confidence`; the
 answer's separate `confidence` field is not used. In a document's first
 decision for a name, every other outcome mints: `NEW` records `t4_new`;
 `UNSURE` or a candidate below the threshold records `t4_unsure`. There is no
@@ -942,7 +958,7 @@ failure, never a silent mint or match.
 **One contract.** The state, options, question wording, answer validation and
 decision rule above live in one module, `spine/recognition_question.py`,
 versioned as `RECOGNITION_QUESTION_VERSION` (`recognition-t4-2026.12b` under
-D174; resolver generation `resolver-2026.12c`). The
+D174; resolver generation `resolver-2026.12d` under D176). The
 resolver and the §3.4 calibration harness both build T4 there and nowhere
 else, because `t4_match_accept` holds only for the exact question it was
 measured on; changing the wording, the options or the state layout is a new
@@ -1036,9 +1052,9 @@ original and later evidence.
 Father/son and two employees in different cities are this path: their claims
 carry distinguishing evidence, so T4 chooses `NEW`, or `UNSURE` when the
 distinction is not yet visible, and either way they stay apart until D166 sees
-otherwise. SAP shorthand stays one id because T3 or a confident T4 sees one
-referent, or because D166 later merges the shorthand's mint, not because T0
-auto-merged the string.
+otherwise. SAP shorthand stays one id because a confident provenance-aware T4
+sees one referent (with T3 ranking), or because D166 later merges the
+shorthand's mint, not because T0 auto-merged the string.
 
 ### 3.3 Profile is T4 evidence (amends registries §2 as implemented)
 
@@ -1119,15 +1135,16 @@ after both ids exist, not a merge.
 
 T3 compares the mention embedding to the candidate’s **profile
 embedding** (name + summary + salient facts), not the name-only
-vector stamped at mint. Two people with the same given name must not
-share a vector because they share a spelling. T3 intentionally embeds text only
-and not document provenance or mutable tags (keeping `ENTITY_INPUT_POLICY`,
+vector stamped at mint, solely to rank candidates for T4 (D176 removed T3
+auto-accept). Two people with the same given name must not share a vector
+because they share a spelling. T3 intentionally embeds text only and not
+document provenance or mutable tags (keeping `ENTITY_INPUT_POLICY`,
 currently `entity-profile-v3:dated-history`, unchanged and free of re-embedding
-or tag-mutation invalidation); the accepted bounded residual is that a sole
-candidate whose wording is nearly identical to an incoming mention from another
-container (`cosine >= t3_accept`) can still accept at T3 without reaching T4,
-and D22 qualification measures and reports this residual explicitly through
-production routing (§3.4).
+or tag-mutation invalidation); because T3 no longer auto-accepts, every
+candidate snapshot that reaches inference under D171 (after same-document T0
+replay, the names-only mint rule, and D171's provider-free `document_default`
+branch) reaches provenance-aware T4, eliminating cross-container T3 bypasses
+permanently.
 
 City, job, employer, “is a bank” **update observations and then the
 profile**. They do not change `entity_id` and do not mint a type.
@@ -1321,17 +1338,23 @@ which then replays the peer's entity.
 ### 3.3.3 T3 outcome diagnostics
 
 Every final resolution decision records one bounded T3 outcome and the candidate
-count. The allowed outcomes are `accepted`, `below_threshold`,
-`multiple_candidates`, `profile_missing`, `profile_stale`,
-`embedding_missing_or_wrong_generation`, and `embedding_hash_mismatch`. A
-candidate may carry its own gate in the audit JSON, but aggregate telemetry uses
-only this fixed vocabulary; entity ids and names are forbidden as metric labels.
-“Skipped” and “evaluated below threshold” are distinct.
+count. Under D176 (T3 ranking only; auto-accept removed), the active outcomes
+are `scored` (a sole profiled candidate scored for T4), `multiple_candidates`,
+`profile_missing`, `profile_stale`, `embedding_missing_or_wrong_generation`,
+and `embedding_hash_mismatch`; `accepted` and `below_threshold` remain
+historical values on pre-D176 decisions. A candidate may carry its own gate in
+the audit JSON, but aggregate telemetry uses only this fixed vocabulary; entity
+ids and names are forbidden as metric labels. “Skipped” and “scored for T4” are
+distinct.
 
-Several candidates continue to route to T4 under D95. A unique-top/margin T3
-policy is not silently introduced: it requires a D22 curve covering both
-same-referent positives and father/son or same-name-colleague negatives, followed
-by an explicit D95 amendment.
+Snapshots that reach inference under D171 (whether one or several candidates)
+always route to T4 under D176; D171's provider-free `document_default` branch
+(when a document already holds several entities for the name and none besides
+the default has profile evidence) still commits without a provider call. A
+unique-top/margin T3 auto-accept policy is not silently introduced: restoring
+any T3 auto-accept requires a D22 curve covering both same-referent positives
+and cross-container / father-son / same-name-colleague negatives, followed by
+an explicit design amendment.
 
 **Forget (D159).** Forget is lineage-scoped: a fact evidenced by
 another remaining document stays. The **profile** is a derived cache, so
@@ -1410,8 +1433,8 @@ are equal. Same-name non-matches are first-class eval cases. Without
 that, D22 cannot see the failure this design exists to fix.
 
 Thresholds are **one global** precision/recall curve (types are gone).
-The harness still **records the deciding tier** (T0 / T3 / T4) so a
-false merge can be blamed on the right step. “One curve” does not mean
+The harness still **records the deciding tier** (T0 / T4; T3 retained only for
+historical pre-D176 records) so a false merge can be blamed on the right step. “One curve” does not mean
 deleting per-tier diagnostics. A passing run must measure both positive
 and negative labels and at least one same-lemma/T0 negative canary,
 identified from the normalized surfaces rather than the optional expected-tier
@@ -1439,14 +1462,15 @@ provide distinguishing evidence; an empty-evidence pair skips unsafe
 name-only cosine and mints under the names-only rule. Activating D95 T0 requires a recorded
 passing run of this suite **after** profile/T3 safety exists.
 
-**T4 calibration (D167).** The harness scores recognition the way production
-decides it. `judge_pair` runs the production `_decide` path: blocking
-reachability, the names-only rule, T3 accept for a sole candidate with
-evidence, otherwise one Jev T4 call. The old shortcut that returned "different"
-whenever the T3 cosine was at or below `t3_reject` is removed, because
-production never rejects on a low cosine and the hardest negatives ("decision
-12" vs "decision 13", father/son) and topic-diverse positives have low
-cosine. Besides pairs, the suite holds **multi-candidate snapshots** (one
+**T4 calibration (D167, amended by D174 and D176).** The harness scores
+recognition the way production decides it. `judge_pair` runs the production
+`_decide` path: blocking reachability, the names-only rule, T3 ranking for
+profiled candidates, and one provenance-aware Jev T4 call (under D176, T3 never
+auto-accepts, so zero cases stop at T3). The old shortcut that returned
+"different" whenever the T3 cosine was at or below `t3_reject` is removed,
+because production never rejects on a low cosine and the hardest negatives
+("decision 12" vs "decision 13", father/son) and topic-diverse positives have
+low cosine. Besides pairs, the suite holds **multi-candidate snapshots** (one
 mention against two to ten candidates, one or none of them correct), because
 probability spreading across candidates replaces D100's tie rule and pairs
 cannot exercise it.
@@ -1454,13 +1478,14 @@ cannot exercise it.
 Calibration set and rule (starting values, recorded with the served Jev model):
 
 - at least 300 labelled cases that **reach T4** under the production routing
-  (blocking keeps at least one candidate that carries profile evidence, and T3
-  does not accept): at least 150 `same` (a pair, or a multi-candidate snapshot
+  (blocking keeps at least one candidate that carries profile evidence; under
+  D176 T3 ranks only and never auto-accepts): at least 150 `same` (a pair, or a multi-candidate snapshot
   whose correct entity is among the candidates), at least 100 hard `different`
   (a plausible wrong candidate of the same or a similar name), and at least 50
   multi-candidate snapshots, some with the correct entity among the candidates
-  and some without. Names-only and T3-accepted cases stay in the suite for the
-  pooled checks but count toward none of these quotas, so the threshold is
+  and some without. Names-only cases stay in the suite for the pooled checks
+  (and historical pre-D176 T3-accepted cases remain supported in the pooled
+  check formula) but count toward none of these quotas, so the threshold is
   always tested against plausible wrong candidates. A committed choice in a
   multi-candidate case is correct only when it names the labelled candidate
   id; private deployments may add their own labels. The sizing
@@ -1474,10 +1499,9 @@ Calibration set and rule (starting values, recorded with the served Jev model):
 - `t4_match_accept` is chosen **from the cases that reach T4 only**: the
   smallest threshold at which the Wilson 95% lower bound on the precision of
   committed T4 matches is at least 0.97 and no hard canary (§8) is falsely
-  matched. T3 matches never count toward that bound, so many correct T3
-  accepts cannot approve a T4 threshold that got its own matches wrong. The
-  whole cascade (T3 and T4 together) must separately keep the suite's pooled
-  precision floor and zero canary false merges. If no threshold qualifies,
+  matched. The whole cascade (under D176, T4 matches; zero T3 accepts) must
+  separately keep the suite's pooled precision floor and zero canary false
+  merges. If no threshold qualifies,
   D167's implementation does not ship; the threshold is never set by hand;
 - recognition recall (share of `same` labels matched at recognition) is
   reported, not gated: a recognition split is repaired by D166, and end-to-end
@@ -1496,17 +1520,18 @@ includes four provenance strata:
    `kind:*` tags);
 2. cross-container same-name hard negatives (distinct local or project-scoped
    names such as numbered decisions or services across distinct
-   repositories/containers, measured through production routing including T3;
-   because same-lemma negatives are hard canaries in D22 calibration, any
-   measured cross-container T3 bypass fails D22's pooled zero-canary gate and
-   **blocks release** of D174's T4 threshold until T3 is adjusted or D22's
-   pooled gate itself is amended by a reviewed design decision);
+   repositories/containers; same-lemma negatives are hard canaries in D22
+   calibration. Historically, under the unqualified `resolver-2026.12c`
+   cascade, a cross-container T3 auto-accept bypass failed D22's pooled
+   zero-canary gate and blocked release; under D176's `resolver-2026.12d`, T3
+   ranks candidates only and this stratum directly exercises provenance-aware
+   T4, where any canary false match still blocks release);
 3. cross-container same-referent positives (shared people, external
    organizations or tools across distinct containers);
 4. same-container same-name hard negatives (confirming shared project/tags do
    not force a match).
-`t4_match_accept` for `resolver-2026.12c` is selected from that passing record
-in `benchmarks/d167.md`.
+`t4_match_accept` for `resolver-2026.12d` (D176, T4-only cascade with T3 ranking)
+is selected from that passing record in `benchmarks/d167.md`.
 
 ### 3.5 Relatedness
 
@@ -1593,9 +1618,10 @@ person pending adjudication, so a shared lemma is as often our own
 conservatism as it is two different people.
 
 D21's promiscuous-signal concern (`info@company.com`, placeholders) is
-carried by the mechanisms that *decide* identity — T3 profile evidence, T4's
-calibrated threshold, and convergence's pair verdicts — not by ranking candidates
-down before anything examines them. T0's role is unchanged by D103: outside
+carried by the mechanisms that *decide* identity — provenance-aware Jev T4 at
+its calibrated threshold (with T3 profile embeddings ranking candidates only
+for snapshots that reach inference under D171) and convergence's pair verdicts
+— not by ranking candidates down before anything examines them. T0's role is unchanged by D103: outside
 D102's document-local exception, exact T0 lists candidates globally and never
 accepts a referent on its own.
 
@@ -1805,7 +1831,7 @@ Minimum rows:
 | `EntityRef` | canonical `name`; `surface` when the claim spelling differs; **no type** |
 | `CascadeResolver.resolve` | under the lemma lock read the document's entities for the name (§3.1.2): none, load the global candidates and make a first decision; one, replay; several, load every one of those entities with its profile evidence and take them as the candidates, ordered before any cut (the default, then those with profile evidence, then the rest), then cut at `blocking_limit` but never below two, never through the ordinary candidate loader, which cuts before it loads profiles; commit any provider-free decision (`document_replay`, `mint_no_candidates`, `mint_names_only`, a `document_default` without a model call) in that transaction; otherwise run T3/T4 outside it and commit only if the document's entities for the name are unchanged (D171), then, for a decision by the ordinary cascade, after the canonical-target check for a match or the candidate-set check for creation; with several entities for the name never mint; bounded structural retry |
 | candidate result | load `limit + 1`, return bounded candidates plus `search_complete`; order the bounded set by T3 relevance before T4 |
-| T4 System One question | one Jev `Choice` over the §3.2 state (including `mention.source` and up to 3 distinct `sources` per selectable candidate, omitting `ingest_principals`; `RECOGNITION_QUESTION_VERSION = recognition-t4-2026.12b`, `RESOLVER_VERSION = resolver-2026.12c`); options are the selectable candidate handles, `NEW` and `UNSURE`; valid only with a supplied chosen option and a distribution over exactly the supplied options, each finite in [0, 1], summing to one within tolerance, with the chosen option the argmax; anything else is an invalid provider response |
+| T4 System One question | one Jev `Choice` over the §3.2 state (including `mention.source` and up to 3 distinct `sources` per selectable candidate, omitting `ingest_principals`; `RECOGNITION_QUESTION_VERSION = recognition-t4-2026.12b`, `RESOLVER_VERSION = resolver-2026.12d`); options are the selectable candidate handles, `NEW` and `UNSURE`; valid only with a supplied chosen option and a distribution over exactly the supplied options, each finite in [0, 1], summing to one within tolerance, with the chosen option the argmax; anything else is an invalid provider response |
 | T4 decision rule | `p = probabilities[choice]`; `match` only for a selectable candidate with `p ≥ ResolutionThresholds.t4_match_accept` (calibrated, `benchmarks/d167.md`); `p` is stored as the decision confidence; otherwise, in a document's first decision for the name, mint with `t4_new` or `t4_unsure`, and with several entities for the name commit the default as `document_default` (§3.1.2); no tie rule, no generative fallback |
 | names-only rule | in a document's first decision for a name, when no candidate has a non-empty profile description or salient fact, mint with `mint_names_only`; no T3 embedding and no System One call; with several entities for the name the default is committed instead (§3.1.2) |
 | composition | profile build validates the primary System One route (route, ZDR, OpenRouter settings; no backup) whichever fact engine is selected and refuses to build on failure; the `normalize_relations` handler constructs a primary `TypeSafeSystemOneClient` from the checked settings, never the backup wrapper; the API key is checked at client construction |
@@ -1877,7 +1903,7 @@ generations are abandoned, not dual-run. Sequencing:
 | Add a second unresolved identity store | Adds another serving state for facts whose subject is unknown; an ordinary merge-eligible mint is simpler |
 | Recognition writes cannot-links on `NEW` | A judgment between one mention and a few thin profiles would block later repair; pair verdicts belong to convergence |
 | Distinctive lemma + common-name stoplist | Second `Jan` still glues; thousands of locale-dependent names; uniqueness is a table property, not a name property |
-| Exact-T0 auto-accept as a default-off flag, enabled once the corpus is “large” | Large stores have more collisions, not fewer; T3+profile is the scale path. The flag itself is an [unchosen proposal](../../design/proposals/optional-exact-t0-accept.md) whose trigger is **not** entity count |
+| Exact-T0 auto-accept as a default-off flag, enabled once the corpus is “large” | Large stores have more collisions, not fewer; document-local T0 replay plus T3-ranked Jev T4 is the scale path. The flag itself is an [unchosen proposal](../../design/proposals/optional-exact-t0-accept.md) whose trigger is **not** entity count |
 | `(name, type)` unique | Forks SAP |
 | Required extract class | Error space; first-mint law |
 | D18 pre-resolve on emitted types | Not independent |
@@ -1915,7 +1941,8 @@ generations are abandoned, not dual-run. Sequencing:
   validation diagnostics when an HTTP error body or invalid HTTP 200 answer
   echoes a synthetic source marker.
 - In one document, the first decision for a name anchors it: a later exact
-  repeat after a mint, a T3 match or a confident T4 match uses document-local T0
+  repeat after a mint or a confident T4 match (or a historical pre-D176 T3
+  match) uses document-local T0
   with no provider call. A first-session "Caroline" produces one entity, not one
   per mention.
 - Same exact name in another document, and similar/phonetic/possessive names in
@@ -2095,7 +2122,8 @@ generations are abandoned, not dual-run. Sequencing:
 - A NULL-generation repair removes a stale v2 anchor and rows of removed
   testimony, including in a document with rows but no live decisions.
 - Calibration rejects a set whose hard `different` or multi-candidate quota is
-  met only by cases that end at blocking, names-only minting or T3. Two overlapping attempts on one reference that both
+  met only by cases that end at blocking or names-only minting (historical
+  pre-D176 decisions could also end at T3). Two overlapping attempts on one reference that both
   pass the first check leave exactly one live decision and one mention: the
   second commit finds the first under the lemma lock. The explicit pass, its
   verifier and the full rebuild ignore archived documents. Without a
@@ -2117,9 +2145,11 @@ generations are abandoned, not dual-run. Sequencing:
   explicit separation repeats any outcome reached outside the lock (§3.3.2).
   Exhausted in-call retries enter ordinary work-ledger backoff and remain
   replayable if the outer attempt budget reaches DLQ.
-- Every non-T3 decision records why T3 did not accept; multiple candidates,
-  stale profiles, missing/wrong-generation vectors, hash mismatch, and an
-  evaluated below-threshold score remain distinguishable.
+- Every inference decision records a bounded `t3_outcome` diagnostic (`scored`
+  for a scored sole candidate, `multiple_candidates`, `profile_missing`,
+  `profile_stale`, `embedding_missing_or_wrong_generation`, or
+  `embedding_hash_mismatch`; `accepted` and `below_threshold` remain historical
+  pre-D176 values).
 - A profile refresh that writes a new profile queues exactly that entity for D166
   identity convergence; an unchanged refresh queues nothing and no stage runs any
   gather or clustering statement. Equivalent replay neither duplicates a request nor
