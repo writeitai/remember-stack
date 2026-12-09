@@ -745,9 +745,10 @@ Upgrading an existing deployment:
 No row is deleted and no provider is called. On the first upgrade no row is
 `v2` yet, so the projection authorizes nothing until new decisions arrive.
 After it, the first mention of each name in the changed content of an existing
-lineage pays one ordinary recognition (a T3 embedding, a Jev call, or a free
-mint) instead of a v1 replay; that cost is bounded by the distinct names in
-changed chunks and happens once per document and name.
+lineage pays one ordinary recognition (a T3-ranked Jev T4 call when the
+snapshot reaches inference under D171, or a provider-free mint) instead of a v1
+replay; that cost is bounded by the distinct names in changed chunks and happens
+once per document and name.
 
 Clearing the generation disables the shortcut during repair. Rebuild from
 decision features restores exact rows, their recorded contract and anchor
@@ -1519,11 +1520,12 @@ includes four provenance strata:
    `kind:*` tags);
 2. cross-container same-name hard negatives (distinct local or project-scoped
    names such as numbered decisions or services across distinct
-   repositories/containers, measured through production routing including T3;
-   because same-lemma negatives are hard canaries in D22 calibration, any
-   measured cross-container T3 bypass fails D22's pooled zero-canary gate and
-   **blocks release** of D174's T4 threshold until T3 is adjusted or D22's
-   pooled gate itself is amended by a reviewed design decision);
+   repositories/containers; same-lemma negatives are hard canaries in D22
+   calibration. Historically, under the unqualified `resolver-2026.12c`
+   cascade, a cross-container T3 auto-accept bypass failed D22's pooled
+   zero-canary gate and blocked release; under D176's `resolver-2026.12d`, T3
+   ranks candidates only and this stratum directly exercises provenance-aware
+   T4, where any canary false match still blocks release);
 3. cross-container same-referent positives (shared people, external
    organizations or tools across distinct containers);
 4. same-container same-name hard negatives (confirming shared project/tags do
@@ -1616,9 +1618,10 @@ person pending adjudication, so a shared lemma is as often our own
 conservatism as it is two different people.
 
 D21's promiscuous-signal concern (`info@company.com`, placeholders) is
-carried by the mechanisms that *decide* identity — T3 profile evidence, T4's
-calibrated threshold, and convergence's pair verdicts — not by ranking candidates
-down before anything examines them. T0's role is unchanged by D103: outside
+carried by the mechanisms that *decide* identity — provenance-aware Jev T4 at
+its calibrated threshold (with T3 profile embeddings ranking candidates only
+for snapshots that reach inference under D171) and convergence's pair verdicts
+— not by ranking candidates down before anything examines them. T0's role is unchanged by D103: outside
 D102's document-local exception, exact T0 lists candidates globally and never
 accepts a referent on its own.
 
