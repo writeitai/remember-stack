@@ -34,21 +34,25 @@ from rememberstack.core.corpus_export import desired_export_revision
 from rememberstack.core.corpus_export import json_bytes
 from rememberstack.core.corpus_export import READER_PAGE
 from rememberstack.core.storage_capture import capture_request_id
+from rememberstack.core.storage_capture import manifest_payload_digest
 from rememberstack.core.storage_capture import terminal_receipt_digest
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DocumentUpload
 from rememberstack.model import ObjectKey
+from rememberstack.model.storage_capture import StorageCaptureManifest
 from rememberstack.model.storage_capture import StorageCapturePage
 from rememberstack.model.storage_capture import StorageMember
 from rememberstack.profiles.managed_storage_capture import _digest
 from rememberstack.profiles.managed_storage_capture import (
     ManagedStorageCaptureUnavailable,
 )
+from rememberstack.profiles.managed_storage_capture import replay_completed_capture
 from rememberstack.profiles.managed_storage_capture import StorageCaptureCatalog
 from rememberstack.profiles.storage_capture_profile import build_managed_storage_profile
 from rememberstack.profiles.storage_capture_profile import ManagedFilesystemBinding
 from rememberstack.profiles.storage_capture_profile import ManagedStorageCaptureProfile
 from rememberstack.profiles.storage_capture_profile import ManagedStoreBindings
+from rememberstack.profiles.storage_capture_profile import profile_bytes
 from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine import ForgetCatalog
 from rememberstack.spine.corpus_export import CorpusReaderCatalog
@@ -199,13 +203,19 @@ class LiveTree:
 
 
 def _capture_profile(
-    *, deployment_id: UUID, engine: Engine, stores: dict[str, CaptureStore]
+    *,
+    deployment_id: UUID,
+    engine: Engine,
+    stores: dict[str, CaptureStore],
+    split: bool = False,
 ) -> ManagedStorageCaptureProfile:
     native = ManagedStorageCaptureProfile.model_validate_json(
         json.dumps(
             json.loads((FIXTURES / "live_corpus_profile.json").read_bytes())["profile"]
         )
     ).native
+    if split:
+        native = native.model_copy(update={"terminal_member_version": "v2"})
     return build_managed_storage_profile(
         native=native,
         bindings=ManagedStoreBindings(
@@ -223,6 +233,7 @@ def _capture_profile(
         managed_runtime_source_digest="6" * 64,
         provider_profile_digest="a" * 64,
         provider_clock_profile_digest="b" * 64,
+        include_retained_byte_breakdown=split,
     )
 
 
@@ -610,11 +621,22 @@ def test_capture_during_and_after_real_forget(
         catalog.capture_once(request=request)
 
 
+@pytest.mark.parametrize("split", [False, True])
 def test_live_tree_classes_and_separate_original_quantities(
-    live_tree: LiveTree,
+    live_tree: LiveTree, split: bool
 ) -> None:
     state = live_tree
     published, updating, hidden, stale = state.documents
+    if split:
+        state = replace(
+            state,
+            profile=_capture_profile(
+                deployment_id=published.deployment_id,
+                engine=state.roles.engine,
+                stores=state.stores,
+                split=True,
+            ),
+        )
     with state.roles.engine.begin() as connection:
         connection.execute(
             text(
@@ -714,6 +736,63 @@ def test_live_tree_classes_and_separate_original_quantities(
         copies[0].purpose == "projection_origin"
         and copies[0].logical_bytes == raw[0].logical_bytes
     )
+    if split:
+        breakdown = result.manifest.retained_byte_breakdown
+        assert breakdown is not None
+        assert breakdown.canonical_raw_bytes == raw[0].logical_bytes
+        assert breakdown.corpus_original_copy_bytes == copies[0].logical_bytes
+        assert totals["p3_origin"] > int(breakdown.corpus_original_copy_bytes)
+        assert result.manifest.contract == "rememberstack.storage_capture.v3"
+        assert all(
+            StorageCapturePage.model_validate_json(body).contract
+            == "rememberstack.storage_capture_page.v2"
+            for body in result.iter_page_bytes()
+        )
+        body = profile_bytes(record=result.manifest)
+        assert (
+            replay_completed_capture(
+                evidence_store=state.evidence,
+                request=request,
+                profile=state.profile,
+                body=body,
+            ).manifest
+            == result.manifest
+        )
+        with pytest.raises(
+            ManagedStorageCaptureUnavailable,
+            match="capture_completed_identity_conflict",
+        ):
+            replay_completed_capture(
+                evidence_store=state.evidence,
+                request=request,
+                profile=live_tree.profile,
+                body=body,
+            )
+        substitute = StorageCaptureManifest.model_validate_json(
+            json.dumps(
+                {
+                    **result.manifest.model_dump(
+                        mode="json", exclude={"retained_byte_breakdown"}
+                    ),
+                    "contract": "rememberstack.storage_capture.v2",
+                }
+            )
+        )
+        substitute = substitute.model_copy(
+            update={"manifest_digest": manifest_payload_digest(manifest=substitute)}
+        )
+        with pytest.raises(
+            ManagedStorageCaptureUnavailable,
+            match="capture_completed_identity_conflict",
+        ):
+            replay_completed_capture(
+                evidence_store=state.evidence,
+                request=request,
+                profile=state.profile,
+                body=profile_bytes(record=substitute),
+            )
+    else:
+        assert result.manifest.retained_byte_breakdown is None
     assert copies[0].opaque_id == catalog._native_opaque(
         native_class="documents.corpus_original",
         native_id=f"{published.doc_id}:{published.corpus_published_revision}:original.pdf",

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from typing import Annotated
 from typing import Literal
+from typing import Self
 from typing import TypeAlias
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import model_validator
 
 Digest: TypeAlias = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")]
 UUID32: TypeAlias = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{32}$")]
@@ -26,6 +28,11 @@ ProfileIdentity: TypeAlias = Annotated[
     str, Field(strict=True, pattern=r"^[A-Za-z0-9_.:-]+$")
 ]
 StorageCaptureVersion: TypeAlias = Literal["v1", "v2"]
+StorageManifestContract: TypeAlias = Literal[
+    "rememberstack.storage_capture.v1",
+    "rememberstack.storage_capture.v2",
+    "rememberstack.storage_capture.v3",
+]
 StorageComponent: TypeAlias = Literal[
     "postgres_allocated", "canonical_object", "k_repository", "p3_origin"
 ]
@@ -171,12 +178,17 @@ class StorageCapturePage(_CaptureRecord):
     page_digest: Digest
 
 
+class RetainedByteBreakdown(_CaptureRecord):
+    """Attested subsets of the existing canonical and corpus component totals."""
+
+    canonical_raw_bytes: UnsignedDecimal
+    corpus_original_copy_bytes: UnsignedDecimal
+
+
 class StorageCaptureManifest(_CaptureRecord):
     """An immutable complete-set encoding, not proof of provider authority."""
 
-    contract: Literal[
-        "rememberstack.storage_capture.v1", "rememberstack.storage_capture.v2"
-    ] = "rememberstack.storage_capture.v1"
+    contract: StorageManifestContract = "rememberstack.storage_capture.v1"
     capture_id: Digest
     request: StorageCaptureRequest
     native_witness_digest: Digest
@@ -189,6 +201,35 @@ class StorageCaptureManifest(_CaptureRecord):
     page_digests: tuple[Digest, ...]
     set_digest: Digest
     manifest_digest: Digest
+    retained_byte_breakdown: RetainedByteBreakdown | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _check_subset_bounds(self) -> Self:
+        """Check the closed versioned shape and its subset amounts."""
+        v3 = self.contract == "rememberstack.storage_capture.v3"
+        supplied = "retained_byte_breakdown" in self.model_fields_set
+        if v3 != supplied or (v3 and self.retained_byte_breakdown is None):
+            raise ValueError("storage_breakdown_contract_mismatch")
+        if self.retained_byte_breakdown is None:
+            return self
+        amounts = {
+            entry.component: int(entry.measured_bytes)
+            for entry in self.component_records
+        }
+        if int(self.retained_byte_breakdown.canonical_raw_bytes) > amounts.get(
+            "canonical_object", -1
+        ) or int(self.retained_byte_breakdown.corpus_original_copy_bytes) > amounts.get(
+            "p3_origin", -1
+        ):
+            raise ValueError("storage_breakdown_outside_components")
+        return self
+
+    @property
+    def page_version(self) -> StorageCaptureVersion:
+        """Version 3 changes the manifest and retains the v2 terminal pages."""
+        return "v1" if self.contract == "rememberstack.storage_capture.v1" else "v2"
 
 
 class StorageCaptureAck(_CaptureRecord):

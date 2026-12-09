@@ -250,6 +250,7 @@ def capture_storage_batch(
                 results[index] = replay_completed_capture(
                     evidence_store=item.evidence_store,
                     request=item.request,
+                    profile=item.profile,
                     body=previous,
                 )
             else:

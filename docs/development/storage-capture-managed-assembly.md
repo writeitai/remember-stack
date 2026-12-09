@@ -188,6 +188,14 @@ exact completed bytes without reopening a native/provider cut. The final
 manifest is written only after all pages and original evidence are durable.
 ACK checking and financial settlement remain independent existing contracts.
 
+Opt in to D177 with a native v2 terminal profile and
+`build_managed_storage_profile(include_retained_byte_breakdown=True, ...)`.
+This selects mapping v2 and manifest v3, which retains v2 pages. Deploy a
+consumer that accepts manifest v3 before enabling the opt-in. Direct callers of
+`replay_completed_capture` must pass the original registered
+`profile` with the request and manifest bytes. Replay checks that the
+request and manifest format match that profile before reading retained evidence.
+
 The historical 2026-11-11 validation used source `52d6c2767`. Its composed native
 run and exact quantities are recorded in the [dated validation receipt](storage-capture-managed-assembly-validation-20261111.json).
 The run recorded two scopes at one cut, one provider invocation and the same

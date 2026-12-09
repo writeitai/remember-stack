@@ -54,6 +54,7 @@ from rememberstack.core.storage_capture import native_witness_digest
 from rememberstack.core.storage_capture import page_payload_digest
 from rememberstack.model.conversion import AssetName
 from rememberstack.model.object_store import ObjectKey
+from rememberstack.model.storage_capture import RetainedByteBreakdown
 from rememberstack.model.storage_capture import StorageCaptureManifest
 from rememberstack.model.storage_capture import StorageCapturePage
 from rememberstack.model.storage_capture import StorageCaptureRequest
@@ -85,6 +86,7 @@ _COMPONENTS: tuple[StorageComponent, ...] = (
     "postgres_allocated",
 )
 _MEMBER = TypeAdapter(StorageMember)
+_OriginalSubset = Literal["canonical_raw", "corpus_original_copy"]
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _SHA = r"[0-9a-f]{64}"
 _CHECKPOINT = re.compile(
@@ -176,6 +178,7 @@ class _Spool:
           CREATE TABLE refs(role TEXT,path TEXT,class TEXT,native_id TEXT,bytes TEXT,
             required INTEGER,matched INTEGER DEFAULT 0,PRIMARY KEY(role,path,class,native_id));
           CREATE TABLE resources(component TEXT,store TEXT,id TEXT,version TEXT,evidence TEXT,bytes TEXT,
+            original_subset TEXT,
             PRIMARY KEY(store,id,version));
           CREATE TABLE members(kind TEXT,id TEXT,body TEXT,PRIMARY KEY(kind,id));
         """)
@@ -207,11 +210,20 @@ class _Spool:
         version: str,
         evidence: str,
         measured_bytes: str,
+        original_subset: _OriginalSubset | None = None,
     ) -> None:
         """Count one demonstrated included origin/fork, preserving actual zero."""
         if component is None:
             return
-        row = (component, store, identity, version, evidence, measured_bytes)
+        row = (
+            component,
+            store,
+            identity,
+            version,
+            evidence,
+            measured_bytes,
+            original_subset,
+        )
         old = self.db.execute(
             "SELECT * FROM resources WHERE store=? AND id=? AND version=?",
             (store, identity, version),
@@ -220,7 +232,19 @@ class _Spool:
             raise ManagedStorageCaptureUnavailable(
                 "capture_resource_ownership_conflict"
             )
-        self.db.execute("INSERT OR IGNORE INTO resources VALUES(?,?,?,?,?,?)", row)
+        self.db.execute("INSERT OR IGNORE INTO resources VALUES(?,?,?,?,?,?,?)", row)
+
+    def retained_byte_breakdown(self) -> RetainedByteBreakdown:
+        """Sum only included, distinct source origins and corpus copies."""
+        totals = {"canonical_raw": 0, "corpus_original_copy": 0}
+        for subset, amount in self.db.execute(
+            "SELECT original_subset,bytes FROM resources WHERE original_subset IS NOT NULL"
+        ):
+            totals[subset] += int(amount)
+        return RetainedByteBreakdown(
+            canonical_raw_bytes=str(totals["canonical_raw"]),
+            corpus_original_copy_bytes=str(totals["corpus_original_copy"]),
+        )
 
     def members(self) -> Iterator[StorageMember]:
         """Stream the exact required member order from the operational spool."""
@@ -731,6 +755,7 @@ class StorageCaptureCatalog:
                 "SELECT class,native_id,bytes FROM refs WHERE role=? AND path=? ORDER BY class,native_id",
                 (role, path),
             ).fetchall()
+            original_subset: _OriginalSubset | None = None
             if refs:
                 ownership = {self._rules[row[0]][1:] for row in refs}
                 if len(ownership) != 1:
@@ -738,6 +763,23 @@ class StorageCaptureCatalog:
                         "capture_mixed_origin_purpose"
                     )
                 purpose, component = next(iter(ownership))
+                if self._profile.mapping.manifest_contract is not None:
+                    if (
+                        role == "raw"
+                        and component == "canonical_object"
+                        and purpose == "canonical_raw"
+                    ):
+                        original_subset = "canonical_raw"
+                    if role == "corpus" and component == "p3_origin":
+                        corpus_original = {
+                            row[0] == "documents.corpus_original" for row in refs
+                        }
+                        if len(corpus_original) != 1:
+                            raise ManagedStorageCaptureUnavailable(
+                                "capture_mixed_original_subset"
+                            )
+                        if corpus_original == {True}:
+                            original_subset = "corpus_original_copy"
                 for native_class, identifier, recorded_bytes in refs:
                     if (
                         recorded_bytes is not None
@@ -796,6 +838,7 @@ class StorageCaptureCatalog:
                 version=item.version_id,
                 evidence=evidence,
                 measured_bytes=item.logical_bytes,
+                original_subset=original_subset,
             )
         if (
             spool.db.execute(
@@ -922,12 +965,13 @@ class StorageCaptureCatalog:
                 body=profile_bytes(record=page),
             )
             digests.append(page.page_digest)
+        original_bytes = (
+            {"retained_byte_breakdown": spool.retained_byte_breakdown()}
+            if self._profile.mapping.manifest_contract is not None
+            else {}
+        )
         manifest = StorageCaptureManifest(
-            contract=(
-                "rememberstack.storage_capture.v2"
-                if version == "v2"
-                else "rememberstack.storage_capture.v1"
-            ),
+            contract=self._profile.expected_manifest_contract,
             capture_id=capture_id,
             request=request,
             native_witness_digest=native_digest,
@@ -940,6 +984,7 @@ class StorageCaptureCatalog:
             page_digests=tuple(digests),
             set_digest=membership_set_digest(page_digests=digests, version=version),
             manifest_digest="0" * 64,
+            **original_bytes,
         )
         manifest = manifest.model_copy(
             update={"manifest_digest": manifest_payload_digest(manifest=manifest)}
@@ -965,6 +1010,7 @@ def check_capture_configuration(
         managed_runtime_source_digest=profile.managed_runtime_source_digest,
         provider_profile_digest=profile.provider_profile_digest,
         provider_clock_profile_digest=profile.provider_clock_profile_digest,
+        include_retained_byte_breakdown=profile.mapping.manifest_contract is not None,
     )
     if profile != expected or request != profile.request(
         cut_at_unix_us=request.cut_at_unix_us
@@ -1010,11 +1056,17 @@ def replay_completed_capture(
     *,
     evidence_store: StorageCaptureEvidenceStore,
     request: StorageCaptureRequest,
+    profile: ManagedStorageCaptureProfile,
     body: bytes,
 ) -> CompletedStorageCapture:
     """Replay only durably completed identical bytes; never reopen native state."""
     manifest = StorageCaptureManifest.model_validate_json(body)
-    if manifest.request != request or body != profile_bytes(record=manifest):
+    if (
+        request != profile.request(cut_at_unix_us=request.cut_at_unix_us)
+        or manifest.request != request
+        or manifest.contract != profile.expected_manifest_contract
+        or body != profile_bytes(record=manifest)
+    ):
         raise ManagedStorageCaptureUnavailable("capture_completed_identity_conflict")
     native_body = evidence_store.read_native_witness(capture_id=manifest.capture_id)
     provider_body = evidence_store.read_provider_manifest(
