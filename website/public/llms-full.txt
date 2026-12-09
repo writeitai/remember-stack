@@ -27383,6 +27383,50 @@ published as `rememberstack`.
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
 
+## 0.22.26 (December 2026)
+
+**Decision-API-only fact adjudication (D175).** Fact adjudication now runs
+exclusively through the configured Decision API route (Jev, with an optional
+Decisions backup); the legacy prompt-based fact engine and its fallback path
+are removed. Window reviews now use `REMEMBERSTACK_E3_NORMALIZE_MODEL` instead
+of `REMEMBERSTACK_FACT_MODEL`, while completed review answers remain reusable.
+**Action needed (self-hosted):** remove the retired environment variables
+(`REMEMBERSTACK_FACT_ADJUDICATION_ENGINE`, `REMEMBERSTACK_FACT_ENGINE`,
+`REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` and
+`REMEMBERSTACK_TYPESAFE_FALLBACK_TO_PROMPT`) and drain any queued prompt-engine
+fact work on the previous release before replacing workers. For managed v4
+deployments with supplier tariffs, this release changes the
+`provider_dispatch_profile` digest: drain admitted processing and fact work and
+update the control plane's pinned digest before resuming admissions. See
+[Upgrades](https://remember.dev/docs/self-hosting/upgrades#decision-api-fact-adjudication).
+
+**Document provenance in Decision API stages (D174).** Entity recognition at
+T4, periodic identity convergence and fact adjudication now receive bounded
+document provenance (`source_kind`, `title`, `location`, `date`, `tags` and
+`authors` from live carrying versions) alongside the text they already saw.
+Stop the old fact workers before starting the new workers; pending Jev
+applications and queued flush jobs carry forward, and unapplied attempts are
+re-prepared with the provenance-aware question. The first `setup` under the new
+identity generation queues every active entity with a published profile for one
+identity check, and pairs nominated under the new question and state use fresh
+Jev verdicts. See
+[Upgrades](https://remember.dev/docs/self-hosting/upgrades#document-provenance-in-adjudication).
+
+**No T3 auto-accept in entity recognition (D176).** Entity recognition no
+longer auto-accepts a single T3 embedding candidate without calling Jev. T3
+profile similarity is used only to rank candidates for T4, where Jev evaluates
+the mention and candidates with document provenance. The calibrated default
+`t4_match_accept` threshold is `0.51` under resolver `resolver-2026.12d`. No
+database migration in this release; existing recognition decisions and
+extraction and embedding reuse carry forward. See
+[Entities](https://remember.dev/docs/concepts/entities#matching-a-mention-at-write-time).
+
+**remember.dev account and funding clients.** Removed the currency selector
+from credit purchase-option lookups in the CLI (`remember billing
+purchase-options`), Python SDK and TypeScript SDK (USD purchase options only),
+added `sandbox_checkout_operator_required` to `PurchaseOptions`, and documented
+per-account start credits on the pricing page.
+
 ## 0.22.25 (December 2026)
 
 **One entity per name in a document (D171).** In 0.22.24 a name repeated in
