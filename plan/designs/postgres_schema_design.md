@@ -954,7 +954,7 @@ CREATE TABLE resolver_versions (
   deployment_id   uuid NOT NULL REFERENCES deployments,
   resolver_version text NOT NULL,              -- e.g. 'resolver-2026-03a'
   tier_config     jsonb NOT NULL,              -- T0–T4 order, trigram floor, blocking limit; no identity review-routing keys (D166)
-  thresholds jsonb NOT NULL,                   -- one global accept/reject band set (t3_accept, t3_reject, D167 t4_match_accept), golden-set measured; starting points, not constants
+  thresholds jsonb NOT NULL,                   -- one global threshold set (query-surface t3_reject and D167/D176 t4_match_accept; historical pre-D176 rows also hold t3_accept), golden-set measured; starting points, not constants
   configured_at   timestamptz NOT NULL DEFAULT now(),
   notes           text,
   PRIMARY KEY (deployment_id, resolver_version)

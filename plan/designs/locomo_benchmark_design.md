@@ -952,8 +952,12 @@ cross-container T3 bypass), `recognition-t4-2026.12b`,
 `REMEMBERSTACK_FACT_MODEL`, `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` and
 `REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT`, and pins
 `REMEMBERSTACK_TYPESAFE_ROUTE=openrouter` (`systemone_route=openrouter` in
-readiness bindings). Full-v50 awaits passing D22 qualification under
-`resolver-2026.12d` before any benchmark result is published.
+readiness bindings). Publishing any Full-v50 result requires passing D22
+calibration records on the pinned OpenRouter route (identifying
+`resolver-2026.12d`, `recognition-t4-2026.12b`, and the verified served build
+in `benchmarks/d167.md`, and `identity-pair-2026.12a`,
+`identity-state-2026.12a`, and the verified served build in
+`benchmarks/d166.md`).
 
 The fingerprint hashes the execution profile, which holds the identity
 environment and the identity bindings, so the paragraph above applies to them

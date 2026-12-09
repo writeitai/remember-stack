@@ -246,7 +246,7 @@ recognition is unsure it mints, and D166's periodic convergence merges later
 | **T0** | exact match on the canonical name form (LLM-emitted, §5) | candidate generation globally; replay of the entity the document already holds for the exact name (D102/D167/D171) | Postgres |
 | **T1** | fuzzy blocking — `pg_trgm` GIN, recall-first low floor | **candidate generation, NOT a decision** | Postgres |
 | **T2** | phonetic — Daitch-Mokotoff (`fuzzystrmatch`), **not Soundex** | candidate generation | Postgres |
-| **T3** | embedding similarity, residue only | decision (mid band) | PostgreSQL P1 (D94) |
+| **T3** | embedding similarity (`entity-profile-v3:dated-history`) | candidate ranking for T4 only (D176 removed T3 auto-accept) | PostgreSQL P1 (D94) |
 | **T4** | one System One Jev `Choice` over the bounded candidates plus `NEW` and `UNSURE`; match only at or above `t4_match_accept`; later identity repair is D166's job and explicit pair decisions, never a review queue | decision (ambiguous band, profile evidence required) | worker |
 
 - **Thresholds are global, golden-set-measured, and versioned** (`resolver_versions`), stamped
@@ -255,12 +255,12 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   same-lemma/T0 negative canary derived from the normalized surfaces, not the expected-tier
   annotation; any false merge of that canary blocks independently of the global precision
   floor. The old JW≥0.92 / cosine≥0.88 are placeholders to overwrite.
-- T0 hits are distinct active entity ids, not alias rows. A sole candidate
-  with a current evidence-backed profile may T3-accept. When no candidate has a
+- T0 hits are distinct active entity ids, not alias rows. When no candidate has a
   profile description or salient fact, the resolver mints without T4: a shared
   name is not identity. Otherwise one Jev T4 call receives every candidate in
-  the bounded snapshot in deterministic T3-relevance order; only candidates
-  with profile evidence are selectable. A match commits only when the chosen
+  the bounded snapshot in deterministic T3-relevance order (D176 removed T3
+  auto-accept); only candidates with profile evidence are selectable. A match
+  commits only when the chosen
   candidate's probability reaches `t4_match_accept` (calibrated
   on D22); `NEW`, `UNSURE` and below-threshold answers mint an ordinary,
   merge-eligible entity. These outcomes are a document's first decision for a
@@ -273,8 +273,9 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   never auto-reject — textual recall is mediocre and over-rejection is a silent hole.
 - D102's narrow replay key is `(deployment_id, doc_id, normalized canonical
   name)`. Every decision records the `document-t0-v2` coordinate in features
-  and upserts a derived `document_entity_bindings` membership row. A D167
-  confident match (T3 or T4 at threshold) or mint stores a source decision id
+  and upserts a derived `document_entity_bindings` membership row. A confident
+  match (`t4_match`, or historical `t3_match` from pre-D176 releases) or mint
+  stores a source decision id
   plus partition time; replays, `document_default` decisions and explicit
   decisions (stored with `decided_by = human`) store membership only.
   A document's entities for a name are the live roots of its

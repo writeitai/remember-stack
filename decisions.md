@@ -5155,6 +5155,15 @@ identity, or any retrieval contract.
 
 ## D102. Exact T0 may replay a T4 match inside one document
 
+> **Superseded in part by [D176](#d176-remove-t3-auto-accept-in-entity-recognition-decision-api-only-matching) (2026-12-09).**
+> T3 auto-accept (`t3_accept` / `t3_accepts()` / `t3_match`) is removed. Every
+> candidate snapshot that reaches inference under D171 is decided by one
+> provenance-aware Jev T4 call, with T3 embeddings used strictly for candidate
+> ranking (`t3_outcome = "scored"` for a scored sole candidate; `"accepted"`
+> and `"below_threshold"` remain historical). Historical `t3_match` rows stay
+> valid anchor producers in `document_bindings.py`. The resolver generation is
+> `resolver-2026.12d`. Everything else in this entry stands.
+
 > **Superseded in part by [D171](#d171-one-entity-per-document-and-name) (2026-12-07).**
 > Three clauses below no longer hold. A second same-name entity in a document
 > no longer sends later mentions to "the ordinary global T0-candidate → T3/T4
@@ -6634,6 +6643,12 @@ building a managed mount/download service were also rejected. Full contract:
 [retrieval-access ablations](plan/analysis/locomo_retrieval_access_ablations.md).
 
 ## D126. Configurable System One Jev fact adjudication engine
+
+> **Amended in part by [D176](#d176-remove-t3-auto-accept-in-entity-recognition-decision-api-only-matching) (2026-12-09).**
+> After D174's paid D22 calibration caught a cross-container T3 canary bypass,
+> D176 removes T3 auto-accept (`t3_accept` / `t3_match`), keeps T3 strictly for
+> candidate ranking, and advances `RESOLVER_VERSION` from the unqualified
+> `resolver-2026.12c` to `resolver-2026.12d`. Everything else in D174 stands.
 
 > **Superseded in part by [D175](#d175-decision-api-only-adjudication) (2026-12-08).**
 > System One (`SystemOnePort`) is now the **sole** fact adjudication engine —
@@ -8399,6 +8414,15 @@ version before measurement, download or any provider call, as an over-limit PDF 
 
 ## D151. Parallel identity matches survive ordinary profile enrichment
 
+> **Superseded in part by [D176](#d176-remove-t3-auto-accept-in-entity-recognition-decision-api-only-matching) (2026-12-09).**
+> T3 auto-accept (`t3_accept` / `t3_accepts()` / `t3_match`) is removed. Every
+> candidate snapshot that reaches inference under D171 is decided by one
+> provenance-aware Jev T4 call, with T3 embeddings used strictly for candidate
+> ranking (`t3_outcome = "scored"` for a scored sole candidate; `"accepted"`
+> and `"below_threshold"` remain historical). Historical `t3_match` rows stay
+> valid anchor producers in `document_bindings.py`. The resolver generation is
+> `resolver-2026.12d`. Everything else in this entry stands.
+
 > **Superseded in part by [D171](#d171-one-entity-per-document-and-name) (2026-12-07).**
 > "A peer anchor" is no longer among the changes a completed match ignores
 > when that anchor is in the mention's own document and name: every outcome
@@ -9603,6 +9627,15 @@ retirement; fact consolidation after merges. Jev latency remains to be measured.
 
 ## D167. Conservative recognition: split early, merge late
 
+> **Superseded in part by [D176](#d176-remove-t3-auto-accept-in-entity-recognition-decision-api-only-matching) (2026-12-09).**
+> T3 auto-accept (`t3_accept` / `t3_accepts()` / `t3_match`) is removed. Every
+> candidate snapshot that reaches inference under D171 is decided by one
+> provenance-aware Jev T4 call, with T3 embeddings used strictly for candidate
+> ranking (`t3_outcome = "scored"` for a scored sole candidate; `"accepted"`
+> and `"below_threshold"` remain historical). Historical `t3_match` rows stay
+> valid anchor producers in `document_bindings.py`. The resolver generation is
+> `resolver-2026.12d`. Everything else in this entry stands.
+
 > **Superseded in part by [D171](#d171-one-entity-per-document-and-name) (2026-12-07).**
 > Point 4 below describes replay as needing exactly one counted row with a
 > valid anchor, and sends every other case to the cascade. On the first
@@ -10428,6 +10461,12 @@ version or ingestion identity changes (CLAUDE.md Rule 4).
 
 ## D174. Surface document provenance to entity recognition, identity convergence, and fact adjudication
 
+> **Amended in part by [D176](#d176-remove-t3-auto-accept-in-entity-recognition-decision-api-only-matching) (2026-12-09).**
+> After D174's paid D22 calibration caught a cross-container T3 canary bypass,
+> D176 removes T3 auto-accept (`t3_accept` / `t3_match`), keeps T3 strictly for
+> candidate ranking, and advances `RESOLVER_VERSION` from the unqualified
+> `resolver-2026.12c` to `resolver-2026.12d`. Everything else in D174 stands.
+
 > **Superseded in part by [D175](#d175-decision-api-only-adjudication) (2026-12-08).**
 > Because D175 removes the generative fact-adjudication prompt engine and
 > `fallback_to_prompt` before D174 implementation:
@@ -10962,8 +11001,9 @@ and [D175](#d175-decision-api-only-adjudication).
 `location`, `tags`, `authors`, `date`) to T4 entity recognition while leaving
 T3 (`entity-profile-v3:dated-history`) text-only, and added a binding pooled
 zero-canary D22 gate covering cross-container same-name negatives
-(`entity_identity_and_retrieval_design.md` §3.4). In the 2026-12-09 paid D174
-calibration over OpenRouter (`typesafe/jev-1.14-20261014`), T4 itself was
+(`entity_identity_and_retrieval_design.md` §3.4). In the 2026-12-09 pre-D176
+paid D174 calibration run over OpenRouter (`typesafe/jev-1.14-20261014`, whose
+qualifying records follow in the implementation PR), T4 itself was
 perfect (151 / 151 committed matches correct at `t4_match_accept = 0.50`,
 Wilson 95% LB `0.9752`, zero canary false matches, and 3 / 3 on the provenance
 strata that reached T4), and D166 identity convergence passed (4 / 4 provenance
@@ -10972,7 +11012,7 @@ auto-accept shortcut (`t3_accept = 0.88`) bypassed T4 on two negatives —
 including the `cross_container_same_name` hard canary (`D12` across distinct
 repositories, cosine `0.9076`) and a real LoCoMo session pair (`conv-41`
 session D18 vs D14, cosine `0.9109`) — failing D22's pooled zero-canary gate
-and blocking release. In production evaluations, `t3_match` fired in only 34 of
+and blocking release. In prior evaluations, `t3_match` fired in only 34 of
 16,256 recognition decisions (0.21%, saving roughly $0.0015 per 85 documents)
 on a multi-document store and zero times on `conv-42`. Raising `t3_accept`
 cannot close the gap when two containers share near-identical claim text
@@ -10983,19 +11023,24 @@ cannot close the gap when two containers share near-identical claim text
 1. **Remove T3 auto-accept; keep T3 strictly for candidate ranking.**
    `CascadeResolver._decide` and `judge_pair` no longer auto-accept a sole
    profiled candidate on embedding cosine (`t3_accept` / `t3_accepts()` /
-   `t3_match`). Every evidence-bearing candidate snapshot (after same-document
-   T0 replay and the names-only mint rule) is decided by one provenance-aware
-   Jev T4 call. T3 embeddings (`entity-profile-v3:dated-history`, `_t3_scores`,
-   `t3_score`, `t3_gate`) remain unchanged and are used solely to order
-   candidates presented to T4 (and `t3_reject` remains the query surface's
-   candidate floor).
+   `t3_match`). Every candidate snapshot that **reaches inference under D171**
+   — i.e., after same-document T0 replay, the names-only mint rule, and D171's
+   provider-free `document_default` branch (when a document already holds
+   several entities for a name and none besides the default carries profile
+   evidence) — is decided by one provenance-aware Jev T4 call. T3 embeddings
+   (`entity-profile-v3:dated-history`, `_t3_scores`, `t3_score`, `t3_gate`)
+   remain unchanged and are used solely to order candidates presented to T4
+   (and `t3_reject` remains the query surface's candidate floor). Aggregate
+   `t3_outcome` records `"scored"` for a scored sole candidate sent to T4
+   (`"accepted"` and `"below_threshold"` remain historical values on older
+   decisions).
 2. **Clean threshold schema and historical compatibility.**
    - Remove `t3_accept` from `ResolutionThresholds` and delete `t3_accepts()`
      from `recognition_question.py`.
    - Keep `"t3_match"` in `document_bindings.py`'s `ANCHOR_BASES` and the
-     existing PostgreSQL trigger allowlist so already-committed `t3_match`
-     decisions from earlier releases remain valid historical bindings with zero
-     schema migration or backfill.
+     existing PostgreSQL trigger allowlist as a historical anchor basis so
+     already-committed `t3_match` decisions from earlier releases remain valid
+     historical bindings with zero schema migration or backfill.
    - Advance `RESOLVER_VERSION` from the unqualified `resolver-2026.12c` to
      `resolver-2026.12d`, preventing any collision with earlier
      `resolver_versions` rows (`resolver-2026.12a`, `resolver-2026.12b`) and
@@ -11005,13 +11050,19 @@ cannot close the gap when two containers share near-identical claim text
      routes every evidence-bearing case to T4 (zero `T3` accepts) and
      supports both `openrouter` and `typesafe` System One routes with official
      endpoint checks, `--max-calls`, and single-build `jev_served_as_requested`
-     verification. D174/D176 requires a passing `benchmarks/d167.md` record
-     under `resolver-2026.12d` / `recognition-t4-2026.12b` before release.
+     verification.
    - Unpublished `RS-LoCoMo-Full-v50` (`full-v50`) updates its `resolver_version`
      pin to `resolver-2026.12d` and pins `REMEMBERSTACK_TYPESAFE_ROUTE=openrouter`
      (`systemone_route=openrouter` in readiness bindings), matching the engine's
      default System One route. No Full-v50 result was published under the
      unqualified `resolver-2026.12c` pin.
+   - Because `benchmarks/d167.md` records verdict differences across System One
+     routes, qualifying D176 and publishing any `Full-v50` result requires a
+     passing `benchmarks/d167.md` record identifying `resolver-2026.12d`,
+     `recognition-t4-2026.12b`, the pinned **OpenRouter** route, and the
+     verified served build (alongside a passing `benchmarks/d166.md` record for
+     `identity-pair-2026.12a` / `identity-state-2026.12a` on the same OpenRouter
+     route and verified served build).
 
 **Rejected alternatives.**
 - *Raise `t3_accept` from `0.88` to `0.92`.* Clears both observed negatives
