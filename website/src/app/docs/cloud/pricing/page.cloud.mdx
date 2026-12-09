@@ -63,17 +63,21 @@ read. The balance and spending limits still govern memory access.
 ## Retained storage
 
 The first GiB of storage across the organisation is free until its first
-paid purchase. After that purchase, the storage rate applies to the measured
-data going forward. Storage costs USD 3.60 per GiB-month. Mounting a
-Project's files with mountable.io is free.
+paid purchase. After that purchase, the applicable rates cover storage going
+forward.
 
-We use verified daily storage measurements of the Project data, including
-its database, indexes, retained source files and derived artifacts. The
-GiB-month charge is prorated by the number of bytes and seconds the
-measurement covers in that UTC calendar month. For example, a GiB of
-billable data held for ten full days of a thirty-day UTC month costs one
-third of the monthly GiB rate. A missing measurement produces no estimated
-charge.
+When your organisation uses split storage pricing, you pay separate rates
+for original files you keep and searchable memory such as the database,
+indexes and derived data. A byte-identical copy used for an eligible read-only
+mount adds no charge. Some organisations use a single rate for all retained
+data. Check Billing for the rates that apply to your organisation. See
+[Pricing](/pricing) for the published USD offer.
+
+We use verified daily storage measurements. The GiB-month charge is
+prorated by the number of bytes and seconds the measurement covers in that
+UTC calendar month. For example, a GiB of billable data held for ten full
+days of a thirty-day UTC month costs one third of the monthly GiB rate.
+A missing measurement produces no estimated charge.
 
 ## Holds
 
@@ -103,10 +107,13 @@ curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing
 ```
 
 The response gives the effective version and the published USD rows. The
-provider-cost rows give the multiplier. The storage row gives the price per
-GiB-month. The `public_offer` object gives the purchase minimum, fee and
-promotions. `404 pricing_not_published` means the current price list is
-unavailable.
+provider-cost rows give the multiplier. With split pricing, the
+`storage_prices` object gives `original_files_rate_credits` and
+`searchable_memory_rate_credits` per GiB-month. A combined storage rate
+appears in `charges` as `retained_storage_gib_day` with
+`display_unit` set to `gib_month`. The `public_offer` object gives the
+purchase minimum, fee and promotions. `404 pricing_not_published` means the
+current price list is unavailable.
 
 ## Related
 
