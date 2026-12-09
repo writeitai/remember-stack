@@ -243,6 +243,54 @@ unknown representations or incomplete classification produces no valid billing
 snapshot. Observations may still be retained as explicitly unqualified
 diagnostics. The operator's existing missing-data policy owns consequences.
 
+### Original-file breakdown (D177)
+
+The four measured totals describe storage resources. Two subsets distinguish
+source files from the additional data created by the engine. A native capture
+can report both without reading more file bodies or requesting a second cut.
+
+| Field | Included bytes |
+| --- | --- |
+| `canonical_raw_bytes` | Included `canonical_object` origins in `raw` classified as `canonical_raw`. |
+| `corpus_original_copy_bytes` | Included `p3_origin` resources matched to `documents.corpus_original` under the current publication witness. |
+
+Derive these counts from the exact included resource set used for the four
+components. Each store, resource identity and version contributes once, even
+when several native references name it. Conflicting classes that disagree on
+subset membership refuse capture. Staging objects, obsolete corpus copies and
+other excluded resources remain outside both subsets. Distinct origins stay
+distinct even when their content matches.
+
+The managed profile's mapping selects the manifest format. Keep
+`rememberstack.storage_mapping.v1` unchanged. The closed
+`rememberstack.storage_mapping.v2` requires `manifest_contract` equal to
+`rememberstack.storage_capture.v3` in addition to the v1 mapping fields. Hash
+the complete mapping under its own domain and bind it through the request's
+`operator_mapping_digest`. Changing the format therefore changes the capture
+identity. A v2 mapping requires native terminal-member v2. A v1 mapping
+continues to select the legacy manifest that matches the native terminal
+version. Reject any other pair before the original cut.
+
+A v3 manifest carries a required, closed `retained_byte_breakdown` object
+with exactly the two fields above. Both values are canonical unsigned decimal
+strings and each is at most its enclosing component amount. Zero is explicit.
+Hash the canonical manifest body without `manifest_digest` using the
+`rememberstack.storage_capture.v3` domain and the existing NUL framing. Use
+`rememberstack.storage_capture_page.v2` pages and the
+`rememberstack.storage_capture_set.v2` digest. Refuse v1 pages in this
+manifest. v1 and v2 manifests refuse any `retained_byte_breakdown` key,
+including null. Legacy bytes and digest preimages remain exact.
+
+On completion and replay, derive the expected manifest contract from the
+accepted profile for that capture's request. Verify the profile-derived
+request, including its mapping digest, equals the original request and that
+the manifest contract equals the expected one. If the matching original
+profile is unavailable or the contract differs, refuse replay. Use the existing
+durable manifest and v2 pages without reopening native or provider state. ACK,
+terminal and provider evidence encodings keep their existing domains. A
+consumer checks the attested counts, bounds, and digest binding. The opaque
+public members carry no independent corpus-original classification.
+
 ### 4.1 A capture during and after a forget
 
 A forget ([D159](archive_and_forget_design.md#3-forget)) erases a document in
@@ -403,7 +451,7 @@ The closed content-free record shapes are:
 | Component record | component, measured_bytes, classification_digest, operator_mapping_digest, evidence_digest, resource_set_digest |
 | Native witness | contract, capture_id, deployment_id, profile_digest, source_digest, schema_digest, backend_identity, transaction_identity, view_identity, view_acquired_before_unix_us, view_acquired_after_unix_us, guard_acquired_before_unix_us, guard_acquired_after_unix_us, guard_checked_after_unix_us, release_before_unix_us, release_after_unix_us, clock_profile_digest, clock_error_us, allocation_records_digest |
 | Page | contract, capture_id, page_ordinal, members, member_count, page_digest |
-| Manifest | contract, capture_id, request, native_witness_digest, provider_manifest_digest, component_records, reference_count, terminal_count, resource_observation_count, page_count, page_digests, set_digest, manifest_digest |
+| Manifest | contract, capture_id, request, native_witness_digest, provider_manifest_digest, component_records, reference_count, terminal_count, resource_observation_count, page_count, page_digests, set_digest, manifest_digest. The v3 manifest also requires retained_byte_breakdown. |
 | ACK | contract, capture_id, manifest_digest, set_digest |
 
 Components are postgres_allocated, canonical_object, k_repository and p3_origin,

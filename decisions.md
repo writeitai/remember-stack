@@ -11094,3 +11094,32 @@ cannot close the gap when two containers share near-identical claim text
   (`document-t0-v2`), `E0/E1/E2/E3` extraction/embedding/normalizer versions,
   and all fact-adjudication versions. D166's paid `identity-pair-2026.12a`
   calibration record is unaffected.
+
+## D177. Storage captures identify original files and their corpus copies
+
+**Status.** Accepted on reviewed merge, 2026-12-09.
+**Design.** [Original-file breakdown](plan/designs/storage_capture_consumer_design.md#original-file-breakdown-d177).
+
+**Context.** The four storage component totals combine native resource
+classes. Canonical source files share a component with conversion outputs.
+The corpus component includes both copies of original files and material
+created for readers. Consumers need byte counts for those two subsets of the
+same verified cut.
+
+**Decision.** Add a manifest format that reports the included canonical raw
+bytes and the included corpus-original copy bytes. Use the existing native
+classification, publication witness, and once-per-origin accounting. The new
+manifest carries both explicit counts in its digest. v2 pages still report
+exact terminal membership. An immutable operator mapping selects the
+manifest format and binds it to the request through the mapping digest.
+
+**Alternatives.** A second filesystem scan cannot prove the same cut. A sum of
+reference lengths counts shared origins repeatedly. Directory names or an
+equal content hash cannot identify all native resource classes or collapse
+separate physical resources.
+
+**Consequences.** The extension exposes byte counts only. Capture and replay
+keep the existing authority and retention rules. Consumers can check the
+attested subsets against their component bounds and manifest digest. The
+provider API, corpus publication, and inference reuse identities continue
+on their existing contracts.
