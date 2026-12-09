@@ -1,5 +1,7 @@
 """The candidate fixture: JSONL I/O, the stratified sample, labels and the estimate."""
 
+from __future__ import annotations
+
 from collections import Counter
 from collections.abc import Callable
 from collections.abc import Iterable
@@ -13,12 +15,17 @@ import math
 from pathlib import Path
 import re
 from typing import Any
+from typing import TYPE_CHECKING
 
 from benchmarks.d166_calibration.synthesize import real_splits
+from benchmarks.locomo.dataset import DATASET_COMMIT
 from rememberstack.spine.identity_convergence import _swap_state
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import identity_question
 from rememberstack.spine.identity_convergence import IDENTITY_STATE_RENDERER_VERSION
+
+if TYPE_CHECKING:
+    from benchmarks.d166_calibration.run import Route
 
 LABELS = ("same", "different", "ambiguous")
 
@@ -237,9 +244,8 @@ def merge_labels(
     Each labeller line is ``{pair_id, labeller, label, rationale}`` with
     ``label`` one of same, different or ambiguous, and ``state_sha256``, the
     labelling state the voter was shown (``labelling_state_sha256``): either
-    the fixture's state or its blinded form. A vote whose state no longer
-    matches the fixture is refused, so a rebuild that changes a real pair's
-    rendered state needs fresh votes. The two files must not
+    the fixture's state or its blinded form. A vote on edited evidence is refused. D174 can preserve votes through the
+    exact historical view of an upgraded LoCoMo record. The two files must not
     share a labeller id, and the adjudicator of a disputed pair must not be
     one of its labellers. A synthetic pair takes its
     label by construction. A real pair takes the label both labellers gave;
@@ -363,6 +369,38 @@ def merge_labels(
     return merged, report
 
 
+def remerge_embedded_labels(
+    *,
+    fixture: Sequence[Mapping[str, Any]],
+    allowed_states: Callable[..., set[str]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Reapply saved votes in the same order as merge_labels recorded them."""
+    files: tuple[list[dict[str, Any]], ...] = ([], [], [], [])
+    for record in fixture:
+        if record["source"]["kind"] != "store":
+            continue
+        votes = record.get("labels") or ()
+        roles = [0, 1]
+        if len(votes) > 2:
+            roles += [2, 3] if votes[0]["label"] != votes[1]["label"] else [3]
+        if len(votes) > len(roles):
+            raise ValueError(
+                f"{record['pair_id']} embeds more votes than merge-labels keeps"
+            )
+        for role, vote in zip(roles, votes, strict=False):
+            files[role].append({"pair_id": record["pair_id"], **vote})
+    return merge_labels(
+        fixture=[
+            {key: value for key, value in record.items() if key != "labels"}
+            for record in fixture
+        ],
+        labellers=files[:2],
+        adjudication=files[2],
+        cross_check=files[3],
+        allowed_states=allowed_states,
+    )
+
+
 def labelling_state_sha256(state: Mapping[str, Any]) -> str:
     """SHA-256 of the content of a state a labeller was shown (key order aside)."""
     return hashlib.sha256(
@@ -370,12 +408,73 @@ def labelling_state_sha256(state: Mapping[str, Any]) -> str:
     ).hexdigest()
 
 
-def labelling_states(*, record: Mapping[str, Any]) -> set[str]:
-    """The labelling states a vote on this pair may carry: plain or blinded."""
+def locomo_source(*, historical: Mapping[str, Any], store: str) -> dict[str, str]:
+    """Recover a pinned LoCoMo document's provenance from its original title."""
+    title = historical["document"]
+    match = re.fullmatch(rf"LoCoMo {re.escape(store)} — session (D[1-9][0-9]*)", title)
+    if match is None:
+        raise ValueError(f"{store}: invalid historical LoCoMo title {title!r}")
     return {
-        labelling_state_sha256(record["states"]["ab"]),
+        "claim": historical["claim"],
+        "source_kind": "locomo",
+        "title": title,
+        "location": f"{DATASET_COMMIT}/{store}/{match[1]}",
+        "date": historical["date"],
+    }
+
+
+def historical_locomo_source(
+    *, source: Mapping[str, Any], store: str
+) -> dict[str, Any]:
+    """Project a canonical LoCoMo source to exactly what historical voters saw."""
+    if set(source) == {"claim", "document", "date"}:
+        return dict(source)
+    historical = {
+        "claim": source.get("claim"),
+        "document": source.get("title"),
+        "date": source.get("date"),
+    }
+    if not isinstance(historical["document"], str) or source != locomo_source(
+        historical=historical, store=store
+    ):
+        raise ValueError(f"{store}: source does not match historical LoCoMo provenance")
+    return historical
+
+
+def labelling_states(*, record: Mapping[str, Any]) -> set[str]:
+    """The pair's current plain and blinded views, plus its exact D166 view."""
+    state = record["states"]["ab"]
+    allowed = {
+        labelling_state_sha256(state),
         labelling_state_sha256(blind(record)["states"]["ab"]),
     }
+    if record["source"]["kind"] != "store":
+        return allowed
+    try:
+        historical = {
+            **state,
+            **{
+                side: {
+                    **state[side],
+                    "sources": [
+                        historical_locomo_source(
+                            source=source, store=record["source"]["store"]
+                        )
+                        for source in state[side]["sources"]
+                    ],
+                }
+                for side in ("entity_a", "entity_b")
+            },
+        }
+    except ValueError:
+        return allowed
+    allowed.add(labelling_state_sha256(historical))
+    allowed.add(
+        labelling_state_sha256(
+            blind({**record, "states": {"ab": historical}})["states"]["ab"]
+        )
+    )
+    return allowed
 
 
 VOTE_FIELDS = ("pair_id", "labeller", "label", "rationale", "state_sha256")
@@ -459,36 +558,56 @@ def misordered_pairs(*, records: Sequence[Mapping[str, Any]]) -> list[str]:
     ]
 
 
-def estimate(*, records: Sequence[Mapping[str, Any]], model: str) -> dict[str, Any]:
-    """Jev calls and spend for asking every pair in both orders; no calls.
-
-    ``expected`` uses bytes / 3 tokens. ``bound`` is the most the run can
-    spend: every call is at most ``ATTEMPTS_PER_CALL`` HTTP attempts, and each
-    attempt bills at most the largest request's bytes plus
-    ``OVERHEAD_TOKENS`` input tokens (a token is at least one byte).
-    """
+def estimate(
+    *, records: Sequence[Mapping[str, Any]], model: str, route: Route = "typesafe"
+) -> dict[str, Any]:
+    """Jev calls and spend for asking every pair in both orders."""
     sizes = [
         len(request_bytes(model=model, state=record["states"][order]))
         for record in records
         for order in ORDERS
     ]
-    expected = sum(math.ceil(size / BYTES_PER_TOKEN) for size in sizes)
-    per_attempt = (max(sizes, default=0) + OVERHEAD_TOKENS) * (
-        TYPESAFE_USD_PER_INPUT_TOKEN
-    )
+    spend = estimate_spend(sizes=sizes, route=route)
     return {
         "pairs": len(records),
         "calls": len(sizes),
         "remeasure_calls": 0,
         "model": model,
+        **spend,
+        "notes": [
+            "Both orders are asked for every pair. The ask_both_orders"
+            " re-measure uses the answers already collected.",
+            *spend["notes"],
+        ],
+    }
+
+
+def estimate_spend(*, sizes: Sequence[int], route: Route) -> dict[str, Any]:
+    """Price the request sizes using TypeSafe's local input-token rate."""
+    expected = sum(math.ceil(size / BYTES_PER_TOKEN) for size in sizes)
+    largest = max(sizes, default=0)
+    report = {
+        "route": route,
         "expected_input_tokens": expected,
-        "expected_usd": f"{expected * TYPESAFE_USD_PER_INPUT_TOKEN:.4f}",
-        "largest_request_bytes": max(sizes, default=0),
+        "largest_request_bytes": largest,
+    }
+    expected_usd = f"{expected * TYPESAFE_USD_PER_INPUT_TOKEN:.4f}"
+    if route == "openrouter":
+        return {
+            **report,
+            "typesafe_equivalent_usd": expected_usd,
+            "notes": [
+                "TypeSafe direct pricing is shown as a reference estimate."
+                " OpenRouter charges are recorded from usage.cost."
+            ],
+        }
+    per_attempt = (largest + OVERHEAD_TOKENS) * TYPESAFE_USD_PER_INPUT_TOKEN
+    return {
+        **report,
+        "expected_usd": expected_usd,
         "bound_usd_per_attempt": f"{per_attempt:.6f}",
         "bound_usd_at_max_calls": f"{len(sizes) * ATTEMPTS_PER_CALL * per_attempt:.4f}",
         "notes": [
-            "Both orders are asked for every pair, so the ask_both_orders"
-            " re-measure combines answers already collected: no extra calls.",
             "TypeSafe direct route: $0.042 per million input tokens, output free"
             " (priced locally in adapters/typesafe.py). Expected tokens are request"
             " bytes / 3.",

@@ -145,6 +145,9 @@ class StrictSchemaError(ValueError):
     """
 
 
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+
+
 class OpenRouterSettings(BaseSettings):
     """The OpenRouter binding: key and endpoint, per deployment (D61)."""
 
@@ -155,7 +158,7 @@ class OpenRouterSettings(BaseSettings):
     )
 
     api_key: str = Field(min_length=1)
-    base_url: str = Field(default="https://openrouter.ai/api/v1")
+    base_url: str = Field(default=OPENROUTER_BASE_URL)
     timeout_s: float = Field(default=120.0, gt=0)
     max_completion_tokens: int | None = Field(
         default=_DEFAULT_MAX_COMPLETION_TOKENS, ge=1

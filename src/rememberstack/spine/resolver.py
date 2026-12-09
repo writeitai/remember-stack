@@ -4,9 +4,9 @@ Block-loose / decide-tight: T0 (exact), T1 (trigram), and T2
 (Daitch-Mokotoff phonetic) only GENERATE candidates. Recognition is
 conservative (D167, split early, merge late): with no candidate, or with no
 candidate that carries profile evidence, it mints without any provider call;
-otherwise T3 accepts a sole candidate whose current profile embedding is
-close enough, or one System One Jev ``Choice`` (the candidates with profile
-evidence, ``NEW`` and ``UNSURE``) matches only at or above the calibrated
+otherwise T3 ranks candidates and one System One Jev ``Choice`` decides
+(D176). Jev can choose a candidate with profile evidence, ``NEW`` or
+``UNSURE``. A candidate matches at or above the calibrated
 ``t4_match_accept``. In the ordinary cascade every other answer mints an
 ordinary entity that D166's convergence may merge later. Every verdict lands
 append-only in ``resolution_decisions`` with one ``recognition_basis``, its
@@ -77,7 +77,6 @@ from rememberstack.spine.recognition_question import RECOGNITION_QUESTION_VERSIO
 from rememberstack.spine.recognition_question import recognition_request
 from rememberstack.spine.recognition_question import RecognitionAnswer
 from rememberstack.spine.recognition_question import RecognitionCandidate
-from rememberstack.spine.recognition_question import t3_accepts
 from rememberstack.spine.recognition_question import validate_recognition_answer
 from rememberstack.spine.source_provenance import recognition_sources
 
@@ -90,8 +89,9 @@ class ResolutionContendedError(RuntimeError):
     """Document entities, candidate membership or target liveness kept changing."""
 
 
-RESOLVER_VERSION: Final = "resolver-2026.12c"
+RESOLVER_VERSION: Final = "resolver-2026.12d"
 """The cascade generation whose thresholds stamp every decision (D17/D22).
+12d uses T3 scores only for ranking and routes evidence-bearing decisions to T4 (D176).
 12c adds bounded document provenance to T4 (D174).
 12b implements D171: a document and exact name use the live roots of their
 counted bindings. A sole entity replays without a valid anchor, subject to
@@ -242,8 +242,8 @@ class PairJudgement:
     """How the production cascade decides one golden pair (§3.4).
 
     ``tier`` is where the decision fell: ``blocking`` (unreachable, two ids),
-    ``names_only`` (no evidence-bearing candidate, a mint with no call),
-    ``T3`` (accepted) or ``T4_small`` (one Jev answer, kept as probabilities).
+    ``names_only`` (no evidence-bearing candidate, a mint with no call)
+    or ``T4_small`` (one Jev answer, kept as probabilities).
     """
 
     tier: str
@@ -252,9 +252,7 @@ class PairJudgement:
     served_model: str | None = None
 
     def matched(self, *, t4_match_accept: float) -> bool:
-        """Whether production would match: T3 accepted, or a T4 candidate at the bar."""
-        if self.tier == "T3":
-            return True
+        """Whether the T4 answer selects a candidate at the match threshold."""
         return (
             self.answer is not None
             and recognition_basis(answer=self.answer, t4_match_accept=t4_match_accept)
@@ -703,10 +701,8 @@ class CascadeResolver:
         production's: blocking reachability (lemma equality only makes the
         candidate reachable, never a verdict), the names-only rule (a
         candidate without profile evidence mints with no provider call), T3
-        accept for the sole candidate with evidence, otherwise one Jev T4
-        call through ``system_one`` with the shared recognition question. A
-        low T3 cosine rejects nothing: production never rejects on it, and
-        the hardest negatives and topic-diverse positives have low cosine.
+        scoring, and one Jev T4 call through ``system_one`` with the shared
+        recognition question. T3 cosine is used for ranking only.
         The T4 answer is returned as probabilities; whether it is a match
         depends on ``t4_match_accept`` (:meth:`PairJudgement.matched`).
         """
@@ -747,8 +743,6 @@ class CascadeResolver:
                 )
             ).vectors
             score = _cosine(vectors[0], vectors[1])
-            if t3_accepts(scores=[score], t3_accept=self._config.thresholds.t3_accept):
-                return PairJudgement(tier="T3", t3_score=score)
             gate = "scored"
         request = recognition_request(
             mention=surface_b,
@@ -954,7 +948,7 @@ class CascadeResolver:
         meter: CostMeterPort | None,
         call_key: str,
     ) -> _DecisionOutcome:
-        """Accept a sole profiled candidate by T3, or make one Jev T4 call."""
+        """Rank candidates by T3 and decide with one Jev T4 call."""
         candidates = snapshot.candidates
         scored = self._t3_scores(
             deployment_id=deployment_id,
@@ -986,26 +980,6 @@ class CascadeResolver:
             "candidate_count": len(candidates),
             "candidates": candidate_audits,
         }
-        only = ordered[0]
-        if (
-            t3_accepts(
-                scores=[item.score for item in scored],
-                t3_accept=self._config.thresholds.t3_accept,
-            )
-            and only.score is not None  # implied; narrows the type
-        ):
-            return _DecisionOutcome(
-                basis="t3_match",
-                accepted=only.candidate,
-                method="T3",
-                confidence=only.score,
-                decision_features={
-                    **base_features,
-                    "t3_outcome": "accepted",
-                    "blocking_tier": only.candidate.blocking_tier,
-                    "embedding_score": only.score,
-                },
-            )
         with self._engine.connect() as connection:
             mention_source, sources = recognition_sources(
                 connection=connection,
@@ -1543,10 +1517,7 @@ def _t3_outcome(*, scored: tuple[_T3Score, ...]) -> str:
         raise ValueError("T3 outcome requires at least one candidate")
     if len(scored) > 1:
         return "multiple_candidates"
-    only = next(iter(scored))
-    if only.gate != "scored":
-        return only.gate
-    return "below_threshold"
+    return next(iter(scored)).gate
 
 
 def _provider_free_candidate_features(

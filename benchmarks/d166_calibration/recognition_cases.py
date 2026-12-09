@@ -946,7 +946,7 @@ _PLAN: tuple[tuple[str, Builder, str, int], ...] = (
 )
 """(class, builder, expected label, count). The design's quotas count only
 T4-reaching cases (at least 150 ``same``, 100 hard ``different`` and 50
-multi-candidate); these counts leave room for T3 accepts and names-only."""
+multi-candidate); these counts leave room for names-only cases."""
 
 
 def synthetic_cases() -> list[dict[str, Any]]:

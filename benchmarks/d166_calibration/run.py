@@ -1,20 +1,16 @@
 """The paid calibration run: the exact identity question, both orders (§11 item 2).
 
-Deliberately simple. TypeSafe's direct route only (its price is applied
-locally, so the spend is bounded in advance), a pinned release, and one hard
-``max_calls`` limit the run refuses to start without. Calls are made one after
-another and every answer is appended to a JSONL file, which the run starts
-afresh each time: if it fails partway, run it again from the beginning.
-
-The spend bound is ``max_calls`` × the adapter's at most four HTTP attempts
-per call × the price of the largest request (see ``fixture.estimate``).
+Both routes require a pinned release and a positive call limit. Answers are
+written as calls finish, and a new run starts a fresh file. TypeSafe direct
+cost is priced locally. OpenRouter cost comes from the response's usage.
 """
 
+from collections.abc import Mapping
+from collections.abc import Sequence
 from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
-import re
 from typing import Any
 from typing import Literal
 
@@ -22,6 +18,9 @@ from benchmarks.d166_calibration.fixture import duplicate_pair_ids
 from benchmarks.d166_calibration.fixture import misordered_pairs
 from benchmarks.d166_calibration.fixture import ORDERS
 from benchmarks.d166_calibration.fixture import outdated_rows
+from rememberstack.adapters.openrouter import OPENROUTER_BASE_URL
+from rememberstack.adapters.typesafe import ConfigurationError
+from rememberstack.adapters.typesafe import jev_wire_model_id
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
@@ -32,49 +31,47 @@ from rememberstack.spine.identity_convergence import validate_answer
 
 Route = Literal["typesafe", "openrouter"]
 
-PAID_ROUTE: Route = "typesafe"
-"""The only route whose charge is known before the call."""
-
-_RELEASE = re.compile(r"jev-(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
-
 
 class RunRefusedError(ValueError):
     """The paid run may not start as asked."""
 
 
+def check_route(route: object) -> Route:
+    if route == "typesafe":
+        return "typesafe"
+    if route == "openrouter":
+        return "openrouter"
+    raise RunRefusedError(
+        f"invalid route {route!r}; expected 'typesafe' or 'openrouter'"
+    )
+
+
+def answer_route(rows: Sequence[Mapping[str, Any]]) -> Route | None:
+    routes: set[Route] = {check_route(row.get("route")) for row in rows}
+    if len(routes) > 1:
+        raise RunRefusedError("answers come from mixed routes")
+    return next(iter(routes), None)
+
+
+def route_title(route: Route | None) -> str:
+    if route is None:
+        return "No answer route recorded"
+    return "OpenRouter route" if route == "openrouter" else "TypeSafe direct route"
+
+
 def wire_model(*, release: str, route: Route) -> str:
-    """A pinned ``jev-X.Y`` release's wire id on one route (design §7.3).
-
-    Floating aliases such as ``jev-latest`` are refused. This is slice 2's
-    ``jev_wire_model_id`` (#743); call that once it is on main.
-    """
-    if _RELEASE.fullmatch(release) is None:
-        raise RunRefusedError(
-            f"Jev release {release!r} is not a pinned jev-<major>.<minor> release"
-        )
-    return f"{release}.0" if route == "typesafe" else f"typesafe/{release}"
-
-
-def served_by_release(*, served_model: str, release: str) -> bool:
-    """Whether a served model id belongs to the pinned ``jev-X.Y`` release.
-
-    The wire ids are ``jev-X.Y.<patch>`` (direct, recorded as
-    ``typesafe/jev-X.Y.<patch>``) and ``typesafe/jev-X.Y`` (OpenRouter),
-    optionally followed by a dated build such as ``-20261120``.
-    """
-    pattern = rf"(typesafe/)?{re.escape(release)}(\.\d+)?(-\d{{8}})?"
-    return re.fullmatch(pattern, served_model) is not None
+    """A pinned release's wire id, using production's route mapping."""
+    try:
+        return jev_wire_model_id(release=release, route=check_route(route))
+    except ConfigurationError as error:
+        raise RunRefusedError(str(error)) from error
 
 
 def check_run(
     *, records: list[dict[str, Any]], route: Route, release: str, max_calls: int | None
 ) -> str:
     """Every refusal of a paid run; returns the wire model to ask."""
-    if route != PAID_ROUTE:
-        raise RunRefusedError(
-            "the paid run supports only REMEMBERSTACK_TYPESAFE_ROUTE=typesafe: on "
-            f"{route!r} the charge is known only after the call"
-        )
+    model = wire_model(release=release, route=route)
     if max_calls is None or max_calls <= 0:
         raise RunRefusedError("the paid run needs a positive --max-calls")
     duplicates = duplicate_pair_ids(records=records)
@@ -92,23 +89,24 @@ def check_run(
             f"{len(outdated)} fixture row(s), first {outdated[0]}, were rendered by "
             "another question or renderer version: rebuild the fixture"
         )
-    return wire_model(release=release, route=route)
+    return model
 
 
 TYPESAFE_BASE_URL = "https://api.typesafe.ai/v1"
-"""TypeSafe's official API, the only endpoint the paid run sends states to."""
 
 
-def check_endpoint(*, base_url: str) -> None:
-    """Refuse any System One endpoint but TypeSafe's own.
-
-    ``REMEMBERSTACK_TYPESAFE_BASE_URL`` could otherwise send the key and the
-    states to another host while the run still prices calls as TypeSafe does.
-    """
-    if base_url.rstrip("/") != TYPESAFE_BASE_URL:
+def check_endpoint(*, base_url: str, route: Route = "typesafe") -> None:
+    """Send benchmark states only to the route's official endpoint."""
+    if check_route(route) == "openrouter":
+        expected = OPENROUTER_BASE_URL
+        variable = "REMEMBERSTACK_OPENROUTER_BASE_URL"
+    else:
+        expected = TYPESAFE_BASE_URL
+        variable = "REMEMBERSTACK_TYPESAFE_BASE_URL"
+    if base_url.rstrip("/") != expected:
         raise RunRefusedError(
-            f"the paid run sends states only to {TYPESAFE_BASE_URL}; unset "
-            f"REMEMBERSTACK_TYPESAFE_BASE_URL (it is {base_url!r})"
+            f"the paid run sends states only to {expected}; unset "
+            f"{variable} (it is {base_url!r})"
         )
 
 
@@ -155,6 +153,8 @@ def run(
                     "order": order,
                     "state_sha256": state_sha256(state),
                     "release": release,
+                    "route": route,
+                    "requested_model": model,
                     "question_version": IDENTITY_PAIR_QUESTION_VERSION,
                 }
                 try:

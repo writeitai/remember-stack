@@ -38,7 +38,7 @@ from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 PROTOCOL_NAME: Final = "RS-LoCoMo-Full-v50"
 DEFAULT_PROTOCOL_KEY: Final = "full-v50"
 ADAPTER_VERSION: Final = "locomo-full-adapter-2026.12-provenance-v50"
-"""Full-v50 pins provenance-aware Decision API stages (D174 and D175)."""
+"""Full-v50 pins provenance-aware Decision API stages and D176 recognition."""
 MAX_TOOL_CALLS: Final = 8
 MAX_AGENT_CALLS: Final = 9
 ANSWER_READER_RETRY_BUDGET: Final = 2
@@ -89,8 +89,8 @@ IDENTITY_SETTINGS: Final = IdentityConvergenceSettings.model_construct(
 RECOGNITION_BINDINGS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "entity_resolution": "jev-1.14",
-        "resolver_version": "resolver-2026.12c",
-        "t4_match_accept": "0.5",
+        "resolver_version": "resolver-2026.12d",
+        "t4_match_accept": "0.51",
     }
 )
 """The Jev release, resolver generation and configured recognition threshold (§8.2)."""
@@ -175,6 +175,7 @@ EXPECTED_INGEST_MODEL_BINDINGS: Final[Mapping[str, str]] = MappingProxyType(
         "openrouter_reasoning_effort_map": '{"openai/gpt-6-luna": "low"}',
         "p1_embedding": "qwen/qwen3-embedding-8b",
         "systemone_backup": "none",
+        "systemone_route": "openrouter",
         **dict.fromkeys(
             (
                 "systemone_backup_model",
@@ -212,6 +213,7 @@ INGEST_ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
         ),
         "REMEMBERSTACK_FACT_CONFIDENCE_FLOOR": "0.75",
         "REMEMBERSTACK_TYPESAFE_MODEL": "jev-latest",
+        "REMEMBERSTACK_TYPESAFE_ROUTE": "openrouter",
         "REMEMBERSTACK_TYPESAFE_BACKUP": "none",
         "REMEMBERSTACK_OPENROUTER_REASONING_EFFORT": "low",
         "REMEMBERSTACK_OPENROUTER_REASONING_EFFORT_MAP": '{"openai/gpt-6-luna": "low"}',

@@ -163,8 +163,7 @@ SYNTHETIC_GOLDEN_PAIRS: Final[tuple[dict[str, object], ...]] = (
         "label": "no_match",
         "hardness": "hard_negative",
         "expected_blocking_tier": "T0",
-        # This deliberately has no distinguishing evidence. T3 must not turn
-        # identical name-only vectors into certainty; T4 remains fail-safe.
+        # With no candidate evidence, the names-only rule mints without inference.
         "context_a": None,
         "context_b": None,
     },
@@ -225,16 +224,15 @@ def run_resolution_suite(
 ) -> ResolutionSuiteReport:
     """Judge every golden pair, record curves + the run, return the report.
 
-    Each pair takes production's path (blocking, names-only, T3 accept, one
+    Each pair takes production's path (blocking, names-only, T3 scoring, one
     Jev T4 call on ``t4_model`` through ``system_one``); a T4 answer matches
     when it chose the candidate with at least ``t4_match_accept``. Passing
     means the global precision floor holds, both label classes and a
     same-lemma negative canary are measured, the canary is never merged, and
-    every T4 answer came from one build of ``t4_model``. Recall is reported, not gated. Diagnostics preserve the expected blocking
-    stratum and actual deciding tier for every outcome, so a T0-reachable
-    same-name pair can still blame a false merge on T3 or T4. The report
-    lands on the resolver_versions row (notes) — the D22 record the exit
-    criterion names — and the run in eval_runs.
+    every T4 answer came from one build of ``t4_model``. Recall is reported.
+    Diagnostics preserve the expected blocking stratum and deciding tier
+    for each outcome. The report is stored in the resolver_versions notes
+    for D22 and the run is recorded in eval_runs.
     """
     with engine.connect() as connection:
         pairs = (

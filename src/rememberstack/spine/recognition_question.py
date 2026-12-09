@@ -190,18 +190,6 @@ def recognition_request(
     )
 
 
-def t3_accepts(*, scores: Sequence[float | None], t3_accept: float) -> bool:
-    """T3's only decision (§3.1): accept the sole candidate at ``t3_accept``.
-
-    ``scores`` holds one T3 cosine per candidate in the snapshot (``None``
-    when T3 could not score it). T3 accepts only when the snapshot has exactly
-    one candidate and its cosine reaches the bar, at full precision; a low
-    cosine rejects nothing. The resolver and the calibration harness both
-    route through this predicate.
-    """
-    return len(scores) == 1 and scores[0] is not None and scores[0] >= t3_accept
-
-
 def recognition_question(*, options: Sequence[str]) -> dict[str, object]:
     """The one Choice question of §3.2 over ``options`` (handles, NEW, UNSURE)."""
     criteria: dict[str, str] = {}

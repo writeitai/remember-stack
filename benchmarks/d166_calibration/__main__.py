@@ -1,19 +1,10 @@
 """D166 calibration harness (design §11); procedure in ``benchmarks/d166.md``.
 
-Subcommands: ``extract`` (one restored store), ``synthesize``, ``sample``,
-``export-votes``,
-``estimate``, ``run`` (paid; TypeSafe direct route only; needs
-``--max-calls``),
-``merge-labels``, ``analyze`` and ``replay`` (paid; the auto-merge
-qualification on a private restored clone, design §15; same route and limit
-rules as ``run``). Only ``run`` and ``replay`` call providers.
-
-D167's recognition T4 calibration (``benchmarks/d167.md``) uses the same
-harness through the ``recognition-*`` subcommands: ``recognition-build``,
-``recognition-score`` (paid embeddings: production's T3), ``recognition-packets``,
-``recognition-merge-labels``, ``recognition-estimate``, ``recognition-run``
-(paid; TypeSafe direct route only; needs ``--max-calls``) and
-``recognition-analyze``.
+Fixture preparation, estimates, labelling and analysis run offline.
+``run`` and ``recognition-run`` call Jev through TypeSafe direct or
+OpenRouter and require ``--max-calls``. ``recognition-score`` calls the
+deployment's embedding model for production T3. ``replay`` uses TypeSafe
+direct for Jev and OpenRouter for embeddings on a private restored clone.
 """
 
 import argparse
@@ -41,11 +32,14 @@ from benchmarks.d166_calibration.recognition_cases import real_cases
 from benchmarks.d166_calibration.recognition_cases import synthetic_cases
 from benchmarks.d166_calibration.run import check_endpoint
 from benchmarks.d166_calibration.run import check_run
-from benchmarks.d166_calibration.run import PAID_ROUTE
 from benchmarks.d166_calibration.run import run
 from benchmarks.d166_calibration.run import RunRefusedError
 from benchmarks.d166_calibration.run import wire_model
 from benchmarks.d166_calibration.synthesize import synthesize
+from benchmarks.d166_calibration.upgrade import upgrade_pairs
+from rememberstack.adapters.openrouter import OpenRouterSettings
+from rememberstack.adapters.typesafe import TypeSafeSettings
+from rememberstack.adapters.typesafe import TypeSafeSystemOneClient
 
 FIXTURE = Path(__file__).with_name("candidates.jsonl.gz")
 
@@ -63,6 +57,10 @@ def main() -> None:
 
     command = commands.add_parser("synthesize", help="synthetic failure classes")
     command.add_argument("--out", required=True, type=Path)
+
+    command = commands.add_parser("upgrade-d174", help="rebuild D174 pairs offline")
+    command.add_argument("--fixture", type=Path, required=True, help="historical pairs")
+    command.add_argument("--out", type=Path, required=True)
 
     command = commands.add_parser("sample", help="stratified unlabelled fixture")
     command.add_argument("--extracted", required=True, nargs="+", type=Path)
@@ -110,10 +108,22 @@ def main() -> None:
 
     command = commands.add_parser("recognition-build", help="D167 cases; no calls")
     command.add_argument("--d166-fixture", type=Path, default=FIXTURE)
+    command.add_argument(
+        "--reuse-votes-from",
+        type=Path,
+        help="carry validated historical real-case votes",
+    )
     command.add_argument("--out", type=Path, required=True)
 
     command = commands.add_parser(
         "recognition-score", help="paid embeddings: production's T3 and routing"
+    )
+    command.add_argument("--fixture", type=Path, required=True)
+    command.add_argument("--out", type=Path, required=True)
+
+    command = commands.add_parser(
+        "recognition-refresh-routing",
+        help="offline: rebuild routing from stored T3 scores",
     )
     command.add_argument("--fixture", type=Path, required=True)
     command.add_argument("--out", type=Path, required=True)
@@ -155,6 +165,12 @@ def main() -> None:
         records = synthesize()
         write_jsonl(path=args.out, records=records)
         report = sample_report(records=records)
+    elif args.command == "upgrade-d174":
+        if args.out.resolve() == args.fixture.resolve():
+            parser.error("upgrade-d174 needs a separate output path")
+        records = upgrade_pairs(historical=read_jsonl(path=args.fixture))
+        write_jsonl(path=args.out, records=records)
+        report = sample_report(records=records)
     elif args.command == "sample":
         records = sample(
             extracted=[r for path in args.extracted for r in read_jsonl(path=path)],
@@ -170,9 +186,11 @@ def main() -> None:
             write_jsonl(path=args.out / f"{labeller}.jsonl", records=rows)
         report = {labeller: len(rows) for labeller, rows in files.items()}
     elif args.command == "estimate":
+        route = TypeSafeSettings().route
         report = estimate(
             records=read_jsonl(path=args.fixture),
-            model=wire_model(release=args.release, route=PAID_ROUTE),
+            model=wire_model(release=args.release, route=route),
+            route=route,
         )
     elif args.command == "run":
         report = _run(args)
@@ -222,23 +240,29 @@ def _extract(args: argparse.Namespace) -> dict[str, Any]:
     return summary
 
 
-def _run(args: argparse.Namespace) -> dict[str, Any]:
-    """Ask through the deployment's primary Jev client on the direct route."""
-    from rememberstack.adapters.typesafe import TypeSafeSettings  # noqa: PLC0415
-    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient  # noqa: PLC0415
+def _check_run_endpoint(settings: TypeSafeSettings) -> OpenRouterSettings | None:
+    if settings.route == "openrouter":
+        openrouter = OpenRouterSettings.model_validate({})
+        check_endpoint(base_url=openrouter.base_url, route=settings.route)
+        return openrouter
+    check_endpoint(base_url=settings.base_url, route=settings.route)
+    return None
 
+
+def _run(args: argparse.Namespace) -> dict[str, Any]:
+    """Ask through the deployment's selected Jev route."""
     settings = TypeSafeSettings()
     records = read_jsonl(path=args.fixture)
     try:
         # every refusal is checked before a client is built
-        check_endpoint(base_url=settings.base_url)
+        openrouter = _check_run_endpoint(settings)
         check_run(
             records=records,
             route=settings.route,
             release=args.release,
             max_calls=args.max_calls,
         )
-        client = TypeSafeSystemOneClient(settings=settings)
+        client = TypeSafeSystemOneClient(settings=settings, openrouter=openrouter)
         try:
             return run(
                 records=records,
@@ -267,9 +291,6 @@ def _replay(args: argparse.Namespace) -> dict[str, Any]:
     from benchmarks.d166_calibration.replay import CappedSystemOne  # noqa: PLC0415
     from benchmarks.d166_calibration.replay import replay_store  # noqa: PLC0415
     from rememberstack.adapters import OpenRouterModelProvider  # noqa: PLC0415
-    from rememberstack.adapters.openrouter import OpenRouterSettings  # noqa: PLC0415
-    from rememberstack.adapters.typesafe import TypeSafeSettings  # noqa: PLC0415
-    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient  # noqa: PLC0415
     from rememberstack.spine.identity_convergence import (  # noqa: PLC0415
         IdentityConvergenceSettings,
     )
@@ -279,7 +300,7 @@ def _replay(args: argparse.Namespace) -> dict[str, Any]:
     release = IdentityConvergenceSettings.model_construct().jev_release
     try:
         check_endpoint(base_url=settings.base_url)
-        if settings.route != PAID_ROUTE:
+        if settings.route != "typesafe":
             raise RunRefusedError(
                 "the replay supports only REMEMBERSTACK_TYPESAFE_ROUTE=typesafe"
             )
@@ -312,10 +333,20 @@ def _recognition(args: argparse.Namespace) -> None:
     if args.command == "recognition-build":
         d166 = read_jsonl(path=args.d166_fixture)
         records = [*real_cases(d166=d166), *synthetic_cases()]
+        if args.reuse_votes_from:
+            if args.out.resolve() == args.reuse_votes_from.resolve():
+                raise SystemExit("recognition-build needs a separate output path")
+            records = recognition.reuse_votes(
+                records=records, historical=read_jsonl(path=args.reuse_votes_from)
+            )
         write_jsonl(path=args.out, records=records)
         report = {"cases": len(records), "by_class": _classes(records)}
     elif args.command == "recognition-score":
         report = _recognition_score(args)
+    elif args.command == "recognition-refresh-routing":
+        records = recognition.refresh_routing(records=read_jsonl(path=args.fixture))
+        write_jsonl(path=args.out, records=records)
+        report = {"cases": len(records), "routing": _routing(records)}
     elif args.command == "recognition-packets":
         rows = recognition.packets(records=read_jsonl(path=args.fixture))
         write_jsonl(path=args.out, records=rows)
@@ -332,9 +363,11 @@ def _recognition(args: argparse.Namespace) -> None:
         )
         write_jsonl(path=args.out, records=merged)
     elif args.command == "recognition-estimate":
+        route = TypeSafeSettings().route
         report = recognition.estimate(
             records=read_jsonl(path=args.fixture),
-            model=recognition.requested_model(release=args.release),
+            model=wire_model(release=args.release, route=route),
+            route=route,
         )
     elif args.command == "recognition-run":
         report = _recognition_run(args)
@@ -371,12 +404,11 @@ def _recognition_score(args: argparse.Namespace) -> dict[str, Any]:
     from rememberstack.adapters.openrouter import (
         OpenRouterModelProvider,  # noqa: PLC0415
     )
-    from rememberstack.adapters.openrouter import OpenRouterSettings  # noqa: PLC0415
     from rememberstack.model import EmbeddingRequest  # noqa: PLC0415
     from rememberstack.ports.p1_index import P1_VECTOR_DIMENSIONS  # noqa: PLC0415
 
     model = recognition.EMBEDDING_MODEL
-    provider = OpenRouterModelProvider(settings=OpenRouterSettings())  # pyright: ignore[reportCallIssue]
+    provider = OpenRouterModelProvider(settings=OpenRouterSettings.model_validate({}))
     spent: list[str] = []
 
     def embed(texts: Any) -> Any:
@@ -410,14 +442,11 @@ def _routing(records: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def _recognition_run(args: argparse.Namespace) -> dict[str, Any]:
-    """Ask through the deployment's primary Jev client on the direct route."""
-    from rememberstack.adapters.typesafe import TypeSafeSettings  # noqa: PLC0415
-    from rememberstack.adapters.typesafe import TypeSafeSystemOneClient  # noqa: PLC0415
-
+    """Ask through the deployment's selected Jev route."""
     settings = TypeSafeSettings()
     records = read_jsonl(path=args.fixture)
     try:
-        check_endpoint(base_url=settings.base_url)
+        openrouter = _check_run_endpoint(settings)
         recognition.check_run(
             records=records,
             route=settings.route,
@@ -433,10 +462,11 @@ def _recognition_run(args: argparse.Namespace) -> dict[str, Any]:
             except ValueError:
                 body = None
             model = body.get("model") if isinstance(body, dict) else None
-            reported[0] = str(model) if model is not None else None
+            reported[0] = model if isinstance(model, str) else None
 
         client = TypeSafeSystemOneClient(
             settings=settings,
+            openrouter=openrouter,
             client=httpx.Client(
                 timeout=settings.timeout_s, event_hooks={"response": [remember_model]}
             ),

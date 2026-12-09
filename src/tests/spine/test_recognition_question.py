@@ -14,7 +14,6 @@ from rememberstack.spine.recognition_question import recognition_question
 from rememberstack.spine.recognition_question import recognition_request
 from rememberstack.spine.recognition_question import RecognitionAnswer
 from rememberstack.spine.recognition_question import RecognitionCandidate
-from rememberstack.spine.recognition_question import t3_accepts
 from rememberstack.spine.recognition_question import UNSURE
 from rememberstack.spine.recognition_question import validate_recognition_answer
 
@@ -171,14 +170,6 @@ def test_basis_matches_only_a_candidate_at_the_bar() -> None:
     assert basis("C1", 0.89) == "t4_unsure"
     assert basis(NEW, 0.99) == "t4_new"
     assert basis(UNSURE, 0.99) == "t4_unsure"
-
-
-def test_t3_accepts_only_a_sole_candidate_at_the_bar() -> None:
-    assert t3_accepts(scores=[0.88], t3_accept=0.88)
-    assert not t3_accepts(scores=[math.nextafter(0.88, 0.0)], t3_accept=0.88)
-    assert not t3_accepts(scores=[None], t3_accept=0.88)
-    assert not t3_accepts(scores=[0.99, 0.2], t3_accept=0.88)
-    assert not t3_accepts(scores=[], t3_accept=0.88)
 
 
 def test_a_snapshot_without_evidence_is_names_only() -> None:

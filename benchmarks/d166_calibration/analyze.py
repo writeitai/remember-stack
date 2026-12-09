@@ -34,9 +34,13 @@ from typing import Any
 from benchmarks.d166_calibration.fixture import duplicate_pair_ids
 from benchmarks.d166_calibration.fixture import misordered_pairs
 from benchmarks.d166_calibration.fixture import outdated_rows
-from benchmarks.d166_calibration.run import served_by_release
+from benchmarks.d166_calibration.run import answer_route
+from benchmarks.d166_calibration.run import route_title
+from benchmarks.d166_calibration.run import RunRefusedError
 from benchmarks.d166_calibration.run import state_sha256
+from benchmarks.d166_calibration.run import wire_model
 from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.ports.systemone import jev_served_as_requested
 from rememberstack.spine.identity_convergence import combine_orders
 from rememberstack.spine.identity_convergence import IDENTITY_PAIR_QUESTION_VERSION
 from rememberstack.spine.identity_convergence import IDENTITY_STATE_RENDERER_VERSION
@@ -350,18 +354,33 @@ def analyze(
             raise AnalysisRefusedError(
                 f"{key} was asked with question {row['question_version']!r}"
             )
+    try:
+        route = answer_route(rows)
+    except RunRefusedError as error:
+        raise AnalysisRefusedError(str(error)) from error
     for field in ("release", "served_model"):
         found = sorted({str(row[field]) for row in rows})
         if len(found) > 1:
             raise AnalysisRefusedError(f"answers come from several {field}s: {found}")
-    for row in rows:
-        if not served_by_release(
-            served_model=str(row["served_model"]), release=str(row["release"])
-        ):
-            raise AnalysisRefusedError(
-                f"{row['served_model']!r} did not serve the pinned release "
-                f"{row['release']!r}"
-            )
+    if route is not None:
+        try:
+            requested = wire_model(release=str(rows[0]["release"]), route=route)
+        except RunRefusedError as error:
+            raise AnalysisRefusedError(str(error)) from error
+        for row in rows:
+            if row.get("requested_model") != requested:
+                raise AnalysisRefusedError(
+                    f"{row['pair_id']} did not ask {requested!r} on the {route} route"
+                )
+            if not jev_served_as_requested(
+                served_model=str(row["served_model"]), wire_model=requested
+            ):
+                raise AnalysisRefusedError(
+                    f"{row['served_model']!r} did not serve the pinned release "
+                    f"{row['release']!r} as requested by {requested!r}"
+                )
+    else:
+        requested = None
     by_order: dict[tuple[str, str], PairAnswer] = {}
     for row in rows:
         answer = _saved_answer(row=row)
@@ -379,12 +398,15 @@ def analyze(
     reasons = _incomplete(fixture=fixture, labelled=labelled, complete=complete)
     report: dict[str, Any] = {
         "release": rows[0]["release"] if rows else None,
+        "route": route,
         "rows": len(rows),
         "served_model": rows[0]["served_model"] if rows else None,
-        # the direct adapter records the requested id when a response names no
+        # the adapter records the requested id when a response names no
         # model, so these rows cannot prove which model served them
         "served_as_requested": sum(
-            str(row["served_model"]) == f"typesafe/{row['release']}.0" for row in rows
+            str(row["served_model"])
+            == (f"typesafe/{requested}" if route == "typesafe" else requested)
+            for row in rows
         ),
         "labelled": len(labelled),
         "measured": len(complete),
@@ -645,7 +667,7 @@ def markdown(
         "",
         f"- Question version `{IDENTITY_PAIR_QUESTION_VERSION}`, renderer "
         f"`{IDENTITY_STATE_RENDERER_VERSION}`.",
-        f"- TypeSafe direct route, release `{report['release']}`; served model: "
+        f"- {route_title(report['route'])}, release `{report['release']}`; served model: "
         f"`{report['served_model']}`.",
         f"- Fixture SHA-256 `{fixture_sha256}`; answers SHA-256 `{answers_sha256}`.",
         f"- Rows whose served model equals the requested wire id (possibly the "
