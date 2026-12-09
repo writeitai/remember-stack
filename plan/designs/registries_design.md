@@ -234,8 +234,9 @@ attempt ledger.
 
 ## 3. Resolution cascade — T0–T4, block-loose / decide-tight (D17)
 
-One canonical cascade. Names block loosely; only profile-bearing T3 or
-evidence-bearing, calibrated T4 may accept a candidate. **Registry-self-contained — no
+One canonical cascade. Names block loosely; T3 ranks candidates only, and
+only evidence-bearing, calibrated T4 may accept a candidate (D176 removed T3
+auto-accept). **Registry-self-contained — no
 3rd-party external-authority tier** (D20). D95 makes an exact lemma a candidate
 list globally; D102 permits only the document-local replay below. When
 recognition is unsure it mints, and D166's periodic convergence merges later
