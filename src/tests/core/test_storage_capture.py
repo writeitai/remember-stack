@@ -126,6 +126,70 @@ def test_empty_set_has_no_page_and_exact_ack() -> None:
         )
 
 
+def test_v3_breakdown_keeps_v2_set_and_checks_bounded_subsets() -> None:
+    """The subset enters the manifest digest without changing page framing."""
+    request = _request()
+    pages = tuple(
+        iter_capture_pages(
+            request=request,
+            members=(_reference(number=1),),
+            page_member_limit=2,
+            version="v2",
+        )
+    )
+    legacy = _manifest(request=request, pages=pages)
+    original = {"canonical_raw_bytes": "0", "corpus_original_copy_bytes": "0"}
+    data = legacy.model_dump(mode="json")
+    data.update(
+        contract="rememberstack.storage_capture.v3",
+        set_digest=membership_set_digest(
+            page_digests=legacy.page_digests, version="v2"
+        ),
+        retained_byte_breakdown=original,
+    )
+    manifest = StorageCaptureManifest.model_validate_json(json.dumps(data))
+    data["manifest_digest"] = manifest_payload_digest(manifest=manifest)
+    manifest = StorageCaptureManifest.model_validate_json(json.dumps(data))
+    assert manifest.page_version == "v2"
+    check_capture_encoding(manifest=manifest, pages=pages, page_member_limit=2)
+    with pytest.raises(StorageCaptureEncodingError, match="page_contract_mismatch"):
+        check_capture_encoding(
+            manifest=manifest,
+            pages=(
+                pages[0].model_copy(
+                    update={"contract": "rememberstack.storage_capture_page.v1"}
+                ),
+            ),
+            page_member_limit=2,
+        )
+
+    for bad_breakdown in (
+        None,
+        {**original, "extra": "0"},
+        {**original, "canonical_raw_bytes": "01"},
+        {**original, "corpus_original_copy_bytes": "1"},
+    ):
+        with pytest.raises(ValidationError):
+            StorageCaptureManifest.model_validate_json(
+                json.dumps({**data, "retained_byte_breakdown": bad_breakdown})
+            )
+    del data["retained_byte_breakdown"]
+    with pytest.raises(ValidationError, match="storage_breakdown_contract_mismatch"):
+        StorageCaptureManifest.model_validate_json(json.dumps(data))
+    for contract in (
+        "rememberstack.storage_capture.v1",
+        "rememberstack.storage_capture.v2",
+    ):
+        with pytest.raises(
+            ValidationError, match="storage_breakdown_contract_mismatch"
+        ):
+            StorageCaptureManifest.model_validate_json(
+                json.dumps(
+                    {**data, "contract": contract, "retained_byte_breakdown": None}
+                )
+            )
+
+
 def test_d123_interoperability_vectors() -> None:
     fixture_path = (
         Path(__file__).resolve().parents[3] / "docs/development/d123-meter-vectors.json"

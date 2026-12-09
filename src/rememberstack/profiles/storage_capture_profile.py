@@ -12,16 +12,19 @@ import hashlib
 import json
 from typing import Final
 from typing import Literal
+from typing import Self
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import model_validator
 
 from rememberstack.adapters.fsit_storage_capture import FilesystemID
 from rememberstack.adapters.fsit_storage_capture import ProviderRequest
 from rememberstack.model.storage_capture import Digest
 from rememberstack.model.storage_capture import StorageCaptureRequest
 from rememberstack.model.storage_capture import StorageComponent
+from rememberstack.model.storage_capture import StorageManifestContract
 from rememberstack.model.storage_capture import StoragePurpose
 from rememberstack.model.storage_capture import UUID32
 from rememberstack.spine.storage_capture_guard import _ROOTS
@@ -315,12 +318,24 @@ class MappingRule(ProfileRecord):
 class StorageMapping(ProfileRecord):
     """The exact D152 operator mapping preimage, with no caller bytes or prices."""
 
-    contract: Literal["rememberstack.storage_mapping.v1"] = (
-        "rememberstack.storage_mapping.v1"
-    )
+    contract: Literal[
+        "rememberstack.storage_mapping.v1", "rememberstack.storage_mapping.v2"
+    ] = "rememberstack.storage_mapping.v1"
     classification_digest: Digest
     store_binding_digest: Digest
     rules: tuple[MappingRule, ...]
+    manifest_contract: Literal["rememberstack.storage_capture.v3"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _require_versioned_manifest(self) -> Self:
+        """Preserve v1 bytes and require the v3 manifest in a v2 mapping."""
+        v2 = self.contract == "rememberstack.storage_mapping.v2"
+        supplied = "manifest_contract" in self.model_fields_set
+        if v2 != supplied or (v2 and self.manifest_contract is None):
+            raise ValueError("storage_mapping_manifest_contract_mismatch")
+        return self
 
 
 class ManagedStorageCaptureProfile(ProfileRecord):
@@ -336,6 +351,25 @@ class ManagedStorageCaptureProfile(ProfileRecord):
     bindings: ManagedStoreBindings
     classification: StorageClassification
     mapping: StorageMapping
+
+    @model_validator(mode="after")
+    def _require_terminal_pair(self) -> Self:
+        """Refuse a v2 mapping unless the native witness emits v2 terminals."""
+        if (
+            self.mapping.manifest_contract is not None
+            and self.native.terminal_member_version != "v2"
+        ):
+            raise ValueError("storage_manifest_requires_v2_terminal_members")
+        return self
+
+    @property
+    def expected_manifest_contract(self) -> StorageManifestContract:
+        """Select the immutable format bound into the request's mapping digest."""
+        if self.mapping.manifest_contract is not None:
+            return self.mapping.manifest_contract
+        if self.native.terminal_member_version == "v2":
+            return "rememberstack.storage_capture.v2"
+        return "rememberstack.storage_capture.v1"
 
     def request(self, *, cut_at_unix_us: str) -> StorageCaptureRequest:
         """Derive one identity from the exact accepted documents and requested cut."""
@@ -414,6 +448,7 @@ def build_managed_storage_profile(
     managed_runtime_source_digest: str,
     provider_profile_digest: str,
     provider_clock_profile_digest: str,
+    include_retained_byte_breakdown: bool = False,
 ) -> ManagedStorageCaptureProfile:
     """Serialize the current explicit mapping for operator technical acceptance.
 
@@ -433,22 +468,33 @@ def build_managed_storage_profile(
             for key, purpose in sorted(purposes.items())
         ),
     )
-    mapping = StorageMapping(
-        classification_digest=profile_digest(record=classification),
-        store_binding_digest=profile_digest(record=bindings),
-        rules=tuple(
-            sorted(
-                (
-                    MappingRule(
-                        native_class_id=native_class_identity(name=name),
-                        store_binding_id=store,
-                        component=component,
-                    )
-                    for name, store, _, component in rows
-                ),
-                key=lambda row: (row.native_class_id, row.store_binding_id),
-            )
-        ),
+    mapping_format = (
+        {
+            "contract": "rememberstack.storage_mapping.v2",
+            "manifest_contract": "rememberstack.storage_capture.v3",
+        }
+        if include_retained_byte_breakdown
+        else {}
+    )
+    mapping = StorageMapping.model_validate(
+        {
+            "classification_digest": profile_digest(record=classification),
+            "store_binding_digest": profile_digest(record=bindings),
+            "rules": tuple(
+                sorted(
+                    (
+                        MappingRule(
+                            native_class_id=native_class_identity(name=name),
+                            store_binding_id=store,
+                            component=component,
+                        )
+                        for name, store, _, component in rows
+                    ),
+                    key=lambda row: (row.native_class_id, row.store_binding_id),
+                )
+            ),
+            **mapping_format,
+        }
     )
     return ManagedStorageCaptureProfile(
         native=native,

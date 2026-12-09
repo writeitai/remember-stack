@@ -115,6 +115,7 @@ def test_resource_set_matches_independent_document_and_keeps_zero(
                 version="c" * 64,
                 evidence="d" * 64,
                 measured_bytes=amount,
+                original_subset="canonical_raw",
             )
         # Repeated logical references never make an additional stored origin.
         spool.resource(
@@ -124,6 +125,7 @@ def test_resource_set_matches_independent_document_and_keeps_zero(
             version="c" * 64,
             evidence="d" * 64,
             measured_bytes="17",
+            original_subset="canonical_raw",
         )
         excluded = StorageReferenceMember(
             opaque_id="f" * 64,
@@ -177,6 +179,26 @@ def test_resource_set_matches_independent_document_and_keeps_zero(
             ).hexdigest()
         )
         assert measured == 17
+        # A distinct serving copy and a derivative are in the same component.
+        for identity in ("b" * 64, "e" * 64):
+            spool.resource(
+                component="p3_origin",
+                store="corpus",
+                identity=identity,
+                version="c" * 64,
+                evidence="d" * 64,
+                measured_bytes="17",
+                original_subset="corpus_original_copy"
+                if identity == "b" * 64
+                else None,
+            )
+        breakdown = spool.retained_byte_breakdown()
+        assert breakdown.canonical_raw_bytes == "17"
+        assert breakdown.corpus_original_copy_bytes == "17"
+        assert (
+            _resource_set(spool=spool, capture_id="e" * 64, component="p3_origin")[1]
+            == 34
+        )
         with pytest.raises(
             ManagedStorageCaptureUnavailable,
             match="capture_resource_ownership_conflict",
@@ -188,6 +210,7 @@ def test_resource_set_matches_independent_document_and_keeps_zero(
                 version="c" * 64,
                 evidence="d" * 64,
                 measured_bytes="18",
+                original_subset="canonical_raw",
             )
     finally:
         spool.close()

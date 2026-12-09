@@ -19,6 +19,7 @@ from rememberstack.adapters.fsit_storage_capture_transport import (
     ProviderCaptureUnavailable,
 )
 from rememberstack.core.storage_capture import capture_request_id
+from rememberstack.core.storage_capture import manifest_payload_digest
 from rememberstack.core.storage_capture import membership_set_digest
 from rememberstack.core.storage_capture import native_witness_digest
 from rememberstack.model.storage_capture import StorageCaptureManifest
@@ -160,7 +161,12 @@ def test_broken_provider_context_fails_every_scope_keeping_own_codes(
 
 
 @pytest.mark.parametrize(
-    "code", ["manifest_digest_mismatch", "provider_manifest_digest"]
+    "code",
+    [
+        "manifest_digest_mismatch",
+        "provider_manifest_digest",
+        "capture_completed_identity_conflict",
+    ],
 )
 def test_replay_retains_declared_capture_integrity_code(
     caplog: pytest.LogCaptureFixture, code: str
@@ -236,6 +242,14 @@ def test_replay_retains_declared_capture_integrity_code(
     )
     item = _input(deployment_id=request.deployment_id)
     item.request = request
+    item.profile.request.return_value = request
+    if code == "capture_completed_identity_conflict":
+        manifest = manifest.model_copy(
+            update={"manifest_digest": manifest_payload_digest(manifest=manifest)}
+        )
+        item.profile.expected_manifest_contract = "rememberstack.storage_capture.v3"
+    else:
+        item.profile.expected_manifest_contract = manifest.contract
     item.evidence_store.read_manifest.return_value = profile_bytes(record=manifest)
     item.evidence_store.read_native_witness.return_value = profile_bytes(record=witness)
     item.evidence_store.read_provider_manifest.return_value = provider_canonical_bytes(

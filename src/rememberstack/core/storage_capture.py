@@ -158,9 +158,7 @@ def check_capture_encoding(
     No financial or capture-origin authority follows from this encoding check.
     """
     _require_page_limit(page_member_limit=page_member_limit)
-    version: StorageCaptureVersion = (
-        "v2" if manifest.contract == "rememberstack.storage_capture.v2" else "v1"
-    )
+    version = manifest.page_version
     if manifest.capture_id != capture_request_id(request=manifest.request):
         raise StorageCaptureEncodingError("capture_request_mismatch")
     if tuple(row.component for row in manifest.component_records) != _COMPONENT_ORDER:
