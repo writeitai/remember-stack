@@ -2279,17 +2279,11 @@ class AccountApi:
             ),
         )
 
-    def get_purchase_options(
-        self, *, currency: AccountTypes.BillingCurrency | None = None
-    ) -> AccountTypes.PurchaseOptions:
-        """Read purchase amounts and currency options."""
+    def get_purchase_options(self) -> AccountTypes.PurchaseOptions:
+        """Read the account's current purchase offer."""
         return cast(
             AccountTypes.PurchaseOptions,
-            self._object(
-                "GET",
-                self._org_path("billing/purchase-options"),
-                params={"currency": currency} if currency is not None else None,
-            ),
+            self._object("GET", self._org_path("billing/purchase-options")),
         )
 
     def list_statements(self) -> list[AccountTypes.StatementSummary]:

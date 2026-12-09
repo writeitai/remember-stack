@@ -185,13 +185,6 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
             200,
             "billing purchase-options",
         ),
-        (
-            "get_purchase_options",
-            {"currency": "eur"},
-            {**options, "currency": "eur"},
-            200,
-            "billing purchase-options --currency eur",
-        ),
         ("list_statements", {}, statements, 200, "billing statements"),
         (
             "get_statement",

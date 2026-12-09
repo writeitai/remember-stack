@@ -1140,8 +1140,7 @@
           "actions": [
             {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
             {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
-            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
-            {"name": "currency", "flags": ["--currency"], "mode": "value", "choices": ["eur", "usd"]}
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
           ]
         },
         "statement": {

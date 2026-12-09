@@ -619,9 +619,9 @@ export class AccountApi {
     return this.#array({method: 'GET', path: this.#orgPath('billing/ledger'), signal, params: {limit}});
   }
 
-  /** Read purchase amounts and currency options. */
-  async getPurchaseOptions({currency, signal}: RequestOptions & {currency?: AccountTypes.BillingCurrency} = {}): Promise<AccountTypes.PurchaseOptions> {
-    return this.#object({method: 'GET', path: this.#orgPath('billing/purchase-options'), signal, params: currency === undefined ? undefined : {currency}});
+  /** Read the account’s current purchase offer. */
+  async getPurchaseOptions({signal}: RequestOptions = {}): Promise<AccountTypes.PurchaseOptions> {
+    return this.#object({method: 'GET', path: this.#orgPath('billing/purchase-options'), signal});
   }
 
   /** List published billing statements. */

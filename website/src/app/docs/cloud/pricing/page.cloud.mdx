@@ -12,18 +12,18 @@ organisation's Projects share one balance, with no separate Project fee.
 
 ## Fund your organisation and set up a Project
 
-An eligible organisation can receive USD 2 in start Credits (or the EUR
-equivalent) once after its owner saves a card. Each card can qualify once.
+An eligible organisation can receive USD 2 in start Credits once after its
+owner saves a card. Each card can qualify once.
 Saving the card is free. Auto top-up stays off unless you enable it. If your
 balance runs out, processing pauses and you can buy more Credits.
 
 To buy Credits, open **Billing** as an owner. Choose an amount and say whether
 the purchase is for personal or business use. The minimum purchase is 5 Credits
-(USD 5 or EUR 5 before fees and tax). Every purchase, including auto top-up,
-has a fee of 5% of the purchase amount plus USD 0.30 or EUR 0.30, before tax.
+(USD 5 before fees and tax). Every purchase, including auto top-up,
+has a fee of 5% of the purchase amount plus USD 0.30, before tax.
 Review the Credits amount, the fee, any applicable tax and the total
 before confirming in Checkout or with a saved card. One purchased Credit
-corresponds to one unit of the organisation's currency before the fee and
+corresponds to USD 1 before the fee and
 tax. Purchased Credits do not expire.
 
 For a personal purchase, we email your confirmation and withdrawal details.
@@ -39,9 +39,8 @@ can start. See [Organisations, projects and members](/docs/cloud/organisations-a
 ## AI work
 
 For successful processing and reads, multiply the recorded provider cost in
-USD by 1.30 and apply the USD-to-Credits conversion for that charge. There is
-no per-source or per-page minimum. In EUR, the conversion uses the Czech
-National Bank fixing pinned to the rate.
+USD by 1.30 to get the charge in Credits. There is no per-source or per-page
+minimum.
 
 - **Processing.** A successfully processed source version is charged once
   for its measured provider costs, including any OCR, embedding and other
@@ -64,7 +63,7 @@ read. The balance and spending limits still govern memory access.
 
 The first GiB of storage across the organisation is free until its first
 paid purchase. After that purchase, the storage rate applies to the measured
-data going forward. Storage costs USD 3.60 or EUR 3 per GiB-month. Mounting a
+data going forward. Storage costs USD 3.60 per GiB-month. Mounting a
 Project's files with mountable.io is free.
 
 We use verified daily storage measurements of the Project data, including
@@ -95,20 +94,18 @@ See [unused Credit refunds](/docs/cloud/leaving#unused-credit).
 
 ## Read rates over HTTP
 
-You can query published rates by currency. Set `REMEMBER_ORIGIN` to the HTTPS
+You can query published USD rates. Set `REMEMBER_ORIGIN` to the HTTPS
 origin of your console. In Sandbox, use `https://sandbox.remember.dev`.
 
 ```bash
-curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing/rates?currency=eur"
-curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing/rates?currency=usd"
+curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing/rates"
 ```
 
-The response gives the effective version and the published rows for that
-currency. The provider-cost rows give the multiplier and the conversion
-from provider USD to Credits. The storage row gives the price per
+The response gives the effective version and the published USD rows. The
+provider-cost rows give the multiplier. The storage row gives the price per
 GiB-month. The `public_offer` object gives the purchase minimum, fee and
 promotions. `404 pricing_not_published` means the current price list is
-unavailable for that currency.
+unavailable.
 
 ## Related
 

@@ -510,7 +510,7 @@
         "property": false
       },
       "get_purchase_options": {
-        "arguments": "self, *, currency: AccountTypes.BillingCurrency | None=None",
+        "arguments": "self",
         "returns": "AccountTypes.PurchaseOptions",
         "property": false
       },
