@@ -687,7 +687,7 @@ def _read_billing(account: AccountApi, args: argparse.Namespace) -> object:
         case "ledger":
             return account.list_ledger_entries(limit=args.limit)
         case "purchase-options":
-            return account.get_purchase_options(currency=args.currency)
+            return account.get_purchase_options()
         case "statements":
             return account.list_statements()
         case "statement":
@@ -1960,10 +1960,9 @@ def _add_account_commands(commands: argparse._SubParsersAction) -> None:
     ledger.add_argument(
         "--limit", type=int, default=50, help="number of entries (1–200)"
     )
-    options = billing_commands.add_parser(
+    billing_commands.add_parser(
         "purchase-options", parents=parents, help="show current credit purchase options"
     )
-    options.add_argument("--currency", choices=("eur", "usd"))
     statement = billing_commands.add_parser(
         "statement", parents=parents, help="show one published statement"
     )

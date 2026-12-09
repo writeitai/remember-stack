@@ -824,57 +824,6 @@
     {
       "argv": [
         "billing",
-        "purchase-options",
-        "--currency",
-        "eur"
-      ],
-      "issuer": "https://account-methods.invalid",
-      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
-      "method": "get_purchase_options",
-      "reply": {
-        "activation_credits": 75,
-        "currency": "eur",
-        "currency_locked": false,
-        "maximum_credits": 1000,
-        "minimum_credits": 10,
-        "recommended_credits": 50,
-        "suggested_credits": [
-          10,
-          50,
-          100
-        ],
-        "wallet_minimum_credits": 10
-      },
-      "result": {
-        "activation_credits": 75,
-        "currency": "eur",
-        "currency_locked": false,
-        "maximum_credits": 1000,
-        "minimum_credits": 10,
-        "recommended_credits": 50,
-        "suggested_credits": [
-          10,
-          50,
-          100
-        ],
-        "wallet_minimum_credits": 10
-      },
-      "status": 200,
-      "typescriptMethod": "getPurchaseOptions",
-      "typescriptOptions": {
-        "currency": "eur"
-      },
-      "wire": {
-        "body": null,
-        "contentType": null,
-        "idempotencyKey": null,
-        "method": "GET",
-        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/billing/purchase-options?currency=eur"
-      }
-    },
-    {
-      "argv": [
-        "billing",
         "statements"
       ],
       "issuer": "https://account-methods.invalid",

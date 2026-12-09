@@ -9,7 +9,7 @@
     "GET /v1/orgs/{org_id}/billing/auto-top-up": "3a3612eeb4be1071ab7a56ea1d779441539b20125e498048e239f0026ac80c92",
     "GET /v1/orgs/{org_id}/billing/grants": "e5e1b55672bba44663a727ad317a9bedbf5732b13b9555c3a8eedcc459378941",
     "GET /v1/orgs/{org_id}/billing/ledger": "8b0bd20b67278d89e0e6cb898b674b75ff684219e058ca657b1d3384c9ef0d89",
-    "GET /v1/orgs/{org_id}/billing/purchase-options": "006acd1787db2ef6dc654e01212e8701cdcf34efb329ad4331890648ed4996bd",
+    "GET /v1/orgs/{org_id}/billing/purchase-options": "7bc89bcd133fd1f77d72378a31cd405ff8c02daa8cd0ac875e9f23a833d5c3d0",
     "GET /v1/orgs/{org_id}/billing/statements": "e45496d4b1a704832abcf1fe0a67971a75c4b59f71a9c82b5128afc25f8fb7da",
     "GET /v1/orgs/{org_id}/billing/statements/{statement_id}": "9b4e3814bbeaa5b6f259613319cbbee2f3dca72a5df34ddd8a54b93c448ed028",
     "GET /v1/orgs/{org_id}/billing/status": "c833c582ce43bde965aafad8ace8becfb46ede353e476beedefb758bff972ea3",
@@ -31,5 +31,5 @@
     "POST /v1/orgs/{org_id}/projects/{project_id}/provision": "27ceb640e135f53e91da884f9bedfd7ef7e4321188b918eef7ce6446507760ae",
     "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap": "0079997b0e15dd586b1a8256e2c73332460473d2cbbdd550218880190d7692ee"
   },
-  "umc_revision": "4ee05c53afff5ca85caedd883b59f1bd3870e45d"
+  "umc_revision": "38f443678c9a5a25774229f1c87ae2c137b62c77"
 }

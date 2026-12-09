@@ -620,8 +620,8 @@ export class AccountApi {
   }
 
   /** Read purchase amounts and currency options. */
-  async getPurchaseOptions({currency, signal}: RequestOptions & {currency?: AccountTypes.BillingCurrency} = {}): Promise<AccountTypes.PurchaseOptions> {
-    return this.#object({method: 'GET', path: this.#orgPath('billing/purchase-options'), signal, params: currency === undefined ? undefined : {currency}});
+  async getPurchaseOptions({signal}: RequestOptions = {}): Promise<AccountTypes.PurchaseOptions> {
+    return this.#object({method: 'GET', path: this.#orgPath('billing/purchase-options'), signal});
   }
 
   /** List published billing statements. */

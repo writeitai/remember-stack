@@ -261,9 +261,9 @@ An API key cannot obtain either.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/v1/pricing/rates` | public | The effective price list for `currency` (`eur`, the default, or `usd`). Charge rows include the unit, rate and availability. `404` `pricing_not_published` when the current rates are unavailable. See [Read rates over HTTP](/docs/cloud/pricing#read-rates-over-http) |
-| `GET` | `/v1/orgs/{org_id}/billing/purchase-options` | session member, key `account:read` owner | Optional query `currency` (`eur` or `usd`). Returns allowed and recommended amounts and `credits_per_currency_unit` |
-| `POST` | `/v1/orgs/{org_id}/billing/checkout-session` | session owner | Start a hosted Stripe Checkout. Send the Credit amount as a whole number in `amount_credits` and the selected `currency`. With a quoted offer, send its `offer_rate_version_id` and `disclosure_revision`, a UUID `purchase_order_id`, and `start_now: true`. Stripe collects the buyer details. Returns `checkout_session_id` and `url`. `400` `amount_BELOW_MINIMUM`, `amount_NOT_INTEGER` and similar |
+| `GET` | `/v1/pricing/rates` | public | The effective USD price list. Charge rows include the unit, rate and availability. `404 pricing_not_published` means the current rates are unavailable. See [Read rates over HTTP](/docs/cloud/pricing#read-rates-over-http) |
+| `GET` | `/v1/orgs/{org_id}/billing/purchase-options` | session owner, key `account:read` owner | Returns allowed and recommended USD amounts and `credits_per_currency_unit`. A historical EUR wallet receives `409 billing_currency_unavailable` for new funding. |
+| `POST` | `/v1/orgs/{org_id}/billing/checkout-session` | session owner | Start a hosted Stripe Checkout in USD. Send the Credit amount as a whole number in `amount_credits`. With a quoted offer, send its `offer_rate_version_id` and `disclosure_revision`, a UUID `purchase_order_id`, and `start_now: true`. Stripe collects the buyer details. Returns `checkout_session_id` and `url`. `400` `amount_BELOW_MINIMUM`, `amount_NOT_INTEGER` and similar |
 | `GET` | `/v1/orgs/{org_id}/billing/status` | session member, key `account:read` owner | `billing_state` (`AWAITING_PAYMENT`, `ACTIVE`, `SUSPENDED`), `balance_credits`, `monthly_cap_credits` |
 | `GET` | `/v1/orgs/{org_id}/billing/ledger` | session member, key `account:read` owner | Ledger entries, newest first. Query `limit` (1–200, default 50) |
 | `GET` | `/v1/orgs/{org_id}/billing/grants` | session member, key `account:read` owner | Credit grants from purchases, with `status` |

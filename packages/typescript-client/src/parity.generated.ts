@@ -74,7 +74,7 @@ export default {
         "returns": "dict[str, object]"
       },
       "get_purchase_options": {
-        "arguments": "self, *, currency: AccountTypes.BillingCurrency | None=None",
+        "arguments": "self",
         "property": false,
         "returns": "AccountTypes.PurchaseOptions"
       },

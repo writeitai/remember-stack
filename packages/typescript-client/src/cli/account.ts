@@ -68,9 +68,7 @@ export const accountCommands: Readonly<Record<string, AccountCommand>> = {
   'billing ledger': async (c, a, machine) => json(await c.listLedgerEntries({
     limit: a.get('limit'),
   }), machine ? undefined : 2),
-  'billing purchase-options': async (c, a, machine) => json(await c.getPurchaseOptions({
-    currency: a.get('currency'),
-  }), machine ? undefined : 2),
+  'billing purchase-options': async (c, _a, machine) => json(await c.getPurchaseOptions(), machine ? undefined : 2),
   'billing statements': async (c, _a, machine) => json(await c.listStatements(), machine ? undefined : 2),
   'billing statement': async (c, a, machine) => json(await c.getStatement({
     statementId: a.get('statement_id'),
