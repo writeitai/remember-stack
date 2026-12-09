@@ -1,5 +1,6 @@
 """Generated D152 profile pins and the explicit live-tree commercial bases."""
 
+import hashlib
 import json
 
 from pydantic import ValidationError
@@ -10,6 +11,7 @@ from scripts.generate_storage_capture_fixture import render
 from rememberstack.profiles.storage_capture_profile import build_managed_storage_profile
 from rememberstack.profiles.storage_capture_profile import current_class_rules
 from rememberstack.profiles.storage_capture_profile import ManagedStorageCaptureProfile
+from rememberstack.profiles.storage_capture_profile import StorageMapping
 from rememberstack.spine.storage_capture_view import NativeCaptureProfile
 
 
@@ -47,6 +49,23 @@ def test_original_breakdown_mapping_binds_format_without_changing_terminal_versi
     request_v2 = v2.request(cut_at_unix_us="1800000000000000")
     request_v3 = v3.request(cut_at_unix_us="1800000000000000")
     assert request_v2.operator_mapping_digest != request_v3.operator_mapping_digest
+    encoded = json.dumps(
+        v3.mapping.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+    ).encode()
+    assert (
+        request_v3.operator_mapping_digest
+        == hashlib.sha256(b"rememberstack.storage_mapping.v2\0" + encoded).hexdigest()
+    )
+    for mapping, change in (
+        (v2.mapping, {"manifest_contract": None}),
+        (v2.mapping, {"manifest_contract": "rememberstack.storage_capture.v3"}),
+        (v3.mapping, {"manifest_contract": None}),
+        (v3.mapping, {"manifest_contract": "rememberstack.storage_capture.v2"}),
+        (v3.mapping, {}),
+    ):
+        data = mapping.model_dump(mode="json", exclude={"manifest_contract"})
+        with pytest.raises(ValidationError):
+            StorageMapping.model_validate_json(json.dumps({**data, **change}))
     assert (
         request_v2.model_copy(
             update={"operator_mapping_digest": request_v3.operator_mapping_digest}

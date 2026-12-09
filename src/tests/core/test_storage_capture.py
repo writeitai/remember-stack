@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from datetime import datetime
+import hashlib
 import json
 from pathlib import Path
 from uuid import UUID
@@ -17,6 +18,7 @@ from rememberstack.core.storage_capture import iter_capture_pages
 from rememberstack.core.storage_capture import manifest_payload_digest
 from rememberstack.core.storage_capture import member_payload_digest
 from rememberstack.core.storage_capture import membership_set_digest
+from rememberstack.core.storage_capture import page_payload_digest
 from rememberstack.core.storage_capture import terminal_receipt_digest
 from rememberstack.model.metering import ManagedDocumentVersionOutcome
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
@@ -148,7 +150,13 @@ def test_v3_breakdown_keeps_v2_set_and_checks_bounded_subsets() -> None:
         retained_byte_breakdown=original,
     )
     manifest = StorageCaptureManifest.model_validate_json(json.dumps(data))
-    data["manifest_digest"] = manifest_payload_digest(manifest=manifest)
+    preimage = {key: value for key, value in data.items() if key != "manifest_digest"}
+    independent = hashlib.sha256(
+        b"rememberstack.storage_capture.v3\0"
+        + json.dumps(preimage, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert manifest_payload_digest(manifest=manifest) == independent
+    data["manifest_digest"] = independent
     manifest = StorageCaptureManifest.model_validate_json(json.dumps(data))
     assert manifest.page_version == "v2"
     check_capture_encoding(manifest=manifest, pages=pages, page_member_limit=2)
@@ -163,10 +171,36 @@ def test_v3_breakdown_keeps_v2_set_and_checks_bounded_subsets() -> None:
             page_member_limit=2,
         )
 
+    with pytest.raises(
+        StorageCaptureEncodingError, match="manifest_set_digest_mismatch"
+    ):
+        check_capture_encoding(
+            manifest=manifest.model_copy(
+                update={
+                    "set_digest": membership_set_digest(
+                        page_digests=legacy.page_digests, version="v1"
+                    )
+                }
+            ),
+            pages=pages,
+            page_member_limit=2,
+        )
+
     for bad_breakdown in (
         None,
         {**original, "extra": "0"},
         {**original, "canonical_raw_bytes": "01"},
+        {
+            **original,
+            "canonical_raw_bytes": str(
+                1
+                + next(
+                    int(row.measured_bytes)
+                    for row in manifest.component_records
+                    if row.component == "canonical_object"
+                )
+            ),
+        },
         {**original, "corpus_original_copy_bytes": "1"},
     ):
         with pytest.raises(ValidationError):
@@ -223,6 +257,39 @@ def test_d123_interoperability_vectors() -> None:
         json.dumps(fixture["capture"]["manifest"])
     )
     check_capture_encoding(manifest=manifest, pages=(page,), page_member_limit=1024)
+    v3 = StorageCaptureManifest.model_validate_json(
+        json.dumps(
+            {
+                **manifest.model_dump(mode="json"),
+                "contract": "rememberstack.storage_capture.v3",
+                "retained_byte_breakdown": {
+                    "canonical_raw_bytes": "0",
+                    "corpus_original_copy_bytes": "0",
+                },
+            }
+        )
+    )
+    v3 = v3.model_copy(update={"manifest_digest": manifest_payload_digest(manifest=v3)})
+    check_capture_encoding(manifest=v3, pages=(page,), page_member_limit=1024)
+    legacy_member = page.members[0].model_copy(
+        update={"terminal_contract_version": None}
+    )
+    mixed_page = page.model_copy(update={"members": (legacy_member, *page.members[1:])})
+    digest = page_payload_digest(page=mixed_page)
+    mixed_page = mixed_page.model_copy(update={"page_digest": digest})
+    mixed_manifest = v3.model_copy(
+        update={
+            "page_digests": (digest,),
+            "set_digest": membership_set_digest(page_digests=(digest,), version="v2"),
+        }
+    )
+    mixed_manifest = mixed_manifest.model_copy(
+        update={"manifest_digest": manifest_payload_digest(manifest=mixed_manifest)}
+    )
+    with pytest.raises(StorageCaptureEncodingError, match="terminal_contract_mismatch"):
+        check_capture_encoding(
+            manifest=mixed_manifest, pages=(mixed_page,), page_member_limit=1024
+        )
     members = {member.opaque_id: member for member in page.members}
     for outcome_vector in (
         fixture["outcomes"]["legacy"],

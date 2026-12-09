@@ -764,9 +764,13 @@ class StorageCaptureCatalog:
                     )
                 purpose, component = next(iter(ownership))
                 if self._profile.mapping.manifest_contract is not None:
-                    if purpose == "canonical_raw":
+                    if (
+                        role == "raw"
+                        and component == "canonical_object"
+                        and purpose == "canonical_raw"
+                    ):
                         original_subset = "canonical_raw"
-                    if role == "corpus":
+                    if role == "corpus" and component == "p3_origin":
                         corpus_original = {
                             row[0] == "documents.corpus_original" for row in refs
                         }
