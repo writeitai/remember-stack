@@ -1,9 +1,9 @@
 """ER cascade values (D17/D95/D167): candidates, thresholds and recognition errors.
 
 Block-loose / decide-tight: T0/T1/T2 generate candidates and never accept;
-T3 may accept one profiled candidate and one Jev T4 Choice decides the
-residue. One global threshold set is golden-set measured and versioned in
-`resolver_versions` — never committed as an unmeasured constant.
+T3 ranks profiled candidates and one Jev T4 Choice decides which, if any,
+matches. One global threshold set is measured on the golden set and versioned
+in `resolver_versions`.
 """
 
 from datetime import datetime
@@ -22,12 +22,11 @@ _NonEmpty = Annotated[str, Field(min_length=1)]
 _Unit = Annotated[float, Field(ge=-1.0, le=1.0)]
 _Probability = Annotated[float, Field(ge=0.0, le=1.0)]
 
-T4_MATCH_ACCEPT: Final = 0.50
+T4_MATCH_ACCEPT: Final = 0.51
 """The configured T4 match bar (§3.4, ``benchmarks/d167.md``).
 
-D174 carries forward the bar measured for Jev ``jev-1.14`` on
-``recognition-t4-2026.12a``. The provenance-aware question needs a fresh
-passing calibration record before release.
+Measured on 2026-12-09 with ``resolver-2026.12d`` and
+``recognition-t4-2026.12b`` using Jev ``jev-1.14`` on OpenRouter.
 """
 
 T4_RELEASE: Final = "jev-1.14"
@@ -62,13 +61,12 @@ class ResolutionCandidate(BaseModel):
 
 
 class ResolutionThresholds(BaseModel):
-    """The global decision bands (starting points to measure, D22/D96/D167).
+    """The global query and recognition thresholds (D22/D96/D167/D176).
 
-    T3 cosine >= ``t3_accept`` may match a sole candidate with a current
-    profile. T4 commits a match only when Jev chooses a selectable candidate
-    with probability >= ``t4_match_accept``. Every other answer mints in the
-    ordinary cascade and commits the default when the document already has
-    several entities for the name (D171).
+    T3 ranks candidates. T4 commits a match only when Jev chooses a selectable
+    candidate with probability >= ``t4_match_accept``. Every other answer
+    mints in the ordinary cascade and uses the default when the document
+    already has several entities for the name (D171).
     Recognition never rejects on a low cosine: ``t3_reject`` is only the query
     surface's candidate floor. Blocking remains a recall ceiling, never a
     verdict.
@@ -76,7 +74,6 @@ class ResolutionThresholds(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    t3_accept: _Unit = 0.88
     t3_reject: _Unit = 0.60
     t4_match_accept: _Probability = T4_MATCH_ACCEPT
 

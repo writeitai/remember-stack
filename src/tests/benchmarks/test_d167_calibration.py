@@ -1,5 +1,6 @@
 """D167 recognition calibration harness: cases, T3 routing, the run, the threshold."""
 
+from argparse import Namespace
 from collections import Counter
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -11,19 +12,23 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.d166_calibration import recognition
+from benchmarks.d166_calibration.__main__ import _recognition_run
 from benchmarks.d166_calibration.analyze import wilson_lower_bound
 from benchmarks.d166_calibration.fixture import labelling_state_sha256
 from benchmarks.d166_calibration.fixture import merge_labels
 from benchmarks.d166_calibration.fixture import read_jsonl
+from benchmarks.d166_calibration.fixture import write_jsonl
 from benchmarks.d166_calibration.recognition import Asked
 from benchmarks.d166_calibration.recognition import RecognitionRefusedError
 from benchmarks.d166_calibration.recognition_cases import blocking
 from benchmarks.d166_calibration.recognition_cases import candidate
 from benchmarks.d166_calibration.recognition_cases import case
+from benchmarks.d166_calibration.recognition_cases import real_cases
 from benchmarks.d166_calibration.recognition_cases import similarity
 from benchmarks.d166_calibration.recognition_cases import synthetic_cases
 from benchmarks.d166_calibration.run import RunRefusedError
 from benchmarks.d166_calibration.run import state_sha256
+import httpx
 import pytest
 
 from rememberstack.adapters.testing.systemone import recognition_answer
@@ -32,6 +37,7 @@ from rememberstack.eval.resolution import _gate_guards
 from rememberstack.eval.resolution import numbered_variants
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
+from rememberstack.model import T4_MATCH_ACCEPT
 from rememberstack.spine.entity_eligibility import surface_appears_in_claim
 from rememberstack.spine.recognition_question import NEW
 from rememberstack.spine.recognition_question import recognition_question
@@ -194,24 +200,25 @@ def test_score_routes_as_production_decides() -> None:
     york = candidate(
         key="york", name="Jan Dvorak", aliases=["Jan"], facts=["Jan Dvorak is in York."]
     )
-    names_only, t3, t4_low, t4_multi = _scored(
+    names_only, t4_high, t4_low, t4_multi = _scored(
         [
             _case(pair_id="names", candidates=[bare], correct=None),
-            _case(pair_id="t3"),
+            _case(pair_id="high"),
             _case(pair_id="low", candidates=[york], correct=None),
             _case(pair_id="multi", candidates=[york, _case()["candidates"][0]]),
         ]
     )
     assert names_only["routing"] == "names_only" and names_only["t3"]["scores"] == {}
-    assert t3["routing"] == "T3" and t3["t3"]["scores"] == {"leeds": 1.0}
+    assert t4_high["routing"] == "T4" and t4_high["t3"]["scores"] == {"leeds": 1.0}
     assert t4_low["routing"] == "T4" and t4_low["t3"]["scores"] == {"york": 0.0}
-    # a perfect cosine does not decide a multi-candidate snapshot at T3
     assert t4_multi["routing"] == "T4" and t4_multi["multi"] is True
     request = recognition.render(t4_multi)
     assert request.handles == {"C1": "leeds", "C2": "york"}
     assert request.options == ("C1", "C2", NEW, UNSURE)
     assert t4_multi["state"] == request.state
-    assert recognition.stale_cases(records=[names_only, t3, t4_low, t4_multi]) == []
+    assert (
+        recognition.stale_cases(records=[names_only, t4_high, t4_low, t4_multi]) == []
+    )
 
 
 def test_any_stored_field_the_case_does_not_give_is_stale() -> None:
@@ -229,17 +236,13 @@ def test_any_stored_field_the_case_does_not_give_is_stale() -> None:
     assert recognition.stale_cases(records=tampered) == ["low"] * len(tampered)
 
 
-def test_t3_routing_uses_the_full_precision_cosine(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    (record,) = _scored([_case(pair_id="edge")])
-    below = math.nextafter(recognition.T3_ACCEPT, 0.0)
-    record["t3"]["scores"] = {"leeds": below}
-    # rounded to three places this would be 0.88 and accepted
-    assert round(below, 3) == recognition.T3_ACCEPT
-    assert recognition.routing(record=record) == "T4"
-    record["t3"]["scores"] = {"leeds": recognition.T3_ACCEPT}
-    assert recognition.routing(record=record) == "T3"
+def test_refresh_routing_reuses_scores_and_preserves_case_evidence() -> None:
+    (current,) = _scored([_case(pair_id="high")])
+    old = {**current, "routing": "T3", "state": {}}
+    (refreshed,) = recognition.refresh_routing(records=[old])
+    assert refreshed == current
+    assert refreshed["t3"] is old["t3"]
+    assert old["routing"] == "T3" and old["state"] == {}
 
 
 def test_a_candidate_with_evidence_but_no_score_still_reaches_t4() -> None:
@@ -266,11 +269,20 @@ def _york() -> list[dict[str, Any]]:
 # --- the paid run -----------------------------------------------------------------
 
 
+def _names_only_case() -> dict[str, Any]:
+    return _case(
+        pair_id="bare",
+        candidates=[candidate(key="bare", name="Jan Novak", aliases=["Jan"], facts=[])],
+        correct=None,
+        expected="different",
+    )
+
+
 def _t4_records() -> list[dict[str, Any]]:
     return _scored(
         [
             _case(pair_id="a", candidates=_york(), correct=None, expected="different"),
-            _case(pair_id="t3"),
+            _names_only_case(),
             _case(
                 pair_id="b",
                 candidates=_york(),
@@ -326,6 +338,64 @@ def test_run_asks_each_t4_case_once_with_the_shared_question(tmp_path: Path) -> 
     assert rows[0]["state_sha256"] == state_sha256(records[0]["state"])
     assert rows[0]["question_version"] == RECOGNITION_QUESTION_VERSION
     assert rows[0]["served_model"] == "typesafe/jev-1.14.0"
+
+
+def test_openrouter_run_and_analysis_use_the_reported_model_verbatim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served = "typesafe/jev-1.14-20261014"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://openrouter.ai/api/v1/systemone"
+        assert request.headers["Authorization"] == "Bearer offline-test"
+        assert json.loads(request.content)["model"] == "typesafe/jev-1.14"
+        return httpx.Response(
+            200,
+            json={
+                "id": "test-generation",
+                "model": served,
+                "answers": recognition_answer(
+                    choice=NEW, probabilities={"C1": 0.1, NEW: 0.8, UNSURE: 0.1}
+                ),
+                "usage": {"input_tokens": 40, "output_tokens": 10, "cost": 0.00005},
+            },
+        )
+
+    fixture = [{**r, "label": r["expected"]} for r in _t4_records()]
+    fixture_path = tmp_path / "fixture.jsonl"
+    write_jsonl(path=fixture_path, records=fixture)
+    path = tmp_path / "answers.jsonl"
+    client_factory = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kwargs: client_factory(
+            transport=httpx.MockTransport(respond), **kwargs
+        ),
+    )
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "openrouter")
+    monkeypatch.setenv(
+        "REMEMBERSTACK_OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
+    )
+    monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "offline-test")
+    monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_BASE_URL", "https://unused.invalid")
+    report = _recognition_run(
+        Namespace(fixture=fixture_path, answers=path, release=RELEASE, max_calls=2)
+    )
+    assert report == {"calls": 2, "spent_usd": "0.00010", "stopped": None}
+    rows = read_jsonl(path=path)
+    assert {r["served_model"] for r in rows} == {served}
+    report = _analyze(fixture, rows)
+    assert "OpenRouter route" in recognition.markdown(
+        report=report, fixture_sha256="f" * 64, answers_sha256="a" * 64
+    )
+    with pytest.raises(RecognitionRefusedError, match="mixed routes"):
+        _analyze(fixture, [rows[0], {**rows[1], "route": "typesafe"}])
+    with pytest.raises(RecognitionRefusedError, match="usage record"):
+        _analyze(
+            fixture,
+            [{**rows[0], "served_model": "typesafe/typesafe/jev-1.14-20261014"}],
+        )
 
 
 def test_run_stops_at_max_calls(tmp_path: Path) -> None:
@@ -388,7 +458,7 @@ def test_a_repeated_t4_request_is_refused(tmp_path: Path) -> None:
     [
         ({"max_calls": None}, "max-calls"),
         ({"max_calls": 0}, "max-calls"),
-        ({"route": "openrouter"}, "typesafe"),
+        ({"route": "unsupported"}, "invalid route"),
         ({"release": "jev-latest"}, "pinned"),
     ],
 )
@@ -402,13 +472,13 @@ def test_run_refusals(tmp_path: Path, override: dict[str, Any], message: str) ->
 def test_run_refuses_a_stale_fixture(tmp_path: Path) -> None:
     records = _t4_records()
     records[0] = {**records[0], "question_version": "recognition-t4-retired"}
-    with pytest.raises(RunRefusedError, match="score the fixture again"):
+    with pytest.raises(RunRefusedError, match="current recognition question"):
         _run(tmp_path / "answers.jsonl", _double(), records=records)
 
 
 def test_estimate_bounds_the_spend_at_four_attempts_per_call() -> None:
     report = recognition.estimate(records=_t4_records(), model="jev-1.14.0")
-    assert report["calls"] == 2 and report["routing"] == {"T4": 2, "T3": 1}
+    assert report["calls"] == 2 and report["routing"] == {"T4": 2, "names_only": 1}
     per_attempt = (report["largest_request_bytes"] + 512) * 0.042 / 1_000_000
     assert float(report["bound_usd_at_max_calls"]) == pytest.approx(
         2 * 4 * per_attempt, abs=1e-4
@@ -728,10 +798,11 @@ def test_analyze_refuses_answers_it_cannot_trust() -> None:
             _analyze(fixture, bad)
     with pytest.raises(RecognitionRefusedError, match="pinned"):
         _analyze(fixture, rows, release="jev-latest")
-    t3_case = _scored([_case(pair_id="t3")])[0]
+    names_only = _scored([_names_only_case()])[0]
     with pytest.raises(RecognitionRefusedError, match="not a T4 case"):
         _analyze(
-            [*fixture, {**t3_case, "label": "same"}], [{**rows[0], "pair_id": "t3"}]
+            [*fixture, {**names_only, "label": "different"}],
+            [{**rows[0], "pair_id": "bare"}],
         )
 
 
@@ -812,10 +883,12 @@ def test_votes_on_a_real_case_carry_the_hash_of_what_the_labeller_saw() -> None:
 # --- the checked-in fixture -------------------------------------------------------
 
 
-def test_historical_recognition_fixture_retains_its_labels_and_quotas() -> None:
+def test_checked_in_recognition_fixture_retains_its_labels_and_quotas() -> None:
     fixture = read_jsonl(path=FIXTURE)
-    assert set(recognition.stale_cases(records=fixture)) == {
-        record["pair_id"] for record in fixture
+    assert not recognition.stale_cases(records=fixture)
+    assert Counter(record["routing"] for record in fixture) == {
+        "T4": 532,
+        "names_only": 20,
     }
     assert len({record["pair_id"] for record in fixture}) == len(fixture)
     assert all(record["label"] is not None for record in fixture)
@@ -832,31 +905,32 @@ def test_historical_recognition_fixture_retains_its_labels_and_quotas() -> None:
     synthetic = {c["pair_id"]: c for c in synthetic_cases()}
     for record in fixture:
         if record["source"]["kind"] == "synthetic":
-            built = synthetic.pop(record["pair_id"])
+            built = synthetic[record["pair_id"]]
             assert record["mention"] == built["mention"]
             assert record["candidates"] == built["candidates"]
     assert set(synthetic) == {
-        "synthetic:provenance:same_container_different_file",
-        "synthetic:provenance:cross_container_same_name",
-        "synthetic:provenance:cross_container_shared_referent",
-        "synthetic:provenance:same_container_same_name",
+        record["pair_id"]
+        for record in fixture
+        if record["source"]["kind"] == "synthetic"
     }
-    for candidate_case in _scored(list(synthetic.values())):
+    for candidate_case in fixture:
+        if not candidate_case["pair_id"].startswith("synthetic:provenance:"):
+            continue
         state = recognition.render(candidate_case).state
         assert state["mention"]["source"] == candidate_case["mention_source"]  # type: ignore[index]
         assert state["candidates"][0]["sources"]  # type: ignore[index]
     cross = synthetic["synthetic:provenance:cross_container_same_name"]
     routed = _scored([cross])[0]
-    assert routed["routing"] == "T3" and routed["canary"]
+    assert routed["routing"] == "T4" and routed["canary"]
     selected = recognition.select_t4_match_accept(
         asked=_asked(label="same", choice="C1", p=0.9, n=125),
-        t3=[{**routed, "label": "different"}],
+        t3=[{**routed, "routing": "T3", "label": "different"}],
         same_total=125,
     )
     assert selected is not None and not selected.cascade_holds
 
 
-ANSWERS = FIXTURE.with_name("recognition-answers-2026-12-06.jsonl.gz")
+ANSWERS = FIXTURE.with_name("recognition-answers-2026-12-09.jsonl.gz")
 RECORD = FIXTURE.parents[1] / "d167.md"
 
 
@@ -870,7 +944,7 @@ def test_checked_in_real_cases_hold_only_evidence_from_earlier_documents() -> No
             sources = record["context"]["candidate_sources"][c["key"]]
             assert sources
             for source in sources:
-                assert source["document"] != claim["document"]
+                assert source["location"] != claim["location"]
                 assert source["date"] < claim["date"]
             for name in (c["canonical_name"], *c["aliases"]):
                 assert any(
@@ -879,45 +953,29 @@ def test_checked_in_real_cases_hold_only_evidence_from_earlier_documents() -> No
                 ), (record["pair_id"], name)
 
 
-def test_historical_answers_reproduce_the_old_threshold_only() -> None:
-    """Keep the saved evidence for D167 and require fresh answers for D174."""
-    record = RECORD.read_text(encoding="utf-8")
-    for path in (FIXTURE, ANSWERS):
-        assert hashlib.sha256(path.read_bytes()).hexdigest() in record
+def test_checked_in_answers_reproduce_the_recorded_threshold() -> None:
     fixture, rows = read_jsonl(path=FIXTURE), read_jsonl(path=ANSWERS)
-    with pytest.raises(RecognitionRefusedError, match="current recognition question"):
-        recognition.analyze(fixture=fixture, rows=rows, release=RELEASE)
-    by_id = {r["pair_id"]: r for r in fixture}
-    asked = [
-        Asked(
-            record=by_id[row["pair_id"]],
-            answer=RecognitionAnswer(
-                choice=row["choice"], probabilities=row["probabilities"]
-            ),
-            handles=recognition.render(by_id[row["pair_id"]]).handles,
-        )
-        for row in rows
-        if by_id[row["pair_id"]]["label"] in ("same", "different")
-    ]
-    selected = recognition.select_t4_match_accept(
-        asked=asked,
-        t3=[
-            r
-            for r in fixture
-            if r["routing"] == "T3" and r["label"] in ("same", "different")
-        ],
-        same_total=sum(r["label"] == "same" for r in fixture),
-    )
-    assert selected is not None and selected.threshold == 0.5
+    report = recognition.analyze(fixture=fixture, rows=rows, release=RELEASE)
+    assert not report["provisional"], report["reasons"]
+    assert report["published"]
+    selected = report["selected"]
+    assert selected.threshold == T4_MATCH_ACCEPT == 0.51
     assert (selected.committed, selected.correct, selected.canary_false) == (
-        151,
-        151,
+        175,
+        175,
         0,
     )
-    assert selected.lower_bound >= recognition.MATCH_PRECISION_FLOOR
     assert selected.qualifies and selected.cascade_holds
-    assert (selected.pooled_committed, selected.pooled_correct) == (175, 174)
-    assert "`t4_match_accept` = `0.5`" in record
+
+    rendered = recognition.markdown(
+        report=report,
+        fixture_sha256=hashlib.sha256(FIXTURE.read_bytes()).hexdigest(),
+        answers_sha256=hashlib.sha256(ANSWERS.read_bytes()).hexdigest(),
+    )
+    # The CLI heading uses today's date; the record keeps the measurement date.
+    assert "### Calibration run, 2026-12-09\n" + rendered.split("\n", 1)[
+        1
+    ] in RECORD.read_text(encoding="utf-8")
 
 
 def test_without_a_same_lemma_negative_canary_nothing_is_published() -> None:
@@ -975,3 +1033,48 @@ def test_labels_must_follow_from_the_embedded_votes() -> None:
         recognition.check_labels(
             fixture=[*fixture[:synthetic], flipped, *fixture[synthetic + 1 :]]
         )
+
+
+def test_d174_rebuild_preserves_real_votes_and_rejects_edited_evidence() -> None:
+    pair_fixture = FIXTURE.with_name("candidates.jsonl.gz")
+    pairs = read_jsonl(path=pair_fixture)
+    historical = read_jsonl(path=FIXTURE)
+    fixture = recognition.reuse_votes(
+        records=[*real_cases(d166=pairs), *synthetic_cases()], historical=historical
+    )
+    assert len(fixture) == 552
+    old = {r["pair_id"]: r for r in historical if r["source"]["kind"] == "store"}
+    assert len(old) == 63
+    for record in fixture:
+        assert record["question_version"] == RECOGNITION_QUESTION_VERSION
+        assert record["t3"] is None
+        if record["pair_id"] in old:
+            assert record["labels"] == old[record["pair_id"]]["labels"]
+
+    real = fixture[0]
+    candidate = real["candidates"][0]
+    claim_source = real["context"]["claim_source"]
+    edits = [
+        {**real, "mention": {**real["mention"], "name": "Another Name"}},
+        {**real, "mention": {**real["mention"], "claim": "Another claim."}},
+        *[
+            {**real, "candidates": [{**candidate, field: value}]}
+            for field, value in (
+                ("facts", ["Edited fact."]),
+                ("profile", "New profile"),
+            )
+        ],
+        *[
+            {
+                **real,
+                "context": {
+                    **real["context"],
+                    "claim_source": {**claim_source, field: value},
+                },
+            }
+            for field, value in (("title", "Other title"), ("date", "2024-01-01"))
+        ],
+    ]
+    for edited in edits:
+        with pytest.raises(RecognitionRefusedError, match="another state"):
+            recognition.check_labels(fixture=[edited])

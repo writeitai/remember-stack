@@ -7,7 +7,9 @@ vote merging, endpoint and served-model checks and Wilson bound it reuses:
 
 - ``score``: production's T3 for every case (the deployment's embedding
   model; mention input against each candidate's profile input), which fixes
-  the routing (names-only, T3 accept, T4) and the rendered T4 state;
+  candidate order in the rendered T4 state;
+- ``refresh_routing``: rebuild routing and the T4 state from saved T3 scores
+  without provider calls;
 - ``run``: the paid T4 run, one Jev call per T4-reaching case through the
   shared recognition question (``spine/recognition_question.py``);
 - ``analyze``: the smallest ``t4_match_accept`` whose Wilson 95 % lower bound
@@ -30,31 +32,29 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.d166_calibration.analyze import wilson_lower_bound
-from benchmarks.d166_calibration.fixture import ATTEMPTS_PER_CALL
-from benchmarks.d166_calibration.fixture import BYTES_PER_TOKEN
 from benchmarks.d166_calibration.fixture import duplicate_pair_ids
+from benchmarks.d166_calibration.fixture import estimate_spend
+from benchmarks.d166_calibration.fixture import historical_locomo_source
 from benchmarks.d166_calibration.fixture import labelling_state_sha256
-from benchmarks.d166_calibration.fixture import merge_labels
-from benchmarks.d166_calibration.fixture import OVERHEAD_TOKENS
-from benchmarks.d166_calibration.fixture import TYPESAFE_USD_PER_INPUT_TOKEN
+from benchmarks.d166_calibration.fixture import remerge_embedded_labels
 from benchmarks.d166_calibration.recognition_cases import blocking
 from benchmarks.d166_calibration.recognition_cases import is_canary
-from benchmarks.d166_calibration.run import PAID_ROUTE
+from benchmarks.d166_calibration.run import answer_route
 from benchmarks.d166_calibration.run import Route
+from benchmarks.d166_calibration.run import route_title
 from benchmarks.d166_calibration.run import RunRefusedError
 from benchmarks.d166_calibration.run import state_sha256
+from benchmarks.d166_calibration.run import wire_model
 from benchmarks.locomo.dataset import DATASET_SHA256
-from rememberstack.adapters.typesafe import ConfigurationError
-from rememberstack.adapters.typesafe import jev_wire_model_id
 from rememberstack.core.entity_profile_input import entity_profile_embedding_input
 from rememberstack.core.entity_profile_input import mention_profile_embedding_input
 from rememberstack.eval.resolution import PRECISION_FLOOR
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
 from rememberstack.model import ProviderInvalidResponseError
-from rememberstack.model import ResolutionThresholds
 from rememberstack.ports.systemone import jev_served_as_requested
 from rememberstack.ports.systemone import SystemOnePort
+from rememberstack.spine.profile_refresher import profile_summary
 from rememberstack.spine.recognition_question import NEW
 from rememberstack.spine.recognition_question import recognition_question
 from rememberstack.spine.recognition_question import RECOGNITION_QUESTION_VERSION
@@ -62,15 +62,12 @@ from rememberstack.spine.recognition_question import recognition_request
 from rememberstack.spine.recognition_question import RecognitionAnswer
 from rememberstack.spine.recognition_question import RecognitionCandidate
 from rememberstack.spine.recognition_question import RecognitionRequest
-from rememberstack.spine.recognition_question import t3_accepts
 from rememberstack.spine.recognition_question import UNSURE
 from rememberstack.spine.recognition_question import validate_recognition_answer
+from rememberstack.spine.resolver import RESOLVER_VERSION
 from rememberstack.workers.p1 import P1Settings
 
 FIXTURE = Path(__file__).with_name("recognition.jsonl.gz")
-
-T3_ACCEPT = float(ResolutionThresholds.model_fields["t3_accept"].default)
-"""Production's shipped T3 accept band: a sole candidate at or above it is T3's."""
 
 EMBEDDING_MODEL = str(P1Settings.model_fields["embedding_model"].default)
 """The deployment's embedding model, whose cosines are production's T3."""
@@ -125,11 +122,16 @@ def score(
             for c in record["candidates"]:
                 if c["facts"]:
                     scores[c["key"]] = _cosine(vectors[_profile_input(c)], mention)
-        updated = {**record, "t3": {"model": model, "scores": scores}}
-        updated["routing"] = routing(record=updated)
-        updated["state"] = render(updated).state
-        scored.append(updated)
-    return scored
+        scored.append({**record, "t3": {"model": model, "scores": scores}})
+    return refresh_routing(records=scored)
+
+
+def refresh_routing(*, records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Rebuild routing and request state using the fixture's existing scores."""
+    return [
+        {**record, "routing": routing(record=record), "state": render(record).state}
+        for record in records
+    ]
 
 
 def _mention_input(record: Mapping[str, Any]) -> str:
@@ -177,20 +179,8 @@ def render(record: Mapping[str, Any]) -> RecognitionRequest:
 
 
 def routing(*, record: Mapping[str, Any]) -> str:
-    """Where production decides the case: ``names_only``, ``T3`` or ``T4``.
-
-    Production's order (§3.1): no evidence-bearing candidate mints with no
-    call; T3 accepts a sole candidate at ``t3_accept`` (the shared
-    ``t3_accepts``, full-precision cosine); everything else asks Jev.
-    """
-    if render(record).names_only:
-        return "names_only"
-    scores: Mapping[str, float] = record["t3"]["scores"]
-    if t3_accepts(
-        scores=[scores.get(c["key"]) for c in record["candidates"]], t3_accept=T3_ACCEPT
-    ):
-        return "T3"
-    return "T4"
+    """Mint names-only cases without a call and ask T4 about the rest (D176)."""
+    return "names_only" if render(record).names_only else "T4"
 
 
 def is_multi(record: Mapping[str, Any]) -> bool:
@@ -267,6 +257,7 @@ def labelling_view(record: Mapping[str, Any]) -> dict[str, Any]:
                 "name": c["canonical_name"],
                 "aliases": c["aliases"],
                 "facts": c["facts"],
+                "profile": c["profile"],
                 **({"sources": c["sources"]} if "sources" in c else {}),
             }
             for c in record["candidates"]
@@ -281,8 +272,64 @@ def labelling_view(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def labelling_states(*, record: Mapping[str, Any]) -> set[str]:
-    """The labelling state a vote on this case must carry (``merge-labels``)."""
-    return {labelling_state_sha256(labelling_view(record))}
+    """Accept the current view and the exact D167 evidence when recoverable."""
+    view = labelling_view(record)
+    allowed = {labelling_state_sha256(view)}
+    try:
+        historical = _historical_labelling_view(view)
+    except ValueError:
+        return allowed
+    if historical is not None:
+        allowed.add(labelling_state_sha256(historical))
+    return allowed
+
+
+def _historical_labelling_view(view: Mapping[str, Any]) -> dict[str, Any] | None:
+    store = view["conversation"]["store"]
+    claim_source = view["claim_source"]
+    candidate_sources = view["candidate_sources"]
+
+    def provenance(source: Mapping[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in source.items() if key != "claim"}
+
+    # D167 built the profile deterministically from the facts shown to voters.
+    # Check that derivation and the duplicate provenance fields before omitting them.
+    if ("title" in claim_source or "mention_source" in view) and view.get(
+        "mention_source"
+    ) != provenance(claim_source):
+        return None
+    candidates = []
+    for candidate in view["candidates"]:
+        facts = tuple(candidate["facts"])
+        if candidate["profile"] != (
+            profile_summary(salient_facts=facts) if facts else None
+        ):
+            return None
+        sources = candidate_sources.get(candidate["key"], ())
+        if (
+            "sources" in candidate or any("title" in source for source in sources)
+        ) and (candidate.get("sources") != [provenance(source) for source in sources]):
+            return None
+        candidates.append(
+            {
+                key: value
+                for key, value in candidate.items()
+                if key not in {"sources", "profile"}
+            }
+        )
+    return {
+        "mention": view["mention"],
+        "candidates": candidates,
+        "claim_source": historical_locomo_source(source=claim_source, store=store),
+        "candidate_sources": {
+            key: [
+                historical_locomo_source(source=source, store=store)
+                for source in sources
+            ]
+            for key, sources in candidate_sources.items()
+        },
+        "conversation": view["conversation"],
+    }
 
 
 def packets(*, records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -319,7 +366,7 @@ def correct_key(record: Mapping[str, Any]) -> str | None:
     return str(target)
 
 
-def check_labels(*, fixture: Sequence[Mapping[str, Any]]) -> None:
+def check_labels(*, fixture: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Refuse a fixture whose labels do not follow from the votes it embeds.
 
     A real case keeps its votes as ``merge-labels`` folded them in: the two
@@ -329,33 +376,9 @@ def check_labels(*, fixture: Sequence[Mapping[str, Any]]) -> None:
     merge would not give is refused; a synthetic case's label is its
     construction.
     """
-    files: tuple[list[dict[str, Any]], ...] = ([], [], [], [])
-    for record in fixture:
-        if record["source"]["kind"] != "store":
-            continue
-        votes = [
-            {"pair_id": record["pair_id"], **vote}
-            for vote in record.get("labels") or ()
-        ]
-        roles = [0, 1]
-        if len(votes) > 2:
-            roles += [2, 3] if votes[0]["label"] != votes[1]["label"] else [3]
-        if len(votes) > len(roles):
-            raise RecognitionRefusedError(
-                f"{record['pair_id']} embeds more votes than merge-labels keeps"
-            )
-        for role, vote in zip(roles, votes, strict=False):
-            files[role].append(vote)
     try:
-        merged, _ = merge_labels(
-            fixture=[
-                {key: value for key, value in record.items() if key != "labels"}
-                for record in fixture
-            ],
-            labellers=files[:2],
-            adjudication=files[2],
-            cross_check=files[3],
-            allowed_states=labelling_states,
+        merged, _ = remerge_embedded_labels(
+            fixture=fixture, allowed_states=labelling_states
         )
     except ValueError as error:
         raise RecognitionRefusedError(
@@ -367,6 +390,33 @@ def check_labels(*, fixture: Sequence[Mapping[str, Any]]) -> None:
                 f"{record['pair_id']} is labelled {record.get('label')!r}; its "
                 f"votes give {again['label']!r}"
             )
+    return merged
+
+
+def reuse_votes(
+    *, records: Sequence[dict[str, Any]], historical: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """Carry the real-case votes forward after a provenance-only rebuild."""
+    duplicates = duplicate_pair_ids(records=historical)
+    if duplicates:
+        raise RecognitionRefusedError(f"duplicate historical case id {duplicates[0]}")
+    old = {r["pair_id"]: r for r in historical if r["source"]["kind"] == "store"}
+    real_ids = {r["pair_id"] for r in records if r["source"]["kind"] == "store"}
+    if old.keys() != real_ids:
+        raise RecognitionRefusedError(
+            "the rebuilt fixture has a different set of real cases"
+        )
+    labelled = [
+        {
+            **r,
+            "label": old[r["pair_id"]]["label"],
+            "labels": old[r["pair_id"]]["labels"],
+        }
+        if r["source"]["kind"] == "store"
+        else {**r, "label": r["expected"]}
+        for r in records
+    ]
+    return check_labels(fixture=labelled)
 
 
 # --- the paid run ---------------------------------------------------------------
@@ -380,12 +430,7 @@ def check_run(
     max_calls: int | None,
 ) -> str:
     """Every refusal of a paid run; returns the wire model to ask."""
-    model = requested_model(release=release)
-    if route != PAID_ROUTE:
-        raise RunRefusedError(
-            "the paid run supports only REMEMBERSTACK_TYPESAFE_ROUTE=typesafe: on "
-            f"{route!r} the charge is known only after the call"
-        )
+    model = wire_model(release=release, route=route)
     if max_calls is None or max_calls <= 0:
         raise RunRefusedError("the paid run needs a positive --max-calls")
     duplicates = duplicate_pair_ids(records=records)
@@ -395,20 +440,12 @@ def check_run(
     if stale:
         raise RunRefusedError(
             f"{len(stale)} case(s), first {stale[0]}, are not rendered by the "
-            "current recognition question: score the fixture again"
+            "current recognition question: check the fixture version, scores and routing"
         )
     repeated = duplicate_requests(records=records)
     if repeated:
         raise RunRefusedError(f"{repeated[0]} repeats another case's T4 request")
     return model
-
-
-def requested_model(*, release: str) -> str:
-    """The pinned release's wire id on the paid route: production's mapping."""
-    try:
-        return jev_wire_model_id(release=release, route=PAID_ROUTE)
-    except ConfigurationError as error:
-        raise RunRefusedError(str(error)) from error
 
 
 def run(
@@ -511,12 +548,10 @@ def _usage(*, usage: ProviderCallUsage) -> dict[str, Any]:
     }
 
 
-def estimate(*, records: Sequence[Mapping[str, Any]], model: str) -> dict[str, Any]:
-    """Jev calls and spend for one call per T4-reaching case; no calls.
-
-    The bound is the D166 harness's: every call at most four HTTP attempts,
-    each billing at most the largest request's bytes plus 512 tokens.
-    """
+def estimate(
+    *, records: Sequence[Mapping[str, Any]], model: str, route: Route = "typesafe"
+) -> dict[str, Any]:
+    """Jev calls and spend for one call per T4-reaching case."""
     sizes = []
     for record in records:
         if record["routing"] != "T4":
@@ -535,19 +570,12 @@ def estimate(*, records: Sequence[Mapping[str, Any]], model: str) -> dict[str, A
                 ).encode("utf-8")
             )
         )
-    expected = sum(math.ceil(size / BYTES_PER_TOKEN) for size in sizes)
-    per_attempt = (
-        max(sizes, default=0) + OVERHEAD_TOKENS
-    ) * TYPESAFE_USD_PER_INPUT_TOKEN
     return {
         "cases": len(records),
         "calls": len(sizes),
         "routing": dict(Counter(record["routing"] for record in records)),
         "model": model,
-        "expected_input_tokens": expected,
-        "expected_usd": f"{expected * TYPESAFE_USD_PER_INPUT_TOKEN:.4f}",
-        "largest_request_bytes": max(sizes, default=0),
-        "bound_usd_at_max_calls": f"{len(sizes) * ATTEMPTS_PER_CALL * per_attempt:.4f}",
+        **estimate_spend(sizes=sizes, route=route),
     }
 
 
@@ -597,9 +625,7 @@ class AtThreshold:
 
     @property
     def cascade_holds(self) -> bool:
-        """§3.4, separately at this threshold: the whole cascade (T3 accepts
-        and T4 matches) keeps the pooled precision floor with no canary false
-        merge."""
+        """Whether the whole cascade clears the pooled precision and canary gates (§3.4)."""
         pooled = self.pooled_precision
         return (
             pooled is not None
@@ -623,7 +649,7 @@ def at_threshold(
 ) -> AtThreshold:
     """T4 matches at ``threshold`` and, pooled with T3's accepts, the cascade.
 
-    ``t3`` are the labelled cases T3 accepts (each matches its sole
+    ``t3`` holds historical labelled cases T3 accepted (each matches its sole
     candidate); ``same_total`` is every labelled ``same`` case, names-only
     included, the denominator of recognition recall.
     """
@@ -695,7 +721,8 @@ def analyze(
     now, never against stored options or handles.
     """
     try:
-        requested = requested_model(release=release)
+        route = answer_route(rows)
+        requested = wire_model(release=release, route=route or "typesafe")
     except RunRefusedError as error:
         raise RecognitionRefusedError(str(error)) from error
     duplicates = duplicate_pair_ids(records=fixture)
@@ -735,19 +762,22 @@ def analyze(
             raise RecognitionRefusedError(
                 f"{row['pair_id']} asked {row['release']!r}, not the pinned {release!r}"
             )
-        if row.get("route") != PAID_ROUTE or row.get("requested_model") != requested:
+        if row.get("requested_model") != requested:
             raise RecognitionRefusedError(
-                f"{row['pair_id']} did not ask {requested!r} on the {PAID_ROUTE} route"
+                f"{row['pair_id']} did not ask {requested!r} on the {route} route"
             )
         reported = row.get("provider_model")
-        if reported is None or not jev_served_as_requested(
-            served_model=f"typesafe/{reported}", wire_model=requested
+        reported_served = (
+            f"typesafe/{reported}" if route == "typesafe" else str(reported)
+        )
+        if not isinstance(reported, str) or not jev_served_as_requested(
+            served_model=reported_served, wire_model=requested
         ):
             raise RecognitionRefusedError(
                 f"{row['pair_id']}: the provider did not report a build of "
                 f"{requested!r} but {reported!r}"
             )
-        if row["served_model"] != f"typesafe/{reported}":
+        if row["served_model"] != reported_served:
             raise RecognitionRefusedError(
                 f"{row['pair_id']}: the usage record names {row['served_model']!r}, "
                 f"not the provider's {reported!r}"
@@ -791,7 +821,6 @@ def analyze(
         for r in t4_cases
         if str(r["pair_id"]) in answers
     ]
-    t3 = [r for r in labelled if r["routing"] == "T3"]
     same_total = sum(r["label"] == "same" for r in labelled)
     counts = {
         "cases": len(t4_cases),
@@ -825,6 +854,7 @@ def analyze(
         )
     report: dict[str, Any] = {
         "release": release,
+        "route": route,
         "embedding_model": EMBEDDING_MODEL,
         "requested_model": requested,
         "provider_model": builds[0] if builds else None,
@@ -843,7 +873,7 @@ def analyze(
     }
     if reasons:
         return report
-    selected = select_t4_match_accept(asked=asked, t3=t3, same_total=same_total)
+    selected = select_t4_match_accept(asked=asked, t3=[], same_total=same_total)
     points: list[float] = sorted(
         {*CURVE_POINTS, *([selected.threshold] if selected is not None else [])}
     )
@@ -852,7 +882,7 @@ def analyze(
             "selected": selected,
             "published": selected is not None and selected.cascade_holds,
             "curve": [
-                at_threshold(asked=asked, t3=t3, same_total=same_total, threshold=p)
+                at_threshold(asked=asked, t3=[], same_total=same_total, threshold=p)
                 for p in points
             ],
             "by_class": _by_class(asked=asked, selected=selected),
@@ -900,8 +930,8 @@ def markdown(
     lines = [
         f"### Calibration run, {date.today().isoformat()}",
         "",
-        f"- Question version `{RECOGNITION_QUESTION_VERSION}`; TypeSafe direct "
-        f"route, release `{report['release']}` asked as `{report['requested_model']}`; "
+        f"- Resolver `{RESOLVER_VERSION}`, question `{RECOGNITION_QUESTION_VERSION}`. "
+        f"{route_title(report['route'])}, release `{report['release']}` asked as `{report['requested_model']}`; "
         f"every one of the {report['rows']} answers came from the provider-reported "
         f"build `{report['provider_model']}`; T3 scores from "
         f"`{report['embedding_model']}`.",

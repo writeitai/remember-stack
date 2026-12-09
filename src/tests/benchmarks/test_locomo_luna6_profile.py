@@ -20,7 +20,7 @@ def test_luna_profile_matches_composed_models_and_versions(
     protocol = PROTOCOL_REGISTRY["full-v50"]
     profile = protocol.execution_profile
     assert profile is not None
-    # run_shard.sh pins the direct route when the profile names none.
+    # An ambient route must be overridden by the profile.
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "typesafe")
     for name, value in profile.ingest_environment.items():
         monkeypatch.setenv(name, value)
@@ -78,6 +78,7 @@ def test_backup_preserves_decision_api_route_and_flex(tmp_path: Path) -> None:
         run_dir=tmp_path, sample_id="fixture"
     )
     assert environment["REMEMBERSTACK_TYPESAFE_MODEL"] == "jev-latest"
+    assert environment["REMEMBERSTACK_TYPESAFE_ROUTE"] == "openrouter"
     assert {
         "REMEMBERSTACK_FACT_MODEL",
         "REMEMBERSTACK_FACT_ADJUDICATION_ENGINE",

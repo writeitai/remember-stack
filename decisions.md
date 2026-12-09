@@ -10990,7 +10990,11 @@ stage shell makes no LLM calls and is pinned in Full-v49's stage list.
 ## D176. Remove T3 auto-accept in entity recognition (Decision-API-only matching)
 
 **Date.** 2026-12-09.
-**Status.** Accepted (owner-approved after D174 paid D22 calibration failed the pooled zero-canary gate on T3 auto-accept; design-only PR — implementation and fresh D167 calibration follow).
+**Status.** Accepted after D174 calibration failed the pooled zero-canary
+gate on T3 auto-accept. The D176 resolver passed D22 on 2026-12-09 with
+`t4_match_accept = 0.51` on OpenRouter. See the
+[recognition record](benchmarks/d167.md#calibration-run-2026-12-09) and the
+[identity convergence record](benchmarks/d166.md#calibration-run-2026-12-09).
 **Amends.** [D167](#d167-conservative-recognition-split-early-merge-late),
 [D174](#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication),
 and [D175](#d175-decision-api-only-adjudication).
@@ -11002,8 +11006,7 @@ and [D175](#d175-decision-api-only-adjudication).
 T3 (`entity-profile-v3:dated-history`) text-only, and added a binding pooled
 zero-canary D22 gate covering cross-container same-name negatives
 (`entity_identity_and_retrieval_design.md` §3.4). In the 2026-12-09 pre-D176
-paid D174 calibration run over OpenRouter (`typesafe/jev-1.14-20261014`, whose
-qualifying records follow in the implementation PR), T4 itself was
+paid D174 calibration run over OpenRouter (`typesafe/jev-1.14-20261014`), T4 itself was
 perfect (151 / 151 committed matches correct at `t4_match_accept = 0.50`,
 Wilson 95% LB `0.9752`, zero canary false matches, and 3 / 3 on the provenance
 strata that reached T4), and D166 identity convergence passed (4 / 4 provenance

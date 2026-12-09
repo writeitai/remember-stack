@@ -7,21 +7,26 @@ Luna as the only fallback; actual provider usage records the higher price when
 standard processing serves a call. Historical protocols are retained in saved run artifacts
 and Git, not as runnable branches.
 
-Full-v50 pins D174's provenance-aware Decision API stages.
+Full-v50 pins D174's provenance-aware Decision API stages, uses T3 only
+for ranking in recognition (D176), and serves Jev through OpenRouter. The ingestion profile exports
+`REMEMBERSTACK_TYPESAFE_ROUTE=openrouter` and readiness must report
+`systemone_route=openrouter`.
 
 | Stage | Versions |
 |---|---|
-| Recognition | `resolver-2026.12c`, `recognition-t4-2026.12b` |
+| Recognition | `resolver-2026.12d`, `recognition-t4-2026.12b` |
 | Identity convergence | `identity-convergence-2026.12c`, `identity-pair-2026.12a`, `identity-state-2026.12a` |
 | Fact adjudication | `concise-handles-3`, `jev-adjudicator-2026.12a:choice-match-4` |
 
 `prepare` checks the checkout against these pins. `ingest` checks the
 deployment's readiness bindings, including `document-t0-v2`, `jev-1.14` for
 recognition and convergence, and the configured recognition threshold of
-`0.5`. The settle step records identity snapshots before and after the
-convergence job. The current thresholds carry forward from Full-v49 while the
-new questions await D22 calibration. See [Identity settlement](#identity-settlement)
-and [design §8.2](../../plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification).
+`0.51`. Recognition and identity convergence passed D22 qualification on
+2026-12-09 on OpenRouter, served by `typesafe/jev-1.14-20261014`. The
+settle step records identity snapshots before and after the convergence job.
+See the [recognition record](../d167.md#calibration-run-2026-12-09),
+[identity convergence record](../d166.md#calibration-run-2026-12-09) and
+[design §8.2](../../plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification).
 
 D175 removed `REMEMBERSTACK_FACT_MODEL`,
 `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` and

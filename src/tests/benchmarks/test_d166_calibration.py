@@ -4,8 +4,10 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from copy import deepcopy
 from datetime import datetime
 from datetime import UTC
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -30,9 +32,11 @@ from benchmarks.d166_calibration.extract import similarity_band
 from benchmarks.d166_calibration.fixture import blind
 from benchmarks.d166_calibration.fixture import estimate
 from benchmarks.d166_calibration.fixture import export_votes
+from benchmarks.d166_calibration.fixture import historical_locomo_source
 from benchmarks.d166_calibration.fixture import labelling_state_sha256
 from benchmarks.d166_calibration.fixture import merge_labels
 from benchmarks.d166_calibration.fixture import read_jsonl
+from benchmarks.d166_calibration.fixture import remerge_embedded_labels
 from benchmarks.d166_calibration.fixture import request_bytes
 from benchmarks.d166_calibration.fixture import sample
 from benchmarks.d166_calibration.fixture import sample_report
@@ -41,10 +45,10 @@ from benchmarks.d166_calibration.fixture import write_jsonl
 from benchmarks.d166_calibration.run import check_endpoint
 from benchmarks.d166_calibration.run import run
 from benchmarks.d166_calibration.run import RunRefusedError
-from benchmarks.d166_calibration.run import served_by_release
 from benchmarks.d166_calibration.run import state_sha256
 from benchmarks.d166_calibration.run import wire_model
 from benchmarks.d166_calibration.synthesize import synthesize
+from benchmarks.d166_calibration.upgrade import upgrade_pairs
 import httpx
 import pytest
 from sqlalchemy import create_engine
@@ -71,6 +75,8 @@ from rememberstack.spine.identity_convergence import verdict_outcome
 from rememberstack.spine.profile_refresher import SalientFact
 
 FIXTURE = Path(__file__).parents[3] / "benchmarks/d166_calibration/candidates.jsonl.gz"
+ANSWERS = FIXTURE.with_name("answers-2026-12-09.jsonl.gz")
+RECORD = FIXTURE.parents[1] / "d166.md"
 RELEASE = "jev-1.14"
 
 
@@ -167,12 +173,14 @@ def _merges(items: list[Scored], value: float) -> list[Scored]:
 
 
 def test_d172_replays_the_recorded_answers_without_provider_calls() -> None:
-    settings = IdentityConvergenceSettings(
-        merge_threshold=0.80, same_name_merge_threshold=0.60, different_threshold=0.90
-    )
+    settings = IdentityConvergenceSettings.model_construct()
+    assert settings.merge_threshold == 0.80
+    assert settings.same_name_merge_threshold == 0.60
+    assert settings.different_threshold == 0.90
+    assert settings.ask_both_orders and settings.guarded_merge_accept is None
     saved = {
         (row["pair_id"], row["order"]): _saved_answer(row=row)
-        for row in read_jsonl(path=FIXTURE.with_name("answers-2026-12-03.jsonl.gz"))
+        for row in read_jsonl(path=ANSWERS)
     }
 
     def outcome(answer: PairAnswer, *, same_name: bool) -> str:
@@ -248,10 +256,48 @@ def test_d172_replays_the_recorded_answers_without_provider_calls() -> None:
         if new == "different":
             new_links.append(label)
 
-    assert (new_eligible, old_eligible) == (234, 216)
-    assert (new_merges, old_merges) == (145, 112)
-    assert (len(new_links), new_links.count("different")) == (366, 365)
-    assert (len(old_links), old_links.count("different")) == (346, 345)
+    assert (new_eligible, old_eligible) == (221, 193)
+    assert (new_merges, old_merges) == (138, 98)
+    assert (len(new_links), new_links.count("different")) == (294, 293)
+    assert (len(old_links), old_links.count("different")) == (272, 271)
+
+
+def test_checked_in_answers_reproduce_the_recorded_thresholds() -> None:
+    fixture, rows = read_jsonl(path=FIXTURE), read_jsonl(path=ANSWERS)
+    report = analyze(fixture=fixture, rows=rows)
+    assert not report["provisional"], report["reasons"]
+    assert report["ask_both_orders"] is True
+    result = report["result"]
+    assert result["merge"].threshold == 0.36
+    assert result["merge"].accepted == result["merge"].correct == 242
+    assert result["different"].threshold == 0.35
+    assert result["guarded"].threshold is None
+
+    provenance = {
+        row["pair_id"]: row["label"]
+        for row in fixture
+        if row["pair_id"].startswith("synthetic:provenance:")
+    }
+    assert len(provenance) == 4
+    assert {
+        (row["pair_id"], row["order"]): row["choice"]
+        for row in rows
+        if row["pair_id"] in provenance
+    } == {
+        (pair_id, order): label
+        for pair_id, label in provenance.items()
+        for order in ("ab", "ba")
+    }
+
+    rendered = markdown(
+        report=report,
+        fixture_sha256=hashlib.sha256(FIXTURE.read_bytes()).hexdigest(),
+        answers_sha256=hashlib.sha256(ANSWERS.read_bytes()).hexdigest(),
+    )
+    # The CLI heading uses today's date; the record keeps the measurement date.
+    assert "### Calibration run, 2026-12-09\n" + rendered.split("\n", 1)[
+        1
+    ] in RECORD.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(("accepted", "rejected"), [(0.97004, 0.97001), (0.99, 0.80)])
@@ -452,6 +498,8 @@ def _row(
         "order": order,
         "state_sha256": state_sha256(_pair(pair_id)["states"][order]),
         "release": RELEASE,
+        "route": "typesafe",
+        "requested_model": "jev-1.14.0",
         "question_version": IDENTITY_PAIR_QUESTION_VERSION,
         "served_model": f"typesafe/{served}",
         "choice": answer.choice,
@@ -575,15 +623,38 @@ def test_answers_from_another_release_publish_nothing() -> None:
     wrong = [{**row, "served_model": "typesafe/jev-1.15.0"} for row in rows]
     with pytest.raises(AnalysisRefusedError, match="did not serve the pinned release"):
         analyze(fixture=fixture, rows=wrong)
-    for served in (
-        "typesafe/jev-1.14.0",
-        "typesafe/jev-1.14",
-        "typesafe/jev-1.14-20261120",
-        "jev-1.14.3",
+
+
+def test_openrouter_analysis_binds_route_wire_model_and_build() -> None:
+    fixture, rows = _complete()
+    build = "typesafe/jev-1.14-20261014"
+    routed = [
+        {
+            **row,
+            "route": "openrouter",
+            "requested_model": "typesafe/jev-1.14",
+            "served_model": build,
+        }
+        for row in rows
+    ]
+    report = analyze(fixture=fixture, rows=routed)
+    assert report["measured"] == len(fixture)
+    assert report["served_model"] == build
+    assert "OpenRouter route" in markdown(
+        report=report, fixture_sha256="f" * 64, answers_sha256="a" * 64
+    )
+    for bad, message in (
+        ([rows[0], *routed[1:]], "mixed routes"),
+        ([{**routed[0], "route": "unknown"}], "invalid route"),
+        ([{**routed[0], "requested_model": "jev-1.14.0"}], "did not ask"),
+        ([{**routed[0], "served_model": "typesafe/jev-1.14.0"}], "did not serve"),
+        (
+            [routed[0], {**routed[1], "served_model": "typesafe/jev-1.14-20261015"}],
+            "served_models",
+        ),
     ):
-        assert served_by_release(served_model=served, release="jev-1.14")
-    for served in ("typesafe/jev-1.15.0", "jev-1.140", "jev-latest", "gpt-6"):
-        assert not served_by_release(served_model=served, release="jev-1.14")
+        with pytest.raises(AnalysisRefusedError, match=message):
+            analyze(fixture=fixture, rows=bad)
 
 
 def test_deployment_settings_do_not_change_the_analysis(
@@ -745,7 +816,7 @@ def _run(path: Path, client: Any, **overrides: Any) -> dict[str, Any]:
     [
         ({"max_calls": None}, "max-calls"),
         ({"max_calls": 0}, "max-calls"),
-        ({"route": "openrouter"}, "typesafe"),
+        ({"route": "unsupported"}, "invalid route"),
         ({"release": "jev-latest"}, "pinned"),
         (
             {"records": [{**_pair("p1"), "renderer": "retired-renderer"}]},
@@ -801,6 +872,17 @@ def test_run_asks_the_exact_question_in_both_orders(tmp_path: Path) -> None:
     assert len(read_jsonl(path=path)) == 4 and len(double.calls) == 8
 
 
+def test_openrouter_run_saves_requested_model_and_route(tmp_path: Path) -> None:
+    double = _double()
+    path = tmp_path / "answers.jsonl"
+    assert _run(path, double, route="openrouter")["calls"] == 4
+    assert {call.model for call in double.calls} == {"typesafe/jev-1.14"}
+    rows = read_jsonl(path=path)
+    assert {(row["route"], row["requested_model"]) for row in rows} == {
+        ("openrouter", "typesafe/jev-1.14")
+    }
+
+
 def test_run_stops_at_max_calls(tmp_path: Path) -> None:
     double = _double()
     assert _run(tmp_path / "answers.jsonl", double, max_calls=3) == {
@@ -852,6 +934,10 @@ def test_a_billed_provider_failure_keeps_its_receipt(tmp_path: Path) -> None:
 def test_the_paid_run_only_talks_to_typesafe_itself() -> None:
     check_endpoint(base_url="https://api.typesafe.ai/v1")
     check_endpoint(base_url="https://api.typesafe.ai/v1/")
+    check_endpoint(base_url="https://openrouter.ai/api/v1/", route="openrouter")
+    with pytest.raises(RunRefusedError, match="REMEMBERSTACK_OPENROUTER_BASE_URL"):
+        check_endpoint(base_url="https://api.typesafe.ai/v1", route="openrouter")
+
     for other in ("https://proxy.example/v1", "http://api.typesafe.ai/v1"):
         with pytest.raises(RunRefusedError, match="sends states only to"):
             check_endpoint(base_url=other)
@@ -1296,7 +1382,8 @@ def _sources(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 _FORMAT_RULES: dict[str, Callable[[Mapping[str, Any]], bool]] = {
     "title shape": lambda record: any(
-        _SYNTHETIC_TITLE.fullmatch(source["document"]) for source in _sources(record)
+        _SYNTHETIC_TITLE.fullmatch(source.get("title", source.get("document", "")))
+        for source in _sources(record)
     ),
     "claim prefix": lambda record: any(
         re.match(r"^\w+ (mentioned|said):", source["claim"])
@@ -1355,15 +1442,15 @@ def test_no_count_or_source_format_shortcut_separates_the_labels(stratum: str) -
 
 def test_real_states_keep_their_titles_and_synthetics_look_alike() -> None:
     for record in read_jsonl(path=FIXTURE):
+        if record["pair_id"].startswith("synthetic:provenance:"):
+            continue
         real = record["source"]["kind"] in {"store", "real_split"}
         for source in _sources(record):
-            title = (_REAL_TITLE if real else _SYNTHETIC_TITLE).fullmatch(
-                source["document"]
-            )
-            assert title, source["document"]
+            pattern = _REAL_TITLE if real else _SYNTHETIC_TITLE
+            assert pattern.fullmatch(source["title"]), source["title"]
             assert not re.match(r"^\w+ (mentioned|said):", source["claim"])
         if not real:  # one conversation per synthetic pair, as for a real one
-            assert len({s["document"].split(" — ")[0] for s in _sources(record)}) == 1
+            assert len({s["title"].split(" — ")[0] for s in _sources(record)}) == 1
 
 
 def test_blind_keeps_everything_but_the_title() -> None:
@@ -1445,6 +1532,8 @@ SYNTHETIC_CLASSES = {
     ("main", "different"): {
         "same_first_name",
         "same_name_other_role",
+        "cross_container_same_name",
+        "same_container_same_name",
         "family_member",
         "nickname",
         "inflection",
@@ -1455,6 +1544,8 @@ SYNTHETIC_CLASSES = {
         "person_vs_group_or_event",
     },
     ("main", "same"): {
+        "cross_container_shared_referent",
+        "same_container_different_file",
         "nickname",
         "possessive",
         "inflection",
@@ -1600,27 +1691,71 @@ def test_checked_in_fixture_is_labelled_and_meets_the_minimums() -> None:
     } == {"hub", "closure"}
 
 
-def test_historical_pair_fixture_preserves_evidence_in_the_new_renderer() -> None:
-    synthetic = {record["pair_id"]: record for record in synthesize()}
-    for record in read_jsonl(path=FIXTURE):
-        state = record["states"]["ab"]
-        assert list(state) == ["entity_a", "entity_b", "facts_linking_a_and_b"]
+def test_d174_rebuild_keeps_votes_and_renders_full_provenance() -> None:
+    current = read_jsonl(path=FIXTURE)
+    historical = []
+    for row in deepcopy(current):
+        if row["source"]["kind"] not in {"store", "real_split"}:
+            continue
+        state = row["states"]["ab"]
         for side in ("entity_a", "entity_b"):
-            assert list(state[side]) == ["names", "profile", "facts", "sources"]
-            for source in state[side]["sources"]:
-                assert list(source) == ["claim", "document", "date"]
-        assert json.dumps(record["states"]["ba"]) == json.dumps(_swap_state(state))
-        if record["source"]["kind"] == "synthetic":
-            built = synthetic.pop(record["pair_id"])
-            historical = json.dumps(record["states"]).replace('"document":', '"title":')
-            assert historical == json.dumps(built["states"])
-            assert record["label"] == record["expected"] == built["expected"]
-    assert set(synthetic) == {
-        "synthetic:provenance:same_container_different_file",
-        "synthetic:provenance:cross_container_same_name",
-        "synthetic:provenance:cross_container_shared_referent",
-        "synthetic:provenance:same_container_same_name",
+            state[side]["sources"] = [
+                historical_locomo_source(source=source, store=row["source"]["store"])
+                for source in state[side]["sources"]
+            ]
+        row["states"]["ba"] = _swap_state(state)
+        historical.append(row)
+    assert upgrade_pairs(historical=historical) == current
+    assert len(current) == 893
+    assert sample_report(records=current)["real_splits"] == 112
+    originals = {
+        record["pair_id"]: record
+        for record in historical
+        if record["source"]["kind"] == "store"
     }
+    assert len(originals) == 227
+    for row in current:
+        assert row["question_version"] == IDENTITY_PAIR_QUESTION_VERSION
+        assert row["renderer"] == IDENTITY_STATE_RENDERER_VERSION
+        assert json.dumps(row["states"]["ba"]) == json.dumps(
+            _swap_state(row["states"]["ab"])
+        )
+        if row["pair_id"].startswith("synthetic:provenance:"):
+            continue
+        for source in _sources(row):
+            assert list(source) == ["claim", "source_kind", "title", "location", "date"]
+            assert source["source_kind"] == "locomo"
+            title = (
+                _SYNTHETIC_TITLE
+                if row["source"]["kind"] == "synthetic"
+                else _REAL_TITLE
+            )
+            assert title.fullmatch(source["title"])
+        if row["pair_id"] in originals:
+            old = originals.pop(row["pair_id"])
+            assert row["labels"] == old["labels"]
+    assert not originals
+
+    real = next(r for r in current if r["source"]["kind"] == "store" and _sources(r))
+    for field in ("names", "profile", "facts", "claim", "title", "date"):
+        changed = deepcopy(real)
+        state = changed["states"]["ab"]
+        entity = next(
+            state[side] for side in ("entity_a", "entity_b") if state[side]["sources"]
+        )
+        if field in entity:
+            entity[field] = (
+                "Edited profile" if field == "profile" else ["Edited evidence"]
+            )
+        else:
+            entity["sources"][0][field] = {
+                "claim": "Edited claim.",
+                "title": f"LoCoMo {real['source']['store']} — session D99",
+                "date": "2024-01-01",
+            }[field]
+        changed["states"]["ba"] = _swap_state(state)
+        with pytest.raises(ValueError, match="another state"):
+            remerge_embedded_labels(fixture=[changed])
 
 
 def test_real_splits_are_genuine_same_pairs_in_the_real_format() -> None:
@@ -1636,7 +1771,7 @@ def test_real_splits_are_genuine_same_pairs_in_the_real_format() -> None:
         a, b = state["entity_a"], state["entity_b"]
         assert not set(a["facts"]) & set(b["facts"])  # disjoint fragments
         assert a["sources"] and b["sources"]
-        assert all(_REAL_TITLE.fullmatch(s["document"]) for s in _sources(record))
+        assert all(_REAL_TITLE.fullmatch(s["title"]) for s in _sources(record))
         assert state["facts_linking_a_and_b"] == []
 
 
@@ -1647,7 +1782,7 @@ def test_the_title_only_rule_does_not_publish_a_cannot_link_threshold() -> None:
         if record["label"] not in {"same", "different"}:
             continue
         titled = any(
-            source["document"].startswith("LoCoMo") for source in _sources(record)
+            source.get("title", "").startswith("LoCoMo") for source in _sources(record)
         )
         items.append(
             Scored(

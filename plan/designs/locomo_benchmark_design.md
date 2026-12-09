@@ -952,12 +952,14 @@ cross-container T3 bypass), `recognition-t4-2026.12b`,
 `REMEMBERSTACK_FACT_MODEL`, `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` and
 `REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT`, and pins
 `REMEMBERSTACK_TYPESAFE_ROUTE=openrouter` (`systemone_route=openrouter` in
-readiness bindings). Publishing any Full-v50 result requires passing D22
+readiness bindings) and pins the measured `t4_match_accept` of 0.51.
+Publishing any Full-v50 result requires passing D22
 calibration records on the pinned OpenRouter route (identifying
 `resolver-2026.12d`, `recognition-t4-2026.12b`, and the verified served build
 in `benchmarks/d167.md`, and `identity-pair-2026.12a`,
 `identity-state-2026.12a`, and the verified served build in
-`benchmarks/d166.md`).
+`benchmarks/d166.md`). Both records passed on 2026-12-09 with served build
+`typesafe/jev-1.14-20261014`.
 
 The fingerprint hashes the execution profile, which holds the identity
 environment and the identity bindings, so the paragraph above applies to them

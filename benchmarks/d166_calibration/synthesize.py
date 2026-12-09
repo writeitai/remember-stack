@@ -176,7 +176,7 @@ def synthesize() -> list[dict[str, Any]]:
                     "states": {"ab": state, "ba": _swap_state(state)},
                 }
             )
-    limit = IdentityConvergenceSettings().max_chars_per_text
+    limit = IdentityConvergenceSettings.model_construct().max_chars_per_text
     for example in PROVENANCE_CASES:
         state = render_state(
             entity_a=_provenance_entity(

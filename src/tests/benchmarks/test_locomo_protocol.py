@@ -570,8 +570,8 @@ def test_full_v50_pins_d167_recognition_as_readiness_reports_it(
     assert EXPECTED_DOCUMENT_BINDING_GENERATION == "document-t0-v2"
     assert dict(RECOGNITION_BINDINGS) == {
         "entity_resolution": "jev-1.14",
-        "resolver_version": "resolver-2026.12c",
-        "t4_match_accept": "0.5",
+        "resolver_version": "resolver-2026.12d",
+        "t4_match_accept": "0.51",
     }
     assert RECOGNITION_BINDINGS.items() <= EXPECTED_INGEST_MODEL_BINDINGS.items()
     assert dict(EXPECTED_DECISION_VERSIONS) == {
@@ -589,7 +589,9 @@ def test_full_v50_pins_d167_recognition_as_readiness_reports_it(
     }.isdisjoint(INGEST_ENVIRONMENT)
     assert "REMEMBERSTACK_OBS_SMALL_MODEL" not in INGEST_ENVIRONMENT
     monkeypatch.setenv("REMEMBERSTACK_OPENROUTER_API_KEY", "test-key")
-    # the direct route the shard driver pins when the profile names none
+    assert INGEST_ENVIRONMENT["REMEMBERSTACK_TYPESAFE_ROUTE"] == "openrouter"
+    assert EXPECTED_INGEST_MODEL_BINDINGS["systemone_route"] == "openrouter"
+    # The profile overrides an ambient direct route.
     monkeypatch.setenv("REMEMBERSTACK_TYPESAFE_ROUTE", "typesafe")
     for name, value in INGEST_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)

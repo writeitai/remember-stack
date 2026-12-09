@@ -49,13 +49,11 @@ model call. When two records do turn out to be one thing, [identity
 convergence](#merges-and-reversibility) merges them later.
 
 4. **Profile embedding.** The mention, together with its claim, is embedded
-   and compared with each candidate's profile. When there is exactly one
-   candidate and its profile is current, a strong match accepts that repeat
-   of a known entity without calling a model. This is how routine mentions
-   of known people stay cheap. A weak score never rules a candidate out.
-5. **One Jev choice.** Otherwise one call to Jev, the System One model
-   identity convergence also uses, at the pinned release `jev-1.14`, sees the
-   mention, its claim and the candidates with their names, profiles and
+   and compared with each current candidate profile. The scores only
+   determine the order in which Jev sees the candidates.
+5. **One Jev choice.** When a candidate has profile evidence, the resolver
+   asks the System One model Jev (`jev-1.14`) to decide. Jev sees the mention,
+   its claim and the candidates with their names, profiles and
    facts, in profile-score order. Jev also sees provenance for the mention's
    source and up to three live, unarchived sources per selectable candidate.
    Candidates without profile evidence are

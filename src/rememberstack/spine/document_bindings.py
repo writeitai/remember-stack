@@ -48,7 +48,7 @@ _CONTRACT_RANK: Final = {
 
 ANCHOR_BASES: Final = frozenset(
     {
-        "t3_match",
+        "t3_match",  # Historical pre-D176 anchor basis.
         "t4_match",
         "mint_no_candidates",
         "mint_names_only",
