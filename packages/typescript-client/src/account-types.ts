@@ -155,6 +155,7 @@ export interface PurchaseOptions {
   suggested_credits: Array<number>;
   wallet_minimum_credits: number;
   credits_per_currency_unit?: number;
+  sandbox_checkout_operator_required?: boolean;
 }
 
 export interface SettlementAdjustment {

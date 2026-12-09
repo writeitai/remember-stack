@@ -162,6 +162,7 @@ class PurchaseOptions(TypedDict):
     suggested_credits: list[int]
     wallet_minimum_credits: int
     credits_per_currency_unit: NotRequired[int]
+    sandbox_checkout_operator_required: NotRequired[bool]
 
 
 class SettlementAdjustment(TypedDict):
