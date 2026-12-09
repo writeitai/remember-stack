@@ -27383,6 +27383,19 @@ published as `rememberstack`.
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
 
+## 0.22.27 (December 2026)
+
+**Original bytes in managed storage captures (D177).** Qualified deployments
+can opt in to an updated storage manifest that records canonical original-file
+bytes and the matching copies used by read-only mounts. Both amounts come
+from the same capture. Their existing component totals and v2 membership
+pages retain their format.
+
+Managed capture readers need support for manifest v3 before operators
+enable the new mapping. Direct callers of the completed-capture replay helper
+pass the original registered profile with the original request. The legacy
+manifest remains the default. This release adds no database migration.
+
 ## 0.22.26 (December 2026)
 
 **Decision-API-only fact adjudication (D175).** Fact adjudication now runs

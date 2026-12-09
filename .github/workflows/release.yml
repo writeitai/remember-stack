@@ -640,6 +640,7 @@ jobs:
     # v0.22.23 pins through the reviewed media fix and D166 capture migration (p9_73_0094).
     # v0.22.26 changes provider_dispatch_profile (D175) and fact-worker question inputs (D174),
     # requiring a coordinated drain before the UMC pin merges and deploys.
+    # v0.22.27 pins through the coordinated D177 reader-first capture rollout.
     # Publish both immutable receipts for the coordinated UMC pin.
     if: >-
       always() && github.ref == 'refs/heads/main' && needs.prepare.result == 'success'
@@ -649,6 +650,7 @@ jobs:
       && needs.prepare.outputs.tag != 'v0.22.19' && needs.prepare.outputs.tag != 'v0.22.20'
       && needs.prepare.outputs.tag != 'v0.22.21' && needs.prepare.outputs.tag != 'v0.22.22'
       && needs.prepare.outputs.tag != 'v0.22.23' && needs.prepare.outputs.tag != 'v0.22.26'
+      && needs.prepare.outputs.tag != 'v0.22.27'
     runs-on: ubuntu-latest
     environment: production
     permissions:
