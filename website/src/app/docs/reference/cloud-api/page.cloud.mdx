@@ -261,7 +261,7 @@ An API key cannot obtain either.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/v1/pricing/rates` | public | The effective USD price list. Charge rows include the unit, rate and availability. `404 pricing_not_published` means the current rates are unavailable. See [Read rates over HTTP](/docs/cloud/pricing#read-rates-over-http) |
+| `GET` | `/v1/pricing/rates` | public | The effective USD price list. Split storage rates appear in `storage_prices`. Combined storage rates appear in `charges`. `404 pricing_not_published` means the current rates are unavailable. See [Read rates over HTTP](/docs/cloud/pricing#read-rates-over-http) |
 | `GET` | `/v1/orgs/{org_id}/billing/purchase-options` | session owner, key `account:read` owner | Returns allowed and recommended USD amounts and `credits_per_currency_unit`. A historical EUR wallet receives `409 billing_currency_unavailable` for new funding. |
 | `POST` | `/v1/orgs/{org_id}/billing/checkout-session` | session owner | Start a hosted Stripe Checkout in USD. Send the Credit amount as a whole number in `amount_credits`. With a quoted offer, send its `offer_rate_version_id` and `disclosure_revision`, a UUID `purchase_order_id`, and `start_now: true`. Stripe collects the buyer details. Returns `checkout_session_id` and `url`. `400` `amount_BELOW_MINIMUM`, `amount_NOT_INTEGER` and similar |
 | `GET` | `/v1/orgs/{org_id}/billing/status` | session member, key `account:read` owner | `billing_state` (`AWAITING_PAYMENT`, `ACTIVE`, `SUSPENDED`), `balance_credits`, `monthly_cap_credits` |
@@ -289,7 +289,10 @@ Owners get `scope: "organisation"` with every project and an `owner_money`
 block (balance, reserved credits, cap, billing state). Members get
 `scope: "visible_projects"` with only their projects. Each meter total
 carries a `completeness` of `complete`, `partial`, `unavailable` or
-`stale`.
+`stale`. The retained storage meter includes `storage_classes` for split-rated
+usage when class measurements are available. It gives
+`original_files_gib_days` and `searchable_memory_gib_days` alongside the
+aggregate quantity and charge.
 
 ## Spend safety
 

@@ -63,15 +63,23 @@ read. The balance and spending limits still govern memory access.
 ## Retained storage
 
 The first GiB of storage across the organisation is free until its first
-paid purchase. After that purchase, the applicable rates cover storage going
-forward.
+paid purchase. With split pricing, both storage classes share this allowance.
+Within each Project's allocation it covers searchable memory first, then
+original files. After the first paid purchase, the applicable rates cover
+storage going forward.
 
-When your organisation uses split storage pricing, you pay separate rates
-for original files you keep and searchable memory such as the database,
-indexes and derived data. A byte-identical copy used for an eligible read-only
-mount adds no charge. Some organisations use a single rate for all retained
-data. Check Billing for the rates that apply to your organisation. See
-[Pricing](/pricing) for the published USD offer.
+Split storage pricing has one rate for original files you keep and one for
+searchable memory such as the database, indexes and derived data. Mounting a
+Project's files with mountable.io is free. Under split pricing, the unchanged
+copy of an original file used for an eligible read-only mount adds no storage
+charge.
+
+Existing EUR wallets and USD periods that use a combined rate pay one
+price for the full measured footprint. That includes the database, indexes,
+retained originals, derived files and mount copies. For the effective USD
+rates, open **Usage → Measurement and rate details** or see
+[Pricing](/pricing). Find recorded charges in **Usage** and under
+**Statements & receipts** in **Billing**.
 
 We use verified daily storage measurements. The GiB-month charge is
 prorated by the number of bytes and seconds the measurement covers in that
@@ -107,13 +115,17 @@ curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing
 ```
 
 The response gives the effective version and the published USD rows. The
-provider-cost rows give the multiplier. With split pricing, the
-`storage_prices` object gives `original_files_rate_credits` and
-`searchable_memory_rate_credits` per GiB-month. A combined storage rate
-appears in `charges` as `retained_storage_gib_day` with
-`display_unit` set to `gib_month`. The `public_offer` object gives the
-purchase minimum, fee and promotions. `404 pricing_not_published` means the
-current price list is unavailable.
+provider-cost rows give the multiplier. It reports storage in one of two ways.
+
+- Split pricing returns `storage_prices` with `display_unit: "gib_month"`,
+  `original_files_rate_credits` and `searchable_memory_rate_credits`.
+  It omits the retained-storage row from `charges`.
+- Combined pricing returns `rate_credits` in the `charges` row with
+  `meter_kind: "retained_storage_gib_day"` and `display_unit: "gib_month"`.
+  It omits `storage_prices`.
+
+The `public_offer` object gives the purchase minimum, fee and promotions.
+`404 pricing_not_published` means the current price list is unavailable.
 
 ## Related
 
