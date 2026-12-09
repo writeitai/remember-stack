@@ -27391,10 +27391,13 @@ bytes and the matching copies used by read-only mounts. Both amounts come
 from the same capture. Their existing component totals and v2 membership
 pages retain their format.
 
-Managed capture readers need support for manifest v3 before operators
-enable the new mapping. Direct callers of the completed-capture replay helper
-pass the original registered profile with the original request. The legacy
-manifest remains the default. This release adds no database migration.
+**Action needed for native capture operators.** Install the matching capture
+helpers and register a regenerated capture profile before resuming captures.
+The profile binds the exact released source, including for the legacy mapping.
+Deploy support for manifest v3 before opting in to mapping v2, which requires
+native v2 terminal members. Direct callers of the completed-capture replay
+helper pass the original registered profile with the original request. The
+legacy manifest remains the default. This release adds no database migration.
 
 ## 0.22.26 (December 2026)
 
