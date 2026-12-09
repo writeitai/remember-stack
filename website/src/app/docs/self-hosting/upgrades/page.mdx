@@ -294,11 +294,11 @@ for example after a merge changed a profile. See
 
 ### Decision API fact adjudication
 
-Remove the retired fact engine settings from your environment
-(`REMEMBERSTACK_FACT_ADJUDICATION_ENGINE`, `REMEMBERSTACK_FACT_ENGINE`,
-`REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` and
-`REMEMBERSTACK_TYPESAFE_FALLBACK_TO_PROMPT`). Finish any queued prompt-engine
-fact work with the old release before replacing the workers.
+Finish any queued prompt-engine fact work on the previous release with its
+existing settings first, then remove the retired fact engine settings from
+your environment (`REMEMBERSTACK_FACT_ADJUDICATION_ENGINE`,
+`REMEMBERSTACK_FACT_ENGINE`, `REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` and
+`REMEMBERSTACK_TYPESAFE_FALLBACK_TO_PROMPT`) and replace the workers.
 Applied Jev decisions and queued Jev work keep their existing versions.
 
 If you set `REMEMBERSTACK_FACT_MODEL` for window reviews, new reviews now use
