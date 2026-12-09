@@ -243,6 +243,36 @@ unknown representations or incomplete classification produces no valid billing
 snapshot. Observations may still be retained as explicitly unqualified
 diagnostics. The operator's existing missing-data policy owns consequences.
 
+### Original-file breakdown (D177)
+
+The four measured totals describe storage resources. Two subsets distinguish
+source files from the additional data created by the engine. A native capture
+can report both without reading more file bodies or requesting a second cut.
+
+| Field | Included bytes |
+| --- | --- |
+| `canonical_raw_bytes` | Included canonical origins in `raw` classified as `canonical_raw`. |
+| `corpus_original_copy_bytes` | Included `p3_origin` resources matched to `documents.corpus_original` under the current publication witness. |
+
+Derive these counts from the exact included resource set used for the four
+components. Each store, resource identity and version contributes once, even
+when several native references name it. Conflicting classes that disagree on
+subset membership refuse capture. Staging objects, obsolete corpus copies and
+other excluded resources remain outside both subsets. Distinct origins stay
+distinct even when their content matches.
+
+An immutable managed capture profile selects the manifest format. A profile
+that selects `rememberstack.storage_capture.v3` uses terminal-member v2 pages
+and carries a required `retained_byte_breakdown` object with the two fields
+above. Both values are canonical unsigned decimal strings. They must be at most
+their enclosing component amounts, `canonical_object` and `p3_origin`,
+respectively. Zero is explicit. Both fields bind to the v3 manifest digest
+through its canonical payload. The registered profile identity and its digest
+bind the new format to the request so a replay cannot change versions for the
+same capture. The page, set, ACK, terminal and provider evidence contracts keep
+their domains and encodings. Legacy manifests preserve their exact encoded
+bodies and digests, with no synthesized breakdown.
+
 ### 4.1 A capture during and after a forget
 
 A forget ([D159](archive_and_forget_design.md#3-forget)) erases a document in
@@ -403,7 +433,7 @@ The closed content-free record shapes are:
 | Component record | component, measured_bytes, classification_digest, operator_mapping_digest, evidence_digest, resource_set_digest |
 | Native witness | contract, capture_id, deployment_id, profile_digest, source_digest, schema_digest, backend_identity, transaction_identity, view_identity, view_acquired_before_unix_us, view_acquired_after_unix_us, guard_acquired_before_unix_us, guard_acquired_after_unix_us, guard_checked_after_unix_us, release_before_unix_us, release_after_unix_us, clock_profile_digest, clock_error_us, allocation_records_digest |
 | Page | contract, capture_id, page_ordinal, members, member_count, page_digest |
-| Manifest | contract, capture_id, request, native_witness_digest, provider_manifest_digest, component_records, reference_count, terminal_count, resource_observation_count, page_count, page_digests, set_digest, manifest_digest |
+| Manifest | contract, capture_id, request, native_witness_digest, provider_manifest_digest, component_records, reference_count, terminal_count, resource_observation_count, page_count, page_digests, set_digest, manifest_digest. The v3 manifest also requires retained_byte_breakdown. |
 | ACK | contract, capture_id, manifest_digest, set_digest |
 
 Components are postgres_allocated, canonical_object, k_repository and p3_origin,
