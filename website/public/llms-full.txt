@@ -504,8 +504,8 @@ is reachable from this machine only. To open it to others, see
 - **curl**: use curl 7.87 or later for the upload examples.
 
 The current release is
-[v0.22.25](https://github.com/writeitai/remember-stack/releases/tag/v0.22.25)
-([on PyPI](https://pypi.org/project/remember/0.22.25/)).
+[v0.22.26](https://github.com/writeitai/remember-stack/releases/tag/v0.22.26)
+([on PyPI](https://pypi.org/project/remember/0.22.26/)).
 
 ## 3. Point the client at your endpoint
 
@@ -9672,8 +9672,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.25` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.25` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.26` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.26` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -9871,7 +9871,7 @@ that ship in the repository. Check [Requirements](https://remember.dev/docs/self
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.25
+git checkout v0.22.26
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -9883,7 +9883,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.25`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.22.26`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -13144,11 +13144,11 @@ for example after a merge changed a profile. See
 
 ### Decision API fact adjudication
 
-Remove the retired fact engine settings from your environment
-(`REMEMBERSTACK_FACT_ADJUDICATION_ENGINE`, `REMEMBERSTACK_FACT_ENGINE`,
-`REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` and
-`REMEMBERSTACK_TYPESAFE_FALLBACK_TO_PROMPT`). Finish any queued prompt-engine
-fact work with the old release before replacing the workers.
+Finish any queued prompt-engine fact work on the previous release with its
+existing settings first, then remove the retired fact engine settings from
+your environment (`REMEMBERSTACK_FACT_ADJUDICATION_ENGINE`,
+`REMEMBERSTACK_FACT_ENGINE`, `REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` and
+`REMEMBERSTACK_TYPESAFE_FALLBACK_TO_PROMPT`) and replace the workers.
 Applied Jev decisions and queued Jev work keep their existing versions.
 
 If you set `REMEMBERSTACK_FACT_MODEL` for window reviews, new reviews now use
@@ -13556,7 +13556,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.25/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.26/openapi.json).
 
 ## Base URL
 
@@ -24279,7 +24279,7 @@ agents.
   before publication, use the [SDK tarball instructions](https://remember.dev/docs/reference/typescript-sdk#build-and-install)
   and run `npx @rememberdev/client --help` in the project where you installed it.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
-  `remember` CLI (v0.22.25). To keep a `remember` executable on PATH, use
+  `remember` CLI (v0.22.26). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
 
 The examples use the executable name `remember`. Substitute
@@ -27382,6 +27382,55 @@ published as `rememberstack`.
 
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
+
+## 0.22.26 (December 2026)
+
+**Decision-API-only fact adjudication (D175).** Fact adjudication now runs
+exclusively through the configured Decision API route (Jev, with an optional
+Decisions backup); the legacy prompt-based fact engine and its fallback path
+are removed. New window reviews now use `REMEMBERSTACK_E3_NORMALIZE_MODEL`
+(which also controls normalization) instead of `REMEMBERSTACK_FACT_MODEL`,
+while completed review answers remain reusable. **Action needed
+(self-hosted):** drain any queued prompt-engine fact work on 0.22.25 with its
+existing settings first, then remove the four retired environment variables
+(`REMEMBERSTACK_FACT_ADJUDICATION_ENGINE`, `REMEMBERSTACK_FACT_ENGINE`,
+`REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT` and
+`REMEMBERSTACK_TYPESAFE_FALLBACK_TO_PROMPT`) and replace the workers. For
+managed v4 deployments with supplier tariffs, this release changes the
+`provider_dispatch_profile` digest: pause new admissions, drain admitted
+processing and fact work, replace the workers and update the control plane's
+pinned digest before resuming admissions. See
+[Upgrades](https://remember.dev/docs/self-hosting/upgrades#decision-api-fact-adjudication).
+
+**Document provenance in Decision API stages (D174).** Entity recognition at
+T4, periodic identity convergence and fact adjudication now receive bounded
+document provenance (`source_kind`, `title`, `location`, `date`, `tags` and
+`authors` from live carrying versions) alongside the text they already saw.
+Stop the old fact workers before starting the new workers; pending Jev
+applications and queued flush jobs carry forward, and unapplied attempts are
+re-prepared with the provenance-aware question. The first `setup` under the new
+identity generation queues every active entity with a published profile for one
+identity check, and pairs nominated under the new question and state use fresh
+Jev verdicts. See
+[Upgrades](https://remember.dev/docs/self-hosting/upgrades#document-provenance-in-adjudication).
+
+**No T3 auto-accept in entity recognition (D176).** Entity recognition no
+longer auto-accepts a single T3 embedding candidate without calling Jev. T3
+profile similarity is used only to rank candidates for T4, where Jev evaluates
+the mention and candidates with document provenance. The calibrated default
+`t4_match_accept` threshold is `0.51` under resolver `resolver-2026.12d`. No
+database migration in this release; existing recognition decisions and
+extraction and embedding reuse carry forward. Native storage capture operators
+still install the matching capture helpers and register the regenerated capture
+profile before resuming captures, because the capture profile binds to the
+released source archive and revision. See
+[Entities](https://remember.dev/docs/concepts/entities#matching-a-mention-at-write-time).
+
+**remember.dev account and funding clients.** Removed the currency selector
+from credit purchase-option lookups in the CLI (`remember billing
+purchase-options`), Python SDK and TypeScript SDK (USD purchase options only),
+added `sandbox_checkout_operator_required` to `PurchaseOptions`, and documented
+per-account start credits on the pricing page.
 
 ## 0.22.25 (December 2026)
 
