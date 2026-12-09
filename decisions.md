@@ -10947,3 +10947,96 @@ stage shell makes no LLM calls and is pinned in Full-v49's stage list.
 - **Changed:** `_provider_dispatch_profile()` SHA-256 digest (settings schema
   cleanup only; zero document/claim/fact reprocessing). No table, column,
   index, or migration.
+
+## D176. Remove T3 auto-accept in entity recognition (Decision-API-only matching)
+
+**Date.** 2026-12-09.
+**Status.** Accepted (owner-approved after D174 paid D22 calibration failed the pooled zero-canary gate on T3 auto-accept; design-only PR — implementation and fresh D167 calibration follow).
+**Amends.** [D167](#d167-conservative-recognition-split-early-merge-late),
+[D174](#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication),
+and [D175](#d175-decision-api-only-adjudication).
+**Design.** [Entity identity §3.1.1, §3.3, §3.4](plan/designs/entity_identity_and_retrieval_design.md#311-who-actually-decides-t3-ranking-t4-decision);
+[LoCoMo §8.2](plan/designs/locomo_benchmark_design.md#82-d167-recognition-qualification).
+
+**Context.** D174 surfaced document provenance (`source_kind`, `title`,
+`location`, `tags`, `authors`, `date`) to T4 entity recognition while leaving
+T3 (`entity-profile-v3:dated-history`) text-only, and added a binding pooled
+zero-canary D22 gate covering cross-container same-name negatives
+(`entity_identity_and_retrieval_design.md` §3.4). In the 2026-12-09 paid D174
+calibration over OpenRouter (`typesafe/jev-1.14-20261014`), T4 itself was
+perfect (151 / 151 committed matches correct at `t4_match_accept = 0.50`,
+Wilson 95% LB `0.9752`, zero canary false matches, and 3 / 3 on the provenance
+strata that reached T4), and D166 identity convergence passed (4 / 4 provenance
+strata in both orders, zero hard-negative false merges). However, the T3
+auto-accept shortcut (`t3_accept = 0.88`) bypassed T4 on two negatives —
+including the `cross_container_same_name` hard canary (`D12` across distinct
+repositories, cosine `0.9076`) and a real LoCoMo session pair (`conv-41`
+session D18 vs D14, cosine `0.9109`) — failing D22's pooled zero-canary gate
+and blocking release. In production evaluations, `t3_match` fired in only 34 of
+16,256 recognition decisions (0.21%, saving roughly $0.0015 per 85 documents)
+on a multi-document store and zero times on `conv-42`. Raising `t3_accept`
+cannot close the gap when two containers share near-identical claim text
+(cosine approaches `1.0`).
+
+**Decision.**
+
+1. **Remove T3 auto-accept; keep T3 strictly for candidate ranking.**
+   `CascadeResolver._decide` and `judge_pair` no longer auto-accept a sole
+   profiled candidate on embedding cosine (`t3_accept` / `t3_accepts()` /
+   `t3_match`). Every evidence-bearing candidate snapshot (after same-document
+   T0 replay and the names-only mint rule) is decided by one provenance-aware
+   Jev T4 call. T3 embeddings (`entity-profile-v3:dated-history`, `_t3_scores`,
+   `t3_score`, `t3_gate`) remain unchanged and are used solely to order
+   candidates presented to T4 (and `t3_reject` remains the query surface's
+   candidate floor).
+2. **Clean threshold schema and historical compatibility.**
+   - Remove `t3_accept` from `ResolutionThresholds` and delete `t3_accepts()`
+     from `recognition_question.py`.
+   - Keep `"t3_match"` in `document_bindings.py`'s `ANCHOR_BASES` and the
+     existing PostgreSQL trigger allowlist so already-committed `t3_match`
+     decisions from earlier releases remain valid historical bindings with zero
+     schema migration or backfill.
+   - Advance `RESOLVER_VERSION` from the unqualified `resolver-2026.12c` to
+     `resolver-2026.12d`, preventing any collision with earlier
+     `resolver_versions` rows (`resolver-2026.12a`, `resolver-2026.12b`) and
+     ensuring fresh D22 qualification records the T4-only cascade.
+3. **Calibration and unpublished `RS-LoCoMo-Full-v50` pins.**
+   - The D167 calibration harness (`benchmarks/d166_calibration/recognition.py`)
+     routes every evidence-bearing case to T4 (zero `T3` accepts) and
+     supports both `openrouter` and `typesafe` System One routes with official
+     endpoint checks, `--max-calls`, and single-build `jev_served_as_requested`
+     verification. D174/D176 requires a passing `benchmarks/d167.md` record
+     under `resolver-2026.12d` / `recognition-t4-2026.12b` before release.
+   - Unpublished `RS-LoCoMo-Full-v50` (`full-v50`) updates its `resolver_version`
+     pin to `resolver-2026.12d` and pins `REMEMBERSTACK_TYPESAFE_ROUTE=openrouter`
+     (`systemone_route=openrouter` in readiness bindings), matching the engine's
+     default System One route. No Full-v50 result was published under the
+     unqualified `resolver-2026.12c` pin.
+
+**Rejected alternatives.**
+- *Raise `t3_accept` from `0.88` to `0.92`.* Clears both observed negatives
+  (`0.9076` and `0.9109`), but still permits a cross-container bypass whenever
+  two containers carry near-identical wording for a local name.
+- *Embed document provenance into T3.* Forces a new `ENTITY_INPUT_POLICY`,
+  re-embedding every entity profile, and tag-mutation re-embedding — rejected
+  by D174 Rule 4 when Jev T4 already costs ~$0.000043/call and `t3_match`
+  saved only 0.21% of calls.
+- *Gate T3 auto-accept on matching container provenance.* Still fails on
+  same-container negatives (such as `conv-41` session D18 vs D14 at cosine
+  `0.9109`) and re-introduces heuristic container parsing outside the model.
+
+**Identity and reuse boundaries (Rule 4).**
+- **Changed:** `RESOLVER_VERSION = resolver-2026.12d` (new recognition
+  decisions only; existing `resolution_decisions` and `document-t0-v2` bindings
+  are not rewritten). No schema migration, no `_provider_dispatch_profile()`
+  digest change (threshold lives in `ResolutionThresholds`, not provider
+  settings).
+- **Unchanged (zero paid re-work):** `RECOGNITION_QUESTION_VERSION`
+  (`recognition-t4-2026.12b`), `IDENTITY_CONVERGENCE_VERSION`
+  (`identity-convergence-2026.12c`), `IDENTITY_PAIR_QUESTION_VERSION`
+  (`identity-pair-2026.12a`), `IDENTITY_STATE_RENDERER_VERSION`
+  (`identity-state-2026.12a`), `ENTITY_INPUT_POLICY`
+  (`entity-profile-v3:dated-history`), `document_binding_generation`
+  (`document-t0-v2`), `E0/E1/E2/E3` extraction/embedding/normalizer versions,
+  and all fact-adjudication versions. D166's paid `identity-pair-2026.12a`
+  calibration record is unaffected.

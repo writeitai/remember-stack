@@ -238,6 +238,12 @@ decoupling D140's generative `FactWindowReviewer` onto
 `REMEMBERSTACK_E3_NORMALIZE_MODEL`; see
 [System One fact adjudication](designs/jev_adjudication_design.md) and its
 [analysis](analysis/decision_api_only_adjudication.md).
+[D176](../decisions.md#d176-remove-t3-auto-accept-in-entity-recognition-decision-api-only-matching)
+removes T3 auto-accept (`t3_accept` / `t3_match`) after D174's paid D22
+calibration caught a cross-container T3 canary bypass, routing every
+evidence-bearing recognition snapshot to provenance-aware Jev T4 (`resolver-2026.12d`,
+T3 ranking only) and pinning unpublished `RS-LoCoMo-Full-v50` to OpenRouter
+System One routing.
 
 For classifying transient S3/object-store failures without re-enabling automatic
 boto retries (`ObjectStoreUnavailableError`, HTTP 503 with retryable structured

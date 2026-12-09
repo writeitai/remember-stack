@@ -50,7 +50,17 @@
 > reasoning is in the
 > [analysis](../analysis/one_entity_per_document_and_name.md).
 >
-> **Binding D174 amendment (2026-12-08).** T4 recognition sees bounded document
+> **Binding D176 amendment (2026-12-09).** T3 auto-accept (`t3_accept` /
+> `t3_match`) is removed. After same-document T0 replay and the names-only mint
+> rule, every evidence-bearing candidate snapshot (including a sole profiled
+> candidate) is decided by one provenance-aware Jev T4 call; T3 embeddings
+> (`entity-profile-v3:dated-history`) rank candidates for T4 only.
+> `RESOLVER_VERSION` advances to `resolver-2026.12d` (`t3_accept` removed from
+> `ResolutionThresholds`; historical `t3_match` rows remain valid in
+> `document_bindings.py`'s `ANCHOR_BASES`). §3.1.1, §3.3, and §3.4 carry the
+> current contract.
+
+> **Binding D174 amendment (2026-12-08; amended by D176).** T4 recognition sees bounded document
 > provenance on both sides: `mention.source` for the incoming claim's document
 > and `candidates[].sources` (up to 3 distinct live, unarchived source documents
 > backing each selectable candidate's salient facts), carrying `source_kind`,
@@ -252,10 +262,11 @@ completeness remains audit evidence; neither creates a separate decision outcome
 
 A thousand mentions of the same James are **not** a thousand T4 calls.
 Inside one document, the first decision for the name anchors later exact
-repeats (§3.1.2); outside that document, repeats may use T3 once a profile
-exists, or one T4 call.
+repeats (§3.1.2); outside that document, repeats with profile evidence take
+one provenance-aware Jev T4 call (T3 ranks candidates only; D176 removed T3
+auto-accept).
 
-### 3.1.1 Who actually decides (T3 cheap, T4 residue)
+### 3.1.1 Who actually decides (T3 ranking, T4 decision)
 
 | Situation | Verdict | `recognition_basis` | Why |
 |---|---|---|---|
@@ -263,8 +274,7 @@ exists, or one T4 call.
 | The document has several entities for the name (§3.1.2) | One of them, never a mint: T4's confident match among them, otherwise the document's default | `t4_match` or `document_default` | Recognition must not add another entity to a document that already has several for the name |
 | No candidates | Mint, no provider | `mint_no_candidates` | The configured blocking pass surfaced no candidate, without claiming perfect blocking recall |
 | Candidates exist, **none has profile evidence** | Mint, no provider | `mint_names_only` | Only names are available; a shared name is not identity |
-| One candidate, **current profile vector**, mention+claim embedding at or above `t3_accept` (starting 0.88, calibrated by D22) | **Accept, no T4** | `t3_match` | Repeat “James” after we know him |
-| Otherwise, at least one candidate has profile evidence | **One Jev T4 call** | see below | Father/son, second employee, first clash, several candidates |
+| Otherwise, at least one candidate has profile evidence | **One Jev T4 call** (candidates ordered by T3 cosine) | see below | Every cross-document match with profile evidence sees provenance and facts (D176 removed `t3_match` auto-accept) |
 | T4 chooses a candidate with probability ≥ `t4_match_accept` | That supplied `entity_id` | `t4_match` | Positive identifying evidence, calibrated |
 | T4 chooses `NEW` | Mint | `t4_new` | Evidence distinguishes the referent from every supplied candidate |
 | T4 chooses `UNSURE`, or a candidate below the threshold | Mint | `t4_unsure` | Not enough evidence; convergence decides later |
@@ -287,9 +297,10 @@ adds no hook of its own. The fixed
 `recognition_basis` vocabulary above is recorded on every decision and is safe
 as a metric label; names and ids remain audit fields.
 
-This is how father/son stays possible (they reach T4 with different
-facts) **and** how a clean table stays affordable (repeats of a known
-person are embeddings, not judges, and same-document repeats are replays).
+This is how father/son and cross-container homonyms stay separated (every
+evidence-bearing cross-document mention reaches provenance-aware T4) **and**
+how a clean table stays affordable (same-document repeats are zero-cost T0
+replays, and Jev T4 costs fractions of a cent per thousand calls).
 
 **Not the default, not WP-I.5:** an operator flag that turns exact-lemma
 auto-accept back on. A large store has **more** `Jan`s, not fewer
@@ -1119,15 +1130,14 @@ after both ids exist, not a merge.
 
 T3 compares the mention embedding to the candidate’s **profile
 embedding** (name + summary + salient facts), not the name-only
-vector stamped at mint. Two people with the same given name must not
-share a vector because they share a spelling. T3 intentionally embeds text only
-and not document provenance or mutable tags (keeping `ENTITY_INPUT_POLICY`,
+vector stamped at mint, solely to rank candidates for T4 (D176 removed T3
+auto-accept). Two people with the same given name must not share a vector
+because they share a spelling. T3 intentionally embeds text only and not
+document provenance or mutable tags (keeping `ENTITY_INPUT_POLICY`,
 currently `entity-profile-v3:dated-history`, unchanged and free of re-embedding
-or tag-mutation invalidation); the accepted bounded residual is that a sole
-candidate whose wording is nearly identical to an incoming mention from another
-container (`cosine >= t3_accept`) can still accept at T3 without reaching T4,
-and D22 qualification measures and reports this residual explicitly through
-production routing (§3.4).
+or tag-mutation invalidation); because T3 no longer auto-accepts, every
+evidence-bearing candidate snapshot reaches provenance-aware T4, eliminating
+cross-container T3 bypasses permanently.
 
 City, job, employer, “is a bank” **update observations and then the
 profile**. They do not change `entity_id` and do not mint a type.
@@ -1439,14 +1449,15 @@ provide distinguishing evidence; an empty-evidence pair skips unsafe
 name-only cosine and mints under the names-only rule. Activating D95 T0 requires a recorded
 passing run of this suite **after** profile/T3 safety exists.
 
-**T4 calibration (D167).** The harness scores recognition the way production
-decides it. `judge_pair` runs the production `_decide` path: blocking
-reachability, the names-only rule, T3 accept for a sole candidate with
-evidence, otherwise one Jev T4 call. The old shortcut that returned "different"
-whenever the T3 cosine was at or below `t3_reject` is removed, because
-production never rejects on a low cosine and the hardest negatives ("decision
-12" vs "decision 13", father/son) and topic-diverse positives have low
-cosine. Besides pairs, the suite holds **multi-candidate snapshots** (one
+**T4 calibration (D167, amended by D174 and D176).** The harness scores
+recognition the way production decides it. `judge_pair` runs the production
+`_decide` path: blocking reachability, the names-only rule, T3 ranking for
+profiled candidates, and one provenance-aware Jev T4 call (under D176, T3 never
+auto-accepts, so zero cases stop at T3). The old shortcut that returned
+"different" whenever the T3 cosine was at or below `t3_reject` is removed,
+because production never rejects on a low cosine and the hardest negatives
+("decision 12" vs "decision 13", father/son) and topic-diverse positives have
+low cosine. Besides pairs, the suite holds **multi-candidate snapshots** (one
 mention against two to ten candidates, one or none of them correct), because
 probability spreading across candidates replaces D100's tie rule and pairs
 cannot exercise it.
@@ -1505,8 +1516,8 @@ includes four provenance strata:
    organizations or tools across distinct containers);
 4. same-container same-name hard negatives (confirming shared project/tags do
    not force a match).
-`t4_match_accept` for `resolver-2026.12c` is selected from that passing record
-in `benchmarks/d167.md`.
+`t4_match_accept` for `resolver-2026.12d` (D176, T4-only cascade with T3 ranking)
+is selected from that passing record in `benchmarks/d167.md`.
 
 ### 3.5 Relatedness
 

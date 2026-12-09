@@ -28,8 +28,10 @@ and [superseded protocol history](../analysis/locomo-protocol-history-through-v3
 > entities with the same name; the protocol name is unchanged
 > ([§5.1](#51-identity-settlement-d166), [§8.2](#82-d167-recognition-qualification)).
 >
-> **Amended by D174 and D175 (2026-12-08).** `RS-LoCoMo-Full-v50` (`full-v50`)
-> pins the provenance-aware Decision API stages in [§8.2](#82-d167-recognition-qualification).
+> **Amended by D174, D175 and D176 (2026-12-08/09).** `RS-LoCoMo-Full-v50`
+> (`full-v50`) pins the provenance-aware Decision API stages, T4-only
+> recognition (`resolver-2026.12d`), and OpenRouter System One routing
+> (`REMEMBERSTACK_TYPESAFE_ROUTE=openrouter`) in [§8.2](#82-d167-recognition-qualification).
 
 ## 1. Acceptance boundary
 
@@ -938,13 +940,20 @@ environment key against rendered Compose and pins the recorded API image
 revision, historical Full-v49 (and earlier pre-D175) backups replay against
 their recorded historical image **and** matching historical `compose.yaml`
 revision (keeping `store_backup.py`'s legacy no-profile restore branch intact).
-The current executable identity, `full-v50`, uses D175 and
-[D174](../../decisions.md#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication)'s
-`resolver-2026.12c`, `recognition-t4-2026.12b`, `identity-convergence-2026.12c`,
-`identity-pair-2026.12a`, `identity-state-2026.12a`, `concise-handles-3` and
+The current executable identity, `full-v50`, uses D175,
+[D174](../../decisions.md#d174-surface-document-provenance-to-entity-recognition-identity-convergence-and-fact-adjudication)
+and [D176](../../decisions.md#d176-remove-t3-auto-accept-in-entity-recognition-decision-api-only-matching):
+`resolver-2026.12d` (T3 ranking only; T3 auto-accept removed after the
+unqualified `resolver-2026.12c` failed D22's pooled zero-canary gate on a
+cross-container T3 bypass), `recognition-t4-2026.12b`,
+`identity-convergence-2026.12c`, `identity-pair-2026.12a`,
+`identity-state-2026.12a`, `concise-handles-3`, and
 `jev-adjudicator-2026.12a:choice-match-4`. Its `INGEST_ENVIRONMENT` omits
 `REMEMBERSTACK_FACT_MODEL`, `REMEMBERSTACK_FACT_ADJUDICATION_ENGINE` and
-`REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT`. Full-v50 awaits D22 qualification.
+`REMEMBERSTACK_FACT_FALLBACK_TO_PROMPT`, and pins
+`REMEMBERSTACK_TYPESAFE_ROUTE=openrouter` (`systemone_route=openrouter` in
+readiness bindings). Full-v50 awaits passing D22 qualification under
+`resolver-2026.12d` before any benchmark result is published.
 
 The fingerprint hashes the execution profile, which holds the identity
 environment and the identity bindings, so the paragraph above applies to them
