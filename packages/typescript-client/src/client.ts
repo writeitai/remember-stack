@@ -619,7 +619,7 @@ export class AccountApi {
     return this.#array({method: 'GET', path: this.#orgPath('billing/ledger'), signal, params: {limit}});
   }
 
-  /** Read purchase amounts and currency options. */
+  /** Read the account’s current purchase offer. */
   async getPurchaseOptions({signal}: RequestOptions = {}): Promise<AccountTypes.PurchaseOptions> {
     return this.#object({method: 'GET', path: this.#orgPath('billing/purchase-options'), signal});
   }
