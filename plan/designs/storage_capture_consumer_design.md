@@ -251,7 +251,7 @@ can report both without reading more file bodies or requesting a second cut.
 
 | Field | Included bytes |
 | --- | --- |
-| `canonical_raw_bytes` | Included canonical origins in `raw` classified as `canonical_raw`. |
+| `canonical_raw_bytes` | Included `canonical_object` origins in `raw` classified as `canonical_raw`. |
 | `corpus_original_copy_bytes` | Included `p3_origin` resources matched to `documents.corpus_original` under the current publication witness. |
 
 Derive these counts from the exact included resource set used for the four
@@ -261,17 +261,35 @@ subset membership refuse capture. Staging objects, obsolete corpus copies and
 other excluded resources remain outside both subsets. Distinct origins stay
 distinct even when their content matches.
 
-An immutable managed capture profile selects the manifest format. A profile
-that selects `rememberstack.storage_capture.v3` uses terminal-member v2 pages
-and carries a required `retained_byte_breakdown` object with the two fields
-above. Both values are canonical unsigned decimal strings. They must be at most
-their enclosing component amounts, `canonical_object` and `p3_origin`,
-respectively. Zero is explicit. Both fields bind to the v3 manifest digest
-through its canonical payload. The registered profile identity and its digest
-bind the new format to the request so a replay cannot change versions for the
-same capture. The page, set, ACK, terminal and provider evidence contracts keep
-their domains and encodings. Legacy manifests preserve their exact encoded
-bodies and digests, with no synthesized breakdown.
+The managed profile's mapping selects the manifest format. Keep
+`rememberstack.storage_mapping.v1` unchanged. The closed
+`rememberstack.storage_mapping.v2` requires `manifest_contract` equal to
+`rememberstack.storage_capture.v3` in addition to the v1 mapping fields. Hash
+the complete mapping under its own domain and bind it through the request's
+`operator_mapping_digest`. Changing the format therefore changes the capture
+identity. A v2 mapping requires native terminal-member v2. A v1 mapping
+continues to select the legacy manifest that matches the native terminal
+version. Reject any other pair before the original cut.
+
+A v3 manifest carries a required, closed `retained_byte_breakdown` object
+with exactly the two fields above. Both values are canonical unsigned decimal
+strings and each is at most its enclosing component amount. Zero is explicit.
+Hash the canonical manifest body without `manifest_digest` using the
+`rememberstack.storage_capture.v3` domain and the existing NUL framing. Use
+`rememberstack.storage_capture_page.v2` pages and the
+`rememberstack.storage_capture_set.v2` digest. Refuse v1 pages in this
+manifest. v1 and v2 manifests refuse any `retained_byte_breakdown` key,
+including null. Legacy bytes and digest preimages remain exact.
+
+On completion and replay, derive the expected manifest contract from the
+accepted profile for that capture's request. Verify the profile-derived
+request, including its mapping digest, equals the original request and that
+the manifest contract equals the expected one. If the matching original
+profile is unavailable or the contract differs, refuse replay. Use the existing
+durable manifest and v2 pages without reopening native or provider state. ACK,
+terminal and provider evidence encodings keep their existing domains. A
+consumer checks the attested counts, bounds, and digest binding. The opaque
+public members carry no independent corpus-original classification.
 
 ### 4.1 A capture during and after a forget
 

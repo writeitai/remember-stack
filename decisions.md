@@ -11110,8 +11110,8 @@ same verified cut.
 bytes and the included corpus-original copy bytes. Use the existing native
 classification, publication witness, and once-per-origin accounting. The new
 manifest carries both explicit counts in its digest. v2 pages still report
-exact terminal membership. An immutable capture profile selects the manifest
-format and its request identity.
+exact terminal membership. An immutable operator mapping selects the
+manifest format and binds it to the request through the mapping digest.
 
 **Alternatives.** A second filesystem scan cannot prove the same cut. A sum of
 reference lengths counts shared origins repeatedly. Directory names or an
@@ -11119,7 +11119,7 @@ equal content hash cannot identify all native resource classes or collapse
 separate physical resources.
 
 **Consequences.** The extension exposes byte counts only. Capture and replay
-keep the existing authority and retention rules. Consumers can verify the
-four prior totals and the new bounded subsets. The provider API, corpus
-publication, and inference reuse identities continue on their existing
-contracts.
+keep the existing authority and retention rules. Consumers can check the
+attested subsets against their component bounds and manifest digest. The
+provider API, corpus publication, and inference reuse identities continue
+on their existing contracts.
