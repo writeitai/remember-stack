@@ -1290,6 +1290,152 @@ def test_resolve_follows_merge_redirects_to_the_survivor(rig: _ApiRig) -> None:
     assert candidate["entity_id"] == alice["entity_id"]  # the survivor
 
 
+def test_lookup_observations_follows_transitive_merge_closure(rig: _ApiRig) -> None:
+    """D21: browse and ranked observation lookups follow merged_into closures."""
+    acme = rig.client.get("/resolve", params={"name": "Acme"}).json()["entities"][0]
+    mid_id, survivor_id = uuid4(), uuid4()
+    with rig.engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO entities (entity_id, deployment_id,"
+                " canonical_name, normalized_name, status, merged_into)"
+                " VALUES"
+                " (:survivor, :d, 'Acme Holdings', 'acme holdings',"
+                "  'active', NULL),"
+                " (:mid, :d, 'Acme Inc', 'acme inc',"
+                "  'merged', :survivor)"
+            ),
+            {"survivor": survivor_id, "mid": mid_id, "d": _DEPLOYMENT_ID},
+        )
+        connection.execute(
+            text(
+                "UPDATE entities SET status = 'merged', merged_into = :mid"
+                " WHERE deployment_id = :d AND entity_id = :acme"
+            ),
+            {"mid": mid_id, "d": _DEPLOYMENT_ID, "acme": acme["entity_id"]},
+        )
+        # Newer rows without evidence must not consume the browse page.
+        connection.execute(
+            text(
+                "INSERT INTO observations (observation_id, deployment_id, subject_entity_id, statement,"
+                " normalizer_version) SELECT gen_random_uuid(), :d, :survivor, 'Unsupported observation',"
+                " normalizer_version FROM observations CROSS JOIN generate_series(1, 2)"
+                " WHERE deployment_id = :d AND subject_entity_id = :acme LIMIT 2"
+            ),
+            {"survivor": survivor_id, "d": _DEPLOYMENT_ID, "acme": acme["entity_id"]},
+        )
+
+    browsed = rig.client.get(
+        "/lookup/observations", params={"entity_id": str(survivor_id), "limit": 1}
+    ).json()
+    assert [fact["label"] for fact in browsed["facts"]] == ["Acme's headcount is 600."]
+    assert browsed["next_cursor"] is None
+
+    ranked = rig.client.get(
+        "/lookup/observations",
+        params={"entity_id": str(survivor_id), "property_query": "headcount"},
+    ).json()
+    assert [fact["label"] for fact in ranked["facts"]] == ["Acme's headcount is 600."]
+    assert ranked["dropped_by_hydration"] == 0
+
+    absorbed = rig.client.get(
+        "/lookup/observations", params={"entity_id": acme["entity_id"]}
+    ).json()
+    assert absorbed["facts"] == []
+
+    # Reversing the merge immediately moves the closure back to mid_id.
+    with rig.engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE entities SET status = 'active', merged_into = NULL"
+                " WHERE deployment_id = :d AND entity_id = :mid"
+            ),
+            {"d": _DEPLOYMENT_ID, "mid": mid_id},
+        )
+    after_unmerge_survivor = rig.client.get(
+        "/lookup/observations", params={"entity_id": str(survivor_id)}
+    ).json()
+    assert after_unmerge_survivor["facts"] == []
+    after_unmerge_mid = rig.client.get(
+        "/lookup/observations", params={"entity_id": str(mid_id)}
+    ).json()
+    assert [fact["label"] for fact in after_unmerge_mid["facts"]] == [
+        "Acme's headcount is 600."
+    ]
+
+
+def test_lookup_relations_follows_transitive_merge_closure(rig: _ApiRig) -> None:
+    """D21: subject and object filters in lookup_relations follow merged_into closures."""
+    alice = rig.client.get("/resolve", params={"name": "Alice Novak"}).json()[
+        "entities"
+    ][0]
+    acme = rig.client.get("/resolve", params={"name": "Acme"}).json()["entities"][0]
+    alice_mid, alice_survivor = uuid4(), uuid4()
+    acme_survivor = uuid4()
+    with rig.engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO entities (entity_id, deployment_id,"
+                " canonical_name, normalized_name, status, merged_into)"
+                " VALUES"
+                " (:a_surv, :d, 'Alice N. Survivor', 'alice n survivor',"
+                "  'active', NULL),"
+                " (:a_mid, :d, 'Alice Mid', 'alice mid',"
+                "  'merged', :a_surv),"
+                " (:c_surv, :d, 'Acme Survivor', 'acme survivor',"
+                "  'active', NULL)"
+            ),
+            {
+                "a_surv": alice_survivor,
+                "a_mid": alice_mid,
+                "c_surv": acme_survivor,
+                "d": _DEPLOYMENT_ID,
+            },
+        )
+        connection.execute(
+            text(
+                "UPDATE entities SET status = 'merged', merged_into = :a_mid"
+                " WHERE deployment_id = :d AND entity_id = :alice"
+            ),
+            {"a_mid": alice_mid, "d": _DEPLOYMENT_ID, "alice": alice["entity_id"]},
+        )
+        connection.execute(
+            text(
+                "UPDATE entities SET status = 'merged', merged_into = :c_surv"
+                " WHERE deployment_id = :d AND entity_id = :acme"
+            ),
+            {"c_surv": acme_survivor, "d": _DEPLOYMENT_ID, "acme": acme["entity_id"]},
+        )
+
+    by_subject = rig.client.get(
+        "/lookup/relations", params={"subject_entity_id": str(alice_survivor)}
+    ).json()
+    assert len(by_subject["facts"]) == 1
+
+    by_object = rig.client.get(
+        "/lookup/relations", params={"object_entity_id": str(acme_survivor)}
+    ).json()
+    assert [f["fact_id"] for f in by_object["facts"]] == [
+        f["fact_id"] for f in by_subject["facts"]
+    ]
+
+    by_both = rig.client.get(
+        "/lookup/relations",
+        params={
+            "subject_entity_id": str(alice_survivor),
+            "object_entity_id": str(acme_survivor),
+        },
+    ).json()
+    assert [f["fact_id"] for f in by_both["facts"]] == [
+        f["fact_id"] for f in by_subject["facts"]
+    ]
+
+    absorbed = rig.client.get(
+        "/lookup/relations", params={"subject_entity_id": alice["entity_id"]}
+    ).json()
+    assert absorbed["facts"] == []
+
+
 def test_hydrate_discloses_invalidation_instead_of_hiding_history(rig: _ApiRig) -> None:
     """Hydrate-by-ID is the audit hop: an invalidated relation returns with
     its invalidation disclosed in validity — never refused, never current."""

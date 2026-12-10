@@ -16608,7 +16608,9 @@ runs the same resolution without `context_entity_ids`.
 ## GET /lookup/relations
 
 Return the relations that match a subject–predicate–object pattern, as held
-now or at a past instant.
+now or at a past instant. Use current entity IDs from [Resolve](#get-resolve)
+for the subject and object. Each filter includes relations recorded against
+entities that have since been merged into the requested entity.
 
 ### Parameters
 
@@ -16692,7 +16694,9 @@ curl -s -G "$REMEMBER_API_URL/lookup/relations" \
 
 Return the live observations (single-entity facts, such as "the billing
 migration is behind schedule") about one entity, optionally ranked by how
-well they match a phrase.
+well they match a phrase. Use a current entity ID from [Resolve](#get-resolve).
+Both browse and ranked lookup include observations recorded against entities
+that have since been merged into that entity.
 
 ### Parameters
 

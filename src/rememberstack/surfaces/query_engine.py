@@ -145,6 +145,7 @@ from rememberstack.spine.lifecycle import REVIEW_MOOT_SQL
 from rememberstack.spine.processing_layers import admit_layers_on
 from rememberstack.spine.retrieval_eligibility import candidate_mention_coverage_ctes
 from rememberstack.spine.retrieval_eligibility import fact_eligibility_ctes
+from rememberstack.spine.retrieval_eligibility import SURVIVOR_SCOPE_BODY
 from rememberstack.spine.surface_cost import current_surface_scope
 from rememberstack.spine.surface_cost import open_surface_scope
 from rememberstack.spine.surface_cost import SqlSurfaceCostRecorder
@@ -2335,6 +2336,7 @@ class QueryEngine:
             valid_at=valid_at,
         )
         evaluated_at, keyset = _decode_lookup_cursor(cursor, scope_hash=scope_hash)
+        scoped_entity_id = subject_entity_id or object_entity_id
         with self._engine.connect() as connection:
             # Wait for stamped declarations before opening the page snapshot.
             if keyset is None:
@@ -2346,10 +2348,15 @@ class QueryEngine:
                 as_of = valid_at or evaluated_at
                 rows = (
                     connection.execute(
-                        _lookup_relations_sql(),
+                        _lookup_relations_sql(
+                            has_subject=subject_entity_id is not None,
+                            has_object=object_entity_id is not None,
+                        ),
                         {
                             "deployment_id": deployment_id,
-                            "subject_entity_id": subject_entity_id,
+                            "entity_ids": [scoped_entity_id]
+                            if scoped_entity_id
+                            else [],
                             "predicate": predicate,
                             "object_entity_id": object_entity_id,
                             "as_of": as_of,
@@ -2458,7 +2465,7 @@ class QueryEngine:
                             _lookup_observations_sql(),
                             {
                                 "deployment_id": deployment_id,
-                                "entity_id": entity_id,
+                                "entity_ids": [entity_id],
                                 "as_of": as_of,
                                 "evaluated_at": evaluated_at,
                                 "cursor_at": keyset[0] if keyset else None,
@@ -6129,46 +6136,104 @@ def _lookup_belief_predicate(*, fact_kind: str, fact_id: str) -> str:
     )
 
 
-def _lookup_relations_sql() -> TextClause:
-    """Browse-relations statement; every page uses the as-of evidence gate."""
+def _lookup_matches_survivor(
+    *,
+    endpoint: Literal["subject", "object"],
+    parameter: Literal["entity_id", "object_entity_id"],
+) -> str:
+    """Check the current survivor of an endpoint on an already selected fact."""
+    return f"""
+    EXISTS (
+        SELECT 1 FROM public.v_memory_entity_survivor AS survivor
+        WHERE survivor.deployment_id = fact.deployment_id
+          AND survivor.entity_id = fact.{endpoint}_entity_id
+          AND survivor.survivor_entity_id = :{parameter}
+        OFFSET 0
+    )
+    """
+
+
+def _lookup_browse_sql(
+    *,
+    rows: str,
+    fact_kind: Literal["relation", "observation"],
+    endpoint: Literal["subject", "object"] | None,
+) -> TextClause:
+    """Keep filtered browse driven by the endpoint index, even on a generic plan."""
+    order = "ORDER BY ingested_at DESC, fact_id DESC"
+    if endpoint is None:
+        eligible = fact_in_scope(
+            fact_kind=fact_kind, fact_id=f"fact.{fact_kind}_id", pinned_belief=True
+        )
+        return text(f"{rows} AND {eligible} {order} LIMIT :limit")
+
+    # Sort the indexed candidates before checking the expensive evidence gate.
+    # The outer limit can stop when enough eligible facts have been found.
+    eligible = fact_in_scope(
+        fact_kind=fact_kind, fact_id="matched.fact_id", pinned_belief=True
+    )
     return text(
         f"""
+    WITH RECURSIVE {SURVIVOR_SCOPE_BODY}
+    SELECT matched.* FROM (
+        SELECT candidate.* FROM scoped_entities AS member
+        CROSS JOIN LATERAL (
+            {rows}
+            AND fact.{endpoint}_entity_id = member.entity_id
+            OFFSET 0
+        ) AS candidate
+        {order}
+        OFFSET 0
+    ) AS matched
+    WHERE {eligible}
+    {order}
+    LIMIT :limit
+    """  # noqa: S608 -- only engine-owned SQL fragments are interpolated
+    )
+
+
+def _lookup_relations_sql(*, has_subject: bool, has_object: bool) -> TextClause:
+    """Browse-relations statement; every page uses the as-of evidence gate."""
+    check_object = ""
+    if has_subject and has_object:
+        check_object = " AND " + _lookup_matches_survivor(
+            endpoint="object", parameter="object_entity_id"
+        )
+    return _lookup_browse_sql(
+        fact_kind="relation",
+        endpoint="subject" if has_subject else "object" if has_object else None,
+        rows=f"""
     SELECT relation_id AS fact_id,
            coalesce(fact_label, predicate) AS label,
            evidence_count, valid_from, valid_until, valid_precision, ingested_at, invalidated_at,
            contradiction_group
-    FROM relations
+    FROM relations AS fact
     WHERE deployment_id = :deployment_id
       AND {_lookup_belief_predicate(fact_kind="relation", fact_id="relation_id")}
       AND (valid_from IS NULL OR valid_from <= :as_of)
       AND (valid_until IS NULL OR valid_until > :as_of)
-      AND (CAST(:subject_entity_id AS uuid) IS NULL
-           OR subject_entity_id = :subject_entity_id)
       AND (CAST(:predicate AS text) IS NULL OR predicate = :predicate)
-      AND (CAST(:object_entity_id AS uuid) IS NULL
-           OR object_entity_id = :object_entity_id)
+      {check_object}
       AND (
             CAST(:cursor_at AS timestamptz) IS NULL
             OR ingested_at < :cursor_at
             OR (ingested_at = :cursor_at AND relation_id < CAST(:cursor_id AS uuid))
           )
-      AND {fact_in_scope(fact_kind="relation", fact_id="relations.relation_id", pinned_belief=True)}
-    ORDER BY ingested_at DESC, relation_id DESC
-    LIMIT :limit
-    """  # noqa: S608 -- interpolated fragment is a module constant
+    """,  # noqa: S608 -- only engine-owned SQL fragments are interpolated
     )
 
 
 def _lookup_observations_sql() -> TextClause:
     """Browse-observations statement; every page uses the as-of evidence gate."""
-    return text(
-        f"""
+    return _lookup_browse_sql(
+        fact_kind="observation",
+        endpoint="subject",
+        rows=f"""
     SELECT observation_id AS fact_id, statement AS label,
            evidence_count, valid_from, valid_until, valid_precision, ingested_at, invalidated_at,
            contradiction_group
-    FROM observations
+    FROM observations AS fact
     WHERE deployment_id = :deployment_id
-      AND subject_entity_id = :entity_id
       AND {_lookup_belief_predicate(fact_kind="observation", fact_id="observation_id")}
       AND (valid_from IS NULL OR valid_from <= :as_of)
       AND (valid_until IS NULL OR valid_until > :as_of)
@@ -6177,10 +6242,7 @@ def _lookup_observations_sql() -> TextClause:
             OR ingested_at < :cursor_at
             OR (ingested_at = :cursor_at AND observation_id < CAST(:cursor_id AS uuid))
           )
-      AND {fact_in_scope(fact_kind="observation", fact_id="observations.observation_id", pinned_belief=True)}
-    ORDER BY ingested_at DESC, observation_id DESC
-    LIMIT :limit
-    """  # noqa: S608 -- interpolated fragment is a module constant
+    """,  # noqa: S608 -- only engine-owned SQL fragments are interpolated
     )
 
 
@@ -6430,17 +6492,21 @@ _CURRENT_FACT_EVIDENCE = _fact_evidence_statement(in_filter_sql=None)
 
 _CONFIRM_OBSERVATIONS = text(
     f"""
-    SELECT observation_id AS fact_id, statement AS label,
-           evidence_count, valid_from, valid_until, valid_precision, ingested_at, invalidated_at,
-           contradiction_group
-    FROM observations
-    WHERE deployment_id = :deployment_id
-      AND subject_entity_id = :entity_id
-      AND observation_id = ANY(:observation_ids)
-      AND invalidated_at IS NULL
-      AND (valid_from IS NULL OR valid_from <= :as_of)
-      AND (valid_until IS NULL OR valid_until > :as_of)
-      AND {fact_in_scope(fact_kind="observation", fact_id="observations.observation_id")}
+    SELECT confirmed.* FROM unnest(CAST(:observation_ids AS uuid[])) AS nominated(id)
+    CROSS JOIN LATERAL (
+        SELECT observation_id AS fact_id, statement AS label,
+               evidence_count, valid_from, valid_until, valid_precision, ingested_at, invalidated_at,
+               contradiction_group
+        FROM observations AS fact
+        WHERE deployment_id = :deployment_id
+          AND observation_id = nominated.id
+          AND {_lookup_matches_survivor(endpoint="subject", parameter="entity_id")}
+          AND invalidated_at IS NULL
+          AND (valid_from IS NULL OR valid_from <= :as_of)
+          AND (valid_until IS NULL OR valid_until > :as_of)
+          AND {fact_in_scope(fact_kind="observation", fact_id="fact.observation_id")}
+        OFFSET 0
+    ) AS confirmed
     """  # noqa: S608 -- interpolated fragment is a module constant
 )
 
