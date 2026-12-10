@@ -518,7 +518,8 @@ def test_typescript_client_publishes_each_new_version_without_a_person() -> None
     )
     assert "paths: [packages/typescript-client/package.json]" in publish
     assert "workflows/typescript-client.yml/runs" in publish
-    assert 'gh run watch "$run_id"' in publish
+    assert "types: [release-completed]" in publish
+    assert "https://pypi.org/pypi/remember/${python_version}/json" in publish
     assert "environment: npm-publish" in publish
     assert "id-token: write" in publish
     assert "secrets." not in publish

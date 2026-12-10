@@ -1,13 +1,16 @@
 name: Publish TypeScript client to npm
 
 # A new @rememberdev/client version on main reaches npm with no human step
-# (D178), as release.yml does for PyPI. Dispatch it to retry a version npm
-# does not have yet. npm trusted publishing binds this file name and the
-# npm-publish environment: rename neither without updating the npm package.
+# (D178). It waits for PyPI to have the engine release its CLI runs, so the
+# release-completed event from release.yml retries it. Dispatch it to retry by
+# hand. npm trusted publishing binds this file name and the npm-publish
+# environment: rename neither without updating the npm package.
 on:
   push:
     branches: [main]
     paths: [packages/typescript-client/package.json]
+  repository_dispatch:
+    types: [release-completed]
   workflow_dispatch:
 
 permissions: {}
@@ -34,19 +37,32 @@ jobs:
         with:
           persist-credentials: false
       - id: version
-        name: Skip a version npm already has
+        name: Publish only a version npm lacks, once PyPI has its engine release
         working-directory: packages/typescript-client
         run: |
           set -euo pipefail
           test "$(node -p "require('./package.json').name")" = @rememberdev/client
           version="$(node -p "require('./package.json').version")"
-          published="$(npm view "@rememberdev/client@${version}" version 2>/dev/null || true)"
-          if [ "$published" = "$version" ]; then
+          if npm view "@rememberdev/client@${version}" version --json > "$RUNNER_TEMP/npm-view.json" 2> /dev/null; then
             echo "@rememberdev/client@${version} is already on npm."
             echo 'publish=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'publish=true' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if ! grep -q '"E404"' "$RUNNER_TEMP/npm-view.json"; then
+            cat "$RUNNER_TEMP/npm-view.json"
+            echo '::error::npm did not say whether this version exists.'
+            exit 1
+          fi
+          # setup, doctor and mcp run `uvx remember==<pythonVersion>`.
+          python_version="$(node -p "require('./src/cli/grammar.generated.json').pythonVersion")"
+          status="$(curl -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/remember/${python_version}/json")"
+          case "$status" in
+            200) echo 'publish=true' >> "$GITHUB_OUTPUT" ;;
+            404)
+              echo "remember==${python_version} is not on PyPI yet; release-completed retries this workflow."
+              echo 'publish=false' >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::PyPI answered ${status} for remember==${python_version}."; exit 1 ;;
+          esac
 
   pack:
     needs: version
@@ -65,20 +81,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          # The same push starts the checks; give GitHub time to create the run.
-          run_id=''
-          for _ in $(seq 1 30); do
-            run_id="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/typescript-client.yml/runs" \
-              -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -F per_page=1 --jq '.workflow_runs[0].id // empty')"
-            test -n "$run_id" && break
-            sleep 10
+          set -uo pipefail
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/typescript-client.yml/runs"
+          # The push that changed this commit also starts the checks (about five
+          # minutes). A failed poll is retried rather than ending the wait.
+          for _ in $(seq 1 120); do
+            run="$(gh api --method GET "$runs" -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -F per_page=1 \
+              --jq '.workflow_runs[0] | "\(.status) \(.conclusion) \(.html_url)"')" || run=''
+            case "$run" in
+              'completed success '*) echo "TypeScript client checks passed: ${run##* }"; exit 0 ;;
+              completed*) echo "::error::TypeScript client checks did not pass: $run"; exit 1 ;;
+            esac
+            sleep 20
           done
-          if ! test -n "$run_id"; then
-            echo '::error::No TypeScript client workflow run exists for this main commit.'
-            exit 1
-          fi
-          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 30 > /dev/null
+          echo '::error::The TypeScript client checks for this commit did not finish within 40 minutes.'
+          exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false

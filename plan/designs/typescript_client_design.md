@@ -521,7 +521,8 @@ implementation. The package adds lightweight runtime schema validation and
 developer/CI build tooling. A failed request fails visibly; a caller can decide
 whether to retry. It never switches tenant or treats stored keys as portable.
 Schema drift is corrected in a PR with source revisions and tests; it does not
-trigger automatic deployment, registry publication or API changes.
+trigger automatic deployment or API changes. The corrected SDK reaches npm with
+the next engine release.
 
 Keep npm version independent from Python, with explicit Python baseline and
 schema hashes in release metadata. Releases are immutable. Before publication
@@ -532,15 +533,18 @@ credential is restricted to the initial release and revoked afterward. The
 standing publisher is the GitHub-hosted `typescript-client-publish.yml`
 workflow, with the `npm-publish` environment restricted to `main`. Under
 [D178](../../decisions.md#d178-a-new-typescript-client-version-on-main-publishes-itself-to-npm)
-no person starts or approves a release: a push to `main` that changes the
-package version starts the workflow, and a run from `main` retries a version
-npm does not have yet. The workflow skips a version npm already has. It waits
-for the TypeScript client workflow to pass on the exact main commit before
-packing the artifact, then publishes that artifact with provenance through npm
-trusted publishing. Build and pack run without access to the publish identity.
-The version moves with the engine release: when the files the npm tarball is
-built from changed since the SDK version was last set, the prepared release
-pull request also takes the next SDK patch version.
+merging the reviewed release pull request is the only approval: no person
+starts a publish or approves it on npm. Each prepared engine release pull
+request also takes the next SDK patch version, because it changes the engine
+version that the CLI's `setup`, `doctor` and `mcp` commands run through
+`uvx remember==VERSION`. A push to `main` that changes the package version
+starts the workflow, and so do the release workflow's `release-completed`
+event and a manual run from `main`. The workflow skips a version npm already
+has, and waits while PyPI lacks the engine version the CLI runs, so npm never
+offers a CLI whose Python commands cannot install. It waits for the TypeScript
+client workflow to pass on the exact main commit before packing the artifact,
+then publishes that artifact with provenance through npm trusted publishing.
+Build and pack run without access to the publish identity.
 The [delivery plan](../plans/typescript_client.md) gives the release order and
 verification steps. Public docs advertise the npm install once the registry
 version and clean-project example have been verified.

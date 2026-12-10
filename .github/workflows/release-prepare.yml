@@ -80,18 +80,12 @@ jobs:
           # The TypeScript client pins the OpenAPI hash and package version.
           uv run python scripts/export_typescript_contracts.py
           uv run python scripts/export_cli_grammar.py
-          (cd packages/typescript-client && node scripts/npm.mjs ci && node scripts/generate.mjs)
-          # If what the npm tarball is built from changed since the SDK's current
-          # version was set, take the next SDK patch. Merging the release PR then
-          # publishes it to npm (typescript-client-publish.yml, D178).
-          sdk=packages/typescript-client
-          sdk_base="$(git log -1 --format=%H -G'"version":' -- "$sdk/package.json")"
-          git add -A "$sdk/src"
-          if ! git diff --cached --quiet "$sdk_base" -- "$sdk/src" "$sdk/README.md" "$sdk/LICENSE" \
-            "$sdk/package.json" "$sdk/package-lock.json" "$sdk/tsconfig.json"; then
-            (cd "$sdk" && node scripts/npm.mjs version patch --no-git-tag-version --ignore-scripts \
-              && node scripts/generate.mjs)
-          fi
+          # Each release changes the engine version the SDK's CLI runs, so the SDK
+          # takes its next patch too. npm gets it once PyPI has this release
+          # (typescript-client-publish.yml, D178).
+          (cd packages/typescript-client && node scripts/npm.mjs ci \
+            && node scripts/npm.mjs version patch --no-git-tag-version --ignore-scripts \
+            && node scripts/generate.mjs)
           python scripts/check_release_contract.py --tag "v${next}"
           echo "version=${next}" >> "$GITHUB_OUTPUT"
           echo "changed=true" >> "$GITHUB_OUTPUT"

@@ -11136,29 +11136,37 @@ Owner instruction, 2026-12-10: releases are automatic, not human-approved.
 
 **Context.** `@rememberdev/client` first reached npm through staged publishing.
 A staged version goes live only after a maintainer approves it with 2FA, and
-0.1.0 waited two days for that approval. The npm page meanwhile showed only
-the `0.0.0-stage` placeholder. The standing workflow also only ran when someone
+0.1.0 waited two days for that approval. Until a later version publishes, npm's
+`latest` tag stays on the `0.0.0-stage` placeholder npm created, and 0.1.0 is
+on the `bootstrap` tag. The standing workflow also only ran when someone
 dispatched it with a version, and nothing ever raised the SDK version, so even
 with trusted publishing in place npm would have stayed at 0.1.0.
 
 **Decision.** Publishing works like the PyPI release, which runs when
-`pyproject.toml` changes on `main`. A push to `main` that changes
-`packages/typescript-client/package.json` starts `typescript-client-publish.yml`.
-If npm does not have that version yet, the workflow waits for the TypeScript
-client checks to pass on the same commit, then publishes through npm trusted
-publishing (a GitHub Actions identity the npm package trusts, so no token is
-stored). The trusted publisher may run `npm publish` directly instead of
-staging. The prepared engine release pull request also takes the next SDK
-patch version when the files the npm tarball is built from changed since the
-SDK version was last set. The SDK version stays independent of the engine's.
+`pyproject.toml` changes on `main`. Each prepared engine release pull request
+takes the next SDK patch version, because the SDK's CLI runs that engine
+release through `uvx remember==VERSION` for `setup`, `doctor` and `mcp`. A push
+to `main` that changes `packages/typescript-client/package.json` starts
+`typescript-client-publish.yml`, and so does the release workflow's
+`release-completed` event. The workflow publishes only a version npm does not
+have, only once PyPI has the engine version the CLI runs, and only after the
+TypeScript client checks pass on the same commit. It publishes through npm
+trusted publishing (a GitHub Actions identity the npm package trusts, so no
+token is stored), which may run `npm publish` directly instead of staging. The
+SDK keeps its own version numbers (D141).
 
 **Alternatives.** Staged publishing for every version keeps a human 2FA step
 in each release. A long-lived npm token in GitHub is what trusted publishing
 replaces, and npm is removing direct publishing with such tokens in January
-2027. Matching the SDK version to the engine version would publish identical
-SDKs and break D141's independent versioning.
+2027. Publishing as soon as the release pull request merges would offer, for
+the hour the engine release takes, a CLI whose Python commands cannot install.
+Raising the SDK version only when its own code changed misses that every
+release changes the engine version the CLI runs.
 
 **Consequences.** Merging a reviewed release pull request is the only approval
-an SDK release needs. Changing npm's trust settings still needs the account
-holder's 2FA, once. A version npm already has is never published again; a
-failed publish is retried by running the workflow from `main`.
+an SDK release needs; npm gets the SDK about an hour later, after PyPI. A
+release pull request written without the prepared branch carries no SDK
+version, so npm keeps the previous SDK and its earlier, installable engine pin.
+Changing npm's trust settings still needs the account holder's 2FA. A version
+npm already has is never published again; a failed publish is retried by
+running the workflow from `main`.

@@ -14,29 +14,16 @@ and searches documents, queries facts and sources, reads graphs, checks pipeline
 readiness, and includes methods for optional deployment-side connector configuration. It supports
 Node.js 22 or newer, ESM and CommonJS. Use it in an application backend.
 
-## Build and install
+## Install
 
-The package is available as source in the RememberStack repository. It has not
-been published to npm. Build a local tarball:
-
-```bash
-git clone https://github.com/writeitai/remember-stack.git
-cd remember-stack
-uv sync --group dev
-cd packages/typescript-client
-npm ci
-npm run build
-npm pack
-```
-
-In your application, install the actual tarball that command produces:
+Install the package from npm in your application:
 
 ```bash
-npm install /absolute/path/rememberdev-client-0.1.0.tgz
+npm install @rememberdev/client
 ```
 
 TypeScript consumers need their usual Node types installed (`@types/node`).
-The tarball exports the client and its types from `@rememberdev/client` and
+The package exports the client and its types from `@rememberdev/client` and
 installs the `remember` executable. In that project, run
 `npx @rememberdev/client --help`. See the [CLI reference](/docs/reference/cli)
 for the command and output contracts.

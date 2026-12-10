@@ -127,14 +127,17 @@ next patch version.
 `@rememberdev/client` (`packages/typescript-client`) has its own version, independent of the
 engine's (D141). It reaches npm with no human step (D178):
 
-- If the files its npm tarball is built from (`src/`, `README.md`, `LICENSE`, `package.json`,
-  `package-lock.json` and `tsconfig.json` in `packages/typescript-client`) changed since its
-  version was last set, the `Prepare next release` workflow also takes the next SDK patch
-  version in the release pull request.
+- The `Prepare next release` workflow also takes the next SDK patch version, because every
+  release changes the engine version the SDK's CLI runs (`uvx remember==VERSION` for `setup`,
+  `doctor` and `mcp`). Start the release branch from that pull request so it carries the SDK
+  version; a release without it leaves npm on the previous SDK.
 - A push to `main` that changes `packages/typescript-client/package.json` starts
-  `typescript-client-publish.yml`. If npm does not have that version yet, the workflow waits
-  for the `TypeScript client` workflow to pass on the same commit, packs the tarball and
-  publishes it with provenance. npm makes it the `latest` version.
+  `typescript-client-publish.yml`, and so does the `release-completed` event this release
+  workflow sends at its end. The workflow publishes only a version npm does not have, only
+  once PyPI has the engine version the CLI runs, and only after the `TypeScript client`
+  workflow passes on the same commit. It then packs the tarball and publishes it with
+  provenance. npm makes it the `latest` version. A release therefore reaches npm about an hour
+  after its pull request merges, once PyPI has it.
 - To retry a failed publish, run the workflow from `main`:
   `gh workflow run typescript-client-publish.yml --ref main`. It skips a version npm already
   has. Never reuse a published version: fix the cause and raise the patch version.
@@ -150,10 +153,14 @@ The npm package trusts one publisher, and no npm token belongs in GitHub:
 | Environment name | `npm-publish` |
 | Allowed actions | `npm publish` (npm always allows `npm stage publish`) |
 
-The `npm-publish` GitHub environment accepts only `main`. Renaming the workflow or the
+The package's publishing access is "Require two-factor authentication and disallow bypass 2fa
+tokens", which trusted publishing is not affected by. The `npm-publish` GitHub environment
+accepts only `main` and holds no secrets. Renaming the workflow or the
 environment breaks publishing until the npm package's trusted publisher is updated, which
 needs the npm account holder's 2FA. `0.1.0` was the one release made with a token: CI staged
-it on 2026-12-08, the owner approved it with 2FA on 2026-12-10, and the token was revoked.
+it on 2026-12-08, the owner approved it with 2FA on 2026-12-10, and the token was revoked. It
+is on the `bootstrap` dist-tag; npm's `latest` moves to the first version the workflow
+publishes.
 
 ## `0.17.0` cutover record (2026-09-23)
 
