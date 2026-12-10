@@ -55,7 +55,7 @@ jobs:
           fi
           # setup, doctor and mcp run `uvx remember==<pythonVersion>`.
           python_version="$(node -p "require('./src/cli/grammar.generated.json').pythonVersion")"
-          status="$(curl -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/remember/${python_version}/json")"
+          status="$(curl -sS --retry 3 --retry-all-errors --max-time 20 -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/remember/${python_version}/json")"
           case "$status" in
             200) echo 'publish=true' >> "$GITHUB_OUTPUT" ;;
             404)
@@ -68,7 +68,7 @@ jobs:
     needs: version
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       actions: read
       contents: read
