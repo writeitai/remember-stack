@@ -27387,6 +27387,16 @@ published as `rememberstack`.
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
 
+## 0.22.28 (December 2026)
+
+**Fact lookups follow entity merges.** Browsing observations or relations for
+the surviving entity includes facts originally attached to its merged entities.
+Ranked observation lookups include those facts too. Unmerging returns each
+fact to the appropriate entity lookup. This release adds no database migration.
+
+Native capture operators should install the matching helpers and register a
+capture profile regenerated from this release before resuming captures.
+
 ## 0.22.27 (December 2026)
 
 **Original bytes in managed storage captures (D177).** Qualified deployments
