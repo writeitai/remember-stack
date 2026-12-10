@@ -5,7 +5,7 @@ import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { resolveConnection, resolveProject } from '../connection';
-import { InputValidationError } from '../errors';
+import { InputValidationError, MemoryApiError } from '../errors';
 import { bounded, responseJson, type HttpTransport } from '../http';
 import { fetchIssuerMetadata, sameOrigin } from '../issuer';
 import { utcTimestamp } from '../timestamps';
@@ -73,7 +73,32 @@ async function localPath(path: string): Promise<string> {
   }
 }
 
-async function session(a: Arguments, http: HttpTransport): Promise<{ ticket: string; session_id: string }> {
+interface Session { ticket: string; session_id: string; sessions: string; secret: string }
+
+const sessionHints: Record<number, string> = {
+  401: 'API key refused; run `remember login`',
+  403: 'the key needs memory:read on this project',
+  404: 'organisation or project not found, or mounts are unavailable',
+};
+
+/** Keep the control plane's error code, such as project.offboarding; never echo other response text. */
+async function sessionError(response: Response): Promise<MemoryApiError> {
+  let code: unknown;
+  try {
+    const body = await responseJson({ response });
+    const detail = object(body) ? body.detail : undefined;
+    code = object(detail) ? detail.code : undefined;
+  } catch {
+    // A body that is not the error envelope adds nothing.
+  }
+  return new MemoryApiError({
+    statusCode: response.status,
+    detail: `remember.dev mount session failed: ${sessionHints[response.status] ?? 'could not create a mount session'}`,
+    code: typeof code === 'string' && /^[a-z][a-z0-9_.]{0,63}$/.test(code) ? code : undefined,
+  });
+}
+
+async function session(a: Arguments, http: HttpTransport): Promise<Session> {
   const { claims, key, project } = resolveConnection({ apiKey: a.get('api_key'), project: a.get('project') });
   if (!claims?.org || !key) return invalid('remember mount needs a remember.dev signed key with an organisation; run `remember login` (self-host: use any read-only S3 FUSE tool)');
   const metadata = await fetchIssuerMetadata({ issuer: claims.iss, http });
@@ -82,23 +107,16 @@ async function session(a: Arguments, http: HttpTransport): Promise<{ ticket: str
     return invalid('remember.dev advertised an invalid mount endpoint');
   }
   const secret = key.getSecretValue();
+  const sessions = `${base}/v1/orgs/${encodeURIComponent(claims.org)}/mount-sessions`;
   const projectId = project && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(project) ? project.toLowerCase()
     : (await resolveProject({ key: secret, claims, project, http })).project;
   return bounded({ timeoutMs: 30000, work: async signal => {
     const response = await http.request({
-      method: 'POST', url: `${base}/v1/orgs/${encodeURIComponent(claims.org!)}/mount-sessions`, signal,
+      method: 'POST', url: sessions, signal,
       body: JSON.stringify({ project_id: projectId, idempotency_key: randomUUID() }),
       headers: { Authorization: `Bearer ${secret}`, Accept: 'application/json', 'Content-Type': 'application/json' },
     });
-    if (![200, 201].includes(response.status)) {
-      await response.body?.cancel();
-      const hints: Record<number, string> = {
-        401: 'API key refused; run `remember login`',
-        403: 'the key needs memory:read on this project',
-        404: 'organisation or project not found, or mounts are unavailable',
-      };
-      return invalid(`remember.dev mount session failed (HTTP ${response.status}): ${hints[response.status] ?? 'could not create a mount session'}`);
-    }
+    if (![200, 201].includes(response.status)) throw await sessionError(response);
     try {
       const value = await responseJson({ response });
       if (!object(value) || typeof value.session_id !== 'string' || !value.session_id ||
@@ -106,11 +124,29 @@ async function session(a: Arguments, http: HttpTransport): Promise<{ ticket: str
         throw new Error('invalid mount session');
       }
       utcTimestamp({ value: value.expires_at, field: 'expires_at' });
-      return { session_id: value.session_id, ticket: value.ticket };
+      return { session_id: value.session_id, ticket: value.ticket, sessions, secret };
     } catch {
       return invalid('remember.dev returned an invalid mount session');
     }
   } });
+}
+
+/** End the remote session with its mount; it still expires if this fails. */
+async function closeSession({ sessions, session_id, secret }: Session, http: HttpTransport): Promise<void> {
+  try {
+    const closed = await bounded({ timeoutMs: 10000, work: async signal => {
+      const response = await http.request({
+        method: 'DELETE', url: `${sessions}/${encodeURIComponent(session_id)}`, signal,
+        headers: { Authorization: `Bearer ${secret}`, Accept: 'application/json' },
+      });
+      await response.body?.cancel();
+      return response.ok;
+    } });
+    if (closed) return;
+  } catch {
+    // Report below; the session still ends at its expiry.
+  }
+  process.stderr.write(`remember: could not close mount session ${session_id}; run \`remember mount-sessions close ${session_id}\`\n`);
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -147,7 +183,8 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
   warnIfExpiring();
   const { executable, prefix } = await mountable();
   const directory = await localPath(a.get('directory'));
-  const { session_id, ticket } = await session(a, http);
+  const started = await session(a, http);
+  const { session_id, ticket } = started;
   const child = spawn(executable, [...prefix, 'mount', '--ticket-stdin', '--json', directory], { stdio: 'pipe' });
   let forcedExit: ReturnType<typeof setTimeout> | undefined;
   stopMountChild = () => {
@@ -199,6 +236,8 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
       clearTimeout(forcedExit);
       stopMountChild = undefined;
       diagnostics.close();
+      // The remote session ends with the mount, so a failed mount leaves none open.
+      await closeSession(started, http);
     }
   }
 }

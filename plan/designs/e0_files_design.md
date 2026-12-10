@@ -741,7 +741,11 @@ UUID4 per invocation. The key needs `memory:read` on that project. A 201 or 200
 response contains `session_id`, secret `ticket` and RFC3339 `expires_at`; the
 ticket is single-use and valid for five minutes. Do not follow POST redirects
 or echo response bodies in errors. Explain 401/403/404 failures without exposing
-credentials.
+credentials. For any refusal, report the HTTP status and the control plane's
+error code, such as `project.offboarding` or `mount_session.key_expiring`, but
+only when it is a lowercase slug (letters, digits, `_` and `.`, at most 64
+characters). The code tells the user why the mount was refused without printing
+any server-supplied text. A 5xx refusal is retryable.
 
 Mountable stays in the foreground and emits JSON lines. Wait for
 `{"event":"mounted","path":"<canonical DIR>",...}`, add `session_id` to that
@@ -749,7 +753,21 @@ event, and flush it immediately. Keep the wrapper attached until mountable exits
 forwarding its events, diagnostics and exit status with the ticket redacted.
 Another terminal can run `remember unmount DIR`, which invokes
 `mountable unmount DIR` with no ticket or cloud credential lookup. Missing
-mountable reports the supported npm/uv installation commands. This lifecycle
+mountable reports the supported npm/uv installation commands.
+
+The remote session lives exactly as long as its foreground mount. When
+mountable exits for any reason, the wrapper closes the session with
+`DELETE <API base>/v1/orgs/{org_id}/mount-sessions/{session_id}` using the same
+key, with a ten-second bound. Without this, a mount that fails before mounting
+(for example, a missing DIR) would leave an open session whose ID the user never
+saw. If closing fails, the wrapper prints the session ID and the
+`remember mount-sessions close` command; the session still ends at its expiry.
+
+A terminal Ctrl-C reaches mountable as well as the wrapper, and mountable treats
+a second signal during its shutdown as an abort. So the Python wrapper, which
+gets only `KeyboardInterrupt`, waits up to ten seconds for mountable to unmount
+on its own before terminating it. The Node wrapper intercepts SIGINT and
+forwards the same signal. This lifecycle
 follows [mountable's CLI source](https://github.com/writeitai/mountable/blob/d936589b1e200e347f03dfc32609c5d368668ae2/cmd/mountable/mount.go).
 
 **Self-host.** Mount the configured corpus bucket using any S3 FUSE tool with

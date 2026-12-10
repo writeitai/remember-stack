@@ -293,6 +293,7 @@ class IssuerProbe(WireProbe):
         self.drop_token_once = False
         self.rate_limit_identity = False
         self.redirect_device = False
+        self.mount_refusal: dict[str, Any] | None = None
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -365,6 +366,8 @@ class IssuerProbe(WireProbe):
             )
             body = json.loads(request.content)
             assert body["project_id"] == ID and body["idempotency_key"]
+            if self.mount_refusal is not None:
+                return httpx.Response(409, json=self.mount_refusal)
             return httpx.Response(
                 201,
                 json={
@@ -597,6 +600,32 @@ fi
             assert observed(
                 invoke(command, ["unmount", "--json", str(directory)], env)
             ) == (0, {"unmounted": True}, None)
+        # Each mount closed its own session when mountable exited.
+        closes = [
+            wire["path"] for wire, _, _ in probe.calls if wire["method"] == "DELETE"
+        ]
+        session_path = (
+            "/account/v1/orgs/example-org/mount-sessions/fixture-mount-session"
+        )
+        assert closes == [session_path] * len(commands), closes
+        # A refusal keeps the control plane's code but never its text.
+        probe.mount_refusal = {
+            "detail": {
+                "code": "project.offboarding",
+                "message": "fixture-private-ticket",
+                "retryable": False,
+            }
+        }
+        for command in commands:
+            refused = invoke(command, ["mount", "--json", str(directory)], env)
+            code, stdout, error = observed(refused)
+            assert (code, stdout) == (1, None), refused.stderr
+            assert (error["error"]["code"], error["error"]["status_code"]) == (
+                "project.offboarding",
+                409,
+            ), refused.stderr
+            assert "fixture-private-ticket" not in refused.stdout + refused.stderr
+        probe.mount_refusal = None
         # Signal only the parent. It owns the child until the child finishes cleanup.
         env["REMEMBER_TEST_MOUNT_INTERRUPT"] = "yes"
         with subprocess.Popen(

@@ -69,6 +69,8 @@ For remember.dev:
 | | [`organisation`](#remember-organisation) | Show the organisation bound to your key. |
 | | [`billing`](#remember-billing) | Read the balance, credit grants, ledger, statements and purchase options. |
 | | [`spend`](#remember-spend) | Inspect dispatch headroom and provider spend. |
+| | [`mount`](#remember-mount) | Mount a project's corpus read-only with mountable. |
+| | [`unmount`](#remember-mount) | Unmount a directory mounted with `remember mount`. |
 | | [`mount-sessions`](#remember-mount-sessions) | Create, inspect or close a remote mount session. |
 
 </Cloud>
@@ -1100,11 +1102,43 @@ reads require `account:read` and access to the deployment.
 | `remember spend gate DEPLOYMENT_ID` | Dispatch decision, reason and estimate-based headroom. |
 | `remember spend usage DEPLOYMENT_ID` | Provider spend estimates, settlements and adjustments in USD. |
 
+### `remember mount`
+
+```text
+remember mount DIR [--project PROJECT] [--api-key KEY] [--json]
+remember unmount DIR [--json]
+```
+
+`remember mount` mounts a project's corpus read-only at `DIR`, which must be
+an existing directory. It needs a key with `memory:read` on the project and
+the mountable client, installed with
+`npm install --global --ignore-scripts mountable-cli` or
+`uv tool install mountable`. Any project that has been set up can be mounted.
+See [Files and mounts](/docs/cloud/files-and-mounts) for what the mount
+contains.
+
+The command creates a mount session and passes its one-time ticket to
+mountable on stdin. It stays in the foreground until the mount ends. Stdout
+carries mountable's JSON events; the `mounted` event includes the
+`session_id`. To stop, press Ctrl-C or run `remember unmount DIR` in another
+terminal. `remember unmount` needs no key and creates no session.
+
+When mountable exits, for any reason, `remember mount` closes the session. If
+that fails, it prints the session ID to close with
+`remember mount-sessions close`. A session lasts at most 12 hours and never
+beyond the key's expiry, and the mount ends with it. Closing a session ends
+its running mount within seconds.
+
+A refused session reports the HTTP status and the control plane's error code.
+For example, `project.offboarding` means the project is archived, and
+`mount_session.key_expiring` means the key expires too soon. A `503` is
+retryable.
+
 ### `remember mount-sessions`
 
-For Projects with corpus mounting enabled, a key with `memory:read` can
-create a remote mount session. Use `remember mount` to mount the project
-locally and pass its ticket directly to the mount helper.
+A key with `memory:read` on a project can create a remote mount session.
+`remember mount` creates and closes its own session. Use these commands to
+inspect or close a session, or to pass a ticket to mountable yourself.
 
 | Command | Result |
 |---|---|

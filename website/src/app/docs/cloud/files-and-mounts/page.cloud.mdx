@@ -7,17 +7,24 @@ export const metadata = {
 
 <AppliesTo products={["remember.dev"]} />
 
-A self-hosted deployment can publish its memory as a read-only folder tree:
-one folder per entity and per document, with an index file at every level,
-so an agent can explore it with `ls`, `cat` and `grep`. See
-[Filesystem views](/docs/self-hosting/filesystem-views).
+A project's corpus is a read-only folder tree: one folder per processed
+document, grouped by type, with an index file at every level, so an agent can
+explore it with `ls`, `cat` and `grep`. A self-hosted deployment publishes the
+same tree; see [Filesystem views](/docs/self-hosting/filesystem-views).
 
-When corpus mounting is enabled for your remember.dev project, the
-`remember mount` command opens a read-only mount with the installed
-`mountable` helper. Use a project key with `memory:read` and run
-`remember mount --help` for the local mount arguments. The
-[mount session commands](/docs/reference/cli#remember-mount-sessions) also
-let you inspect or close a session from the terminal.
+Any remember.dev project that has been set up can be mounted. Run
+`remember mount DIR` with a key that has `memory:read` on the project and the
+[mountable](https://mountable.io) client installed. The command stays in the
+foreground until you press Ctrl-C or run `remember unmount DIR` in another
+terminal. A document still being processed appears once it is ready. An
+archived project cannot be mounted.
+
+Each mount has its own mount session, which `remember mount` closes when the
+mount ends. A session lasts at most 12 hours and never beyond the key's expiry.
+When it ends, the mount ends too; run `remember mount` again. See
+[`remember mount`](/docs/reference/cli#remember-mount) for the arguments and the
+[mount session commands](/docs/reference/cli#remember-mount-sessions) to
+inspect or close a session.
 
 ## Query the corpus
 

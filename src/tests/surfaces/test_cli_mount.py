@@ -17,6 +17,7 @@ import pytest
 import remember.cli as cli
 from remember.credentials import StoredCredentials
 from remember.credentials import write_credentials
+import remember.mount as mount_module
 from tests.surfaces.fake_issuer import ISSUER
 from tests.surfaces.fake_issuer import make_key
 
@@ -38,6 +39,7 @@ class _Cloud:
             "ticket": _TICKET,
             "expires_at": "2030-01-01T00:05:00Z",
         }
+        self.close_status = 200
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -61,12 +63,19 @@ class _Cloud:
                     "api_url": "https://engine.test",
                 },
             )
-        assert str(request.url) == "https://account.test/api/v1/orgs/o1/mount-sessions"
+        sessions = "https://account.test/api/v1/orgs/o1/mount-sessions"
+        if request.method == "DELETE":
+            assert str(request.url) == f"{sessions}/{_SESSION}"
+            return httpx.Response(self.close_status, json={"session_id": _SESSION})
+        assert str(request.url) == sessions
         assert request.method == "POST"
         return httpx.Response(self.status, json=self.body)
 
     def sessions(self) -> list[httpx.Request]:
         return [r for r in self.requests if r.method == "POST"]
+
+    def closes(self) -> list[httpx.Request]:
+        return [r for r in self.requests if r.method == "DELETE"]
 
 
 @pytest.fixture()
@@ -279,10 +288,55 @@ def test_http_errors_do_not_start_mountable_or_print_response_secrets(
     cloud.body = {"detail": _TICKET}
     assert cli.main(["mount", str(tmp_path)]) == 1
     assert not evidence.exists()
+    assert cloud.closes() == []
     out, err = capfd.readouterr()
     assert out == ""
-    assert f"HTTP {status}" in err
+    assert f"API {status}" in err
     assert message in err
+    assert _TICKET not in err
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "retryable"),
+    [
+        (409, "project.offboarding", "false"),
+        (409, "mount_session.key_expiring", "false"),
+        (503, "mount_session.unavailable", "true"),
+    ],
+)
+def test_http_errors_keep_the_control_plane_code_but_not_its_text(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    status: int,
+    code: str,
+    retryable: str,
+) -> None:
+    evidence = mountable("")
+    cloud.status = status
+    cloud.body = {"detail": {"code": code, "message": _TICKET, "retryable": False}}
+    assert cli.main(["mount", str(tmp_path)]) == 1
+    assert not evidence.exists()
+    err = capfd.readouterr().err
+    assert f"[{code}, retryable={retryable}]" in err
+    assert _TICKET not in err
+
+
+@pytest.mark.parametrize("code", [_TICKET, "Not A Code", 7, "x" * 65])
+def test_http_error_codes_that_are_not_slugs_are_dropped(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    code: object,
+) -> None:
+    mountable("")
+    cloud.status = 409
+    cloud.body = {"detail": {"code": code}}
+    assert cli.main(["mount", str(tmp_path)]) == 1
+    err = capfd.readouterr().err
+    assert "[engine_client_error, retryable=false]" in err
     assert _TICKET not in err
 
 
@@ -406,6 +460,8 @@ def test_no_matching_mounted_event_is_a_failure(
     out, err = capfd.readouterr()
     assert "mountable" in err
     assert "session_id" not in out
+    # The session ends with the failed mount instead of staying open unseen.
+    assert len(cloud.closes()) == 1
 
 
 def test_redacts_ticket_in_child_json_and_plain_diagnostics(
@@ -477,6 +533,99 @@ def test_reports_session_before_foreground_mount_ends_and_unmount_stops_it(
             assert '"event": "unmounted"' in capfd.readouterr().out
         finally:
             release.touch()
+
+
+def test_session_is_closed_when_the_mount_ends(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    mountable("")
+    assert cli.main(["mount", str(tmp_path)]) == 0
+    [close] = cloud.closes()
+    assert close.headers["Authorization"] == f"Bearer {cloud.key}"
+    assert capfd.readouterr().err == ""
+
+
+def test_mountable_error_before_mounting_closes_the_session(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    mountable(
+        "emit(error={'code': 'mount_failed', 'message': 'no such directory'})\n"
+        "sys.exit(1)\n"
+    )
+    assert cli.main(["mount", str(tmp_path / "missing")]) == 1
+    assert len(cloud.sessions()) == 1
+    assert len(cloud.closes()) == 1
+    assert "no such directory" in capfd.readouterr().out
+
+
+@pytest.mark.parametrize("status", [401, 503])
+def test_failed_close_names_the_session_and_keeps_the_result(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    status: int,
+) -> None:
+    mountable("")
+    cloud.close_status = status
+    assert cli.main(["mount", str(tmp_path)]) == 0
+    err = capfd.readouterr().err
+    assert f"remember mount-sessions close {_SESSION}" in err
+    assert _TICKET not in err
+
+
+def test_interrupt_lets_mountable_finish_its_own_unmount(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    # A terminal Ctrl-C reaches both processes; a second signal from the
+    # wrapper would turn mountable's clean unmount into an abort.
+    terminated = tmp_path / "terminated"
+    mountable(
+        "import signal, time\n"
+        f"signal.signal(signal.SIGTERM, lambda *_: (Path({str(terminated)!r}).touch(), sys.exit(143)))\n"
+        "emit(event='mounted', path=directory)\n"
+        "os.kill(os.getppid(), signal.SIGINT)\n"
+        "time.sleep(0.5)\n"
+        "emit(event='unmounted', reason='signal', detail='')\n"
+    )
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    out, err = capfd.readouterr()
+    assert '"reason": "signal"' in out
+    assert not terminated.exists()
+    assert len(cloud.closes()) == 1
+    assert "interrupted" in err
+    assert _TICKET not in out + err
+
+
+def test_interrupt_terminates_mountable_that_keeps_running(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only the wrapper was interrupted, so mountable never starts unmounting.
+    monkeypatch.setattr(mount_module, "_INTERRUPT_GRACE_SECONDS", 0.2)
+    terminated = tmp_path / "terminated"
+    mountable(
+        "import signal, time\n"
+        f"signal.signal(signal.SIGTERM, lambda *_: (Path({str(terminated)!r}).touch(), sys.exit(0)))\n"
+        "emit(event='mounted', path=directory)\n"
+        "os.kill(os.getppid(), signal.SIGINT)\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n"
+    )
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert terminated.exists()
+    assert len(cloud.closes()) == 1
 
 
 @pytest.mark.parametrize("code", [0, 2, 19])
