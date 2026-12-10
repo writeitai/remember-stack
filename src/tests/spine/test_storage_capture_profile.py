@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from typing import get_args
 
 from pydantic import ValidationError
 import pytest
@@ -12,6 +13,8 @@ from rememberstack.profiles.storage_capture_profile import build_managed_storage
 from rememberstack.profiles.storage_capture_profile import current_class_rules
 from rememberstack.profiles.storage_capture_profile import ManagedStorageCaptureProfile
 from rememberstack.profiles.storage_capture_profile import StorageMapping
+from rememberstack.spine import storage_capture_catalog
+from rememberstack.spine import storage_capture_guard
 from rememberstack.spine.storage_capture_view import NativeCaptureProfile
 
 
@@ -78,6 +81,17 @@ def test_generated_live_profile_is_current() -> None:
     assert FIXTURE.read_text() == render()
     fixture = json.loads(FIXTURE.read_text())
     assert fixture["schema"]["head"] == "p9_75_0096"
+
+
+def test_native_capture_helpers_accept_the_profile_schema_head() -> None:
+    """The shipped SQL and sample model agree with the Alembic-derived head."""
+    head = json.loads(render())["schema"]["head"]
+    check = f"(SELECT version_num FROM public.alembic_version) <> '{head}'"
+    assert check in storage_capture_guard._BODY
+    assert check in storage_capture_catalog._BODY
+    assert f"'schema_head','{head}'" in storage_capture_guard._BODY
+    field = storage_capture_guard.NativeRelationGuardSample.model_fields["schema_head"]
+    assert get_args(field.annotation) == (head,)
 
 
 def test_corpus_copies_never_count_as_canonical_raw() -> None:
