@@ -505,3 +505,26 @@ def _project_version(*, root: Path) -> str:
     version = project.get("version")
     assert isinstance(version, str)
     return version
+
+
+def test_typescript_client_publishes_each_new_version_without_a_person() -> None:
+    """A new SDK version on main reaches npm through OIDC, never a token (D178)."""
+    root = Path(__file__).resolve().parents[3]
+    publish = (root / ".github/workflows/typescript-client-publish.yml").read_text(
+        encoding="utf-8"
+    )
+    prepare = (root / ".github/workflows/release-prepare.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "paths: [packages/typescript-client/package.json]" in publish
+    assert "workflows/typescript-client.yml/runs" in publish
+    assert 'gh run watch "$run_id"' in publish
+    assert "environment: npm-publish" in publish
+    assert "id-token: write" in publish
+    assert "secrets." not in publish
+    assert "stage publish" not in publish
+    assert "version patch --no-git-tag-version" in prepare
+    assert (
+        "packages/typescript-client/package.json packages/typescript-client/package-lock.json"
+        in prepare
+    )

@@ -1,16 +1,14 @@
 name: Publish TypeScript client to npm
 
+# A new @rememberdev/client version on main reaches npm with no human step
+# (D178), as release.yml does for PyPI. Dispatch it to retry a version npm
+# does not have yet. npm trusted publishing binds this file name and the
+# npm-publish environment: rename neither without updating the npm package.
 on:
+  push:
+    branches: [main]
+    paths: [packages/typescript-client/package.json]
   workflow_dispatch:
-    inputs:
-      version:
-        description: Exact SDK version in packages/typescript-client/package.json
-        type: string
-        required: true
-      bootstrap:
-        description: Stage the first release for npm maintainer approval
-        type: boolean
-        default: false
 
 permissions: {}
 
@@ -22,10 +20,39 @@ env:
   NODE_VERSION: '24.22.3'
 
 jobs:
-  pack:
+  version:
+    name: Find an unpublished version
     if: github.repository == 'writeitai/remember-stack' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: version
+        name: Skip a version npm already has
+        working-directory: packages/typescript-client
+        run: |
+          set -euo pipefail
+          test "$(node -p "require('./package.json').name")" = @rememberdev/client
+          version="$(node -p "require('./package.json').version")"
+          published="$(npm view "@rememberdev/client@${version}" version 2>/dev/null || true)"
+          if [ "$published" = "$version" ]; then
+            echo "@rememberdev/client@${version} is already on npm."
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  pack:
+    needs: version
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       actions: read
       contents: read
@@ -33,6 +60,25 @@ jobs:
       run:
         working-directory: packages/typescript-client
     steps:
+      - name: Wait for passing SDK checks on this exact commit
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The same push starts the checks; give GitHub time to create the run.
+          run_id=''
+          for _ in $(seq 1 30); do
+            run_id="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/typescript-client.yml/runs" \
+              -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -F per_page=1 --jq '.workflow_runs[0].id // empty')"
+            test -n "$run_id" && break
+            sleep 10
+          done
+          if ! test -n "$run_id"; then
+            echo '::error::No TypeScript client workflow run exists for this main commit.'
+            exit 1
+          fi
+          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 30 > /dev/null
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
@@ -40,28 +86,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - name: Match the release to the committed package version
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-          BOOTSTRAP: ${{ inputs.bootstrap }}
-        run: |
-          node --input-type=commonjs <<'NODE'
-          const assert = require('node:assert/strict');
-          const {name, version} = require('./package.json');
-          assert.equal(name, '@rememberdev/client');
-          assert.equal(version, process.env.RELEASE_VERSION);
-          if (process.env.BOOTSTRAP === 'true') assert.equal(version, '0.1.0');
-          NODE
-      - name: Require passing SDK checks on the release commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          passing_runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/typescript-client.yml/runs" \
-            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f status=success -F per_page=1 --jq .total_count)
-          if ! test "$passing_runs" -gt 0; then
-            echo '::error::The TypeScript client workflow must pass for this exact main commit before publishing.'
-            exit 1
-          fi
       - run: npm ci --ignore-scripts
       - run: npm run check:package
       - name: Pack the npm artifact and record its inputs
@@ -101,15 +125,4 @@ jobs:
           name: typescript-client-npm
           path: package-artifact
       - name: Publish with npm trusted publishing and provenance
-        if: ${{ !inputs.bootstrap }}
         run: npm publish ./package-artifact/rememberdev-client-*.tgz --access public --ignore-scripts --provenance
-      - name: Stage the first npm release with provenance
-        if: inputs.bootstrap
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
-        run: |
-          if ! test -n "$NODE_AUTH_TOKEN"; then
-            echo '::error::First release staging requires the temporary npm-publish environment secret.'
-            exit 1
-          fi
-          npm stage publish ./package-artifact/rememberdev-client-0.1.0.tgz --access public --tag bootstrap --ignore-scripts --provenance

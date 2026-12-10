@@ -122,6 +122,39 @@ PyPI and GHCR do not support an atomic cross-registry transaction. Never reuse a
 version after a partial failure: fix the cause, complete the missing publish when safe, or cut the
 next patch version.
 
+## TypeScript client on npm
+
+`@rememberdev/client` (`packages/typescript-client`) has its own version, independent of the
+engine's (D141). It reaches npm with no human step (D178):
+
+- If the files its npm tarball is built from (`src/`, `README.md`, `LICENSE`, `package.json`,
+  `package-lock.json` and `tsconfig.json` in `packages/typescript-client`) changed since its
+  version was last set, the `Prepare next release` workflow also takes the next SDK patch
+  version in the release pull request.
+- A push to `main` that changes `packages/typescript-client/package.json` starts
+  `typescript-client-publish.yml`. If npm does not have that version yet, the workflow waits
+  for the `TypeScript client` workflow to pass on the same commit, packs the tarball and
+  publishes it with provenance. npm makes it the `latest` version.
+- To retry a failed publish, run the workflow from `main`:
+  `gh workflow run typescript-client-publish.yml --ref main`. It skips a version npm already
+  has. Never reuse a published version: fix the cause and raise the patch version.
+
+The npm package trusts one publisher, and no npm token belongs in GitHub:
+
+| Field | Value |
+|---|---|
+| Publisher | GitHub Actions |
+| Organization or user | `writeitai` |
+| Repository | `remember-stack` |
+| Workflow filename | `typescript-client-publish.yml` |
+| Environment name | `npm-publish` |
+| Allowed actions | `npm publish` (npm always allows `npm stage publish`) |
+
+The `npm-publish` GitHub environment accepts only `main`. Renaming the workflow or the
+environment breaks publishing until the npm package's trusted publisher is updated, which
+needs the npm account holder's 2FA. `0.1.0` was the one release made with a token: CI staged
+it on 2026-12-08, the owner approved it with 2FA on 2026-12-10, and the token was revoked.
+
 ## `0.17.0` cutover record (2026-09-23)
 
 - Source commit: `78fee141484729be3763fe886c4d7cff595c09e7` (PR #446).

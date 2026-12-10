@@ -7631,6 +7631,8 @@ only through D118 adjudication.
 > **Packaging amended by [D169](#d169-ship-the-typescript-cli-in-the-npm-sdk) (2026-12-01).**
 > D169 replaces the separate CLI package requirement. D141 still governs the
 > SDK API and transport contracts and the separate MCP host.
+> **Publication amended by [D178](#d178-a-new-typescript-client-version-on-main-publishes-itself-to-npm) (2026-12-10).**
+> A new SDK version merged to `main` now publishes itself to npm.
 
 - **Status:** owner-selected, binding on approved design merge; implementation/publishing are not implied.
 - **Date:** 2026-10-02.
@@ -11123,3 +11125,40 @@ keep the existing authority and retention rules. Consumers can check the
 attested subsets against their component bounds and manifest digest. The
 provider API, corpus publication, and inference reuse identities continue
 on their existing contracts.
+
+## D178. A new TypeScript client version on main publishes itself to npm
+
+**Date.** 2026-12-10. **Status.** Accepted on reviewed merge. **Authority.**
+Owner instruction, 2026-12-10: releases are automatic, not human-approved.
+**Amends.** D141 (publication), marked in its entry.
+**Design.** [TypeScript client design](plan/designs/typescript_client_design.md),
+[RELEASING.md](RELEASING.md#typescript-client-on-npm).
+
+**Context.** `@rememberdev/client` first reached npm through staged publishing.
+A staged version goes live only after a maintainer approves it with 2FA, and
+0.1.0 waited two days for that approval. The npm page meanwhile showed only
+the `0.0.0-stage` placeholder. The standing workflow also only ran when someone
+dispatched it with a version, and nothing ever raised the SDK version, so even
+with trusted publishing in place npm would have stayed at 0.1.0.
+
+**Decision.** Publishing works like the PyPI release, which runs when
+`pyproject.toml` changes on `main`. A push to `main` that changes
+`packages/typescript-client/package.json` starts `typescript-client-publish.yml`.
+If npm does not have that version yet, the workflow waits for the TypeScript
+client checks to pass on the same commit, then publishes through npm trusted
+publishing (a GitHub Actions identity the npm package trusts, so no token is
+stored). The trusted publisher may run `npm publish` directly instead of
+staging. The prepared engine release pull request also takes the next SDK
+patch version when the files the npm tarball is built from changed since the
+SDK version was last set. The SDK version stays independent of the engine's.
+
+**Alternatives.** Staged publishing for every version keeps a human 2FA step
+in each release. A long-lived npm token in GitHub is what trusted publishing
+replaces, and npm is removing direct publishing with such tokens in January
+2027. Matching the SDK version to the engine version would publish identical
+SDKs and break D141's independent versioning.
+
+**Consequences.** Merging a reviewed release pull request is the only approval
+an SDK release needs. Changing npm's trust settings still needs the account
+holder's 2FA, once. A version npm already has is never published again; a
+failed publish is retried by running the workflow from `main`.

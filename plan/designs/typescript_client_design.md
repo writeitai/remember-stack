@@ -530,11 +530,17 @@ identity, reviewed source commit and all drift/parity gates. The product
 publishes `@rememberdev/client` to npm under Autoboard D53. Any bootstrap
 credential is restricted to the initial release and revoked afterward. The
 standing publisher is the GitHub-hosted `typescript-client-publish.yml`
-workflow, dispatched from `main`, with the `npm-publish` environment restricted
-to `main`. It requires a successful TypeScript client workflow run on the
-exact main commit before packing the artifact. It publishes that artifact
-with provenance through npm trusted publishing. Build and pack run without
-access to the publish identity.
+workflow, with the `npm-publish` environment restricted to `main`. Under
+[D178](../../decisions.md#d178-a-new-typescript-client-version-on-main-publishes-itself-to-npm)
+no person starts or approves a release: a push to `main` that changes the
+package version starts the workflow, and a run from `main` retries a version
+npm does not have yet. The workflow skips a version npm already has. It waits
+for the TypeScript client workflow to pass on the exact main commit before
+packing the artifact, then publishes that artifact with provenance through npm
+trusted publishing. Build and pack run without access to the publish identity.
+The version moves with the engine release: when the files the npm tarball is
+built from changed since the SDK version was last set, the prepared release
+pull request also takes the next SDK patch version.
 The [delivery plan](../plans/typescript_client.md) gives the release order and
 verification steps. Public docs advertise the npm install once the registry
 version and clean-project example have been verified.
