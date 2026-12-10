@@ -61,6 +61,7 @@ from rememberstack.ports.postgres_read import PostgresReadPoolPort
 from rememberstack.spine.retrieval_eligibility import claim_entity_filter
 from rememberstack.spine.retrieval_eligibility import entity_mentions_ctes
 from rememberstack.spine.retrieval_eligibility import fact_eligibility_ctes
+from rememberstack.spine.retrieval_eligibility import SURVIVOR_SCOPE_BODY
 
 P1_HNSW_MAX_SCAN_TUPLES = 20_000
 """Reference-profile ceiling for one filtered iterative HNSW scan (D94)."""
@@ -1537,7 +1538,7 @@ class PostgresP1Index:
             if "support_state" in (equality_filters or {})
             else "keys",
         )
-        scope = _SURVIVOR_SCOPE_BODY + "," if entity_ids else ""
+        scope = SURVIVOR_SCOPE_BODY + "," if entity_ids else ""
         statement = f"""
             WITH RECURSIVE {scope} {eligibility}, candidates AS ({" UNION ALL ".join(branches)})
             SELECT item_id, qualifier, 1.0 - distance AS score
@@ -1804,7 +1805,7 @@ class PostgresP1Index:
             }
         )
         if entity_ids:
-            scope_cte = _SURVIVOR_SCOPE_BODY + ","
+            scope_cte = SURVIVOR_SCOPE_BODY + ","
             result_order = "coverage DESC, distance, qualifier, item_id"
             self._require_fact_scope_budget(
                 required=required,
@@ -2603,23 +2604,7 @@ def _exact_testimony(
     ]
 
 
-_SURVIVOR_SCOPE_BODY = """
-scoped_entities(entity_id, survivor_entity_id) AS MATERIALIZED (
-    SELECT entity_id, entity_id
-    FROM entities
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
-      AND merged_into IS NULL
-    UNION ALL
-    SELECT redirect.entity_id, scoped.survivor_entity_id
-    FROM scoped_entities AS scoped
-    JOIN entities AS redirect ON redirect.merged_into = scoped.entity_id
-    WHERE redirect.deployment_id = :deployment_id
-)
-"""
-"""Walk absorbed members from requested terminal identities using redirect indexes."""
-
-_SURVIVOR_SCOPE_CTE = "WITH RECURSIVE " + _SURVIVOR_SCOPE_BODY
+_SURVIVOR_SCOPE_CTE = "WITH RECURSIVE " + SURVIVOR_SCOPE_BODY
 """The bounded reverse merge scope, shared by counting and ranked retrieval."""
 
 

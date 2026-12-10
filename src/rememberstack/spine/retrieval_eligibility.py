@@ -12,6 +12,22 @@ from rememberstack.spine.migrations.versions.p9_55_0076_archive import (
     FACT_SOURCE_ARCHIVE_DDL,
 )
 
+SURVIVOR_SCOPE_BODY = """
+scoped_entities(entity_id, survivor_entity_id) AS MATERIALIZED (
+    SELECT entity_id, entity_id
+    FROM entities
+    WHERE deployment_id = :deployment_id
+      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+      AND merged_into IS NULL
+    UNION ALL
+    SELECT redirect.entity_id, scoped.survivor_entity_id
+    FROM scoped_entities AS scoped
+    JOIN entities AS redirect ON redirect.merged_into = scoped.entity_id
+    WHERE redirect.deployment_id = :deployment_id
+)
+"""
+"""Walk absorbed members from requested terminal identities using redirect indexes."""
+
 
 def visible_entities_cte(
     *, entity_parameter: Literal["entity_ids", "filter_entity_ids"] = "entity_ids"
