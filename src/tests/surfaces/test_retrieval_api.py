@@ -1314,11 +1314,22 @@ def test_lookup_observations_follows_transitive_merge_closure(rig: _ApiRig) -> N
             ),
             {"mid": mid_id, "d": _DEPLOYMENT_ID, "acme": acme["entity_id"]},
         )
+        # Newer rows without evidence must not consume the browse page.
+        connection.execute(
+            text(
+                "INSERT INTO observations (observation_id, deployment_id, subject_entity_id, statement,"
+                " normalizer_version) SELECT gen_random_uuid(), :d, :survivor, 'Unsupported observation',"
+                " normalizer_version FROM observations CROSS JOIN generate_series(1, 2)"
+                " WHERE deployment_id = :d AND subject_entity_id = :acme LIMIT 2"
+            ),
+            {"survivor": survivor_id, "d": _DEPLOYMENT_ID, "acme": acme["entity_id"]},
+        )
 
     browsed = rig.client.get(
-        "/lookup/observations", params={"entity_id": str(survivor_id)}
+        "/lookup/observations", params={"entity_id": str(survivor_id), "limit": 1}
     ).json()
     assert [fact["label"] for fact in browsed["facts"]] == ["Acme's headcount is 600."]
+    assert browsed["next_cursor"] is None
 
     ranked = rig.client.get(
         "/lookup/observations",

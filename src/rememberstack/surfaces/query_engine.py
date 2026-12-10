@@ -6137,7 +6137,9 @@ def _lookup_belief_predicate(*, fact_kind: str, fact_id: str) -> str:
 
 
 def _lookup_matches_survivor(
-    *, endpoint: Literal["subject", "object"], parameter: str
+    *,
+    endpoint: Literal["subject", "object"],
+    parameter: Literal["entity_id", "object_entity_id"],
 ) -> str:
     """Check the current survivor of an endpoint on an already selected fact."""
     return f"""
@@ -6152,20 +6154,42 @@ def _lookup_matches_survivor(
 
 
 def _lookup_browse_sql(
-    *, rows: str, endpoint: Literal["subject", "object"] | None
+    *,
+    rows: str,
+    fact_kind: Literal["relation", "observation"],
+    endpoint: Literal["subject", "object"] | None,
 ) -> TextClause:
     """Keep filtered browse driven by the endpoint index, even on a generic plan."""
-    if endpoint is not None:
-        rows = f"""
-        WITH RECURSIVE {SURVIVOR_SCOPE_BODY}
-        SELECT matched.* FROM scoped_entities AS member
+    order = "ORDER BY ingested_at DESC, fact_id DESC"
+    if endpoint is None:
+        eligible = fact_in_scope(
+            fact_kind=fact_kind, fact_id=f"fact.{fact_kind}_id", pinned_belief=True
+        )
+        return text(f"{rows} AND {eligible} {order} LIMIT :limit")
+
+    # Sort the indexed candidates before checking the expensive evidence gate.
+    # The outer limit can stop when enough eligible facts have been found.
+    eligible = fact_in_scope(
+        fact_kind=fact_kind, fact_id="matched.fact_id", pinned_belief=True
+    )
+    return text(
+        f"""
+    WITH RECURSIVE {SURVIVOR_SCOPE_BODY}
+    SELECT matched.* FROM (
+        SELECT candidate.* FROM scoped_entities AS member
         CROSS JOIN LATERAL (
             {rows}
             AND fact.{endpoint}_entity_id = member.entity_id
             OFFSET 0
-        ) AS matched
-        """
-    return text(rows + " ORDER BY ingested_at DESC, fact_id DESC LIMIT :limit")
+        ) AS candidate
+        {order}
+        OFFSET 0
+    ) AS matched
+    WHERE {eligible}
+    {order}
+    LIMIT :limit
+    """  # noqa: S608 -- only engine-owned SQL fragments are interpolated
+    )
 
 
 def _lookup_relations_sql(*, has_subject: bool, has_object: bool) -> TextClause:
@@ -6176,6 +6200,7 @@ def _lookup_relations_sql(*, has_subject: bool, has_object: bool) -> TextClause:
             endpoint="object", parameter="object_entity_id"
         )
     return _lookup_browse_sql(
+        fact_kind="relation",
         endpoint="subject" if has_subject else "object" if has_object else None,
         rows=f"""
     SELECT relation_id AS fact_id,
@@ -6194,7 +6219,6 @@ def _lookup_relations_sql(*, has_subject: bool, has_object: bool) -> TextClause:
             OR ingested_at < :cursor_at
             OR (ingested_at = :cursor_at AND relation_id < CAST(:cursor_id AS uuid))
           )
-      AND {fact_in_scope(fact_kind="relation", fact_id="fact.relation_id", pinned_belief=True)}
     """,  # noqa: S608 -- only engine-owned SQL fragments are interpolated
     )
 
@@ -6202,6 +6226,7 @@ def _lookup_relations_sql(*, has_subject: bool, has_object: bool) -> TextClause:
 def _lookup_observations_sql() -> TextClause:
     """Browse-observations statement; every page uses the as-of evidence gate."""
     return _lookup_browse_sql(
+        fact_kind="observation",
         endpoint="subject",
         rows=f"""
     SELECT observation_id AS fact_id, statement AS label,
@@ -6217,7 +6242,6 @@ def _lookup_observations_sql() -> TextClause:
             OR ingested_at < :cursor_at
             OR (ingested_at = :cursor_at AND observation_id < CAST(:cursor_id AS uuid))
           )
-      AND {fact_in_scope(fact_kind="observation", fact_id="fact.observation_id", pinned_belief=True)}
     """,  # noqa: S608 -- only engine-owned SQL fragments are interpolated
     )
 
