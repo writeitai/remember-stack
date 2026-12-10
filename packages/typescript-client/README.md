@@ -6,24 +6,17 @@ credential loading, binary/file ingest and transport-neutral tool catalogue
 support. Its `remember` executable supports the Python CLI's command
 grammar and structured output.
 
-Use `npx @rememberdev/client --help` from an npm release or a project with
-the tarball installed. The Python launcher is `uvx remember --help`.
+Run `npx @rememberdev/client --help`. The Python launcher is
+`uvx remember --help`.
 For a hosted project use `login` on POSIX or set `REMEMBER_API_KEY`.
 Use `ingest FILE`, `readiness --wait VERSION_ID` and `query "QUESTION"`
 for the first memory workflow. `setup`, `doctor` and `mcp` use the
 Python tooling through `uvx`. See the [CLI reference](https://remember.dev/docs/reference/cli).
 
-To try the SDK from this source checkout, build and install its local
-tarball:
+Install it in your application:
 
 ```bash
-uv sync --group dev
-cd packages/typescript-client
-npm ci
-npm run build
-npm pack
-# In your application, use the actual generated tarball path:
-npm install /absolute/path/rememberdev-client-0.1.0.tgz
+npm install @rememberdev/client
 ```
 
 Both ESM and CommonJS are supported. TypeScript consumers should have their
@@ -153,9 +146,10 @@ OpenAPI 3.0 document. Python source changes, schema changes and unimplemented
 cross-field validators fail checks until fixtures/code/contracts are updated
 and reviewed. CI does not author committed generated artifacts.
 
-Registry releases follow the [delivery plan](https://github.com/writeitai/remember-stack/blob/main/plan/plans/typescript_client.md)
-and use `typescript-client-publish.yml` in the `npm-publish` environment for
-npm trusted publishing.
+A new `version` in `package.json` on `main` is published to npm by
+`typescript-client-publish.yml`, through npm trusted publishing with
+provenance, once this package's checks pass on that commit. See
+[RELEASING.md](https://github.com/writeitai/remember-stack/blob/main/RELEASING.md#typescript-client-on-npm).
 
 Timeouts and poll intervals must be finite, greater than zero and at most
 2,147,483,647 milliseconds (Node's timer limit). Invalid values raise

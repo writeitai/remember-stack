@@ -80,7 +80,12 @@ jobs:
           # The TypeScript client pins the OpenAPI hash and package version.
           uv run python scripts/export_typescript_contracts.py
           uv run python scripts/export_cli_grammar.py
-          (cd packages/typescript-client && node scripts/npm.mjs ci && node scripts/generate.mjs)
+          # Each release changes the engine version the SDK's CLI runs, so the SDK
+          # takes its next patch too. npm gets it once PyPI has this release
+          # (typescript-client-publish.yml, D178).
+          (cd packages/typescript-client && node scripts/npm.mjs ci \
+            && node scripts/npm.mjs version patch --no-git-tag-version --ignore-scripts \
+            && node scripts/generate.mjs)
           python scripts/check_release_contract.py --tag "v${next}"
           echo "version=${next}" >> "$GITHUB_OUTPUT"
           echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -99,7 +104,8 @@ jobs:
           git fetch origin "refs/heads/${branch}:refs/remotes/origin/${branch}" || true
           git checkout -B "$branch"
           git add pyproject.toml uv.lock compose.yaml README.md openapi.json website/ \
-            packages/typescript-client/contracts packages/typescript-client/src
+            packages/typescript-client/contracts packages/typescript-client/src \
+            packages/typescript-client/package.json packages/typescript-client/package-lock.json
           git commit -m "chore(release): prepare v${VERSION}"
           git push --force-with-lease origin "HEAD:${branch}"
           # A release needs human steps the bot cannot do, so it only opens

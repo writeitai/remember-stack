@@ -497,10 +497,11 @@ is reachable from this machine only. To open it to others, see
 
 ## 2. Choose a client
 
-- **CLI**: run `uvx remember`, or build and install the Node.js CLI from source
-  using the [CLI installation instructions](https://remember.dev/docs/reference/cli).
+- **CLI**: run `uvx remember`, or the Node.js CLI with `npx @rememberdev/client`
+  (see the [CLI reference](https://remember.dev/docs/reference/cli)).
 - **Python SDK**: run `pip install remember` with Python 3.12 or later.
-- **TypeScript SDK**: [build and install the package from source](https://remember.dev/docs/reference/typescript-sdk#build-and-install).
+- **TypeScript SDK**: run `npm install @rememberdev/client` with Node.js 22 or later
+  (see the [TypeScript SDK reference](https://remember.dev/docs/reference/typescript-sdk#install)).
 - **curl**: use curl 7.87 or later for the upload examples.
 
 The current release is
@@ -681,8 +682,8 @@ Source: https://remember.dev/docs/start/connect-your-agent
 ## Connect with the CLI
 
 If your agent can run shell commands, use the published
-[CLI](https://remember.dev/docs/reference/cli) with `uvx remember`. For the Node.js CLI,
-follow the [build and install instructions](https://remember.dev/docs/reference/typescript-sdk#build-and-install).
+[CLI](https://remember.dev/docs/reference/cli) with `uvx remember`, or the Node.js CLI with
+`npx @rememberdev/client`.
 
 Start the engine using the [Quickstart](https://remember.dev/docs/start/quickstart). Give your
 agent this environment in the project where it runs:
@@ -23823,29 +23824,16 @@ and searches documents, queries facts and sources, reads graphs, checks pipeline
 readiness, and includes methods for optional deployment-side connector configuration. It supports
 Node.js 22 or newer, ESM and CommonJS. Use it in an application backend.
 
-## Build and install
+## Install
 
-The package is available as source in the RememberStack repository. It has not
-been published to npm. Build a local tarball:
-
-```bash
-git clone https://github.com/writeitai/remember-stack.git
-cd remember-stack
-uv sync --group dev
-cd packages/typescript-client
-npm ci
-npm run build
-npm pack
-```
-
-In your application, install the actual tarball that command produces:
+Install the package from npm in your application:
 
 ```bash
-npm install /absolute/path/rememberdev-client-0.1.0.tgz
+npm install @rememberdev/client
 ```
 
 TypeScript consumers need their usual Node types installed (`@types/node`).
-The tarball exports the client and its types from `@rememberdev/client` and
+The package exports the client and its types from `@rememberdev/client` and
 installs the `remember` executable. In that project, run
 `npx @rememberdev/client --help`. See the [CLI reference](https://remember.dev/docs/reference/cli)
 for the command and output contracts.
@@ -24278,10 +24266,8 @@ Pagination follows the shared [Pagination and truncation](https://remember.dev/d
 The `remember` command stores documents, queries memory and configures coding
 agents.
 
-- **TypeScript, Node.js 22 or later.** The npm SDK includes the CLI. After
-  the package is published, run `npx @rememberdev/client --help`. To test
-  before publication, use the [SDK tarball instructions](https://remember.dev/docs/reference/typescript-sdk#build-and-install)
-  and run `npx @rememberdev/client --help` in the project where you installed it.
+- **TypeScript, Node.js 22 or later.** The npm SDK includes the CLI. Run
+  `npx @rememberdev/client --help`.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
   `remember` CLI (v0.22.30). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
