@@ -131,6 +131,9 @@ from rememberstack.spine.migrations.versions.p9_58_0079_claim_history_by_id impo
 from rememberstack.spine.migrations.versions.p9_65_0086_key_mention_survivor import (
     MENTION_SURVIVOR_DDL,
 )
+from rememberstack.spine.migrations.versions.p9_75_0096_claim_evidence_lookup import (
+    CLAIM_EVIDENCE_LOOKUP_DDL,
+)
 from rememberstack.spine.query_space.ast_serializer import serialize_definition
 from rememberstack.spine.query_space.canonical import CanonicalValue
 from rememberstack.spine.query_space.catalog import QUERY_SPACE_SCHEMA
@@ -254,6 +257,7 @@ def _authored_parts() -> tuple[
         GRAPH_SURVIVOR_DDL,
         CLAIM_HISTORY_BY_ID_DDL,
         MENTION_SURVIVOR_DDL,
+        CLAIM_EVIDENCE_LOOKUP_DDL,
     ):
         statements.extend(_statements(sql=block))
         for view, column, comment in view_column_comments(sql=block):
