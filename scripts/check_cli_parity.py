@@ -293,7 +293,7 @@ class IssuerProbe(WireProbe):
         self.drop_token_once = False
         self.rate_limit_identity = False
         self.redirect_device = False
-        self.mount_refusal: dict[str, Any] | None = None
+        self.mount_refusal: tuple[int, dict[str, Any]] | None = None
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -367,11 +367,12 @@ class IssuerProbe(WireProbe):
             body = json.loads(request.content)
             assert body["project_id"] == ID and body["idempotency_key"]
             if self.mount_refusal is not None:
-                return httpx.Response(409, json=self.mount_refusal)
+                status, refusal = self.mount_refusal
+                return httpx.Response(status, json=refusal)
             return httpx.Response(
                 201,
                 json={
-                    "session_id": "fixture-mount-session",
+                    "session_id": MOUNT_SESSION,
                     "ticket": "fixture-private-ticket",
                     "expires_at": "2032-01-01T00:00:00Z",
                 },
@@ -557,6 +558,9 @@ def credential_recovery(commands: tuple[list[str], list[str]], directory: Path) 
     print("Python recovered a deferred revocation written by Node.")
 
 
+MOUNT_SESSION = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+
 def mount_cases(commands: tuple[list[str], list[str]], directory: Path) -> None:
     """Check that the CLI hands mountable a one-time stdin ticket and redacts it."""
     if sys.platform == "win32":
@@ -568,6 +572,7 @@ if [ "$1" = unmount ]; then exit 0; fi
 if [ "$1" != mount ] || [ "$2" != --ticket-stdin ] || [ "$3" != --json ]; then exit 90; fi
 IFS= read -r ticket
 if [ "$ticket" != fixture-private-ticket ]; then exit 91; fi
+if [ -n "$REMEMBER_API_KEY" ]; then exit 92; fi
 trap 'printf "fixture mount cleanup finished\\n" >&2; exit 0' INT
 printf '{"event":"mounted","path":"%s","echo":"%s"}\n' "$4" "$ticket"
 printf '%s\\n' '{"diagnostic":"fixture-private-\\u0074icket"}' >&2
@@ -585,7 +590,15 @@ fi
         env["PATH"] = str(directory) + os.pathsep + env["PATH"]
         env["REMEMBER_API_KEY"] = signed_fixture(origin, "test-key")
         env["REMEMBER_PROJECT"] = ID
+        session_path = f"/account/v1/orgs/example-org/mount-sessions/{MOUNT_SESSION}"
+
+        def closes() -> list[str]:
+            return [
+                wire["path"] for wire, _, _ in probe.calls if wire["method"] == "DELETE"
+            ]
+
         for command in commands:
+            before = len(closes())
             mounted = invoke(command, ["mount", "--json", str(directory)], env)
             assert observed(mounted) == (
                 0,
@@ -593,70 +606,87 @@ fi
                     "event": "mounted",
                     "path": str(directory.resolve()),
                     "echo": "[redacted]",
-                    "session_id": "fixture-mount-session",
+                    "session_id": MOUNT_SESSION,
                 },
                 {"diagnostic": "[redacted]"},
             ), mounted.stderr
+            # The mount closed its own session when mountable exited.
+            assert closes()[before:] == [session_path], closes()
             assert observed(
                 invoke(command, ["unmount", "--json", str(directory)], env)
             ) == (0, {"unmounted": True}, None)
-        # Each mount closed its own session when mountable exited.
-        closes = [
-            wire["path"] for wire, _, _ in probe.calls if wire["method"] == "DELETE"
-        ]
-        session_path = (
-            "/account/v1/orgs/example-org/mount-sessions/fixture-mount-session"
-        )
-        assert closes == [session_path] * len(commands), closes
-        # A refusal keeps the control plane's code but never its text.
-        probe.mount_refusal = {
-            "detail": {
-                "code": "project.offboarding",
-                "message": "fixture-private-ticket",
-                "retryable": False,
-            }
-        }
-        for command in commands:
-            refused = invoke(command, ["mount", "--json", str(directory)], env)
-            code, stdout, error = observed(refused)
-            assert (code, stdout) == (1, None), refused.stderr
-            assert (error["error"]["code"], error["error"]["status_code"]) == (
-                "project.offboarding",
-                409,
-            ), refused.stderr
-            assert "fixture-private-ticket" not in refused.stdout + refused.stderr
-        probe.mount_refusal = None
-        # Signal only the parent. It owns the child until the child finishes cleanup.
-        env["REMEMBER_TEST_MOUNT_INTERRUPT"] = "yes"
-        with subprocess.Popen(
-            [*commands[1], "mount", "--json", str(directory)],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            encoding="utf-8",
-            start_new_session=True,
-        ) as process:
-            try:
-                assert process.stdout is not None
-                assert select.select([process.stdout], [], [], 10)[0], (
-                    "no mounted event"
-                )
-                assert json.loads(process.stdout.readline())["event"] == "mounted"
-                process.send_signal(signal.SIGINT)
-                stdout, stderr = process.communicate(timeout=10)
-                assert process.returncode == 130 and not stdout
-                assert "fixture mount cleanup finished" in stderr
+        # A refusal keeps the control plane's code but never its text, and
+        # retryability follows the HTTP status.
+        for status, refusal_code, retryable in [
+            (409, "project.offboarding", False),
+            (403, "project_not_covered", False),
+            (503, "mount_session.unavailable", True),
+        ]:
+            probe.mount_refusal = (
+                status,
+                {
+                    "detail": {
+                        "code": refusal_code,
+                        "message": "fixture-private-ticket",
+                        "retryable": not retryable,
+                    }
+                },
+            )
+            for command in commands:
+                refused = invoke(command, ["mount", "--json", str(directory)], env)
+                code, stdout, error = observed(refused)
+                assert (code, stdout) == (1, None), refused.stderr
                 assert (
-                    json.loads(stderr.splitlines()[-1])["error"]["code"]
-                    == "interrupted"
-                )
-            finally:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
+                    error["error"]["code"],
+                    error["error"]["status_code"],
+                    error["error"]["retryable"],
+                ) == (refusal_code, status, retryable), refused.stderr
+                assert "fixture-private-ticket" not in refused.stdout + refused.stderr
+        probe.mount_refusal = None
+        # A terminal's Ctrl-C reaches the whole process group; Node also
+        # forwards a Ctrl-C that reached only itself.
+        env["REMEMBER_TEST_MOUNT_INTERRUPT"] = "yes"
+        for command, group in [
+            (commands[0], True),
+            (commands[1], True),
+            (commands[1], False),
+        ]:
+            before = len(closes())
+            interrupt_case(command, directory, env, group=group)
+            assert closes()[before:] == [session_path], closes()
     print(
         "Mount and unmount parity passed with ticket redaction and foreground interrupt cleanup."
     )
+
+
+def interrupt_case(
+    command: list[str], directory: Path, env: dict[str, str], *, group: bool
+) -> None:
+    """Interrupt a foreground mount; the fixture mountable cleans up on SIGINT."""
+    with subprocess.Popen(
+        [*command, "mount", "--json", str(directory)],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        start_new_session=True,
+    ) as process:
+        try:
+            assert process.stdout is not None
+            assert select.select([process.stdout], [], [], 10)[0], "no mounted event"
+            assert json.loads(process.stdout.readline())["event"] == "mounted"
+            if group:
+                os.killpg(process.pid, signal.SIGINT)
+            else:
+                process.send_signal(signal.SIGINT)
+            stdout, stderr = process.communicate(timeout=10)
+            assert process.returncode == 130 and not stdout
+            assert "fixture mount cleanup finished" in stderr
+            assert json.loads(stderr.splitlines()[-1])["error"]["code"] == "interrupted"
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
 
 
 def windows_mount_shim(node: list[str], directory: Path) -> None:
@@ -700,7 +730,7 @@ if (command !== "unmount") {
             {
                 "event": "mounted",
                 "path": str(directory.resolve()),
-                "session_id": "fixture-mount-session",
+                "session_id": MOUNT_SESSION,
             },
             None,
         ), result

@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
+import signal
 import sys
 import time
 from uuid import UUID
@@ -24,7 +26,7 @@ from tests.surfaces.fake_issuer import make_key
 _PROJECT = "b24f9363-4f38-48f6-9fad-8ad28fa9a912"
 _OTHER_PROJECT = "f25e917d-7fe6-4332-84ea-ad718f599a9c"
 _TICKET = "mtbltk_only-on-stdin_opaque-secret"
-_SESSION = "session-123"
+_SESSION = "5f0c7e3a-9d1b-4c2e-8a6f-1b2c3d4e5f60"
 
 
 class _Cloud:
@@ -40,6 +42,7 @@ class _Cloud:
             "expires_at": "2030-01-01T00:05:00Z",
         }
         self.close_status = 200
+        self.on_close: Callable[[], None] = lambda: None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -66,6 +69,7 @@ class _Cloud:
         sessions = "https://account.test/api/v1/orgs/o1/mount-sessions"
         if request.method == "DELETE":
             assert str(request.url) == f"{sessions}/{_SESSION}"
+            self.on_close()
             return httpx.Response(self.close_status, json={"session_id": _SESSION})
         assert str(request.url) == sessions
         assert request.method == "POST"
@@ -145,9 +149,13 @@ def test_mount_stdin_only_ticket_and_matching_event(
     alias.symlink_to(directory, target_is_directory=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("REMEMBER_API_URL", "https://engine-override.test")
+    monkeypatch.setenv("remember_api_key", cloud.key)
 
     assert cli.main(["mount", "alias"]) == 0
     call = json.loads(evidence.read_text())
+    assert {name.upper() for name in call["env"]}.isdisjoint({"REMEMBER_API_KEY"})
+    assert cloud.key not in json.dumps(call["env"])
+    assert call["env"]["REMEMBER_API_URL"] == "https://engine-override.test"
     assert call["argv"] == [
         "mount",
         "--ticket-stdin",
@@ -300,6 +308,8 @@ def test_http_errors_do_not_start_mountable_or_print_response_secrets(
     ("status", "code", "retryable"),
     [
         (409, "project.offboarding", "false"),
+        (403, "project_not_covered", "false"),
+        (401, "key.revoked", "false"),
         (409, "mount_session.key_expiring", "false"),
         (503, "mount_session.unavailable", "true"),
     ],
@@ -316,10 +326,12 @@ def test_http_errors_keep_the_control_plane_code_but_not_its_text(
     evidence = mountable("")
     cloud.status = status
     cloud.body = {"detail": {"code": code, "message": _TICKET, "retryable": False}}
-    assert cli.main(["mount", str(tmp_path)]) == 1
+    assert cli.main(["mount", str(tmp_path), "--json"]) == 1
     assert not evidence.exists()
     err = capfd.readouterr().err
-    assert f"[{code}, retryable={retryable}]" in err
+    error = json.loads(err)["error"]
+    assert (error["code"], error["status_code"]) == (code, status)
+    assert str(error["retryable"]).lower() == retryable
     assert _TICKET not in err
 
 
@@ -346,6 +358,17 @@ def test_http_error_codes_that_are_not_slugs_are_dropped(
         None,
         [],
         {"ticket": _TICKET},
+        {
+            "session_id": "../" + _SESSION,
+            "ticket": _TICKET,
+            "expires_at": "2030-01-01T00:05:00Z",
+        },
+        {
+            "session_id": _SESSION.upper(),
+            "ticket": _TICKET,
+            "expires_at": "2030-01-01T00:05:00Z",
+        },
+        {"session_id": _SESSION},
         {"session_id": _SESSION, "ticket": _TICKET, "expires_at": _TICKET},
         {"session_id": _SESSION, "ticket": "", "expires_at": "2030-01-01T00:05:00Z"},
         {
@@ -374,6 +397,9 @@ def test_invalid_session_response_never_prints_ticket(
     out, err = capfd.readouterr()
     assert "invalid mount session" in err
     assert _TICKET not in out + err
+    # A session with a usable ID is closed, including a ticketless replay.
+    issued = isinstance(body, dict) and body.get("session_id") == _SESSION
+    assert len(cloud.closes()) == (1 if issued else 0)
 
 
 @pytest.mark.parametrize("key", [None, "self-host-shared-secret"])
@@ -628,6 +654,62 @@ def test_interrupt_terminates_mountable_that_keeps_running(
     assert len(cloud.closes()) == 1
 
 
+def test_interrupt_keeps_forwarding_events_while_mountable_unmounts(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    # More output than a pipe holds: the wrapper must keep reading it.
+    terminated = tmp_path / "terminated"
+    mountable(
+        "import signal\n"
+        f"signal.signal(signal.SIGTERM, lambda *_: (Path({str(terminated)!r}).touch(), sys.exit(143)))\n"
+        "emit(event='mounted', path=directory)\n"
+        "os.kill(os.getppid(), signal.SIGINT)\n"
+        "for n in range(200):\n"
+        "    emit(event='progress', n=n, detail='x' * 1024)\n"
+        "emit(event='unmounted', reason='signal', detail='')\n"
+    )
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    out = capfd.readouterr().out
+    assert out.count('"event": "progress"') == 200
+    assert '"reason": "signal"' in out
+    assert not terminated.exists()
+    assert len(cloud.closes()) == 1
+
+
+def test_interrupt_during_close_still_closes_the_session(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    mountable("")
+    cloud.on_close = lambda: os.kill(os.getpid(), signal.SIGINT)
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    err = capfd.readouterr().err
+    assert len(cloud.closes()) == 1
+    assert "could not close" not in err
+    assert "interrupted" in err
+
+
+def test_slow_close_is_abandoned_at_the_deadline(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(mount_module, "_CLOSE_SECONDS", 0.2)
+    mountable("")
+    cloud.on_close = lambda: time.sleep(2)
+    started = time.monotonic()
+    assert cli.main(["mount", str(tmp_path)]) == 0
+    assert time.monotonic() - started < 1.5
+    assert f"remember mount-sessions close {_SESSION}" in capfd.readouterr().err
+
+
 @pytest.mark.parametrize("code", [0, 2, 19])
 def test_unmount_gets_no_ticket_or_credentials(
     cloud: _Cloud,
@@ -643,10 +725,10 @@ def test_unmount_gets_no_ticket_or_credentials(
         "print('unmount diagnostic', file=sys.stderr)\n"
         f"sys.exit({code})\n"
     )
-    monkeypatch.delenv("REMEMBER_API_KEY")
     assert cli.main(["unmount", str(tmp_path)]) == code
     assert cloud.requests == []
     call = json.loads(evidence.read_text())
+    assert "REMEMBER_API_KEY" not in call["env"]
     assert call["argv"] == ["unmount", str(tmp_path)]
     assert call["stdin"] == ""
     out, err = capfd.readouterr()

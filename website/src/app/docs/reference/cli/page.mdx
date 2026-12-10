@@ -1109,8 +1109,10 @@ remember mount DIR [--project PROJECT] [--api-key KEY] [--json]
 remember unmount DIR [--json]
 ```
 
-`remember mount` mounts a project's corpus read-only at `DIR`, which must be
-an existing directory. It needs a key with `memory:read` on the project and
+`remember mount` mounts a project's corpus read-only at `DIR`. On Linux and
+macOS, `DIR` must be an existing directory. On Windows, give a path that does
+not exist yet, or a free drive letter such as `X:`, and mountable creates it.
+It needs a key with `memory:read` on the project and
 the mountable client, installed with
 `npm install --global --ignore-scripts mountable-cli` or
 `uv tool install mountable`. Any project that has been set up can be mounted.
@@ -1121,13 +1123,16 @@ The command creates a mount session and passes its one-time ticket to
 mountable on stdin. It stays in the foreground until the mount ends. Stdout
 carries mountable's JSON events; the `mounted` event includes the
 `session_id`. To stop, press Ctrl-C or run `remember unmount DIR` in another
-terminal. `remember unmount` needs no key and creates no session.
+terminal. After Ctrl-C, mountable unmounts, the session is closed, and the
+command exits with status 130. `remember unmount` needs no key and creates no
+session.
 
-When mountable exits, for any reason, `remember mount` closes the session. If
-that fails, it prints the session ID to close with
-`remember mount-sessions close`. A session lasts at most 12 hours and never
-beyond the key's expiry, and the mount ends with it. Closing a session ends
-its running mount within seconds.
+When mountable exits, for any reason, `remember mount` tries to close the
+session. If it cannot within ten seconds, it prints the session ID to close
+with `remember mount-sessions close`; otherwise the session ends at its
+expiry. A session lasts at most 12 hours and never beyond the key's expiry,
+and the mount ends with it. Closing a session also ends a mount that is still
+running.
 
 A refused session reports the HTTP status and the control plane's error code.
 For example, `project.offboarding` means the project is archived, and

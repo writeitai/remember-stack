@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from threading import Thread
+from threading import Timer
+from types import FrameType
 from typing import TextIO
 from urllib.parse import quote
 from uuid import UUID
@@ -23,11 +29,13 @@ from pydantic import Field
 from pydantic import SecretStr
 from pydantic import ValidationError
 
+from remember.cli_output import CommandFailure
 from remember.cli_output import failure
 from remember.connection import Connection
 from remember.connection import resolve_project
 from remember.errors import MemoryApiError
 from remember.issuer import fetch_issuer_metadata
+from remember.mcp_tools import map_error
 
 _SESSION_HINTS = {
     401: "API key refused; run `remember login`",
@@ -36,14 +44,19 @@ _SESSION_HINTS = {
 }
 # The control plane's D41 error codes, such as ``project.offboarding``.
 _ERROR_CODE = re.compile(r"[a-z][a-z0-9_.]{0,63}")
+_SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_INVALID_SESSION = "remember.dev returned an invalid mount session"
 # How long Ctrl-C waits for mountable's own unmount before terminating it.
 _INTERRUPT_GRACE_SECONDS = 10.0
+# The whole close request, however slowly the server answers.
+_CLOSE_SECONDS = 10.0
 
 
-class _MountSession(BaseModel):
+class _NewSession(BaseModel):
+    """A created session's ticket; an idempotent replay (200) carries none."""
+
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    session_id: str = Field(min_length=1)
     ticket: SecretStr = Field(min_length=1)
     expires_at: AwareDatetime
 
@@ -59,12 +72,13 @@ def _mountable() -> str:
     return executable
 
 
-def _session_error(response: httpx.Response) -> MemoryApiError:
+def _session_error(response: httpx.Response) -> CommandFailure:
     """Keep the control plane's error code; never echo other response text.
 
     The code is a validated slug, for example ``project.offboarding`` or
-    ``mount_session.key_expiring``. The status decides retryability, so a 503
-    stays retryable.
+    ``mount_session.key_expiring``. Retryability and the next action follow
+    the HTTP status alone, as for every other remember error, so a 503 stays
+    retryable; the envelope's own ``retryable`` flag is not read.
     """
     try:
         envelope = response.json().get("detail")
@@ -72,17 +86,21 @@ def _session_error(response: httpx.Response) -> MemoryApiError:
         envelope = None
     code = envelope.get("code") if isinstance(envelope, dict) else None
     hint = _SESSION_HINTS.get(response.status_code, "could not create a mount session")
-    return MemoryApiError(
-        status_code=response.status_code,
-        detail=f"remember.dev mount session failed: {hint}",
-        code=code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else None,
+    error = map_error(
+        MemoryApiError(
+            status_code=response.status_code,
+            detail=f"remember.dev mount session failed: {hint}",
+        )
     )
+    if isinstance(code, str) and _ERROR_CODE.fullmatch(code):
+        error = replace(error, code=code)
+    return CommandFailure(error=error)
 
 
 def _create_session(
     *, connection: Connection, http: httpx.Client
-) -> tuple[_MountSession, str]:
-    """Return the new session and the sessions URL that can close it."""
+) -> tuple[str, str, object]:
+    """Return the new session's ID, the URL that closes it, and its body."""
     claims = connection.claims
     if claims is None or not claims.org or connection.key is None:
         raise ValueError(
@@ -110,30 +128,57 @@ def _create_session(
     if response.status_code not in (200, 201):
         raise _session_error(response)
     try:
-        session = _MountSession.model_validate(response.json())
-        ticket = session.ticket.get_secret_value()
-        if ticket != ticket.strip() or "\n" in ticket or "\r" in ticket:
-            raise ValueError("mountable needs a single-line ticket")
-        return session, sessions
-    except (ValueError, ValidationError) as error:
-        raise ValueError("remember.dev returned an invalid mount session") from error
+        body: object = response.json()
+    except ValueError:
+        body = None
+    session_id = body.get("session_id") if isinstance(body, dict) else None
+    if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id):
+        raise ValueError(_INVALID_SESSION)
+    return session_id, f"{sessions}/{session_id}", body
 
 
-def _close_session(
-    *, sessions: str, session_id: str, key: str, http: httpx.Client
-) -> None:
-    """End the remote session with its mount; it still expires if this fails."""
+def _ticket(body: object) -> str:
+    """The single-line one-time ticket of a newly created session."""
     try:
-        response = http.delete(
-            f"{sessions}/{quote(session_id, safe='')}",
-            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
-            follow_redirects=False,
-            timeout=10.0,
-        )
-        if response.is_success:
-            return
-    except httpx.HTTPError:
-        pass
+        ticket = _NewSession.model_validate(body).ticket.get_secret_value()
+    except ValidationError as error:
+        raise ValueError(_INVALID_SESSION) from error
+    if ticket != ticket.strip() or "\n" in ticket or "\r" in ticket:
+        raise ValueError(_INVALID_SESSION)
+    return ticket
+
+
+def _close_session(*, url: str, session_id: str, key: str, http: httpx.Client) -> None:
+    """End the remote session with its mount; it still expires if this fails.
+
+    The request runs on a daemon thread so that a slow answer cannot hold the
+    CLI past the deadline; its body is never read.
+    """
+    closed: list[bool] = []
+
+    def close() -> None:
+        # Best effort: any failure, including the client closing after the
+        # deadline, is reported below as a session left open.
+        with (
+            suppress(Exception),
+            http.stream(
+                "DELETE",
+                url,
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Accept": "application/json",
+                },
+                follow_redirects=False,
+                timeout=_CLOSE_SECONDS,
+            ) as response,
+        ):
+            closed.append(response.is_success)
+
+    worker = Thread(target=close, daemon=True)
+    worker.start()
+    worker.join(_CLOSE_SECONDS)
+    if closed == [True]:
+        return
     print(
         f"remember: could not close mount session {session_id}; "
         f"run `remember mount-sessions close {session_id}`",
@@ -161,6 +206,64 @@ def _exit_code(code: int) -> int:
     return code if code >= 0 else 128 - code
 
 
+def _child_environment() -> dict[str, str]:
+    """mountable needs no remember.dev key: the ticket on stdin is enough.
+
+    This passes the environment through rather than reading configuration.
+    """
+    environment = os.environ  # noqa: TID251
+    return {
+        name: value
+        for name, value in environment.items()
+        if name.upper() != "REMEMBER_API_KEY"
+    }
+
+
+class _Interrupts:
+    """Record Ctrl-C until the mount and its session end, instead of raising.
+
+    A terminal's Ctrl-C reaches mountable too, which then unmounts on its own
+    and aborts on a second signal, so the wrapper sends none. It keeps
+    forwarding mountable's events, terminates a mountable still running after
+    the grace period, and closes the session before reporting the interrupt.
+    """
+
+    def __init__(self) -> None:
+        self.received = False
+        self._process: subprocess.Popen[str] | None = None
+        self._timer: Timer | None = None
+        self._restore: Callable[[], object] | None = None
+
+    def __enter__(self) -> _Interrupts:
+        with suppress(ValueError):  # Only the main thread receives signals.
+            previous = signal.signal(signal.SIGINT, self._interrupt)
+            self._restore = lambda: signal.signal(
+                signal.SIGINT, signal.SIG_DFL if previous is None else previous
+            )
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+        if self._restore is not None:
+            self._restore()
+
+    def watch(self, process: subprocess.Popen[str]) -> None:
+        self._process = process
+        if self.received:
+            self._arm()
+
+    def _interrupt(self, _signum: int, _frame: FrameType | None) -> None:
+        self.received = True
+        self._arm()
+
+    def _arm(self) -> None:
+        if self._process is not None and self._timer is None:
+            self._timer = Timer(_INTERRUPT_GRACE_SECONDS, self._process.terminate)
+            self._timer.daemon = True
+            self._timer.start()
+
+
 def mount(directory: str, *, connection: Connection, http: httpx.Client) -> int:
     """Report the matching mounted event immediately, then wait for unmount.
 
@@ -170,19 +273,22 @@ def mount(directory: str, *, connection: Connection, http: httpx.Client) -> int:
     """
     executable = _mountable()  # Do not mint a ticket without an installed client.
     directory = str(Path(directory).resolve())
-    session, sessions = _create_session(connection=connection, http=http)
+    session_id, url, body = _create_session(connection=connection, http=http)
     assert connection.key is not None  # _create_session requires the key.
-    try:
-        code, mounted = _run(
-            executable=executable, directory=directory, session=session
-        )
-    finally:
-        _close_session(
-            sessions=sessions,
-            session_id=session.session_id,
-            key=connection.key.get_secret_value(),
-            http=http,
-        )
+    key = connection.key.get_secret_value()
+    with _Interrupts() as interrupts:
+        try:
+            code, mounted = _run(
+                executable=executable,
+                directory=directory,
+                session_id=session_id,
+                ticket=_ticket(body),
+                interrupts=interrupts,
+            )
+        finally:
+            _close_session(url=url, session_id=session_id, key=key, http=http)
+    if interrupts.received:
+        raise KeyboardInterrupt
     if code:
         return code
     if not mounted:
@@ -195,16 +301,21 @@ def mount(directory: str, *, connection: Connection, http: httpx.Client) -> int:
 
 
 def _run(
-    *, executable: str, directory: str, session: _MountSession
+    *,
+    executable: str,
+    directory: str,
+    session_id: str,
+    ticket: str,
+    interrupts: _Interrupts,
 ) -> tuple[int, bool]:
     """Run mountable until it exits; return its exit code and whether it mounted."""
-    ticket = session.ticket.get_secret_value()
     mounted = False
     with subprocess.Popen(
         [executable, "mount", "--ticket-stdin", "--json", directory],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=_child_environment(),
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -212,6 +323,7 @@ def _run(
         assert process.stdin is not None
         assert process.stdout is not None
         assert process.stderr is not None
+        interrupts.watch(process)
         diagnostics = Thread(target=_stderr, args=(process.stderr, ticket), daemon=True)
         diagnostics.start()
         try:
@@ -241,19 +353,9 @@ def _run(
                     if event.get("path") != directory:
                         continue
                     mounted = True
-                    event["session_id"] = session.session_id
+                    event["session_id"] = session_id
                 print(_safe_line(json.dumps(event), ticket), flush=True)
             code = _exit_code(process.wait())
-        except KeyboardInterrupt:
-            # A terminal Ctrl-C reached mountable too, and mountable aborts on a
-            # second signal during its shutdown: let it unmount on its own first.
-            with suppress(subprocess.TimeoutExpired):
-                process.wait(timeout=_INTERRUPT_GRACE_SECONDS)
-            if process.poll() is not None:
-                for line in process.stdout:
-                    if line.strip():
-                        print(_safe_line(line, ticket), flush=True)
-            raise
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -272,6 +374,7 @@ def unmount(directory: str, *, machine: bool = False) -> int:
         [_mountable(), "unmount", str(Path(directory).resolve())],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL if machine else None,
+        env=_child_environment(),
         check=False,
     )
     return _exit_code(result.returncode)

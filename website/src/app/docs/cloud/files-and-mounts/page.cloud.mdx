@@ -19,8 +19,9 @@ foreground until you press Ctrl-C or run `remember unmount DIR` in another
 terminal. A document still being processed appears once it is ready. An
 archived project cannot be mounted.
 
-Each mount has its own mount session, which `remember mount` closes when the
-mount ends. A session lasts at most 12 hours and never beyond the key's expiry.
+Each mount has its own mount session, which `remember mount` tries to close
+when the mount ends. If it cannot, it prints the command that closes it, and
+the session still ends at its expiry. A session lasts at most 12 hours and never beyond the key's expiry.
 When it ends, the mount ends too; run `remember mount` again. See
 [`remember mount`](/docs/reference/cli#remember-mount) for the arguments and the
 [mount session commands](/docs/reference/cli#remember-mount-sessions) to

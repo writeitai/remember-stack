@@ -9,9 +9,10 @@ import { InputValidationError, MemoryApiError } from '../errors';
 import { bounded, responseJson, type HttpTransport } from '../http';
 import { fetchIssuerMetadata, sameOrigin } from '../issuer';
 import { utcTimestamp } from '../timestamps';
+import { mapError, ToolError } from '../tool-errors';
 import type { Arguments } from './arguments';
 import { warnIfExpiring } from './memory';
-import { failure, interrupted, json } from './output';
+import { CommandFailure, failure, interrupted, json } from './output';
 
 function invalid(detail: string): never {
   throw new InputValidationError({ detail });
@@ -73,7 +74,11 @@ async function localPath(path: string): Promise<string> {
   }
 }
 
-interface Session { ticket: string; session_id: string; sessions: string; secret: string }
+/** An issued session: its ID, the URL that closes it, and the response body. */
+interface Session { session_id: string; url: string; secret: string; body: Record<string, unknown> }
+
+const sessionId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
+const invalidSession = 'remember.dev returned an invalid mount session';
 
 const sessionHints: Record<number, string> = {
   401: 'API key refused; run `remember login`',
@@ -81,8 +86,11 @@ const sessionHints: Record<number, string> = {
   404: 'organisation or project not found, or mounts are unavailable',
 };
 
-/** Keep the control plane's error code, such as project.offboarding; never echo other response text. */
-async function sessionError(response: Response): Promise<MemoryApiError> {
+/**
+ * Keep the control plane's error code, such as project.offboarding; never echo other response text.
+ * Retryability and the next action follow the HTTP status alone, so a 503 stays retryable.
+ */
+async function sessionError(response: Response): Promise<CommandFailure> {
   let code: unknown;
   try {
     const body = await responseJson({ response });
@@ -91,11 +99,11 @@ async function sessionError(response: Response): Promise<MemoryApiError> {
   } catch {
     // A body that is not the error envelope adds nothing.
   }
-  return new MemoryApiError({
+  const mapped = mapError({ error: new MemoryApiError({
     statusCode: response.status,
     detail: `remember.dev mount session failed: ${sessionHints[response.status] ?? 'could not create a mount session'}`,
-    code: typeof code === 'string' && /^[a-z][a-z0-9_.]{0,63}$/.test(code) ? code : undefined,
-  });
+  }) });
+  return new CommandFailure(typeof code === 'string' && /^[a-z][a-z0-9_.]{0,63}$/.test(code) ? new ToolError({ ...mapped, code }) : mapped);
 }
 
 async function session(a: Arguments, http: HttpTransport): Promise<Session> {
@@ -117,26 +125,35 @@ async function session(a: Arguments, http: HttpTransport): Promise<Session> {
       headers: { Authorization: `Bearer ${secret}`, Accept: 'application/json', 'Content-Type': 'application/json' },
     });
     if (![200, 201].includes(response.status)) throw await sessionError(response);
+    let body: unknown;
     try {
-      const value = await responseJson({ response });
-      if (!object(value) || typeof value.session_id !== 'string' || !value.session_id ||
-        typeof value.ticket !== 'string' || !value.ticket || value.ticket !== value.ticket.trim() || /[\r\n]/.test(value.ticket)) {
-        throw new Error('invalid mount session');
-      }
-      utcTimestamp({ value: value.expires_at, field: 'expires_at' });
-      return { session_id: value.session_id, ticket: value.ticket, sessions, secret };
+      body = await responseJson({ response });
     } catch {
-      return invalid('remember.dev returned an invalid mount session');
+      // Reported as an invalid session below.
     }
+    if (!object(body) || typeof body.session_id !== 'string' || !sessionId.test(body.session_id)) return invalid(invalidSession);
+    return { session_id: body.session_id, url: `${sessions}/${body.session_id}`, secret, body };
   } });
 }
 
+/** The single-line one-time ticket of a newly created session; an idempotent replay (200) has none. */
+function ticketOf(body: Record<string, unknown>): string {
+  const { ticket } = body;
+  if (typeof ticket !== 'string' || !ticket || ticket !== ticket.trim() || /[\r\n]/.test(ticket)) return invalid(invalidSession);
+  try {
+    utcTimestamp({ value: body.expires_at, field: 'expires_at' });
+  } catch {
+    return invalid(invalidSession);
+  }
+  return ticket;
+}
+
 /** End the remote session with its mount; it still expires if this fails. */
-async function closeSession({ sessions, session_id, secret }: Session, http: HttpTransport): Promise<void> {
+async function closeSession({ url, session_id, secret }: Session, http: HttpTransport): Promise<void> {
   try {
     const closed = await bounded({ timeoutMs: 10000, work: async signal => {
       const response = await http.request({
-        method: 'DELETE', url: `${sessions}/${encodeURIComponent(session_id)}`, signal,
+        method: 'DELETE', url, signal,
         headers: { Authorization: `Bearer ${secret}`, Accept: 'application/json' },
       });
       await response.body?.cancel();
@@ -170,9 +187,16 @@ function safeLine(line: string, ticket: string): string {
   return line.replaceAll(ticket, '[redacted]').replaceAll(encoded, '[redacted]');
 }
 
+/** mountable needs no remember.dev key: the ticket on stdin is enough. */
+function childEnvironment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'REMEMBER_API_KEY'));
+}
+
+interface Interrupt { requested: boolean; stop: () => void }
+
 let stopMountChild: (() => void) | undefined;
 
-/** Give an active mount time to unmount and drain its output after Ctrl-C. */
+/** Give an active mount time to unmount, drain its output and close its session after Ctrl-C. */
 export function interruptMount(): boolean {
   if (!stopMountChild) return false;
   stopMountChild();
@@ -181,15 +205,34 @@ export function interruptMount(): boolean {
 
 async function mount(a: Arguments, http: HttpTransport): Promise<void> {
   warnIfExpiring();
-  const { executable, prefix } = await mountable();
+  const launcher = await mountable();
   const directory = await localPath(a.get('directory'));
   const started = await session(a, http);
-  const { session_id, ticket } = started;
-  const child = spawn(executable, [...prefix, 'mount', '--ticket-stdin', '--json', directory], { stdio: 'pipe' });
-  let forcedExit: ReturnType<typeof setTimeout> | undefined;
+  const interrupt: Interrupt = { requested: false, stop: () => undefined };
   stopMountChild = () => {
+    interrupt.requested = true;
+    interrupt.stop();
+  };
+  try {
+    await run(launcher, directory, started, interrupt);
+  } finally {
+    // The remote session ends with the mount, so a failed mount leaves none open.
+    await closeSession(started, http);
+    stopMountChild = undefined;
+  }
+  if (interrupt.requested) throw interrupted();
+}
+
+async function run({ executable, prefix }: Launcher, directory: string, started: Session, interrupt: Interrupt): Promise<void> {
+  const ticket = ticketOf(started.body);
+  const child = spawn(executable, [...prefix, 'mount', '--ticket-stdin', '--json', directory],
+    { stdio: 'pipe', env: childEnvironment() });
+  let forcedExit: ReturnType<typeof setTimeout> | undefined;
+  interrupt.stop = () => {
     if (forcedExit) return;
-    child.kill('SIGINT');
+    // mountable takes this copy of a terminal's Ctrl-C as the same request. On
+    // Windows the console delivers Ctrl-C itself, and kill() would end mountable at once.
+    if (process.platform !== 'win32') child.kill('SIGINT');
     forcedExit = setTimeout(() => child.kill('SIGKILL'), 10000);
   };
   const exited = childExit(child);
@@ -214,12 +257,12 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
       if (event.event === 'mounted') {
         if (event.path !== directory) continue;
         mounted = true;
-        event.session_id = session_id;
+        event.session_id = started.session_id;
       }
       process.stdout.write(safeLine(JSON.stringify(event), ticket) + '\n');
     }
     const code = await exited;
-    if (forcedExit) throw interrupted();
+    if (interrupt.requested) return;
     if (code) throw failure('mount_failed', `mountable exited with status ${code}.`, 'Check the mount diagnostics and local mountpoint before retrying.', code);
     if (!mounted) throw failure('mount_failed', `mountable exited without a mounted event for ${directory}.`, 'Check the local mountpoint and mount diagnostics before retrying.');
   } finally {
@@ -234,10 +277,8 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
       }
     } finally {
       clearTimeout(forcedExit);
-      stopMountChild = undefined;
+      interrupt.stop = () => undefined;
       diagnostics.close();
-      // The remote session ends with the mount, so a failed mount leaves none open.
-      await closeSession(started, http);
     }
   }
 }
@@ -245,7 +286,7 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
 async function unmount(a: Arguments, _http: HttpTransport, machine: boolean): Promise<void> {
   const { executable, prefix } = await mountable();
   const child = spawn(executable, [...prefix, 'unmount', await localPath(a.get('directory'))],
-    { stdio: ['ignore', machine ? 'ignore' : 'inherit', 'inherit'] });
+    { stdio: ['ignore', machine ? 'ignore' : 'inherit', 'inherit'], env: childEnvironment() });
   const code = await childExit(child);
   if (code) throw failure('unmount_failed', `mountable exited with status ${code}.`, 'Check that the directory is a mountpoint and rerun unmount.', code);
   if (machine) json({ unmounted: true });
