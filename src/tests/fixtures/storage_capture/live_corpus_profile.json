@@ -551,13 +551,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "38c0d6f4b1fea9d24810ef9038fef660218d7aa0e8844a26e0225da7e270dc76",
-      "source_digest": "49cd7a3f92e917da527ded1ebac6d1e14730881029ee80aa8adc788978aec700"
+      "schema_profile_digest": "e995f61897850f6a19b62d38055552c0d4ad4ed4aa07963e9b2347def546637d",
+      "source_digest": "7b86e76099357dda1ccd994a0c6e978e82f59149a163a8aafe3eef58bb33af59"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "527b5cfb27604de9ac6acce5898512b3ef9722f4cae6654bb1701d651208a6bf",
+      "classification_digest": "2b14d2ceaf54ccc9b1e56beee16235205fea16b92d562277bffa2f19f480c47c",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -1231,24 +1231,24 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "9ffb900effcc5cb02d721419f742c7717dac70787851a8c68aa7bf4abb543787",
+      "profile_digest": "69f8a93e893a97cef2ed34665d33e6aa1e09991f129331ca77424c123ee20a9f",
       "release_margin_us": 500000,
-      "schema_digest": "11abcf57240d25fb533258f33dc3eb9e7b8ea0b639da0983b7d153e645ac118c",
-      "schema_profile_digest": "38c0d6f4b1fea9d24810ef9038fef660218d7aa0e8844a26e0225da7e270dc76",
-      "source_digest": "49cd7a3f92e917da527ded1ebac6d1e14730881029ee80aa8adc788978aec700",
+      "schema_digest": "4ca730d4f20bb4b50dc51398ed8c41f0eca6c8f6577c550831479fc67004fda6",
+      "schema_profile_digest": "e995f61897850f6a19b62d38055552c0d4ad4ed4aa07963e9b2347def546637d",
+      "source_digest": "7b86e76099357dda1ccd994a0c6e978e82f59149a163a8aafe3eef58bb33af59",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "527b5cfb27604de9ac6acce5898512b3ef9722f4cae6654bb1701d651208a6bf",
+    "classification_digest": "2b14d2ceaf54ccc9b1e56beee16235205fea16b92d562277bffa2f19f480c47c",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "9ffb900effcc5cb02d721419f742c7717dac70787851a8c68aa7bf4abb543787",
-    "operator_mapping_digest": "9bb6291b1efe819ff63f25b376a764660f313d492de2a93a3188ea95209d33f8",
-    "schema_profile_digest": "38c0d6f4b1fea9d24810ef9038fef660218d7aa0e8844a26e0225da7e270dc76",
+    "native_capture_profile_digest": "69f8a93e893a97cef2ed34665d33e6aa1e09991f129331ca77424c123ee20a9f",
+    "operator_mapping_digest": "90383add65aff15eb79fe080f79bc17f5c04e2200224b86c62dc0e0b58034e6d",
+    "schema_profile_digest": "e995f61897850f6a19b62d38055552c0d4ad4ed4aa07963e9b2347def546637d",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
@@ -1722,7 +1722,7 @@
       "template_public_testimony_currency_events",
       "testimony_currency_events"
     ],
-    "head": "p9_74_0095",
+    "head": "p9_75_0096",
     "migrations": {
       "__init__.py": "6c0a82ef11830b8d5cb49eac5ac1f0d2e967699377fab1cb34d751585c97366c",
       "p0_02_0001_extensions_enums.py": "d52a438d07c205fe7645249f286f1d7a8edde1215b0298cadc69d34eb999747d",
@@ -1819,7 +1819,8 @@
       "p9_71_0092_identity_review_comments.py": "a0ded3537b9c397bb46bc2eb0f2ff89336ffdb313735649edb47c9bc3dbab468",
       "p9_72_0093_identity_outcome_indexes.py": "43f5b5c04f34e262a78099fb38b7bc34fdb2feac5d2de5a6f58a78587c8161de",
       "p9_73_0094_merge_events_recent.py": "02586baf38c47f0227e335fe18aeaa983aa170efec6c9417c3a4e972abb53b0b",
-      "p9_74_0095_document_t0_v2.py": "6148cf42ec19f7780c06afb9b0b39aaf97a751e17e4625681ff467b201b00a7a"
+      "p9_74_0095_document_t0_v2.py": "6148cf42ec19f7780c06afb9b0b39aaf97a751e17e4625681ff467b201b00a7a",
+      "p9_75_0096_claim_evidence_lookup.py": "32b479cdba3963c6e8c0ea627d7ff9beb9fa0b275828222c43ec65a914e68c69"
     },
     "records": {
       "NativeCatalogAcquisition": {

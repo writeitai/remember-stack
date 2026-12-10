@@ -77,7 +77,7 @@ def test_original_breakdown_mapping_binds_format_without_changing_terminal_versi
 def test_generated_live_profile_is_current() -> None:
     assert FIXTURE.read_text() == render()
     fixture = json.loads(FIXTURE.read_text())
-    assert fixture["schema"]["head"] == "p9_74_0095"
+    assert fixture["schema"]["head"] == "p9_75_0096"
 
 
 def test_corpus_copies_never_count_as_canonical_raw() -> None:

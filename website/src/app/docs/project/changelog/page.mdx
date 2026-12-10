@@ -24,6 +24,16 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.29 (December 2026)
+
+**Faster claim evidence lookups.** Reads of `fact_claim_evidence_live` first
+find the evidence that matches the query and then check visibility for each
+linked fact. This reduces the work needed to read the evidence for one claim.
+The upgrade applies a database view migration.
+
+Native capture operators should install the matching helpers and register a
+capture profile regenerated from this release.
+
 ## 0.22.28 (December 2026)
 
 **Fact lookups follow entity merges.** Browsing observations or relations for
