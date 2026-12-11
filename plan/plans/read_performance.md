@@ -17,8 +17,9 @@ measured against the same baseline.
    `next_page_of` resolves, every SQL entry passes the sandbox gate).
 2. UMC's export of its console statements and the engine's copy
    (`umc_console.json`), plus the UMC CI check of design §7.3 (a UMC pull
-   request). The suite A registry grows to design §7.1's coverage: every
-   filter value with every order, first and next page.
+   request). The suite A registry grows to design §7.1's coverage (no filter
+   or one filter, every order, next pages per distinct statement text), and
+   the export takes exactly those cases.
 3. The deterministic generator in `benchmarks/read_growth/`, with the checked-in
    expected row counts and checksums for 1,000, 10,000 and 100,000 documents.
 4. The harness: outcome checks, the work run through `pg_stat_statements`
@@ -55,7 +56,9 @@ listed. Later additions follow design §8.5 (owner approval).
 ## Step 3 — fixes
 
 Fix the listed violations, each removing its entry. The first stored value
-also brings the reconciliation task of design §5.2. Finishing draft PR #820
+also brings the reconciliation task of design §5.2. Each stored value's view
+switch follows design §5.2's upgrade rule: with the trigger in the same
+release, or one release after application-side maintenance. Finishing draft PR #820
 (a stored survivor mapping for the per-row merge walk) belongs here, under
 rule 0 rather than its measured-miss trigger. Console statements that
 aggregate across the deployment themselves (the observation and entity

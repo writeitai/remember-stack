@@ -27,7 +27,8 @@ replaces the patching.
 The remember.dev console's Memory pages send read-only SQL to the engine's
 `POST /query/sql` (the open query space, D87/D98). UMC's Brain checks (suite
 A, `web/prod-checks/consoleStatements.ts` in `writeitai/ultimate-memory-cloud`)
-run every statement the console can build against the Brain and judge it
+run a registry of representative statements the console can build against
+the Brain and judge each
 against half the 5-second deadline. Three Board tickets in project `remember`
 record the failures of 2026-12-11:
 
@@ -245,9 +246,12 @@ of D54's rule in `QueryEngine`: two pieces of code that each decide what a
 count means. A value maintained by the engine's own write paths, in the
 same transaction, proven equal to the view's definition and reconciled on a
 schedule, is not a second authority. It is the same authority, computed at a
-different time. Consumers, including the engine's own retrieval code, still
-read `memory_v1` and never base tables. D180 clarifies D89 that way; it does
-not drop D89's intent.
+different time. `memory_v1` stays the public and semantic authority; the
+engine's retrieval keeps consuming it, alongside the bounded internal
+lookups it already makes (for example the archive annotation in
+`surfaces/query_engine.py`), and application code still does not reconstruct
+counts or review state on its own. D180 clarifies D89 that way; it does not
+drop D89's intent.
 
 The same reasoning applies to the open query space's statements that counts
 are "never from cached claim counts" and that "a stored support-state column
@@ -272,9 +276,14 @@ a column needs before a view may read it.
 A growth guarantee needs a definite list of reads. Customers may send any
 read-only SQL; no engine can make every possible query fast. The list is:
 
-1. every statement the remember.dev console sends (UMC
-   `web/src/lib/memory/memoryQueries.ts` and `memoryChoices.ts`; UMC's suite
-   A registry already enumerates them with representative parameters);
+1. the remember.dev console's statements (UMC
+   `web/src/lib/memory/memoryQueries.ts` and `memoryChoices.ts`), as single-
+   filter shapes: each list with no filter or one filter, with every order,
+   on the first and next page, and every detail and choice statement. UMC's
+   suite A registry samples them with representative parameters today and
+   grows to this coverage. Statements combining several filters are best
+   effort: one list's builder can emit thousands of them, and only an index
+   per combination could serve every rare intersection;
 2. the four assured operations (`resolve_entity`, `claims_and_sources_context`,
    `facts_context`, `combined_context`) with representative arguments;
 3. the documented examples: the shipped `examples.*` saved queries and the
@@ -387,13 +396,15 @@ documents every claim, chunk, fact and entity would need one: about 20
 million vectors, roughly 120 GB before HNSW indexes, and many hours to build
 the indexes. No CI runner can hold that.
 
-HNSW search does not need the full set to show growth: the number of index
-entries it visits depends on its search parameter (`ef_search`), and grows
-only logarithmically with the index size. What can grow with the deployment
-is the relational work after nomination, the D142 confirmation and
-eligibility joins. So the dataset gives embeddings to a **fixed number of
-rows per target at every size** (10,000, which fits the smallest
-pull-request dataset's 11,750 chunks), spread uniformly, and keeps every other
+The growth gate does not need the full set. The relational work around
+nomination, the D142 confirmation and eligibility joins, is what this policy
+is about, and it runs against the full relational data. The ANN index's own
+work is a separate question: D142 notes that its candidate bound does not
+bound HNSW graph visits, and its scaling stays under D142's recall and
+latency qualification. So the dataset gives embeddings to a **fixed number
+of rows per target, the same at both sizes of a pair** (10,000, or every row
+of the target in the pair's small dataset if it has fewer), which holds the
+ANN index size constant between the sizes, spreads them uniformly, and keeps every other
 row at full scale. The gate then measures the confirmation and hydration
 work against the full relational data. The ANN index's own scaling stays
 under D142's recall and latency qualification (`benchmarks/p1_ranked/`).

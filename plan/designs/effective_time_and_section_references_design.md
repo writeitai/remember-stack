@@ -929,6 +929,9 @@ excludes that edition. The gate closes this without touching fact windows:
   undeclared at that belief instant. When all surviving lineages were
   periodised, it calls `versions_in_scope` with that belief instant and their
   document IDs and checks for a selected version carrying an occurrence.
+  These eligibility and clock semantics are binding; where a fact's surviving
+  evidence lineages grow with the deployment, how the check executes falls
+  under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment).
   `ContextRetrievalBudget.candidate_depth` uses the supplied `candidate_k` or
   defaults to `max(4 × k, 60)`. Evidence is hydrated after confirmation and only
   from in-scope claims.

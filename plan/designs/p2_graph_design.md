@@ -239,7 +239,9 @@ filter applies.
 The one-hop read cannot stop itself after a work budget, so it begins with a
 separate static, indexed, tenant-and-anchor-first relational guard in
 the same read-only repeatable-read transaction. The guard expands the anchor's
-merge membership, probes both raw relation endpoint indexes, counts temporal-
+merge membership (read-time redirect expansion in the shipped execution; under
+[D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) a stored survivor mapping indexed by survivor may supply it), probes both
+raw relation endpoint indexes, counts temporal-
 and-predicate-eligible candidate rows, and uses a `budget + 1` limit. Counting
 before the graph views remove missing provenance is deliberately conservative:
 those rows are still possible rewrite work. The graph role receives only the

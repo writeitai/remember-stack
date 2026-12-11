@@ -155,6 +155,16 @@ A stored value may be read by a view only when all three hold:
    starting cadence is daily; a migration that introduces a stored value also
    backfills it.
 
+**Upgrades (D160).** The previous release keeps writing while a release's
+migrations run, so a view may read a stored value only once every writer
+that can run against the database maintains it and the backfill is complete.
+Maintenance by a database trigger covers the previous release's writes too,
+so the migration can create the trigger, backfill and switch the view
+together. Maintenance in application code takes two releases: the first
+maintains and backfills the value while the view still computes it, and the
+second switches the view once the first is the oldest release still
+writing.
+
 ### 5.3 Why write time, and why not materialized views
 
 Writes are asynchronous pipeline work with no interactive deadline. Reads are
@@ -215,15 +225,26 @@ evidence lineages, a predicate's relations) is stored.
 
 The catalog lists every supported read pattern:
 
-1. every SQL statement shape the remember.dev console sends (UMC
-   `web/src/lib/memory/memoryQueries.ts` and `memoryChoices.ts`), as
-   enumerated by UMC's Brain-checks suite A registry
-   (`web/prod-checks/consoleStatements.ts`). For each list, the registry
-   covers every value of every filter, each combined with every order the
-   list offers, on the first page and on the next page, and a text term that
-   matches nothing and one that matches most rows. Registry-only probes the
-   console never sends (the statement that finds the heaviest document) are
-   not exported;
+1. the remember.dev console's supported statement shapes (UMC
+   `web/src/lib/memory/memoryQueries.ts` and `memoryChoices.ts`), exported
+   from UMC's Brain-checks suite A registry
+   (`web/prod-checks/consoleStatements.ts`):
+   - every detail and choice statement;
+   - for each list, every order with no filter, and every value of every
+     filter alone with every order. A filter is one control set away from
+     its default. Its values are: each status choice; each date field with a
+     lower bound, an upper bound or both; each file type; each tag mode with
+     the role tags; a text term that matches nothing and one that matches
+     most rows; and for relations, each validity mode, a predicate and an
+     entity;
+   - a next page for each distinct statement text among these, bound to the
+     value with the most qualifying rows (values that differ only in a bound
+     parameter share a statement text).
+
+   The registry today samples representative cases and a few combinations;
+   it grows to this coverage, and the export contains exactly the cases with
+   at most one filter. Registry-only probes the console never sends (the
+   statement that finds the heaviest document) are not exported;
 2. the four assured operations — `resolve_entity`,
    `claims_and_sources_context`, `facts_context`, `combined_context` — with
    representative arguments, including each temporal mode and an
@@ -240,7 +261,7 @@ The catalog lists every supported read pattern:
 **Combined filters.** The console's builders append each filter
 independently, so one list can emit thousands of distinct statements (the
 documents list alone combines a text term, three date fields with either or
-both bounds, four statuses, fourteen file types, three tag modes, three
+both bounds, five status choices, fifteen file types, three tag modes, three
 orders and a cursor). The supported shapes are each filter alone with every
 order. A statement that combines two or more filters is best effort, like
 ad-hoc SQL: an index can serve one filter together with the order, but the
@@ -390,20 +411,25 @@ reviewed generator change.
 2% of documents archived, 1% forgotten and hidden but not yet swept (the
 fail-closed case), 2.5% with a superseded earlier version, 18% of entities
 merged away (the Brain's merge events per survivor), and facts with ended
-validity and invalidated belief. Every share has a floor of 60 rows, so any
-filtered list with a next-page entry has a full page and its lookahead row
-at the smallest size.
+validity and invalidated belief.
+
+**Floors.** Every value bound to a next-page entry has at least 60
+qualifying rows at the smallest size, so its first page is full and has its
+lookahead row: for example at least 60 archived documents, 60 documents
+carrying both role tags, 60 relations of the role predicate and 60 of
+`hub_entity`. The generator asserts every floor. The pull-request pair cannot
+shrink below the size at which the floors hold.
 
 **Vectors.** A fixed number of rows per embedded target (claims, chunks,
 facts, entities) carries a deterministic 1,536-dimensional embedding: 10,000
 per target, or every row of the target in the pair's small dataset if it has
 fewer, and the same number at both sizes of a pair, spread uniformly. Full
-vectors at 100,000
-documents would be about 120 GB before indexes. HNSW search work depends on
-its search parameter and grows only logarithmically with the index; the
-relational work after nomination is what can grow with the deployment, and
-it runs against full-size data. The ANN index's own scaling stays under
-D142's recall and latency qualification.
+vectors at 100,000 documents would be about 120 GB before indexes. The fixed
+sample holds the ANN index's size constant between the two sizes, so the
+gate tests the relational work around nomination (D142's confirmation and
+eligibility joins), which runs against full-size data. The ANN index's own
+work is not bounded by the candidate limit (D142) and stays under D142's
+recall and latency qualification.
 
 **Derived values.** The generator writes source rows directly, then derives
 everything the write paths maintain (D54's cached counts, the search
@@ -430,7 +456,9 @@ server runs nothing else.
 
 - **Outcome.** Before a run counts, its result must be the expected one: a
   successful result with rows as the entry's `expect` says, and for a
-  next-page entry a continuation whose first row follows the cursor. A
+  next-page entry a page whose first row is the first page's lookahead row
+  (on the static fixture nothing moves between the two reads, so any other
+  first row means the continuation skipped or repeated rows). A
   timeout or deadline boundary is a gate failure of that run (below). Any
   other outcome, an error, a quota refusal, missing rows or a missing
   cursor, is "not measured" and fails the run outright: it is a fixture or
@@ -458,9 +486,13 @@ server runs nothing else.
   for diagnosis. The executor's public explain path, which substitutes
   placeholder rows for the bridge, is not used.
 - **Latency run.** At the large size of the reference pair, with
-  `auto_explain` off and the production interactive limits unchanged, the
-  harness times 20 executions and takes the 95th percentile (nearest rank).
-  A timeout in this run fails the time gate as "over the deadline".
+  `auto_explain` off and the production interactive statement limits
+  unchanged, the harness times 20 executions and takes the 95th percentile
+  (nearest rank). The per-principal rate quota (statement-seconds per
+  minute) is disabled for the harness's principal: it limits how often a
+  principal may read, not how long one read takes, and twenty slow samples
+  in a row would otherwise exhaust it. A timeout in this run fails the time
+  gate as "over the deadline".
 
 The CI PostgreSQL start script preloads only the engine's own extensions
 today; the read-growth jobs add these two libraries to their server.
@@ -506,9 +538,10 @@ is fixed in that pull request. A new pattern must pass.
 Read-affecting paths are one list in `.github/ci/changed-scope.sh`, shared by
 the pull-request selection and the release check: migrations; every module
 that composes SQL a supported read runs (today `spine/query_space/`,
-`spine/retrieval_eligibility.py`, `core/text_scope.py`,
-`core/document_filters.py`, `surfaces/query_sandbox/`,
-`surfaces/query_engine.py` and the P1 search adapters); the PostgreSQL image
+`spine/retrieval_eligibility.py`, `spine/postgres_graph_sql.py`,
+`core/text_scope.py`, `core/document_filters.py`, `surfaces/query_sandbox/`,
+`surfaces/query_engine.py`, `surfaces/graph_queries.py` and the P1 search
+adapters); the PostgreSQL image
 and server configuration (`Dockerfile.postgres`,
 `.github/ci/start-postgres.sh`); the docs site's pages with runnable reads;
 the catalog, the generator and the harness. A pull request that adds a module
@@ -522,8 +555,9 @@ runner or a UMC-side job on the private pool is an owner decision. The scale
 is not reduced to make it fit.
 
 Each run publishes a JSON report and a Markdown summary: per pattern, the
-work at both sizes, the ratio, the p95, the verdict and any known-violation
-ticket.
+work at both sizes (or "above the cap"), the ratio, the p95 (or "over the
+deadline"; not measured in the pull-request pair), the verdict and any
+known-violation ticket.
 
 ## 9. Rule 6 — production telemetry backstop
 

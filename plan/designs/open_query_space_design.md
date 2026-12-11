@@ -671,10 +671,11 @@ of distinct `doc_id` rows in `evidence_lineage` for the `supports` and
 `current` or `withdrawn`. Their value is exactly the deployed definition
 (`p9_48_0069`, amended by `p9_55_0076` for D159): `withdrawn` iff a
 `review_queue` row in the fact's deployment has `item_kind =
-'support_withdrawn'`, status `pending` or `deferred`, the fact's kind and ID
-in its candidate, and the candidate claim's document is not archived (a
-review on an archived document's claim is moot while archived); otherwise
-`current`. A view may read it from a stored column only when that column is
+'support_withdrawn'`, status `pending` or `deferred`, and the fact's kind
+and ID in its candidate, unless the candidate's claim ID resolves to a claim
+whose document is archived (a review on an archived document's claim is moot
+while archived; a review whose claim or document cannot be found still
+counts); otherwise `current`. A view may read it from a stored column only when that column is
 maintained in the same transaction as every change to those queue rows and
 every archive or unarchive of such a claim's document, parity-tested against
 this definition and reconciled ([D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)); a stored support-state column that can
