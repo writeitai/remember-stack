@@ -87,7 +87,8 @@ Every supported read pattern satisfies all of these:
    entity's mention count grows with the deployment, so computing it at read
    time on the hub's detail page violates this rule.
 4. **Indexable filters and orders.** A value a read sorts, filters or joins on
-   exists in an index before the read starts. A filter whose matching rows are
+   is a stored, indexed value before the read starts, or a comparison of one
+   with the statement's evaluation instant (D41). A filter whose matching rows are
    rare must be served by an index that finds them directly, not by walking
    another order until a page fills.
 
@@ -111,6 +112,13 @@ Counts, liveness or visibility, survivor IDs and current-version pointers,
 and any other derived value a supported read filters, sorts or joins on, or
 shows on a row when computing it would violate rule 1. Each stored value is
 indexed for the reads that use it.
+
+A stored value never depends on the instant a read evaluates. A fact or
+version can become current when its validity interval starts, with no write.
+Such currency stays a read-time comparison of stored, indexed temporal inputs
+(validity and transaction-time endpoints, effective periods) with the
+statement's one evaluation instant (D41); what is stored is everything that
+changes only when something is written.
 
 Prefer stored values whose maintenance touches a bounded number of rows per
 change. For example, a mapping from each merged entity to its survivor
@@ -136,7 +144,7 @@ A stored value may be read by a view only when all three hold:
    (`src/rememberstack/spine/query_space/d48_deletion_matrix.json`) and merge
    chains, and assert that the stored value equals the oracle after each one.
    A migration that introduces a stored value also proves, on the synthetic
-   datasets of §7, that every affected view returns the same rows before and
+   datasets of §8.2, that every affected view returns the same rows before and
    after.
 3. **Scheduled reconciliation.** An engine maintenance task recomputes each
    stored value from its authority in bounded keyset batches, repairs any
@@ -150,8 +158,9 @@ A stored value may be read by a view only when all three hold:
 ### 5.3 Why write time, and why not materialized views
 
 Writes are asynchronous pipeline work with no interactive deadline. Reads are
-interactive under a 5-second deadline shared by people and agents (open query
-space §4.3). Moving the work to the write side puts it where time is cheap,
+interactive: open SQL runs under a 5-second default statement timeout (open
+query space §4.3), and the assured operations under their own configured
+deadlines, for people and agents alike. Moving the work to the write side puts it where time is cheap,
 and an index on the stored value makes the read proportional to the page.
 The extra write work is bounded by what a change touches: one document's
 mentions and evidence, one merge cluster.
@@ -162,11 +171,13 @@ breaks D48 and D159.
 
 ### 5.4 What may still be computed at read time
 
-A value may be computed at read time only when both hold:
+Two kinds of read-time computation remain:
 
-- it is displayed on a returned row and not used to sort, filter or join; and
-- the set it aggregates cannot grow with the deployment: the rows of one
-  document, the links of one claim.
+- comparisons of stored, indexed values with the evaluation instant (§5.1),
+  which may filter and sort; and
+- display-only values on a returned row, not used to sort, filter or join,
+  whose input cannot grow with the deployment: the rows of one document, the
+  links of one claim.
 
 Anything aggregated across documents (an entity's mentions, a fact's
 evidence lineages, a predicate's relations) is stored.
@@ -186,8 +197,11 @@ evidence lineages, a predicate's relations) is stored.
   order, the engine adds it under the existing additive rule (open query
   space §3.2: a nullable column at the end of a view, or a new view), which
   rolls the manifest hash. Existing columns keep their meaning.
-- Consumers, including the engine's own assured operations, still read
-  `memory_v1` and never base tables (D83).
+- `memory_v1` stays the public and semantic authority. The engine's assured
+  operations keep consuming it (D83); their existing bounded internal
+  lookups, such as archive annotation, are unchanged, and D89's prohibition
+  on application code independently reconstructing counts or review state
+  stays.
 - **D89 clarified.** D89 forbids application code from reconstructing
   evidence counts or review state from base tables, so that no second,
   drifting authority appears in `QueryEngine`. A stored value maintained by
@@ -207,21 +221,33 @@ The catalog lists every supported read pattern:
    (`web/prod-checks/consoleStatements.ts`). For each list, the registry
    covers every value of every filter, each combined with every order the
    list offers, on the first page and on the next page, and a text term that
-   matches nothing and one that matches most rows. Filters are varied one at
-   a time, not as a cross product: each filter is an independent condition
-   that rule 1 requires to be index-served on its own. Registry-only probes
-   the console never sends (the statement that finds the heaviest document)
-   are not exported;
+   matches nothing and one that matches most rows. Registry-only probes the
+   console never sends (the statement that finds the heaviest document) are
+   not exported;
 2. the four assured operations — `resolve_entity`,
    `claims_and_sources_context`, `facts_context`, `combined_context` — with
    representative arguments, including each temporal mode and an
    entity-scoped call;
 3. the documented examples: the shipped `examples.*` saved queries and every
-   complete SQL statement the docs site offers to run (today the SQL guide
-   and the query-space reference; function signatures are not statements).
+   runnable read the docs site shows, in its guides and in its CLI, SDK and
+   query-space references, except examples written to show a rejection.
    Examples follow rule 1 like any supported read. A statement used only to
    learn the deployment ID from the result envelope reads one bounded row,
-   not `count(*)` over a whole view.
+   not `count(*)` over a whole view, and an example that aggregates the whole
+   deployment is rewritten to a bounded scope (one entity, one document).
+   Until rewritten, such examples are known violations (§8.5).
+
+**Combined filters.** The console's builders append each filter
+independently, so one list can emit thousands of distinct statements (the
+documents list alone combines a text term, three date fields with either or
+both bounds, four statuses, fourteen file types, three tag modes, three
+orders and a cursor). The supported shapes are each filter alone with every
+order. A statement that combines two or more filters is best effort, like
+ad-hoc SQL: an index can serve one filter together with the order, but the
+intersection of independent filters can be rare in ways no bounded set of
+indexes serves; it would take an index per combination. Such a statement
+runs under the interactive limits, and a timeout shows as the deadline error
+the console already handles.
 
 The console is one consumer of the public query surface, not part of the
 engine (`CLAUDE.md` Rule 3). Its statements are listed because they are known
@@ -249,13 +275,14 @@ is JSON. Each entry has:
 | `sql`, `parameters` | for `sql`: the exact statement and its parameter list |
 | `operation`, `arguments` | for `operation`: the operation name and its arguments |
 | `saved_query`, `parameters` | for `saved_query`: the example's name and parameters |
-| `next_page_of`, `page_by` | for a next-page entry: the first-page entry and the column whose last value, with `sort_key`, continues the list |
-| `expect` | `rows` (a list returns a full first page, so a next page exists; an operation returns at least one item) or `empty` (a term that matches nothing) |
+| `next_page_of`, `page_by`, `page_size` | for a next-page entry: the first-page entry, the ID column that, with `sort_key`, continues the list, and the number of rows a page shows (the console fetches one more as lookahead) |
+| `expect` | `rows` (at least one row or item), `more` (a list whose first page has its lookahead row, so a next page exists) or `empty` (a term that matches nothing) |
 
 A parameter or argument is either a literal or `{"role": "<name>"}`: a
 representative row the synthetic dataset supplies (§8.2), such as
 `hub_entity` or `heaviest_document`. Next-page entries use the roles
-`after_sort` and `after_id`, filled from the first page's last row. Each
+`after_sort` and `after_id`, filled from the last displayed row of the first
+page (row `page_size`, not the lookahead row). Each
 `sql` entry's typed hash, the value the executor computes from the
 normalized statement and its parameters' type families, is computed when the
 catalog is loaded; it is never stored.
@@ -287,12 +314,15 @@ Some console statements aggregate across the deployment themselves, for
 example sorting observations by a count of distinct evidence claims computed
 in the statement. Making the views thin cannot fix those. The order is:
 
-1. The engine stores the value and exposes it (§6); the console's new
-   statement enters the catalog and must pass.
-2. The shipped statement stays in the catalog, as a known violation, while
-   the console still sends it.
-3. When the console stops sending it, the export drops it and the engine
-   removes its catalog entry and its known-violation entry.
+1. The engine stores the value and exposes it (§6). The console's statement
+   does not change yet; it stays a known violation.
+2. An engine pull request replaces that entry in `umc_console.json` with the
+   console's new statement, exported from the UMC branch under the same ID.
+   The new statement must pass, and the known-violation entry is removed.
+3. UMC merges the console change once the engine release that exposes the
+   value serves every Project. Its sync check now passes. Until it deploys,
+   the console still sends the old statement, which is briefly outside the
+   catalog; it was a known violation already.
 
 ## 8. Rule 5 — test growth, not milliseconds
 
@@ -337,7 +367,7 @@ synthetic text. Real or customer data is never used.
 | observations | 76 |
 | relations | 13.3 |
 | evidence links per fact | 1.0 |
-| tag assignments (7 tags) | 2.0 |
+| tag assignments | 2.0 |
 
 **Shapes.** Most rows follow a skewed distribution with these fixed points.
 Sizes and shares here and below are starting points; changing one is a
@@ -352,7 +382,7 @@ reviewed generator change.
 | `merged_entity` | merged into `hub_entity` through a chain of three redirects |
 | `hub_observation` | an observation about `hub_entity` with evidence from 1% of documents |
 | `relation`, `predicate` | the most recently ingested relation of `hub_entity`, and its predicate, one of 100 |
-| `tags` | two of the 7 tags |
+| `tags` | two of 60 tags (the Brain has 7; 60 lets the tag list have a next page) |
 | `claim`, `chunk` | the first claim of `heaviest_document`, and its chunk |
 | `today` | a fixed instant after all synthetic data |
 
@@ -360,12 +390,15 @@ reviewed generator change.
 2% of documents archived, 1% forgotten and hidden but not yet swept (the
 fail-closed case), 2.5% with a superseded earlier version, 18% of entities
 merged away (the Brain's merge events per survivor), and facts with ended
-validity and invalidated belief.
+validity and invalidated belief. Every share has a floor of 60 rows, so any
+filtered list with a next-page entry has a full page and its lookahead row
+at the smallest size.
 
 **Vectors.** A fixed number of rows per embedded target (claims, chunks,
 facts, entities) carries a deterministic 1,536-dimensional embedding: 10,000
-per target at every size (no smaller than the smallest pull-request
-dataset's chunk count), spread uniformly. Full vectors at 100,000
+per target, or every row of the target in the pair's small dataset if it has
+fewer, and the same number at both sizes of a pair, spread uniformly. Full
+vectors at 100,000
 documents would be about 120 GB before indexes. HNSW search work depends on
 its search parameter and grows only logarithmically with the index; the
 relational work after nomination is what can grow with the deployment, and
@@ -379,8 +412,7 @@ the same SQL those paths and the reconciliation task run, applied set-wise.
 It never writes hand-made approximations of derived values. It finishes with
 `VACUUM (ANALYZE)`, and the parity check of §5.2 runs on the result. Both
 sizes span the same number of monthly partitions, so the gate measures
-growth with size; growth with the number of partitions is found by rule 0
-reasoning.
+growth with size (partition-probe overhead is outside this design, §14).
 
 **Checks.** The generator records the row count and a checksum of every
 base table it writes. The expected values for each size are checked in; a
@@ -397,11 +429,13 @@ assured operations, with the deterministic test embedder. The measurement
 server runs nothing else.
 
 - **Outcome.** Before a run counts, its result must be the expected one: a
-  successful result, no error, quota refusal or deadline boundary envelope,
-  and rows as the entry's `expect` says. A next-page entry needs its first
-  page's last row. Otherwise the pattern is "not measured", which fails the
-  run like a gate failure, so an empty index or a refused read cannot pass as
-  a fast one.
+  successful result with rows as the entry's `expect` says, and for a
+  next-page entry a continuation whose first row follows the cursor. A
+  timeout or deadline boundary is a gate failure of that run (below). Any
+  other outcome, an error, a quota refusal, missing rows or a missing
+  cursor, is "not measured" and fails the run outright: it is a fixture or
+  infrastructure fault, and an empty index or a refused read must never pass
+  as a fast one.
 - **Work run.** The server loads `pg_stat_statements` with `track = top`,
   `track_utility = on` and `track_planning = on`. The harness runs a pattern
   once to warm it and fill its roles, resets the statistics, runs it again and
@@ -415,8 +449,8 @@ server runs nothing else.
   run uses a benchmark limits profile, available only to the harness: the
   interactive limits with a 120-second statement timeout and operation
   deadline, graph SQL included, and no quota, so the work of a slow pattern
-  can still be counted. A pattern that exceeds 120 seconds fails as "work
-  above the cap".
+  can still be counted. A pattern that exceeds 120 seconds fails the growth
+  gate as "work above the cap", with no work number recorded.
 - **Plans.** During the work run the server also loads `auto_explain`
   (`log_min_duration = 0`, `log_analyze`, `log_buffers`,
   `log_nested_statements`, JSON), so the plans of the statements actually
@@ -426,6 +460,7 @@ server runs nothing else.
 - **Latency run.** At the large size of the reference pair, with
   `auto_explain` off and the production interactive limits unchanged, the
   harness times 20 executions and takes the 95th percentile (nearest rank).
+  A timeout in this run fails the time gate as "over the deadline".
 
 The CI PostgreSQL start script preloads only the engine's own extensions
 today; the read-growth jobs add these two libraries to their server.
@@ -449,7 +484,8 @@ than the reference.
 `src/rememberstack/spine/query_space/workload/known_violations.json` maps a
 pattern ID to the Board ticket that tracks its fix, and the pairs and gates
 it fails. A listed pattern that fails a listed gate in a listed pair does not
-fail the run. Any other failure does. In the reference pair, a listed pattern
+fail the run, whether it failed by measurement or by timing out. Any other
+failure does, and a "not measured" outcome is never listed. In the reference pair, a listed pattern
 that now passes also fails the run until its entry is removed, so fixed
 entries cannot linger.
 
@@ -463,9 +499,20 @@ is fixed in that pull request. A new pattern must pass.
 
 | Trigger | Pair | Effect |
 |---|---|---|
-| A pull request changing read-affecting paths: migrations, `memory_v1` and helper view sources, `spine/query_space/`, `surfaces/query_sandbox/`, `surfaces/query_engine.py`, the P1 search adapters, the PostgreSQL image and server configuration (`Dockerfile.postgres`, `.github/ci/start-postgres.sh`), the docs site's SQL pages, the catalog, the generator or the harness | pull-request pair; growth gate | a hard lane of the required `PR gate`: `.github/ci/changed-scope.sh` gains a read-growth output, and the PR gate requires the job when it is selected, as it does for Quality and Unit |
+| A pull request changing a read-affecting path (below) | pull-request pair; growth gate | a hard lane of the required `PR gate`: `.github/ci/changed-scope.sh` gains a read-growth output, and the PR gate requires the job when it is selected, as it does for Quality and Unit |
 | Nightly on `main` | reference pair; growth and time gates | failures alert like other nightly failures |
-| Release | reference pair; growth and time gates | the release workflow's publish jobs depend on a job that finds a passing reference run on the release's `source_sha`, or on an ancestor of it with no read-affecting path changed since, and otherwise runs the reference pair on `source_sha` |
+| Release | reference pair; growth and time gates | the release workflow's publish jobs depend on a job that takes the newest completed reference run on the release's `source_sha` or on an ancestor of it with no read-affecting path changed since. That run must have passed; an older pass never overrides a newer failure. Without such a run, the job runs the reference pair on `source_sha` |
+
+Read-affecting paths are one list in `.github/ci/changed-scope.sh`, shared by
+the pull-request selection and the release check: migrations; every module
+that composes SQL a supported read runs (today `spine/query_space/`,
+`spine/retrieval_eligibility.py`, `core/text_scope.py`,
+`core/document_filters.py`, `surfaces/query_sandbox/`,
+`surfaces/query_engine.py` and the P1 search adapters); the PostgreSQL image
+and server configuration (`Dockerfile.postgres`,
+`.github/ci/start-postgres.sh`); the docs site's pages with runnable reads;
+the catalog, the generator and the harness. A pull request that adds a module
+of that kind adds it to the list (§10).
 
 The repository is public, so its jobs run on GitHub-hosted runners (free for
 public repositories; the writeitai self-hosted pool refuses them). The
@@ -487,7 +534,8 @@ watches the same patterns:
   typed hash the executor already computes; catalog entries that share a
   typed hash (a no-match and a common text term bound to the same statement)
   form one telemetry group, named by the smallest entry ID among them. A
-  saved query is recognised by its name. An assured operation is recognised
+  saved query is recognised by its namespace and name where the open-query
+  facade runs it. An assured operation is recognised
   by its name only, so its variants form one group, `operation.<name>`. No
   SQL text or parameter value is kept or sent.
 - **Summary.** Each engine process keeps, per deployment and group, two
@@ -499,8 +547,13 @@ watches the same patterns:
 - **Alert.** When the hour closes, each over-budget deployment and group
   logs one ERROR with the stable code `read_pattern_over_budget` (D158),
   carrying the group, the two counts and the deployment ID, and the counters
-  are discarded. A deployment served by several processes may produce one
-  record per process. 2,500 ms is half the 5-second deadline.
+  are discarded. 2,500 ms is half the 5-second deadline.
+- **Per process.** Each process judges its own share of a deployment's reads.
+  With several processes, one can alert on a slow read that a
+  deployment-wide p95 would absorb. A false alert costs a look at a pattern
+  that was slow at least once; combining counts would need shared state
+  across processes, which a backstop to the synthetic gate does not
+  justify.
 - **Delivery** is the operator's (D158). A self-hoster's handler receives the
   whole record. remember.dev's production error reports send the stable code
   in metadata detail and never customer identifiers such as the deployment
@@ -523,7 +576,9 @@ same for the console. A reviewer asks:
    keyset-paged?
 3. Does every new stored value meet §5.2, with its parity tests and
    reconciliation?
-4. Is every new console statement, operation shape or documented example in
+4. Does a new module that composes SQL for a supported read join the
+   read-affecting path list (§8.6)?
+5. Is every new console statement, operation shape or documented example in
    the catalog, passing §8?
 
 ## 11. Failure and recovery
@@ -541,7 +596,9 @@ same for the console. A reviewer asks:
 
 - No new grants. Stored values live in the private schema; views read them
   as the view owner, exactly as they read base tables today.
-- Telemetry carries pattern IDs, timings and counts only.
+- Telemetry carries telemetry groups, counts and the deployment ID, never
+  SQL text or parameter values; the hosted runtime forwards no deployment ID
+  (§9).
 - The catalog contains the console's SQL, which the browser already exposes,
   and no data. The synthetic datasets contain no real or customer data.
 
@@ -559,7 +616,13 @@ same for the console. A reviewer asks:
 
 ## 14. Non-goals
 
-- Guarantees for arbitrary customer SQL outside the catalog.
+- Guarantees for arbitrary customer SQL outside the catalog, including
+  console statements that combine two or more filters (§7.1).
+- Partition-probe overhead. D153 accepts linear monthly-partition probes for
+  UUID lookups without a partition coordinate (D23's D153 amendment). That
+  overhead grows with how many months a deployment retains, not with how
+  much it holds, so it is outside this design and stays under D153's own
+  measurement.
 - Materialized views, result caches in front of the engine, a longer
   deadline, `security_barrier` or row-level security as performance tools
   (analysis §5).
@@ -574,9 +637,9 @@ same for the console. A reviewer asks:
   optimization; it is no longer the scaling strategy for values that reads
   sort, filter or join on.
 - **D153** — its rejection of persisted activity flags and visibility
-  projections, its read-time counts and its accepted linear partition probes
-  no longer bind where rule 1 needs stored values; its eligibility,
-  provenance and correctness boundaries stay.
+  projections and its read-time counts no longer bind where rule 1 needs
+  stored values; its eligibility, provenance, partition-probe and
+  correctness boundaries stay.
 - **D163** — its per-row recursive survivor walk is replaced by a stored
   survivor mapping under §5.2; evidence-first eligibility stays.
 - **D154** — already requires keyset pagination for browse lists.

@@ -404,7 +404,9 @@ saved queries for revalidation before publishing the new hash. It also rolls
 the current benchmark surface pin; recorded run identities remain unchanged.
 
 Entity membership checks start at the candidate terminal ID and walk its
-absorbed members through the indexed `merged_into` links. Each member's
+absorbed members through the indexed `merged_into` links (D153's execution;
+under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) a stored survivor mapping maintained under D180's contract may
+replace the walk with the same membership). Each member's
 unsuperseded decisions are selected by the entity index inside a lateral
 `OFFSET 0` fence before joining mentions and visible source coordinates.
 The latest unsuperseded decision still wins by `(decided_at, decision_id)`;
@@ -716,12 +718,10 @@ an explicit boundary, never proof of absence.
 
 Entity provenance follows actual recorded decision/mention/chunk/version/
 ready-reading coordinates; any ready historical reading may establish entity
-visibility even with zero current mention counts. In D153's execution,
-UUID-only monthly-partition probes retain explicit linear partition fanout,
-which D180 treats as a growth defect for supported reads. D153 adds no guessed
-time bound, global visibility cache, persisted activity flag or unbounded
-exact fallback; guessed time bounds stay forbidden. A stored liveness value or
-partition locator is allowed under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)'s maintenance
+visibility even with zero current mention counts. UUID-only monthly-partition
+probes retain explicit linear partition fanout. D153 adds no guessed time
+bound, global visibility cache, persisted activity flag or unbounded exact
+fallback. A stored liveness value is allowed under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)'s maintenance
 contract ([read performance §5.2](read_performance_design.md#52-the-maintenance-contract)), never as an unmaintained cache.
 Private facts retain the actual D140 carried-claim evidence and D54 lineage
 counts. Source/presentation authority is authored once; the runtime endpoint

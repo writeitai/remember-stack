@@ -77,9 +77,11 @@ helpers, with the date each migration was added:
 | 2026-12-10 | UMC #1630: rework the console's document detail after a timeout |
 
 At least 22 migrations so far create or replace a `memory_v1` view or one of
-its private helpers. Each fix was correct for the plan it addressed. None
-of them changed how the work grows with data, and none added a check that
-would catch the next case before a user does.
+its private helpers. Each fix was correct for the plan it addressed, and
+some removed a real source of amplification (D163 stopped probing unrelated
+chunks for every candidate). None removed the per-row derived values that
+make sorted and hub reads grow with the deployment, and none added a check
+that would catch the next case before a user does.
 
 ## 3. Where the cost comes from
 
@@ -446,7 +448,7 @@ by any sink today, and the hosted runtime sends only coded error reports
 (UMC D107). The simplest backstop that fits both is engine-side: the engine
 recognises a catalog pattern by the typed hash its executor already computes
 (no SQL text is kept or sent), keeps two hourly counters per deployment and
-pattern group in memory (reads, and reads over 2,500 ms; p95 exceeds
+pattern group in each process's memory (reads, and reads over 2,500 ms; p95 exceeds
 2,500 ms exactly when more than 5% of reads do), and logs one coded ERROR
 (D158) for an over-budget hour. What production can tell apart is coarser
 than the catalog: entries that bind the same statement to different terms
@@ -473,11 +475,12 @@ changes.
 |---|---|---|
 | D89 | "Application code may not reconstruct evidence counts or review state" is clarified: engine-maintained stored values under D180's contract are part of the single authority. | Retained operations read `memory_v1`; no second authority in application code. |
 | D149 | Read-time demand pruning is no longer the scaling strategy for values that reads sort, filter or join on; those are stored. | Pruning unrequested statistics stays a valid optimization; request embedding reuse is unchanged. |
-| D153 | The rejection of persisted activity flags and visibility projections, demand-prunable read-time counts and accepted linear monthly-partition probe overhead no longer bind where a supported read's work would grow; stored values are allowed and expected under D180's contract. | Shared eligibility, provenance order, the endpoint rule, the ban on guessed time bounds and all correctness boundaries. |
+| D153 | The rejection of persisted activity flags and visibility projections and demand-prunable read-time counts no longer bind where a supported read's work would grow; stored values are allowed and expected under D180's contract. | Shared eligibility, provenance order, the endpoint rule, the accepted partition-probe overhead (it grows with a deployment's age, not its size), the ban on guessed time bounds and all correctness boundaries. |
 | D163 | The per-row recursive survivor walk for each stored endpoint is replaced by a stored survivor mapping under D180's contract. | Evidence-first eligibility, endpoint semantics, deployment-keyed lookups. |
 | Open query space design §3.3 and §9 gate 4 | The "Counts" row and the stored support-state rule now permit stored values under D180's contract, maintained with every queue change and every archive or unarchive (D159); a value that can drift stays forbidden. | D41/D48/D54/D159 semantics, the view surface and manifest rules. |
-| P1 search design §8.2 and §8.7 | "No counts are cached", the persisted-activity-flag exclusion and the linear partition fanout now state what D153 built and refer to D180. | Ranking, nomination and confirmation contracts. |
-| Shared retrieval eligibility design (banner, §3, §4.1, §4.3, §5, §6.1, §8, §9) | Each clause that forbids a persistent projection, prescribes read-time counts, accepts linear partition probes or prescribes the per-endpoint recursive walk now distinguishes the shipped execution from D180's contract. | Eligibility, provenance order, endpoint semantics, no guessed time bounds. |
+| P1 search design §8.2 and §8.7 | "No counts are cached", the absorbed-member walk and the persisted-activity-flag exclusion now state what D153 built and refer to D180. | Ranking, nomination and confirmation contracts; partition fanout. |
+| Shared retrieval eligibility design (banner, §3, §4.1, §4.3, §8) | Each clause that forbids a persistent projection, prescribes read-time counts or prescribes the per-endpoint recursive walk now distinguishes the shipped execution from D180's contract. | Eligibility, provenance order, endpoint semantics, partition-probe overhead, no guessed time bounds. |
+| P2 graph design (private entity node view) and registries design (redirect invariant) | Computing the survivor closure over the whole deployment on each read is a growth defect; a stored survivor mapping, maintained in the merge's own transaction, may supply the closure. | A merge is a redirect, never a rewrite; stored IDs still resolve; un-merge stays reversible. |
 | Document inventory design §4 | Filtering by status walks the order index until a page fills; that was accepted as inherent. Under D180 it is a growth defect whose remedy is a stored, indexed filter value (not a sort key, so §3's objection to moving order keys does not apply; D154 already accepts rows entering or leaving a filtered listing). | The immutable `first_seen_at` order. |
 
 **Checked and not affected:**
@@ -491,6 +494,10 @@ changes.
   its patterns also become catalog patterns and pass D180's gates.
 - D154's pagination contract: it already requires keyset pagination for
   browse lists, which is D180 rule 1.
+- D23's D153 amendment and the PostgreSQL schema design's partition-pruning
+  contract (linear monthly-partition probes for UUID lookups): that overhead
+  grows with how many months a deployment retains, not with how much it
+  holds, so D180 leaves it under D153's own measurement.
 - The open query space's §10 recorded deferrals: none is triggered by an
   observed read-performance miss. The pgvectorscale entry concerns the ANN
   index implementation, whose search work is already bounded by HNSW.

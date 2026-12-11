@@ -4110,8 +4110,9 @@ only — D86 drop/retry rules remain binding inside each claim job.
 > second, drifting authority in `QueryEngine`. A value the engine's write
 > paths store in the same transaction as every change that affects it,
 > parity-tested against the view definition and reconciled on a schedule, is
-> part of the single authority; `memory_v1` may read it. Retained operations
-> still read `memory_v1`, never base tables.
+> part of the single authority; `memory_v1` may read it. `memory_v1` stays
+> the public and semantic authority, and application code still may not
+> reconstruct counts or review state independently.
 
 > **D98 amendment.** The fact-authority/deadline decision remains binding. Its
 > v13 benchmark identity is historical; D98 rolls the current protocol to v14
@@ -8541,14 +8542,14 @@ must qualify before advertising chargeable evidence.
 
 ## D153. Shared eligibility and candidate-constrained provenance
 
-> **Amended by [D180](#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (2026-12-11).** Three physical choices no longer bind
+> **Amended by [D180](#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (2026-12-11).** Two physical choices no longer bind
 > where a supported read's work would grow with the deployment: the rejection
 > of persisted activity flags and visibility projections ("this evidence does
-> not justify that state"), demand-prunable read-time counts, and accepted
-> linear monthly-partition probe overhead. D180 supplies the atomic
-> maintenance contract such stored values need and makes them the expected
-> remedy. Shared eligibility, the provenance order, the endpoint rule, the ban
-> on guessed time bounds and every correctness boundary below stay binding.
+> not justify that state"), and demand-prunable read-time counts. D180
+> supplies the atomic maintenance contract such stored values need and makes
+> them the expected remedy. Shared eligibility, the provenance order, the
+> endpoint rule, the accepted partition-probe overhead, the ban on guessed
+> time bounds and every correctness boundary below stay binding.
 
 > [D161](#d161-release-corpus-read-transactions-before-object-io-and-retry-contended-migrations)
 > amends the migration lock wait and retry policy. The session guard and
@@ -11270,10 +11271,11 @@ the re-run.
 **Date.** 2026-12-11. **Status.** Accepted on reviewed merge. **Authority.**
 Owner approval of the read-performance policy, 2026-12-11.
 **Amends.** D89 (clarified), D149 (scaling strategy), D153 (persisted
-flags, read-time counts, partition-probe overhead) and D163 (the per-row
-survivor walk), marked in their entries; reconciles open query space §3.3 and §9 gate 4,
-P1 search §8.2 and §8.7, shared retrieval eligibility §3, §4.1, §4.3, §8
-and §9, and document inventory §4 in place.
+flags, read-time counts) and D163 (the per-row survivor walk), marked in
+their entries; reconciles open query space §3.3 and §9 gate 4, P1 search
+§8.2 and §8.7, shared retrieval eligibility §3, §4.1, §4.3 and §8, the P2
+graph design's survivor closure, the registries design's redirect rule and
+document inventory §4 in place.
 **Design.** [Read performance](plan/designs/read_performance_design.md).
 **Analysis.** [Why reads must do work proportional to the page](plan/analysis/read_performance_growth_policy.md).
 **Delivery.** [Plan](plan/plans/read_performance.md).
@@ -11306,27 +11308,31 @@ query, so the fix belongs in the engine.
    current-version pointers) are stored at write time and indexed, updated
    in the same transaction as every change that affects them so D48 stays
    immediate, proven equal to the view definition by parity tests, and
-   reconciled on a schedule that repairs and reports drift as a bug.
-   Read-time computation remains only for displayed values whose input
-   cannot grow with the deployment. Materialized views are not used: refresh
+   reconciled on a schedule that repairs and reports drift as a bug. A
+   stored value never depends on the reading instant: currency at the
+   statement clock (D41) stays a read-time comparison over stored, indexed
+   inputs. Other read-time computation remains only for displayed values
+   whose input cannot grow with the deployment. Materialized views are not used: refresh
    lag would show forgotten content.
 3. `memory_v1` stays the contract, with unchanged semantics, and reads the
    stored values. D89 is clarified: engine-maintained stored values under
    this contract are part of the single authority, not application code
    reconstructing counts.
 4. An engine-owned workload catalog lists every supported read: the
-   console's statements (exported from UMC and kept in sync by a UMC check),
-   the four assured operations and the documented examples. Other customer
-   SQL is best effort under the existing limits.
+   console's statements (exported from UMC and kept in sync by a UMC check;
+   each filter alone with every order), the four assured operations and the
+   documented examples. Other SQL, including console statements that combine
+   several filters, is best effort under the existing limits.
 5. A deterministic synthetic dataset at 10,000 and 100,000 documents, with
    fan-out from the Brain's real ratios, tests growth: per pattern, database
    work (shared buffers hit plus read) at 100,000 must be at most twice the
    work at 10,000, and interactive p95 at 100,000 at most 1,000 ms. It runs
    nightly and as a release gate; pull requests that change read paths run
    the growth gate on a smaller pair, ten times apart.
-6. In production the engine recognises catalog patterns by `query_hash` and
-   logs a coded ERROR when a pattern's hourly p95 in a deployment exceeds
-   2,500 ms. The WriteIt Brain checks stay the post-release smoke test.
+6. In production the engine recognises catalog patterns by the executor's
+   typed query hash and logs a coded ERROR when a pattern's hourly p95, as one
+   engine process observes it for a deployment, exceeds 2,500 ms. The WriteIt
+   Brain checks stay the post-release smoke test.
 7. Review checks new reads and schema changes against rules 0–2
    (`CLAUDE.md` Rule 5).
 

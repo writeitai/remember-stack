@@ -11,9 +11,10 @@ Build what the growth test needs before fixing anything, so every fix is
 measured against the same baseline.
 
 1. The catalog in `src/rememberstack/spine/query_space/workload/`: engine
-   entries for the four assured operations and the documented examples, the
-   loader and its validation (every role known, every `next_page_of` resolves,
-   every SQL entry passes the sandbox gate).
+   entries for the four assured operations and every runnable read on the
+   docs site (guides and CLI, SDK and query-space references; rejection
+   examples excluded), the loader and its validation (every role known, every
+   `next_page_of` resolves, every SQL entry passes the sandbox gate).
 2. UMC's export of its console statements and the engine's copy
    (`umc_console.json`), plus the UMC CI check of design §7.3 (a UMC pull
    request). The suite A registry grows to design §7.1's coverage: every
@@ -29,19 +30,27 @@ measured against the same baseline.
    `source_sha`. Measure both jobs' disk, memory and time on GitHub-hosted
    runners and record them in the design; shrink the pull-request pair if it
    does not fit the ten-minute target.
-6. The public docs: supported read patterns are the catalog; other SQL is best
-   effort under the documented limits. The SQL guide's deployment-ID probes
+6. The public docs: supported read patterns are the catalog; other SQL,
+   including console filter combinations, is best effort under the
+   documented limits. The SQL guide's deployment-ID probes
    (`SELECT count(*) FROM documents_live`) become bounded one-row reads.
+   Examples that aggregate the whole deployment (the Python SDK's facts
+   grouped by predicate, the SQL guide's facts whose newest testimony
+   disagrees) are
+   rewritten to a bounded scope as their fixes; until then they are baseline
+   known violations.
 
 ## Step 2 — baseline and tickets
 
 Run both pairs on `main`. For every failing pattern, file one Board
-ticket in project `remember` with the pattern ID, the work at both sizes, the
-p95, a first-principles diagnosis and the suspected remedy (query shape or
-index, or a stored value at write time). Link T2 `c096c716`, T3 `c62a80c2`
-and T4 `7af9a852` instead of duplicating them. Record each failure in
-`known_violations.json` with its ticket, so the gate starts green and only
-shrinks.
+ticket in project `remember` with the pattern ID, the work at both sizes (or
+"work above the cap" for a pattern that timed out), the p95 (or "over the
+deadline"), a first-principles diagnosis and the suspected remedy (query
+shape or index, or a stored value at write time). Link T2 `c096c716`, T3
+`c62a80c2` and T4 `7af9a852` instead of duplicating them. Record each
+failure in `known_violations.json` with its ticket, pairs and gates, so the
+gate starts green. Fixture and infrastructure faults are fixed, never
+listed. Later additions follow design §8.5 (owner approval).
 
 ## Step 3 — fixes
 

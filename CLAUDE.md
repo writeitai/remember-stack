@@ -196,7 +196,9 @@ every customer.
   transaction as every change that affects them, parity-tested against the view
   definition and reconciled on a schedule
   ([design §5](plan/designs/read_performance_design.md#5-rule-2--store-at-write-time-what-reads-filter-sort-or-join-on)).
-  Never a materialized view or an unmaintained cache.
+  Never a materialized view or an unmaintained cache. A stored value never depends on
+  the reading instant; currency at the statement clock (D41) stays a read-time
+  comparison over stored, indexed inputs.
 - **Prove it with the growth gate.** A new or changed read pattern is in the catalog and
   passes the growth test: work at 100,000 documents at most twice the work at 10,000.
 - **Reviewers check this rule explicitly** on every PR that adds or changes a read, a

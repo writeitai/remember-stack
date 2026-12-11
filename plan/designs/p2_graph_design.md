@@ -222,7 +222,10 @@ The private entity node view starts with one indexed `deployments` row and
 enters a deployment-correlated lateral subquery. Inside that bound it computes
 the recursive survivor closure and materializes the
 `(entity_id, survivor_entity_id)` map and survivor provenance once per view
-expansion, then semi-joins active registry entities to that keyset. Every
+expansion, then semi-joins active registry entities to that keyset. That is
+the shipped execution; computing the closure over the whole deployment on
+each read is a growth defect under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), and a stored survivor mapping
+maintained under D180's contract, with the same map, is its remedy. Every
 entity, resolution-event, mention, chunk, and document branch must filter the
 outer deployment **before** either materialization fence. This is a
 planner-shape requirement, not a projection: the CTE copies no durable rows and

@@ -12,13 +12,14 @@ eligibility, ranking, finite budgets and D56 reuse semantics remain intact.
 
 > **[D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) amendment (2026-12-11).** This design describes D153's shipped
 > execution. Where it forbids persistent visibility state (§3, §8), keeps
-> counts as demand-prunable read-time aggregates (§4.1, §4.3), accepts linear
-> partition probes (§4.1, §9) or resolves endpoints by a per-row recursive
-> walk (§4.3), D180 now governs: a value whose read-time computation would make
-> a supported read grow with the deployment is stored at write time under
-> [read performance §5.2](read_performance_design.md#52-the-maintenance-contract), and those clauses say so in place. Shared eligibility, the provenance
-> order, endpoint semantics, the ban on guessed time bounds and every
-> correctness boundary stay binding.
+> counts as demand-prunable read-time aggregates (§4.1, §4.3) or resolves
+> endpoints by a per-row recursive walk (§4.3), D180 now governs: a value
+> whose read-time computation would make a supported read grow with the
+> deployment is stored at write time under [read performance §5.2](read_performance_design.md#52-the-maintenance-contract), and those clauses say so in
+> place. Shared eligibility, the provenance order, endpoint semantics, the
+> accepted partition-probe overhead (which grows with a deployment's age, not
+> its size), the ban on guessed time bounds and every correctness boundary
+> stay binding.
 
 > **D163 amendment (2026-11-27).** §§4.3, 6.1 and 9.1 specify
 > evidence-first fact eligibility and stored-endpoint survivor lookups.
@@ -232,13 +233,10 @@ D152 native allocation capture includes the actual resulting forks.
 
 Mention/chunk UUID probes lack the partition timestamp. Their primary keys
 include `created_at`; decisions are partitioned on `decided_at`. These lookups
-can visit each retained partition. D153 accepted **linear partition-probe
-overhead** and introduced no global UUID locator, writer-maintained routing
-state or partition/reuse-key migration to eliminate it. It must not be
-described as constant work independent of partition count. The number of
-partitions grows with a deployment's age, so under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) this overhead in a
-supported read is a growth defect; a writer-maintained locator under D180's
-contract is an allowed remedy.
+can visit each retained partition. This design intentionally **accepts linear
+partition-probe overhead** and does not introduce a new global UUID locator,
+writer-maintained routing state or partition/reuse-key migration to eliminate
+it. It must not be described as constant work independent of partition count.
 D23 §12's UUIDv7-derived time-bound pruning is not implemented: current writers
 mint opaque `uuid4` values. This design does not rely on that promised routing
 mechanism and amends the binding schema design accordingly. Never add a guessed
@@ -250,8 +248,8 @@ or multiplying candidate decisions by unrelated versions/documents/chunks.
 Measure and report planning time and per-partition point probes as partitions
 grow. Existing finite operation deadlines remain the reliability boundary;
 excessive partition fanout is an explicit measured limitation, not an empty
-successful search or a reason to relax visibility. This was a deliberate
-scope choice for D153's fix; D180 removes it as an accepted end state.
+successful search or a reason to relax visibility. This is a deliberate scope
+choice for this fix and must be accepted in review.
 
 ### 4.2 Claims and chunks: calculate coverage as a set
 
@@ -744,8 +742,7 @@ qualification in §9.1.
    decisions reference invisible versions. Add many current mentions unrelated
    to the requested entities to cover entity-driven nomination as well as
    candidate hydration. Unrelated row counts must not multiply probe work. Report the
-   linear partition-probe/planning overhead D153 accepted separately (a
-   growth defect under D180 for supported reads); do not claim
+   accepted linear partition-probe/planning overhead separately; do not claim
    partition-independent work. Verify unrequested counts are absent from
    identity/ID plans. Assert work/cardinality bounds, not a planner node name.
 4. **Full native operations:** both affected fact and claims/chunks operations
