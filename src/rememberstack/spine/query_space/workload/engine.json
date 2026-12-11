@@ -8,13 +8,19 @@
       "name": "resolve_entity"
     },
     "body": {
-      "name": "Dana"
+      "name": {
+        "role": "hub_entity_name"
+      }
     },
     "expect": "rows",
     "source": [
+      "concepts/documents-and-sources",
+      "concepts/retrieval",
+      "concepts/time",
       "guides/agent-context",
       "guides/bring-your-data",
       "guides/unknowns-and-ambiguity",
+      "reference/assured-operations",
       "reference/python-sdk"
     ]
   },
@@ -27,11 +33,15 @@
       "name": "claims_and_sources_context"
     },
     "body": {
-      "query": "invoice exporter rewrite"
+      "query": {
+        "role": "common_term"
+      }
     },
     "expect": "rows",
     "source": [
+      "concepts/retrieval",
       "guides/agent-context",
+      "reference/assured-operations",
       "reference/python-sdk"
     ]
   },
@@ -44,7 +54,9 @@
       "name": "claims_and_sources_context"
     },
     "body": {
-      "query": "invoice exporter rewrite",
+      "query": {
+        "role": "common_term"
+      },
       "time": {
         "mode": "at",
         "at": "2026-07-01T00:00:00Z"
@@ -61,7 +73,9 @@
       "name": "claims_and_sources_context"
     },
     "body": {
-      "query": "invoice exporter rewrite",
+      "query": {
+        "role": "common_term"
+      },
       "time": {
         "mode": "overlap",
         "from": "2026-07-01T00:00:00Z",
@@ -79,7 +93,9 @@
       "name": "claims_and_sources_context"
     },
     "body": {
-      "query": "invoice exporter rewrite",
+      "query": {
+        "role": "common_term"
+      },
       "time": {
         "mode": "history"
       }
@@ -95,7 +111,9 @@
       "name": "claims_and_sources_context"
     },
     "body": {
-      "query": "invoice exporter rewrite",
+      "query": {
+        "role": "common_term"
+      },
       "entity_ids": [
         {
           "role": "hub_entity"
@@ -113,7 +131,9 @@
       "name": "claims_and_sources_context"
     },
     "body": {
-      "query": "invoice cutover",
+      "query": {
+        "role": "common_term"
+      },
       "documents": {
         "tags": {
           "all": {
@@ -128,6 +148,29 @@
     ]
   },
   {
+    "id": "operation.claims_and_sources_context:layers_sources",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "claims_and_sources_context"
+    },
+    "query": {
+      "layers": [
+        "sources"
+      ]
+    },
+    "body": {
+      "query": {
+        "role": "common_term"
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "concepts/retrieval"
+    ]
+  },
+  {
     "id": "operation.facts_context:current",
     "kind": "http",
     "method": "POST",
@@ -136,10 +179,15 @@
       "name": "facts_context"
     },
     "body": {
-      "query": "Who owns the invoice exporter?"
+      "query": {
+        "role": "common_term"
+      }
     },
     "expect": "rows",
     "source": [
+      "concepts/evidence",
+      "concepts/retrieval",
+      "concepts/time",
       "guides/agent-context",
       "guides/ask-about-the-past",
       "guides/bring-your-data",
@@ -147,7 +195,11 @@
       "guides/unknowns-and-ambiguity",
       "reference/cli",
       "reference/http-api/operations",
-      "reference/python-sdk"
+      "reference/python-sdk",
+      "reference/typescript-sdk",
+      "start/how-it-works",
+      "start/quickstart",
+      "start/skills"
     ]
   },
   {
@@ -159,7 +211,9 @@
       "name": "facts_context"
     },
     "body": {
-      "query": "When does the billing migration go live?",
+      "query": {
+        "role": "common_term"
+      },
       "time": {
         "mode": "at",
         "at": "2026-07-01T00:00:00Z"
@@ -167,8 +221,10 @@
     },
     "expect": "rows",
     "source": [
+      "concepts/time",
       "guides/ask-about-the-past",
-      "guides/versions-in-force"
+      "guides/versions-in-force",
+      "reference/mcp"
     ]
   },
   {
@@ -180,7 +236,9 @@
       "name": "facts_context"
     },
     "body": {
-      "query": "Who owns the invoice exporter?",
+      "query": {
+        "role": "common_term"
+      },
       "time": {
         "mode": "overlap",
         "from": "2026-07-01T00:00:00Z",
@@ -189,7 +247,9 @@
     },
     "expect": "rows",
     "source": [
-      "guides/ask-about-the-past"
+      "concepts/time",
+      "guides/ask-about-the-past",
+      "reference/mcp"
     ]
   },
   {
@@ -201,15 +261,19 @@
       "name": "facts_context"
     },
     "body": {
-      "query": "billing migration go-live date",
+      "query": {
+        "role": "common_term"
+      },
       "time": {
         "mode": "history"
       }
     },
     "expect": "rows",
     "source": [
+      "concepts/time",
       "guides/ask-about-the-past",
       "reference/cli",
+      "reference/mcp",
       "reference/python-sdk"
     ]
   },
@@ -222,7 +286,9 @@
       "name": "facts_context"
     },
     "body": {
-      "query": "What does John own?",
+      "query": {
+        "role": "common_term"
+      },
       "entity_ids": [
         {
           "role": "hub_entity"
@@ -231,7 +297,37 @@
     },
     "expect": "rows",
     "source": [
+      "concepts/documents-and-sources",
+      "concepts/reading-results",
+      "concepts/retrieval",
       "guides/agent-context"
+    ]
+  },
+  {
+    "id": "operation.facts_context:entity_at",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "facts_context"
+    },
+    "body": {
+      "query": {
+        "role": "common_term"
+      },
+      "entity_ids": [
+        {
+          "role": "hub_entity"
+        }
+      ],
+      "time": {
+        "mode": "at",
+        "at": "2026-06-01T00:00:00Z"
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "reference/assured-operations"
     ]
   },
   {
@@ -243,7 +339,9 @@
       "name": "facts_context"
     },
     "body": {
-      "query": "When is the invoice cutover?",
+      "query": {
+        "role": "common_term"
+      },
       "documents": {
         "tags": {
           "all": {
@@ -256,7 +354,8 @@
     "source": [
       "guides/tag-documents",
       "reference/cli",
-      "reference/python-sdk"
+      "reference/python-sdk",
+      "reference/typescript-sdk"
     ]
   },
   {
@@ -268,12 +367,17 @@
       "name": "combined_context"
     },
     "body": {
-      "query": "What changed in the billing migration plan?"
+      "query": {
+        "role": "common_term"
+      }
     },
     "expect": "rows",
     "source": [
+      "concepts/reading-results",
+      "concepts/retrieval",
       "guides/agent-context",
       "guides/build-an-agent",
+      "reference/assured-operations",
       "reference/cli",
       "reference/python-sdk"
     ]
@@ -287,7 +391,9 @@
       "name": "combined_context"
     },
     "body": {
-      "query": "What changed in the billing migration plan?",
+      "query": {
+        "role": "common_term"
+      },
       "time": {
         "mode": "at",
         "at": "2026-07-01T00:00:00Z"
@@ -304,7 +410,9 @@
       "name": "combined_context"
     },
     "body": {
-      "query": "What changed in the billing migration plan?",
+      "query": {
+        "role": "common_term"
+      },
       "time": {
         "mode": "overlap",
         "from": "2026-07-01T00:00:00Z",
@@ -322,7 +430,9 @@
       "name": "combined_context"
     },
     "body": {
-      "query": "What changed in the billing migration plan?",
+      "query": {
+        "role": "common_term"
+      },
       "time": {
         "mode": "history"
       }
@@ -338,7 +448,9 @@
       "name": "combined_context"
     },
     "body": {
-      "query": "What changed in the billing migration plan?",
+      "query": {
+        "role": "common_term"
+      },
       "entity_ids": [
         {
           "role": "hub_entity"
@@ -356,7 +468,9 @@
       "name": "combined_context"
     },
     "body": {
-      "query": "invoice cutover risks",
+      "query": {
+        "role": "common_term"
+      },
       "documents": {
         "tags": {
           "all": {
@@ -378,7 +492,9 @@
     "expect": "rows",
     "source": [
       "reference/http-api/deployment",
-      "reference/python-sdk"
+      "reference/python-sdk",
+      "reference/typescript-sdk",
+      "start/connect-your-agent"
     ]
   },
   {
@@ -401,6 +517,96 @@
     "source": [
       "reference/http-api/operations",
       "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.pipeline_readiness:versions",
+    "kind": "http",
+    "method": "POST",
+    "route": "/readiness",
+    "body": {
+      "version_ids": [
+        {
+          "role": "version"
+        }
+      ],
+      "require": {
+        "pipeline": true,
+        "p1": true,
+        "live_graph": true,
+        "p3": false
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "start/quickstart"
+    ]
+  },
+  {
+    "id": "api.pipeline_readiness:versions_blockers",
+    "kind": "http",
+    "method": "POST",
+    "route": "/readiness",
+    "query": {
+      "include_blockers": true
+    },
+    "body": {
+      "version_ids": [
+        {
+          "role": "version"
+        }
+      ],
+      "require": {
+        "pipeline": true,
+        "p1": true,
+        "live_graph": true,
+        "p3": false
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/wait-for-readiness",
+      "reference/http-api/ingest",
+      "start/how-it-works"
+    ]
+  },
+  {
+    "id": "api.pipeline_readiness:versions_blockers_pending_quote",
+    "kind": "http",
+    "method": "POST",
+    "route": "/readiness",
+    "query": {
+      "include_blockers": true,
+      "include_pending_quote": true
+    },
+    "body": {
+      "version_ids": [
+        {
+          "role": "version"
+        }
+      ],
+      "require": {
+        "pipeline": true,
+        "p1": true,
+        "live_graph": true,
+        "p3": false
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "concepts/pipeline",
+      "guides/build-an-agent",
+      "guides/ingest-files",
+      "guides/keep-sources-current",
+      "guides/versions-in-force",
+      "guides/wait-for-readiness",
+      "reference/cli",
+      "reference/http-api/ingest",
+      "reference/python-sdk",
+      "reference/typescript-sdk",
+      "start/how-it-works",
+      "start/quickstart",
+      "start/skills"
     ]
   },
   {
@@ -500,7 +706,9 @@
     "method": "GET",
     "route": "/resolve",
     "query": {
-      "name": "Dana"
+      "name": {
+        "role": "hub_entity_name"
+      }
     },
     "expect": "rows",
     "source": [
@@ -513,7 +721,9 @@
     "method": "GET",
     "route": "/resolve",
     "query": {
-      "name": "Dana",
+      "name": {
+        "role": "hub_entity_name"
+      },
       "context_entity_ids": [
         {
           "role": "hub_entity"
@@ -635,7 +845,9 @@
       "entity_id": {
         "role": "hub_entity"
       },
-      "property_query": "schedule",
+      "property_query": {
+        "role": "common_term"
+      },
       "k": 10
     },
     "expect": "rows",
@@ -656,6 +868,7 @@
     },
     "expect": "item",
     "source": [
+      "concepts/evidence",
       "guides/cite-sources",
       "reference/http-api/entities-and-facts",
       "reference/python-sdk"
@@ -673,6 +886,7 @@
     },
     "expect": "rows",
     "source": [
+      "concepts/evidence",
       "guides/cite-sources",
       "reference/http-api/entities-and-facts"
     ]
@@ -683,7 +897,9 @@
     "method": "GET",
     "route": "/search/claims",
     "query": {
-      "query": "billing migration cutover date",
+      "query": {
+        "role": "common_term"
+      },
       "k": 20
     },
     "expect": "rows",
@@ -697,7 +913,9 @@
     "method": "POST",
     "route": "/search/claims",
     "body": {
-      "query": "billing migration cutover date",
+      "query": {
+        "role": "common_term"
+      },
       "k": 20,
       "channel": "bm25"
     },
@@ -712,7 +930,9 @@
     "method": "POST",
     "route": "/search/claims",
     "body": {
-      "query": "invoice cutover date",
+      "query": {
+        "role": "common_term"
+      },
       "documents": {
         "tags": {
           "all": {
@@ -732,7 +952,9 @@
     "method": "POST",
     "route": "/search/claims",
     "body": {
-      "query": "Project X",
+      "query": {
+        "role": "common_term"
+      },
       "channel": "bm25",
       "documents": {
         "authors": [
@@ -751,7 +973,9 @@
     "method": "GET",
     "route": "/search/chunks",
     "query": {
-      "query": "rollback plan",
+      "query": {
+        "role": "common_term"
+      },
       "channel": "bm25"
     },
     "expect": "rows",
@@ -766,7 +990,9 @@
     "method": "POST",
     "route": "/search/chunks",
     "body": {
-      "query": "rollback plan",
+      "query": {
+        "role": "common_term"
+      },
       "k": 10
     },
     "expect": "rows",
@@ -780,7 +1006,9 @@
     "method": "POST",
     "route": "/search/chunks",
     "body": {
-      "query": "daily allowance",
+      "query": {
+        "role": "common_term"
+      },
       "time": {
         "mode": "at",
         "at": "2026-02-01T00:00:00Z"
@@ -874,6 +1102,29 @@
     "source": [
       "reference/cli",
       "reference/http-api/graph"
+    ]
+  },
+  {
+    "id": "api.graph_neighborhood:valid_believed",
+    "kind": "http",
+    "method": "POST",
+    "route": "/graph/neighborhood",
+    "body": {
+      "entity_id": {
+        "role": "hub_entity"
+      },
+      "valid_at": "2026-05-01T00:00:00Z",
+      "believed_at": "2026-06-01T00:00:00Z"
+    },
+    "boundaries": [
+      "depth_budget",
+      "expansion_budget",
+      "frontier_budget",
+      "result_budget"
+    ],
+    "expect": "rows",
+    "source": [
+      "concepts/time"
     ]
   },
   {
@@ -1039,7 +1290,9 @@
     "method": "POST",
     "route": "/documents/search",
     "body": {
-      "query": "audit report"
+      "query": {
+        "role": "common_term"
+      }
     },
     "expect": "rows",
     "source": [
@@ -1052,7 +1305,9 @@
     "method": "POST",
     "route": "/documents/search",
     "body": {
-      "query": "q3 sales",
+      "query": {
+        "role": "common_term"
+      },
       "filters": {
         "family": [
           "spreadsheet"
@@ -1064,6 +1319,25 @@
     "source": [
       "reference/cli",
       "reference/http-api/ingest"
+    ]
+  },
+  {
+    "id": "api.search_documents:doc_ids",
+    "kind": "http",
+    "method": "POST",
+    "route": "/documents/search",
+    "body": {
+      "filters": {
+        "doc_ids": [
+          {
+            "role": "heaviest_document"
+          }
+        ]
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "start/skills"
     ]
   },
   {
@@ -1159,6 +1433,92 @@
     ]
   },
   {
+    "id": "api.section_history:section",
+    "kind": "http",
+    "method": "GET",
+    "route": "/documents/{doc_id}/sections/{section_key:path}/history",
+    "path": {
+      "doc_id": {
+        "role": "heaviest_document"
+      },
+      "section_key": {
+        "role": "section"
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/versions-in-force",
+      "reference/cli",
+      "reference/http-api/sections-and-references",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.document_references:section_outgoing",
+    "kind": "http",
+    "method": "POST",
+    "route": "/documents/references",
+    "body": {
+      "doc_id": {
+        "role": "heaviest_document"
+      },
+      "section_key": {
+        "role": "section"
+      },
+      "direction": "outgoing"
+    },
+    "expect": "rows",
+    "source": [
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.document_references:section_outgoing_overlap",
+    "kind": "http",
+    "method": "POST",
+    "route": "/documents/references",
+    "body": {
+      "doc_id": {
+        "role": "heaviest_document"
+      },
+      "section_key": {
+        "role": "section"
+      },
+      "direction": "outgoing",
+      "time": {
+        "mode": "overlap",
+        "from": "2026-01-01T00:00:00Z",
+        "to": "2026-12-31T00:00:00Z"
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/versions-in-force",
+      "reference/cli",
+      "reference/http-api/sections-and-references"
+    ]
+  },
+  {
+    "id": "api.reference_generations:version",
+    "kind": "http",
+    "method": "GET",
+    "route": "/documents/{doc_id}/versions/{version_id}/references",
+    "path": {
+      "doc_id": {
+        "role": "heaviest_document"
+      },
+      "version_id": {
+        "role": "version"
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "reference/cli",
+      "reference/http-api/ingest",
+      "reference/python-sdk"
+    ]
+  },
+  {
     "id": "api.list_forgets:default",
     "kind": "http",
     "method": "GET",
@@ -1166,6 +1526,23 @@
     "expect": "rows",
     "source": [
       "reference/http-api/ingest"
+    ]
+  },
+  {
+    "id": "api.get_forget:forget",
+    "kind": "http",
+    "method": "GET",
+    "route": "/forgets/{forget_id}",
+    "path": {
+      "forget_id": {
+        "role": "forget"
+      }
+    },
+    "expect": "item",
+    "source": [
+      "reference/cli",
+      "reference/http-api/ingest",
+      "reference/python-sdk"
     ]
   },
   {
@@ -1282,7 +1659,9 @@
     "kind": "sql",
     "sql": "SELECT s.rank, c.claim_text, c.source_handle, c.asserted_at FROM semantic_claims($1, 20) AS s JOIN claims_live AS c ON c.claim_id = s.claim_id ORDER BY s.rank LIMIT 20",
     "parameters": [
-      "why did the billing migration slip"
+      {
+        "role": "common_term"
+      }
     ],
     "expect": "rows",
     "source": [
@@ -1341,11 +1720,10 @@
   {
     "id": "example.guide_ask_about_the_past_facts_as_of",
     "kind": "sql",
-    "sql": "SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz) WHERE fact_label ~~* $3 ORDER BY valid_from",
+    "sql": "SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz, 200) ORDER BY valid_from",
     "parameters": [
       "2026-07-01T00:00:00Z",
-      "2026-08-01T00:00:00Z",
-      "%migration%"
+      "2026-08-01T00:00:00Z"
     ],
     "boundaries": [
       "row_cap"
@@ -1367,6 +1745,16 @@
     "expect": "rows",
     "source": [
       "guides/cite-sources"
+    ]
+  },
+  {
+    "id": "example.concept_retrieval_recent_claims",
+    "kind": "sql",
+    "sql": "SELECT claim_id, claim_text, asserted_at FROM claims_live ORDER BY asserted_at DESC NULLS LAST LIMIT 20",
+    "parameters": [],
+    "expect": "rows",
+    "source": [
+      "concepts/retrieval"
     ]
   },
   {
@@ -1471,7 +1859,9 @@
     "kind": "saved_query",
     "saved_query": "examples.claims_verbatim",
     "parameters": [
-      "billing migration"
+      {
+        "role": "common_term"
+      }
     ],
     "expect": "rows"
   },
@@ -1510,7 +1900,9 @@
     "kind": "saved_query",
     "saved_query": "examples.claims_hybrid_rrf",
     "parameters": [
-      "billing migration"
+      {
+        "role": "common_term"
+      }
     ],
     "expect": "rows"
   },
@@ -1519,7 +1911,9 @@
     "kind": "saved_query",
     "saved_query": "examples.chunks_hybrid_rrf",
     "parameters": [
-      "billing migration"
+      {
+        "role": "common_term"
+      }
     ],
     "expect": "rows"
   },
@@ -1637,7 +2031,9 @@
       {
         "role": "typical_entity"
       },
-      "billing migration"
+      {
+        "role": "common_term"
+      }
     ],
     "boundaries": [
       "depth_budget",

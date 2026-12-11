@@ -19,7 +19,13 @@ next-page entry, that the first page's response fills in (a page role, such
 as ``next_cursor``). A role may stand wherever a value stands: as a whole
 parameter, as an element of an array, or as a value inside an object such as
 a ``time`` argument. ``tags`` stands for the fixture's two role tags as a list
-of tag IDs, so it replaces a whole tag list. ``after_sort`` and ``after_id``
+of tag IDs, so it replaces a whole tag list. Text roles keep the docs' names
+out of the fixture: ``hub_entity_name`` is ``hub_entity``'s canonical name,
+``common_term`` a term in most documents' claims and chunks, and ``section``
+the section key of one section of ``heaviest_document`` (the
+``section_key`` the section routes take); ``version`` is
+``heaviest_document``'s current version ID and ``forget`` the ID of one
+forget record. ``after_sort`` and ``after_id``
 come from the last displayed row of an SQL first page (its ``sort_key`` and
 its ``page_by`` column); ``next_cursor`` is the cursor an HTTP first page
 returned.
@@ -67,6 +73,7 @@ FIXTURE_ROLES: Final = frozenset(
         "heaviest_document",
         "typical_document",
         "hub_entity",
+        "hub_entity_name",
         "typical_entity",
         "merged_entity",
         "hub_observation",
@@ -75,6 +82,10 @@ FIXTURE_ROLES: Final = frozenset(
         "tags",
         "claim",
         "chunk",
+        "version",
+        "section",
+        "forget",
+        "common_term",
         "today",
     }
 )
