@@ -41,12 +41,12 @@ The related ticket `10ac24c9` ("Qualify Memory provenance queries and paged
 evidence counts at hosted scale") had already asked whether the engine needs
 a bounded projection for these counts.
 
-### 2.2 Plain counts time out on the same 40 documents
+### 2.2 Aggregate counts time out on the same 40 documents
 
 On 2026-12-11 this analysis ran aggregate-only counts against the Brain
 through the read-only Brain-checks key (paced, one statement at a time, no
 content read). The deployment holds 40 live documents, 2,602 current claims,
-5,967 mentions, 1,681 entities and 3,587 facts. Three plain counts did not
+5,967 mentions, 1,681 entities and 3,587 facts. Four aggregate statements did not
 finish within the 5-second deadline:
 
 | Statement | Outcome |
@@ -254,11 +254,16 @@ a value that **can drift**. The three guarantees above are what make a stored
 value unable to drift unnoticed.
 
 The base tables already carry D54's cached `evidence_count` and
-`contradict_count` columns on `relations` and `observations`, recounted by
-`spine/apply_fact_decision.py` `_recount_fact` when a fact decision is
-applied. The views do not trust them today because nothing keeps them
-current when a document is archived or forgotten, and nothing checks them.
-D180's contract is what such a column needs before a view may read it.
+`contradict_count` columns on `relations` and `observations`. They are
+recounted when a fact decision is applied (`spine/apply_fact_decision.py`
+`_recount_fact`) and when lifecycle reconciliation removes or archives
+content (`workers/reconcile.py`, `spine/lifecycle.py`). But they count
+distinct documents with current testimony straight from base tables, without
+the live-document and archive filters and the carried-claim membership that
+the public views apply through `v_memory_fact_claim_live`, so they are not
+the public definition, and nothing proves they equal it. D180's contract,
+parity with the view definition and reconciliation against it, is what such
+a column needs before a view may read it.
 
 ## 6. Which reads are "supported"
 
@@ -312,13 +317,22 @@ adds a page per lookup at most. If it does work proportional to the
 deployment, the work grows about tenfold. A threshold of 2× separates the
 two cleanly and still allows logarithmic growth.
 
-`pg_stat_statements` is preferred over explaining one statement because some
-patterns send several statements: the ranked-search functions run their
-nomination and confirmation statements before the outer statement (D142),
-and the assured operations run several reads. `pg_stat_statements` with
-`track = top` counts each top-level statement including any nested function
-work, so the sum over a pattern's statements is its total work. The harness
-also keeps `EXPLAIN (ANALYZE, BUFFERS)` plans for diagnosis.
+`pg_stat_statements` is preferred over explaining one statement because a
+read can span several statements and connections: the query sandbox resolves
+ranked-search bridge bindings with separate nomination statements before the
+outer statement (`surfaces/query_sandbox/executor.py`), the P1 adapter reads
+through a cursor with `FETCH` (`adapters/p1_ranked.py`), and the assured
+operations run several reads. With `track = top`, `track_utility = on` and
+`track_planning = on`, the server-wide statistics count every top-level
+statement, the cursor work inside each `FETCH`, any nested function work
+inside the statement that called it, and planning, in the same
+`shared_blks_*` counters (`contrib/pg_stat_statements/pg_stat_statements.c`,
+PostgreSQL 18). Resetting them before a run on a server that runs nothing
+else makes their sum the read's total work. Plans for diagnosis come from
+`auto_explain` during the work run, because the executor's public explain
+path substitutes placeholder rows for the bridge. The work run raises the
+statement timeout so slow patterns can be counted; the latency run keeps the
+production limits.
 
 Time is still checked, as a secondary and generous gate: interactive
 patterns at the reference size must have p95 ≤ 1,000 ms, 20% of the
@@ -376,7 +390,8 @@ entries it visits depends on its search parameter (`ef_search`), and grows
 only logarithmically with the index size. What can grow with the deployment
 is the relational work after nomination, the D142 confirmation and
 eligibility joins. So the dataset gives embeddings to a **fixed number of
-rows per target at both scales**, spread uniformly, and keeps every other
+rows per target at every size** (10,000, which fits the smallest
+pull-request dataset's 11,750 chunks), spread uniformly, and keeps every other
 row at full scale. The gate then measures the confirmation and hydration
 work against the full relational data. The ANN index's own scaling stays
 under D142's recall and latency qualification (`benchmarks/p1_ranked/`).
@@ -419,7 +434,7 @@ Options:
 |---|---|
 | Run the reference pair on every relevant PR | One to three hours per PR; too slow for the change rate (two or three releases a day). |
 | A "plan shape" check (forbid certain plan nodes) | Needs a rule for which nodes are bad. A sequential scan over a small table is fine; an index scan feeding a sort over every row is not. The rule would be a second, weaker definition of growth. |
-| **The same harness on a smaller pair 10 times apart** | **Chosen.** The same gate (2×) on the same patterns, at sizes that generate and measure in minutes. A linear pattern still grows tenfold. What it can miss is a plan that only changes at large sizes; the nightly reference run catches that within a day, and the release gate before customers see it. |
+| **The same harness on a smaller pair 10 times apart** | **Chosen.** The same growth gate (2×) on the same patterns, at sizes that generate and measure within the PR gate's ten minutes (1,000 and 10,000 documents to start; both shrink together if measurement shows they do not fit). A linear pattern still grows tenfold. What it can miss is a plan that only changes at large sizes; the nightly reference run catches that within a day, and the release gate before customers see it. |
 
 ## 8. Production backstop
 
@@ -429,12 +444,19 @@ already measures `elapsed_ms` for every query (`QueryResult/v1` and the audit
 event in `surfaces/query_sandbox/audit.py`). The audit trail is not drained
 by any sink today, and the hosted runtime sends only coded error reports
 (UMC D107). The simplest backstop that fits both is engine-side: the engine
-recognises a catalog pattern by its existing `query_hash` (no SQL text is
-kept or sent), keeps an hourly per-pattern latency summary in memory, and
-logs one coded ERROR (D158) when a pattern's hourly p95 exceeds 2,500 ms,
-half the deadline. Self-hosters receive it through whatever error handler
-they attach; remember.dev receives it through D107's error reports. UMC's
-Brain checks stay the post-release smoke test on real data.
+recognises a catalog pattern by the typed hash its executor already computes
+(no SQL text is kept or sent), keeps two hourly counters per deployment and
+pattern group in memory (reads, and reads over 2,500 ms; p95 exceeds
+2,500 ms exactly when more than 5% of reads do), and logs one coded ERROR
+(D158) for an over-budget hour. What production can tell apart is coarser
+than the catalog: entries that bind the same statement to different terms
+share a typed hash, and an assured operation is known only by its name, so
+these form groups. Self-hosters receive the whole record through whatever
+error handler they attach. remember.dev's metadata-detail error reports carry
+the stable code but no record fields and never the deployment ID (D107);
+forwarding the group name, a fixed catalog identifier, is a UMC change made
+with the delivery. UMC's Brain checks stay the post-release smoke test on
+real data.
 
 Rejected: a client-sent pattern label on `/query/sql`. It changes the public
 API, and a label the engine cannot verify is a free-form string in
@@ -451,10 +473,11 @@ changes.
 |---|---|---|
 | D89 | "Application code may not reconstruct evidence counts or review state" is clarified: engine-maintained stored values under D180's contract are part of the single authority. | Retained operations read `memory_v1`; no second authority in application code. |
 | D149 | Read-time demand pruning is no longer the scaling strategy for values that reads sort, filter or join on; those are stored. | Pruning unrequested statistics stays a valid optimization; request embedding reuse is unchanged. |
-| D153 | The rejection of persisted activity flags ("this evidence does not justify that state") and "no persisted visibility flag" no longer bind; stored liveness is allowed and expected under D180's contract. | Shared eligibility, provenance order and all correctness boundaries. |
-| Open query space design §3.3 | The "Counts" row and the stored support-state sentence now permit stored values under D180's contract; a value that can drift stays forbidden. | D41/D48/D54 semantics, the view surface and manifest rules. |
-| P1 search design §7 and §8.5 | "No counts are cached" and "no … persisted activity flag … is used" now refer to D180. | Ranking, nomination and confirmation contracts. |
-| Shared retrieval eligibility design §8 | The rejected-alternative entry for persistent activity flags is replaced by a pointer to D180. | Everything else. |
+| D153 | The rejection of persisted activity flags and visibility projections, demand-prunable read-time counts and accepted linear monthly-partition probe overhead no longer bind where a supported read's work would grow; stored values are allowed and expected under D180's contract. | Shared eligibility, provenance order, the endpoint rule, the ban on guessed time bounds and all correctness boundaries. |
+| D163 | The per-row recursive survivor walk for each stored endpoint is replaced by a stored survivor mapping under D180's contract. | Evidence-first eligibility, endpoint semantics, deployment-keyed lookups. |
+| Open query space design §3.3 and §9 gate 4 | The "Counts" row and the stored support-state rule now permit stored values under D180's contract, maintained with every queue change and every archive or unarchive (D159); a value that can drift stays forbidden. | D41/D48/D54/D159 semantics, the view surface and manifest rules. |
+| P1 search design §8.2 and §8.7 | "No counts are cached", the persisted-activity-flag exclusion and the linear partition fanout now state what D153 built and refer to D180. | Ranking, nomination and confirmation contracts. |
+| Shared retrieval eligibility design (banner, §3, §4.1, §4.3, §5, §6.1, §8, §9) | Each clause that forbids a persistent projection, prescribes read-time counts, accepts linear partition probes or prescribes the per-endpoint recursive walk now distinguishes the shipped execution from D180's contract. | Eligibility, provenance order, endpoint semantics, no guessed time bounds. |
 | Document inventory design §4 | Filtering by status walks the order index until a page fills; that was accepted as inherent. Under D180 it is a growth defect whose remedy is a stored, indexed filter value (not a sort key, so §3's objection to moving order keys does not apply; D154 already accepts rows entering or leaving a filtered listing). | The immutable `first_seen_at` order. |
 
 **Checked and not affected:**

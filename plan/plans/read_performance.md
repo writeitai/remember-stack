@@ -16,20 +16,26 @@ measured against the same baseline.
    every SQL entry passes the sandbox gate).
 2. UMC's export of its console statements and the engine's copy
    (`umc_console.json`), plus the UMC CI check of design §7.3 (a UMC pull
-   request).
+   request). The suite A registry grows to design §7.1's coverage: every
+   filter value with every order, first and next page.
 3. The deterministic generator in `benchmarks/read_growth/`, with the checked-in
    expected row counts and checksums for 1,000, 10,000 and 100,000 documents.
-4. The harness: work through `pg_stat_statements`, time samples, plans, the
-   JSON report and the Markdown summary.
-5. CI: the pull-request job (selected by read-affecting paths), the nightly
-   reference job and the release gate. Measure the reference job's disk,
-   memory and time on a GitHub-hosted runner and record them in the design.
+4. The harness: outcome checks, the work run through `pg_stat_statements`
+   with its benchmark limits profile, `auto_explain` plans, the latency run,
+   the JSON report and the Markdown summary.
+5. CI: the pull-request job as a hard lane of the `PR gate` (a new
+   `changed-scope.sh` output; `design/operations/pr-ci-fast-gate.md` gains
+   the lane), the nightly reference job and the release gate keyed to
+   `source_sha`. Measure both jobs' disk, memory and time on GitHub-hosted
+   runners and record them in the design; shrink the pull-request pair if it
+   does not fit the ten-minute target.
 6. The public docs: supported read patterns are the catalog; other SQL is best
-   effort under the documented limits.
+   effort under the documented limits. The SQL guide's deployment-ID probes
+   (`SELECT count(*) FROM documents_live`) become bounded one-row reads.
 
 ## Step 2 — baseline and tickets
 
-Run the reference pair on `main`. For every failing pattern, file one Board
+Run both pairs on `main`. For every failing pattern, file one Board
 ticket in project `remember` with the pattern ID, the work at both sizes, the
 p95, a first-principles diagnosis and the suspected remedy (query shape or
 index, or a stored value at write time). Link T2 `c096c716`, T3 `c62a80c2`
@@ -42,10 +48,14 @@ shrinks.
 Fix the listed violations, each removing its entry. The first stored value
 also brings the reconciliation task of design §5.2. Finishing draft PR #820
 (a stored survivor mapping for the per-row merge walk) belongs here, under
-rule 0 rather than its measured-miss trigger.
+rule 0 rather than its measured-miss trigger. Console statements that
+aggregate across the deployment themselves (the observation and entity
+sorts) follow design §7.4: the engine exposes the stored value, then UMC
+changes the statement.
 
 ## Step 4 — production backstop
 
-The engine's hourly per-pattern p95 and its `read_pattern_over_budget` error
-(design §9), and UMC's forwarding of that code through its error reports.
+The engine's hourly per-deployment, per-group counters and its
+`read_pattern_over_budget` error (design §9), operation timing at dispatch,
+and UMC's change to send the group name in its metadata-detail error reports.
 This needs the catalog of step 1 and is independent of the fixes.

@@ -668,13 +668,17 @@ historical provenance, not current support. A processing-withdrawn fact can
 therefore remain visible with zero current support. Count columns equal counts
 of distinct `doc_id` rows in `evidence_lineage` for the `supports` and
 `contradicts` stances. `support_state` and `support_state_current` take exactly
-`current` or `withdrawn`. Their value is exactly: `withdrawn` iff an open
-`review_queue` row has `item_kind = 'support_withdrawn'`, the fact ID in its
-candidate, and status `pending` or `deferred`; otherwise `current`. A view may
-read it from a stored column only when that column is maintained in the same
-transaction as every change to those queue rows, parity-tested and reconciled
-([D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)); a stored support-state column that can drift from that queue is
-forbidden. Deletion and zero counts MUST NOT infer
+`current` or `withdrawn`. Their value is exactly the deployed definition
+(`p9_48_0069`, amended by `p9_55_0076` for D159): `withdrawn` iff a
+`review_queue` row in the fact's deployment has `item_kind =
+'support_withdrawn'`, status `pending` or `deferred`, the fact's kind and ID
+in its candidate, and the candidate claim's document is not archived (a
+review on an archived document's claim is moot while archived); otherwise
+`current`. A view may read it from a stored column only when that column is
+maintained in the same transaction as every change to those queue rows and
+every archive or unarchive of such a claim's document, parity-tested against
+this definition and reconciled ([D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)); a stored support-state column that can
+drift from that definition is forbidden. Deletion and zero counts MUST NOT infer
 the state. Source-driven loss follows D54 retraction/closure and does not open
 the flag.
 
@@ -1603,9 +1607,9 @@ for the shipping surface pass before release.
    count by one; `supports` and `contradicts` remain distinct; processing loss
    alone opens `support_withdrawn` and yields `support_state = 'withdrawn'`;
    source deletion never does. Closing the queue row restores
-   `support_state = 'current'` at its commit, with no other write path
-   involved (a stored support state, if any, changes in that same
-   transaction under D180).
+   `support_state = 'current'` at its commit (a stored support state, if
+   any, changes in that same transaction under D180, as it does on archive
+   and unarchive).
    Acceptance is exact counts/state on every relation and observation fixture.
 5. **Sandbox/tenancy.** The §4.2 adversarial suite and 10,000-AST fuzz run produce
    zero cross-deployment/operator/base-object disclosures, zero state changes,

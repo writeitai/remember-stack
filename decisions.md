@@ -8541,13 +8541,14 @@ must qualify before advertising chargeable evidence.
 
 ## D153. Shared eligibility and candidate-constrained provenance
 
-> **Amended by [D180](#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (2026-12-11).** The rejection of persisted activity
-> flags ("this evidence does not justify that state") and D153's
-> demand-prunable read-time counts no longer bind where a supported read's
-> work would grow with the deployment. D180 supplies the atomic maintenance
-> contract such stored values need and makes them the expected remedy. Shared
-> eligibility, the provenance order, the endpoint rule and every correctness
-> boundary below stay binding.
+> **Amended by [D180](#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (2026-12-11).** Three physical choices no longer bind
+> where a supported read's work would grow with the deployment: the rejection
+> of persisted activity flags and visibility projections ("this evidence does
+> not justify that state"), demand-prunable read-time counts, and accepted
+> linear monthly-partition probe overhead. D180 supplies the atomic
+> maintenance contract such stored values need and makes them the expected
+> remedy. Shared eligibility, the provenance order, the endpoint rule, the ban
+> on guessed time bounds and every correctness boundary below stay binding.
 
 > [D161](#d161-release-corpus-read-transactions-before-object-io-and-retry-contended-migrations)
 > amends the migration lock wait and retry policy. The session guard and
@@ -9212,6 +9213,12 @@ file and images to restore and restart. Follow the
 [Offline qualification and remaining replay evidence](benchmarks/d162.md).
 
 ## D163. Drive fact eligibility from its own evidence
+
+> **Partly amended by [D180](#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (2026-12-11).** Resolving each stored endpoint
+> through a per-row recursive walk of the merge redirects is a growth defect
+> under D180; a stored survivor mapping maintained under D180's contract
+> replaces the walk. Evidence-first eligibility, the endpoint semantics and
+> keying every lookup by deployment and entity ID stay binding.
 
 **Status:** accepted; implemented. **Date:** 2026-11-27.
 **Amends:** D153's physical fact path.
@@ -11262,20 +11269,21 @@ the re-run.
 
 **Date.** 2026-12-11. **Status.** Accepted on reviewed merge. **Authority.**
 Owner approval of the read-performance policy, 2026-12-11.
-**Amends.** D89 (clarified), D149 (scaling strategy) and D153 (persisted
-flags), marked in their entries; reconciles open query space §3.3 and §9 gate 4,
-P1 search §8.2 and §8.7, shared retrieval eligibility §8 and document
-inventory §4 in place.
+**Amends.** D89 (clarified), D149 (scaling strategy), D153 (persisted
+flags, read-time counts, partition-probe overhead) and D163 (the per-row
+survivor walk), marked in their entries; reconciles open query space §3.3 and §9 gate 4,
+P1 search §8.2 and §8.7, shared retrieval eligibility §3, §4.1, §4.3, §8
+and §9, and document inventory §4 in place.
 **Design.** [Read performance](plan/designs/read_performance_design.md).
 **Analysis.** [Why reads must do work proportional to the page](plan/analysis/read_performance_growth_policy.md).
 **Delivery.** [Plan](plan/plans/read_performance.md).
 
-**Context.** remember.dev console screens time out on the 40-document WriteIt
-Brain: observations sorted by mentions or by update time (Board T2
-`c096c716`), entity detail (T3 `c62a80c2`), and the heaviest document's
-detail at about half the deadline (T4 `7af9a852`). On the same deployment a
-plain `count(*)` over `fact_claim_evidence_live` or `evidence_lineage` does
-not finish in five seconds. Individual queries have been patched every few
+**Context.** On the 40-document WriteIt Brain, remember.dev console screens
+time out (observations sorted by mentions or by update time, Board T2
+`c096c716`; entity detail, T3 `c62a80c2`) or take about half the deadline
+(the heaviest document's detail, T4 `7af9a852`). On the same deployment,
+aggregate counts over `claim_occurrences_live`, `fact_claim_evidence_live`
+and `evidence_lineage` do not finish in five seconds. Individual queries have been patched every few
 days (D149, D153, D163, #816, UMC #1630). The cause is structural: the
 `memory_v1` views compute derived values per row at read time (lateral
 counts over mentions and evidence lineages, recursive merge-survivor walks,
@@ -11315,10 +11323,10 @@ query, so the fix belongs in the engine.
    work (shared buffers hit plus read) at 100,000 must be at most twice the
    work at 10,000, and interactive p95 at 100,000 at most 1,000 ms. It runs
    nightly and as a release gate; pull requests that change read paths run
-   the same gate on a 1,000/10,000 pair.
+   the growth gate on a smaller pair, ten times apart.
 6. In production the engine recognises catalog patterns by `query_hash` and
-   logs a coded ERROR when a pattern's hourly p95 exceeds 2,500 ms. The
-   WriteIt Brain checks stay the post-release smoke test.
+   logs a coded ERROR when a pattern's hourly p95 in a deployment exceeds
+   2,500 ms. The WriteIt Brain checks stay the post-release smoke test.
 7. Review checks new reads and schema changes against rules 0–2
    (`CLAUDE.md` Rule 5).
 
@@ -11334,7 +11342,10 @@ definition of growth).
 lists stop growing with the deployment. Draft PR #820's measured-miss
 trigger for a stored survivor mapping no longer applies; the mapping is the
 expected remedy for per-row survivor walks. The first baseline records every
-failing pattern with a Board ticket in a list that only shrinks. The
+failing pattern with a Board ticket in a known-violations list; fixes remove
+entries, and adding one needs the owner's approval. A console statement that
+itself aggregates across the deployment changes in UMC once the engine
+exposes the stored value it needs. The
 reference job runs on GitHub-hosted runners because the repository is public;
 if it does not fit, a larger runner is an owner decision and the scale is not
 reduced.
