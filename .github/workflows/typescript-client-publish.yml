@@ -181,7 +181,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment: npm-publish
     permissions:
       id-token: write
@@ -196,8 +196,10 @@ jobs:
           name: typescript-client-npm
           path: package-artifact
       # A release's SDK version can reach npm after a later SDK-only version
-      # that published first. It still publishes, under the superseded dist-tag,
-      # and latest stays on the higher version.
+      # that published first. It then publishes under the superseded dist-tag.
+      # Otherwise npm applies latest itself, and npm's own check refuses a
+      # version below one it has, so a stale read here can fail this job but
+      # never move latest backward.
       - name: Publish with npm trusted publishing and provenance
         run: |
           set -euo pipefail
@@ -205,10 +207,23 @@ jobs:
           test "${#tarballs[@]}" -eq 1
           tarball="${tarballs[0]}"
           version="$(tar -xOzf "$tarball" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")"
-          latest="$(npm view @rememberdev/client dist-tags.latest)"
-          tag=latest
-          if [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
-            tag=superseded
-            echo "::notice::@rememberdev/client ${latest} is already latest; ${version} publishes under the ${tag} dist-tag."
+          highest="$(npm view @rememberdev/client versions --json --prefer-online \
+            | node -p "[].concat(JSON.parse(require('fs').readFileSync(0, 'utf8'))).filter(v => !v.includes('-')).join('\\n')" \
+            | sort -V | tail -n 1)"
+          tag_args=()
+          if [ -n "$highest" ] && [ "$(printf '%s\n%s\n' "$highest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+            tag_args=(--tag superseded)
+            echo "::notice::@rememberdev/client ${highest} is already on npm; ${version} publishes under the superseded dist-tag."
           fi
-          npm publish "$tarball" --access public --ignore-scripts --provenance --tag "$tag"
+          npm publish "$tarball" --access public --ignore-scripts --provenance "${tag_args[@]}"
+          # Hold the publish queue until npm serves this version, so the next
+          # queued publish sees it.
+          for _ in $(seq 1 40); do
+            if [ "$(npm view "@rememberdev/client@${version}" version --prefer-online 2> /dev/null)" = "$version" ]; then
+              echo "npm serves @rememberdev/client@${version}."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::npm accepted @rememberdev/client@${version} but did not serve it within 10 minutes."
+          exit 1

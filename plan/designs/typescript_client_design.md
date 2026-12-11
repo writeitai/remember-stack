@@ -549,9 +549,11 @@ run; a person retries a failed publish the same way. A re-run keeps its
 original commit, so a pull request merged during the release cannot put its
 changes into the released version number or into its provenance. A push that
 edits the manifest without changing the version publishes nothing. Publishes
-queue one at a time and none replaces another. A version that reaches npm after
-a higher one still publishes, under the `superseded` dist-tag, so `latest`
-never moves back. The run
+queue one at a time, none replaces another, and each holds the queue until npm
+serves its version. A version that reaches npm after a higher one still
+publishes, under the `superseded` dist-tag. Otherwise no tag is passed, so
+npm's own refusal to tag an older version `latest` keeps `latest` from moving
+back. The run
 waits for the TypeScript client workflow to pass on its exact main commit
 before packing the artifact,
 then publishes that artifact with provenance through npm trusted publishing.
