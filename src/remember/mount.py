@@ -71,11 +71,20 @@ class _NewSession(BaseModel):
     expires_at: AwareDatetime
 
 
+_WINDOWS = os.name == "nt"
+# npm and uv do not carry mountable's Windows beta yet.
+_WINDOWS_SETUP = (
+    "set it up as https://github.com/writeitai/mountable#windows-beta describes"
+)
+
+
 def _mountable() -> str:
     executable = shutil.which("mountable")
     if executable is None:
         raise ValueError(
-            "mountable was not found on PATH; install it with "
+            f"mountable was not found on PATH; on Windows, {_WINDOWS_SETUP}"
+            if _WINDOWS
+            else "mountable was not found on PATH; install it with "
             "`npm install --global --ignore-scripts mountable-cli` "
             "or `uv tool install mountable`"
         )
@@ -83,8 +92,8 @@ def _mountable() -> str:
         # Windows runs batch files through cmd.exe, which would reparse DIR.
         raise ValueError(
             f"mountable on PATH is the batch file {executable}, which Windows "
-            "runs through cmd.exe; put mountable.exe from mountable's Windows "
-            "release archive first on PATH"
+            "runs through cmd.exe; put mountable.exe ahead of it on PATH, or "
+            f"{_WINDOWS_SETUP}"
         )
     return executable
 

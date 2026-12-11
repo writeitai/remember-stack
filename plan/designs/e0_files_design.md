@@ -764,7 +764,10 @@ Another terminal can run `remember unmount DIR`, which invokes
 `mountable unmount DIR` with no ticket or cloud credential lookup. Neither child
 process inherits `REMEMBER_API_KEY`, in any letter case: the ticket is
 mountable's only credential. Missing
-mountable reports the supported npm/uv installation commands.
+mountable reports the supported npm/uv installation commands; on Windows,
+where those packages do not carry mountable's beta yet, it points to
+mountable's [Windows guide](https://github.com/writeitai/mountable#windows-beta) instead. Python never runs a `.cmd` or
+`.bat` mountable, because Windows would pass DIR through cmd.exe.
 
 The wrapper tries to close the remote session when its foreground mount ends,
 and expiry ends it otherwise. The wrapper owns the session from the moment a

@@ -61,7 +61,10 @@ async function mountable(): Promise<Launcher> {
       }
     }
   }
-  return invalid('mountable was not found on PATH; install it with `npm install --global --ignore-scripts mountable-cli` or `uv tool install mountable`');
+  // npm and uv do not carry mountable's Windows beta yet.
+  return invalid(windows
+    ? 'mountable was not found on PATH; on Windows, set it up as https://github.com/writeitai/mountable#windows-beta describes'
+    : 'mountable was not found on PATH; install it with `npm install --global --ignore-scripts mountable-cli` or `uv tool install mountable`');
 }
 
 async function localPath(path: string): Promise<string> {

@@ -532,6 +532,21 @@ def test_batch_file_mountable_precedes_any_ticket_request(
     assert "cmd.exe" in err and "mountable.exe" in err
 
 
+def test_missing_mountable_on_windows_points_to_its_windows_setup(
+    cloud: _Cloud,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(mount_module, "_WINDOWS", True)
+    assert cli.main(["mount", str(tmp_path)]) == 1
+    assert cloud.requests == []
+    _, err = capfd.readouterr()
+    assert "github.com/writeitai/mountable#windows-beta" in err
+    assert "npm install" not in err
+
+
 @pytest.mark.parametrize("script", ["", "print('not JSON')\n", "print('[]')\n"])
 def test_no_matching_mounted_event_is_a_failure(
     cloud: _Cloud,
