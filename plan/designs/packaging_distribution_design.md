@@ -107,14 +107,16 @@ tests and matching operator contract; design acceptance does not advertise it.
 
 > **Work is Postgres rows; the queue port only delivers wake-ups.** `processing_state` (D12)
 > is the sole authority for what must run, is running, succeeded, failed, or dead-lettered.
-> Under D67 it also owns the logical route (`deployment_id`, `stage`, nullable `lane`), earliest
-> delivery time (`not_before`), defer reason, and application-attempt limit. The task queue never
+> Under D67 it also owns the logical route (`stage`, nullable `lane`; the deployment is the
+> database the row lives in, D182), earliest delivery time (`not_before`), defer reason, and
+> application-attempt limit. The task queue never
 > *owns* work — it *announces* an existing row. Consequently there is no push-vs-pull split in
 > application code: both adapters implement "announce this `processing_id`."
 
 For plane-E work, `lane` is `steady` or `backfill`; K/P jobs have `lane IS NULL` because their
 debounce/schedule trigger models are not lanes. The logical queue identity is
-`(deployment_id, stage, lane)`. Physical queue names are adapter configuration derived from that
+`(deployment_id, stage, lane)`, with `deployment_id` taken from the deployment context that owns
+the database. Physical queue names are adapter configuration derived from that
 tuple, never persisted work state. `lane` is deliberately absent from the D12 idempotency key:
 the same target/stage/version discovered by a live ingest and a backfill is one unit of work, not
 two competing rows. `not_before` is the only earliest-delivery term; `run_after` is not a second
@@ -193,7 +195,8 @@ only at `not_before`. The same code is port-agnostic because truth was in the ro
 lanes, and budgets sit on top, adapter-agnostic) has one operation:
 `announce(processing_id: UUID, route_snapshot: QueueRoute,
 not_before_snapshot: UTC datetime)`, where `QueueRoute` is the typed snapshot
-`{deployment_id: UUID, stage: pipeline_stage, lane: processing_lane | None}`. The snapshots let an
+`{stage: pipeline_stage, lane: processing_lane | None}`; the adapter serves one deployment
+context (D147), which supplies the deployment. The snapshots let an
 adapter pick the physical queue and delivery time; the row must already be committed and only
 `processing_id` identifies work. The port refuses to create or mutate state, and the receiver must
 validate the snapshots against Postgres. An early, stale, or mismatched delivery is
@@ -215,7 +218,7 @@ This is the implementation map; each row has one canonical owner and a delivery-
 | Concern | Canonical decision / orchestration rule | Normalized Postgres home | Port/adapter view |
 |---|---|---|---|
 | Work identity | D12: one target/stage/component version | `processing_state` unique key, excluding lane | `processing_id` identifies the row |
-| Route | orchestration §2: deployment + stage + steady/backfill; K/P unlaned | `deployment_id`, `stage`, nullable `lane` | route snapshot chooses a physical queue; receiver validates it |
+| Route | orchestration §2: deployment + stage + steady/backfill; K/P unlaned | `stage`, nullable `lane`; the deployment is the database (D182) | route snapshot chooses a physical queue; receiver validates it |
 | Earliest delivery | D67: `not_before` is the only term | `processing_state.not_before` + typed `defer_reason` | schedule snapshot is a latency hint; early delivery no-ops |
 | Retry / DLQ | orchestration §6: handler starts count; limit or non-retryable failure dead-letters | `status`, `attempts`, `max_attempts`, `last_error`; DLQ = `status='dead_letter'` | provider attempts/headers are diagnostic and cannot change state |
 | Budget parking | orchestration §4: pending until window roll, no attempt consumed | `status='pending'`, `defer_reason='budget'`, future `not_before` | re-announce for that time; never a failure delivery |

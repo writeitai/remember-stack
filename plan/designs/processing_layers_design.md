@@ -79,7 +79,7 @@ The database is the runtime authority, so every process agrees whatever its envi
 
 ```sql
 CREATE TABLE deployment_processing_layers (
-  deployment_id  uuid PRIMARY KEY REFERENCES deployments ON DELETE CASCADE,
+  singleton      boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   claims_enabled boolean NOT NULL,
   facts_enabled  boolean NOT NULL,
   changed_at     timestamptz NOT NULL,
@@ -87,7 +87,6 @@ CREATE TABLE deployment_processing_layers (
 );
 
 CREATE TABLE processing_layer_gaps (
-  deployment_id uuid NOT NULL,
   version_id    uuid NOT NULL,
   doc_id        uuid NOT NULL,
   layer         text NOT NULL CHECK (layer IN ('claims', 'facts')),
@@ -95,11 +94,11 @@ CREATE TABLE processing_layer_gaps (
   lane          processing_lane NOT NULL,  -- route used when the version is entered (§4.1)
   entered_at    timestamptz,   -- advance entered the version (§5.2)
   discharged_at timestamptz,   -- superseded in a living lineage; never processed (§5.3)
-  PRIMARY KEY (deployment_id, version_id, layer),
+  PRIMARY KEY (version_id, layer),
   CHECK (entered_at IS NULL OR discharged_at IS NULL)
 );
 CREATE INDEX ix_layer_gaps_open
-  ON processing_layer_gaps (deployment_id, layer, doc_id)
+  ON processing_layer_gaps (layer, doc_id)
   WHERE discharged_at IS NULL;
 ```
 
@@ -112,8 +111,8 @@ rows carry no foreign key; archive and forget delete them explicitly (§6.3).
 ### 3.3 One fence
 
 Every decision that reads the layer configuration and writes chain work or gaps takes the
-**layer fence** — a transaction-scoped advisory lock keyed by the deployment
-(`processing-layers:<deployment_id>`) — in *shared* mode; `setup` takes it in *exclusive* mode
+**layer fence** — a transaction-scoped advisory lock on the key `processing-layers`, one
+per database and so per deployment — in *shared* mode; `setup` takes it in *exclusive* mode
 to change the configuration. The fence exists whether or not a configuration row exists, so a
 boundary can never decide under the old configuration and commit under the new one.
 

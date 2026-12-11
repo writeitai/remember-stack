@@ -2816,9 +2816,9 @@ partition estate.
 ## D69. Unbounded graph-edge retention and post-head deployment bootstrap
 
 > **Amended by [D182](#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) (2026-12-11).** The core registry keys below are
-> `(type)`, `(predicate)` and `(predicate, subject_type, object_type)`;
-> `deployment_id` remains the bootstrap idempotency key on the one
-> `deployments` row only.
+> `(type)` and `(predicate)`; the signature registry they mention was already
+> dropped by D96. `deployment_id` remains the bootstrap idempotency key on the
+> one `deployments` row only.
 
 > **D98 amendment (2026-08-27).** The no-age-cut retention semantics survive
 > in `memory_v1.memory_history` and the eligible live/history edge views.
@@ -11570,9 +11570,12 @@ attributes), so this is the cheapest moment to remove it.
    - the check that a deployment context is connected to its own database.
      Each context (D147's `SelfHostProfile`) reads the `deployments` row once,
      before it serves its first request or claims its first task, and refuses
-     to serve when the row carries a different ID. This replaces the per-row
-     comparison `run_task` makes today, so a host that hands a context the
-     wrong database gets an error, not another deployment's data;
+     to serve when the row is missing or carries a different ID. Every engine
+     the context holds (main, graph, retrieval) is checked; the SQL sandbox
+     connects by name to the database the main engine verified, as that
+     database's own query role. This replaces the per-row comparison
+     `run_task` makes today, so a host that hands a context the wrong database
+     gets an error, not another deployment's data;
    - telemetry, metering and cost export, which report which deployment they
      describe;
    - object-store buckets, which the `deployments` row names, and the object
@@ -11605,7 +11608,9 @@ attributes), so this is the cheapest moment to remove it.
    data rows go.
 5. **Migration.** One new head migration upgrades an existing database in one
    transaction and keeps every row. It refuses a database with more than one
-   `deployments` row. It drops the views and functions that read the column,
+   `deployments` row, and one where any data row's `deployment_id` differs
+   from that row's ID: several tables had no foreign key to `deployments`, so
+   nothing else proved that their rows belong to it. It drops the views and functions that read the column,
    the foreign keys that include it and then the column itself, which also
    drops the keys and indexes containing it. It then recreates the keys,
    foreign keys and indexes without the column, and recreates the views and
@@ -11642,6 +11647,5 @@ one deployment by construction instead of by convention. Tests that put two
 deployments into one database to prove they cannot see each other are
 removed: that topology no longer exists, and D147's two-database test still
 proves separation. Saved queries that name the removed column fail
-revalidation and must be saved again. The query-space design changes with this
-decision. The schema design's DDL listings are regenerated from the migrated
-catalog in the implementation pull request, so they match what ships.
+revalidation and must be saved again. The binding designs drop the column from
+their DDL, keys, signatures and examples together with this decision.

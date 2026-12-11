@@ -70,8 +70,8 @@ It does not:
 - run a storage-engine comparison (the D94 cutover itself ran no scale or
   quality benchmark; D142's index-driven execution is accepted only with the
   scaling benchmark and HNSW quality gate in §9); or
-- add RLS. D68's authenticated deployment binding and explicit predicates
-  remain the security perimeter.
+- add RLS. D68's authenticated routing to the deployment's own database
+  remains the security perimeter.
 
 ## 4. Storage topology
 
@@ -122,14 +122,13 @@ shape is:
 
 ```sql
 CREATE TABLE chunk_search (
-  deployment_id uuid NOT NULL,
   chunk_id uuid NOT NULL,
   search_text text NOT NULL,
   embedding vector(1536),
   embedding_model text,
   embedding_input_policy_version text,
   embedding_text_hash text,
-  PRIMARY KEY (deployment_id, chunk_id)
+  PRIMARY KEY (chunk_id)
 );
 ```
 
@@ -143,7 +142,7 @@ An adapter that returns any other dimension fails the work item and cannot make
 the semantic channel ready; the library does not silently truncate an
 unstamped provider response.
 
-The table has a deployment-first lifecycle cascade and D23 auditor check
+The table has a chunk-keyed lifecycle cascade and D23 auditor check
 against the partitioned chunk authority row, a BM25 index on `search_text`, and a pgvector HNSW
 index on `embedding`. It contains no copied entity arrays, timestamps,
 validity/currentness flags, source-kind guesses, or generated summaries.
@@ -221,7 +220,7 @@ clears disposable search state through the normal lifecycle transaction or
 repair worker.
 
 `p1_search_channels` is the small durable current-state authority for query
-readiness. It has exactly one row per deployment, target, and channel, carrying
+readiness. It has exactly one row per target and channel, carrying
 the current model/dimension/policy (or BM25 text configuration), `ready`, and
 `updated_at`. It is not a generation history and contains no search records.
 Ranked searches require the matching ready row; ordinary asynchronous row lag
@@ -426,8 +425,7 @@ member that follows the lookup must still be proportional to the page.
 Final fact hydration must also keep its authority lookup inside a per-ID
 lateral `OFFSET 0` fence. A materialized requested-ID list followed by an
 ordinary join does not prevent PostgreSQL from scanning unrelated entity
-provenance. The inner lookup filters deployment, fixed fact kind and requested
-ID; outer temporal, entity, evidence and predicate gates remain unchanged.
+provenance. The inner lookup filters fixed fact kind and requested ID; outer temporal, entity, evidence and predicate gates remain unchanged.
 The fence changes the plan, not membership, ordering or requested counts.
 Do not force join order or disable nested-loop plans on fact-read connections:
 those overrides prevent efficient indexed lookups inside the bounded authority
@@ -441,13 +439,13 @@ the index is used and eligibility stays exact. For each target and channel:
 
 1. **Open one nomination cursor.** A server-side cursor
    (`DECLARE … NO SCROLL CURSOR`) over a statement that reads only the search
-   table, the deployment predicate, the attestation predicates
+   table, the attestation predicates
    (model/policy/non-null vector), any predicate naming a partial index
    (`is_current_testimony` for claims), and the channel's ordering expression:
 
    ```sql
    SELECT id, <score> FROM <search table>
-   WHERE deployment_id = :d AND <attestation and partial-index predicates>
+   WHERE <attestation and partial-index predicates>
    ORDER BY <distance or BM25 expression>
    ```
 
@@ -753,7 +751,7 @@ generic indexing framework.
 **Nomination plans are enforced and attested, not hoped for.** PostgreSQL
 plans every statement by estimated cost; a single-table `ORDER BY … LIMIT`
 can still be planned as a sequential scan plus sort (small tables, selective
-deployment predicates, large fetch sizes). Removing joins makes the index plan
+predicates, large fetch sizes). Removing joins makes the index plan
 likely, not certain. Therefore, for the nomination cursor only:
 
 1. immediately before `DECLARE`, the context sets transaction-local planner
@@ -970,8 +968,8 @@ Expected failures are:
 
 ## 12. Security and resource bounds
 
-Every P1 statement carries the authenticated deployment predicate and the D68
-transaction binding. Private search state is absent from the public
+Every P1 statement runs on the authenticated deployment's own database under
+the D68 transaction binding. Private search state is absent from the public
 `memory_v1`, open SQL, and raw-primitives schemas. Public Cypher is absent; server-owned
 graph statements see P1 data only through invariant views. RLS remains forbidden
 because it would add a second implicit authorization system and undermine the

@@ -138,7 +138,7 @@ with `claim_valid_precision = 'unknown'` are excluded and counted in an
 exact `excluded_unstamped` figure; every other precision participates,
 with a null `claim_valid_until` treated as a still-open interval, not as
 unknown. Storage decision (binding): a partial Postgres index on
-`(deployment_id, claim_valid_from, claim_valid_until)
+`(claim_valid_from, claim_valid_until)
 WHERE claim_valid_precision <> 'unknown'` — this deliberately amends the
 D41-era default of "no claim-validity index" (decisions.md entry when
 Batch B lands) — stamped claims are a minority

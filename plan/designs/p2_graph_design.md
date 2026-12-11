@@ -88,12 +88,12 @@ authority graph. They contain no stored rows. Public result hydration and audit 
 
 | Node or edge | Source view | Key |
 | --- | --- | --- |
-| `entity` vertex | `rememberstack_graph_internal.entities_live` | `(deployment_id, entity_id)` |
-| `document` vertex | `rememberstack_graph_internal.documents_live` | `(deployment_id, doc_id)` |
-| `relates` current edge | `rememberstack_graph_internal.relations_current` | `(deployment_id, relation_id)` |
-| `relates` historical edge | `rememberstack_graph_internal.relations_history` | `(deployment_id, relation_id)` |
-| `mentioned_in` edge | `entity_document_mentions` | `(deployment_id, entity_id, doc_id)` |
-| `document_crossref` edge | `rememberstack_graph_internal.crossrefs_live` | `(deployment_id, crossref_id)` |
+| `entity` vertex | `rememberstack_graph_internal.entities_live` | `entity_id` |
+| `document` vertex | `rememberstack_graph_internal.documents_live` | `doc_id` |
+| `relates` current edge | `rememberstack_graph_internal.relations_current` | `relation_id` |
+| `relates` historical edge | `rememberstack_graph_internal.relations_history` | `relation_id` |
+| `mentioned_in` edge | `entity_document_mentions` | `(entity_id, doc_id)` |
+| `document_crossref` edge | `rememberstack_graph_internal.crossrefs_live` | `crossref_id` |
 
 The private views contain active survivor entities only and require surviving
 relation provenance. They resolve original endpoints through survivor
@@ -109,10 +109,9 @@ read-only transaction. Facts, evidence, claims, and observations remain
 ordinary PostgreSQL records; only normalized binary relations become semantic
 edges.
 
-All keys contain `deployment_id`, and every one-hop or frontier-BFS operation
-takes it as an explicit first argument and joins on it. A source or destination
-reference therefore cannot cross a deployment even if UUID generation or a
-fixture is faulty. A view has no unique constraint, so acceptance tests
+Keys are the node and edge identifiers alone. The database is the deployment
+(D68/D182), so no one-hop or frontier-BFS operation takes or joins on a
+deployment argument. A view has no unique constraint, so acceptance tests
 independently assert key uniqueness on every source view.
 
 ### 3.2 The current and history graphs
@@ -168,7 +167,7 @@ edge view: `relations_current` for a current read and `relations_history` for
 an as-of read. It has one branch per stored edge direction, joined with
 `UNION ALL`: edges whose subject is the anchor (the neighbor is the object)
 and edges whose object is the anchor (the neighbor is the subject). Each
-branch filters `deployment_id` and the anchor on an indexed endpoint, drops
+branch filters the anchor on an indexed endpoint, drops
 self-loops, applies the optional predicate filter and, for history, both
 half-open clock windows, and every candidate edge passes the D140 §8.1
 evidence gate (`rememberstack_graph_internal.relation_evidence_in_scope`) in
@@ -177,14 +176,12 @@ the same statement. Its core shape:
 ```sql
 SELECT r.relation_id, r.object_entity_id AS neighbor_id
 FROM rememberstack_graph_internal.relations_current AS r
-WHERE r.deployment_id = :deployment_id
-  AND r.subject_entity_id = :anchor_id
+WHERE r.subject_entity_id = :anchor_id
   AND r.object_entity_id <> :anchor_id
 UNION ALL
 SELECT r.relation_id, r.subject_entity_id
 FROM rememberstack_graph_internal.relations_current AS r
-WHERE r.deployment_id = :deployment_id
-  AND r.object_entity_id = :anchor_id
+WHERE r.object_entity_id = :anchor_id
   AND r.subject_entity_id <> :anchor_id
 ```
 
@@ -219,20 +216,15 @@ bounded server-side result fold together must:
 6. disclose the same returned-edge cap, expansion budget, and truncation state
    as the canonical helper.
 
-The private entity node view starts with one indexed `deployments` row and
-enters a deployment-correlated lateral subquery. Inside that bound it reads
-the `(entity_id, survivor_entity_id)` map from the stored survivor mapping
+The private entity node view reads the `(entity_id, survivor_entity_id)` map
+from the stored survivor mapping
 ([D181](entity_survivor_mapping_design.md#72-reverse-member-lookups)), not a
 recursive closure, and materializes that map and survivor provenance once per
-view expansion, then semi-joins active registry entities to that keyset.
-Every entity, resolution-event, mention, chunk, and document branch filters
-the outer deployment before either materialization fence; the CTE copies no
-durable rows. That shape was chosen over two rejected ones: a correlated
-provenance `EXISTS` at each entity row, which repeats the provenance check
-for every candidate edge endpoint, and a corpus-wide
-`(deployment_id, survivor_entity_id)` materialization, which makes one
-customer's query pay for every other deployment before its tenant filter
-applies.
+view expansion, then semi-joins active registry entities to that keyset. The
+CTE copies no durable rows. That shape was chosen over a correlated provenance
+`EXISTS` at each entity row, which repeats the provenance check for every
+candidate edge endpoint. One database holds one deployment (D68, D182), so no
+branch filters by deployment.
 
 That is the shipped execution, not the contract. Both fences, the survivor
 map and the survivor provenance built from the deployment's mentions and
@@ -241,8 +233,6 @@ growth defect under [D180](../../decisions.md#d180-reads-do-work-proportional-to
 remaining remedy is a stored liveness value under D180's contract, outside
 D181. The contract is:
 
-- membership is keyed by the deployment: no read touches another
-  deployment's rows;
 - the work is bounded by the candidates the read admits, not by the
   deployment: each candidate's survivor comes from a stored survivor mapping
   maintained under D180's contract, and provenance is checked once per
@@ -252,7 +242,7 @@ D181. The contract is:
 - membership is exactly the D48 surviving-provenance rule, unchanged.
 
 The one-hop read cannot stop itself after a work budget, so it begins with a
-separate static, indexed, tenant-and-anchor-first relational guard in
+separate static, indexed, anchor-first relational guard in
 the same read-only repeatable-read transaction. The guard expands the anchor's
 merge membership (the rows of `v_memory_entity_survivor` whose survivor is the
 anchor, one range of the stored mapping's terminal index under
@@ -299,8 +289,8 @@ are not retained implementations. They materialize the tenant-wide edge set
 and enumerate simple paths to the depth cap before limiting results. D98
 replaces them with a level-at-a-time, work-bounded frontier implementation.
 
-The public SQL functions have a clean-cut signature with required
-`deployment_id` first. Neighborhood, entity path, and citation path each take
+The public SQL functions have a clean-cut signature with no deployment
+argument (D182). Neighborhood, entity path, and citation path each take
 explicit returned-result and expanded-edge budgets, internally clamped to the
 product maxima. They emit zero or more `row_kind = 'data'` rows and exactly one
 terminal `row_kind = 'status'` row carrying truncation, examined-edge/frontier
@@ -316,11 +306,10 @@ columns so the executor can suppress the status-only carrier and populate
 one PostgreSQL statement and one evaluation clock;
 no transaction/session GUC communicates truncation.
 
-On the public SQL surface the first argument is not caller-selectable: the AST
-binder requires the reserved authenticated deployment parameter. A literal,
-caller-owned parameter, absent binding, or value unequal to that binding fails
-with the public `invalid_parameter` code before the function runs and performs no graph
-access. This cannot be reported as an honest-but-wrong empty neighborhood.
+On the public SQL surface no graph function takes a deployment argument: the
+query role's connection is bound to the deployment's own database, and caller
+SQL cannot reach another database
+([open query space §4.2](open_query_space_design.md#42-ownership-tenancy-and-trust-boundaries)).
 
 The reference implementation is a `STABLE`, `SECURITY INVOKER` PL/pgSQL level
 loop whose frontier, seen vertices/edges, candidate paths, counters, and result
@@ -329,23 +318,21 @@ indexed adjacency probes and writes no regular or temporary table. This is the
 only named implementation because graph transactions are `READ ONLY` and a
 `STABLE` function cannot execute SQL writes. An alternative set-based form may
 replace it only after proving identical semantics and bounds. It must expand only the current frontier through direct
-indexed joins on `(deployment_id, subject_entity_id)` and
-`(deployment_id, object_entity_id)`. It must not materialize an unanchored edge
+indexed joins on `subject_entity_id` and `object_entity_id`. It must not materialize an unanchored edge
 view. Function-local state ends with the invocation; pool reuse tests still
 prove no session or transaction state crosses calls.
 
 Every expansion must:
 
-1. filter `deployment_id` before joining an edge;
-2. filter predicate selection before expansion;
-3. filter both temporal windows before expansion;
-4. apply the operation-specific visited rule below;
-5. stop before exceeding the database depth, frontier, expanded-edge, returned
+1. filter predicate selection before expansion;
+2. filter both temporal windows before expansion;
+3. apply the operation-specific visited rule below;
+4. stop before exceeding the database depth, frontier, expanded-edge, returned
    result, or statement-time clamps;
-6. preserve each edge's stored subject/object direction even when semantic
+5. preserve each edge's stored subject/object direction even when semantic
    discovery is undirected;
-7. order deterministically before applying a limit;
-8. report truncation from returned data rather than connection-local state.
+6. order deterministically before applying a limit;
+7. report truncation from returned data rather than connection-local state.
 
 Visited state is not one global rule. Neighborhood keeps a global
 `best_depth_by_vertex`, admits all candidates discovered on the same frontier
@@ -527,8 +514,8 @@ its artifacts do not become graph authority.
   traversal functions and the evidence gate. Revoking its `SELECT` on an edge
   view makes the one-hop read fail for that role, even though the view owner
   could read it.
-- Every application statement contains a deployment predicate. Composite
-  view keys are defense in depth, not a substitute for the predicate.
+- Statements carry no deployment predicate: the pooled connection is bound to
+  the deployment's own database (D68/D182).
 - Typed graph endpoints call only fixed SQL or the bounded functions. They do
   not interpolate identifiers, labels, properties, predicates, or depth.
 - Public Cypher is removed.
@@ -572,10 +559,9 @@ separate graph connection pool/role with:
 - cancellation when the client request ends.
 
 Indexes remain on authority tables, because graph sources are views. At
-minimum, relation access supports `(deployment_id, subject_entity_id)`,
-`(deployment_id, object_entity_id)`, current-row predicates, predicate
-filtering, and temporal range filtering. Cross-reference and mention sources
-support both endpoints under `deployment_id`. `EXPLAIN (ANALYZE, BUFFERS)` on
+minimum, relation access supports `subject_entity_id`, `object_entity_id`,
+current-row predicates, predicate filtering, and temporal range filtering.
+Cross-reference and mention sources support both endpoints. `EXPLAIN (ANALYZE, BUFFERS)` on
 representative fixtures is an implementation gate.
 
 The scale contract is bounded work at every supported cardinality: no operation
@@ -586,13 +572,10 @@ queries must complete inside the configured statement timeout without spills
 or an unanchored scan of the tenant relation set. The one-hop fixture includes
 enough entity provenance, resolution partitions, evidence, and documents to
 expose repeated view expansion even when the anchor has only a few incident
-edges. A separate plan fixture adds at least 1,000 entities and provenance
-documents to an unrelated deployment and proves every materialized
-survivor/provenance authority scan remains at the requested deployment's
-cardinality. The fixed graph executor and recursive graph helper functions
+edges. The fixed graph executor and recursive graph helper functions
 disable sequential scans locally for their bounded transaction/function call
 so the planner cannot trade that invariant for a cheaper global scan under
-skewed tenant statistics. When D97 supplies its common caller-owned snapshot,
+skewed statistics. When D97 supplies its common caller-owned snapshot,
 the executor applies all graph planner and resource settings inside a nested
 savepoint and rolls that savepoint back after hydrating the answer. Subsequent
 authority reads therefore retain the same outer MVCC cut but recover their
@@ -722,14 +705,13 @@ Implementation is accepted only when all of these pass:
 
 1. fresh PostgreSQL 18 migration creates the graph views and each view's key
    query proves unique;
-2. one-hop tests prove tenant isolation, direction,
+2. one-hop tests prove direction,
    current/as-of visibility, anchor exclusion, deduplication, deterministic
    truncation, and byte-identical parity with the canonical traversal at depth
    one for under-budget inputs; separate
    dense-hub tests prove the one-hop read's zero-data refusal and the helper's deterministic
    partial-prefix over-budget contracts;
-3. frontier tests prove required `deployment_id`, current/history source
-   selection, both half-open clocks, invalid-short/valid-longer shortest path,
+3. frontier tests prove current/history source selection, both half-open clocks, invalid-short/valid-longer shortest path,
    directed citation behavior, cycle safety, early target termination,
    deterministic ordering, whole-path limits, hard frontier/expansion/result
    clamps, and clean scratch/pool reuse;
@@ -743,10 +725,8 @@ Implementation is accepted only when all of these pass:
    and query-space tests pass on both linux/amd64 and linux/arm64 images;
 8. repository searches and dependency locks contain no active Ladybug runtime,
    P2 generation worker, public Cypher route, or P2 readiness contract;
-9. representative query plans prove frontier-anchored deployment-first index
-   access; an unrelated-tenant scale fixture proves survivor/provenance
-   materialization is deployment-scoped before its fence; and the configured
-   concurrency test does not starve authority writes/search;
+9. representative query plans prove frontier-anchored index access, and the
+   configured concurrency test does not starve authority writes/search;
 10. least-privilege tests determine and enforce invoker ACL behavior on every
     graph view (no owner-based privilege escalation);
 11. cold-start, backup/restore, missing-catalog fail-closed, and operator

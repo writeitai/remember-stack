@@ -9,9 +9,9 @@ Board ticket `fd73567a-d89b-46ba-bb1a-9705e0a6228f`.
 1. **Design pull request.** D182, its markers in D41, D67, D68, D69, D90, D93,
    D102 and D160, the analysis, this plan, and the tenancy contract in
    [postgres_schema_design.md §0](../designs/postgres_schema_design.md#0-conventions)
-   and the query-space contract in
-   [open_query_space_design.md](../designs/open_query_space_design.md)
-   (view keys, function signatures, the graph-argument rule, examples).
+   and every binding design under `plan/designs/` (DDL, keys, function
+   signatures, the graph-argument rule, examples), checked against a database
+   migrated with the implementation's migration.
 2. **Implementation pull request**, rebased on `main` immediately before it
    opens and again before it merges, so that every table and index that
    landed meanwhile is covered:
@@ -31,8 +31,7 @@ Board ticket `fd73567a-d89b-46ba-bb1a-9705e0a6228f`.
      profile; the benchmark SQL (LoCoMo identity snapshot, D140 and P1
      seeders);
    - `openapi.json`, the Python `remember` client, the TypeScript
-     `@rememberdev/client`, the docs site and the schema design's DDL
-     listings;
+     `@rememberdev/client` and the docs site;
    - tests: removed where they proved isolation between two deployments in one
      database; a schema test asserts that only `deployments` has the column.
    - Gates: `ruff format --check`, `ruff check`, `pyright`, the full PostgreSQL

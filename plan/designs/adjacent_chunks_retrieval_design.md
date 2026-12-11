@@ -23,7 +23,7 @@
    * If `chunk_id` does not exist or fails visibility/provenance gates, the operation returns an empty `Envelope` with `Negative(kind=NegativeKind.KNOWN_EMPTY)`.
 4. **Simplicity Over Complex Grammar:**
    * The primitive avoids complex sandbox SQL or multi-turn coordination by providing a direct, typed endpoint across HTTP, SDK, CLI, and benchmark harness.
-   * No database migrations are required beyond D140's `chunks_all_versions_live` view; the PostgreSQL table `chunks` is indexed by `ix_chunks_doc (deployment_id, doc_id)` and per-document chunk counts are bounded.
+   * No database migrations are required beyond D140's `chunks_all_versions_live` view; the PostgreSQL table `chunks` is indexed by `ix_chunks_doc (doc_id)` and per-document chunk counts are bounded.
 
 ---
 
@@ -37,7 +37,6 @@ Add method:
 def adjacent_chunks(
     self,
     *,
-    deployment_id: UUID,
     chunk_id: UUID,
     window: int = 1,
 ) -> Envelope:
@@ -50,21 +49,20 @@ def adjacent_chunks(
    ```sql
    SELECT doc_id, version_id, ordinal
    FROM memory_v1.chunks_all_versions_live
-   WHERE deployment_id = :deployment_id AND chunk_id = :chunk_id
+   WHERE chunk_id = :chunk_id
    ```
    If no row matches, return an empty `Envelope` with `NegativeKind.KNOWN_EMPTY`.
 3. Query surrounding chunk identifiers:
    ```sql
    SELECT chunk_id
    FROM memory_v1.chunks_all_versions_live
-   WHERE deployment_id = :deployment_id
-     AND doc_id = :doc_id
+   WHERE doc_id = :doc_id
      AND version_id = :version_id
      AND ordinal >= :ordinal_start
      AND ordinal <= :ordinal_end
    ORDER BY ordinal ASC
    ```
-4. Confirm and hydrate chunks using existing `self._confirm_chunks(deployment_id=deployment_id, chunk_ids=adjacent_ids)`.
+4. Confirm and hydrate chunks using existing `self._confirm_chunks(chunk_ids=adjacent_ids)`.
 5. Return `_envelope(grain=Grain.EVIDENCE, chunks=chunks, freshness=_freshness(), dropped_by_hydration=dropped, negative=...)`.
 
 ### 2.2 HTTP API (`rememberstack.surfaces.http_api`)

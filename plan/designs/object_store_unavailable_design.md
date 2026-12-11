@@ -248,8 +248,7 @@ it (a hosted sweep of stale uploads does, hourly), and a forget that read the ol
 the new one. The new item keeps the superseded one's outage backoff, and records an unknown hash when
 their hashes differ, so a forget of either content still finds the key. The stage is served by the `llm` worker class with the other unlaned stages. An expand-only
 migration (D160) adds the stage and target labels and builds, concurrently (D161), a partial index of
-unfinished items by deployment and content hash and an index of `content_objects` by deployment and
-raw key, for the "does any content keep this key" check.
+unfinished items by content hash and an index of `content_objects` by raw key, for the "does any content keep this key" check.
 
 The handler purges the exact key (`purge_objects`: the current object, retained versions and
 unfinished multipart uploads; absence succeeds), then clears the key from the item's payload, so a
@@ -265,7 +264,7 @@ classification reads; never a traceback or an exception message, which could quo
 **A discarded key is never reused.** "Check unregistered, then delete" could race a registration of
 the same key: a retry's conditional create finds the object still there and its registration commits
 just before the delete. Recording an item and making a key the kept object both take a
-transaction-scoped PostgreSQL advisory lock on a hash of a fixed prefix, the deployment and the key's
+transaction-scoped PostgreSQL advisory lock on a hash of a fixed prefix and the key's
 target scope (the key without an `original<suffix>` segment, so keys sharing a target are serialized
 too; released at commit or rollback), and:
 

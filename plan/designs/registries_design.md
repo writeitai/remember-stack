@@ -277,8 +277,8 @@ recognition is unsure it mints, and D166's periodic convergence merges later
   ([entity identity §3](entity_identity_and_retrieval_design.md#3-identity-cascade-amends-d17-t0-as-verdict)).
 - Blocking (T1/T2) sets a hard recall ceiling, so cheap tiers **escalate near-misses to T4**,
   never auto-reject — textual recall is mediocre and over-rejection is a silent hole.
-- D102's narrow replay key is `(deployment_id, doc_id, normalized canonical
-  name)`. Every decision records the `document-t0-v2` coordinate in features
+- D102's narrow replay key is `(doc_id, normalized canonical name)`. Every
+  decision records the `document-t0-v2` coordinate in features
   and upserts a derived `document_entity_bindings` membership row. A confident
   match (`t4_match`, or historical `t3_match` from pre-D176 releases) or mint
   stores a source decision id
@@ -339,8 +339,8 @@ recognition is unsure it mints, and D166's periodic convergence merges later
 
 This block is the one authoritative, machine-transcribable core manifest. It is data for every
 deployment, not migration data and not an extension-pack definition. After structural Alembic head
-exists, bootstrap_deployment supplies the same DeploymentBootstrapInput.deployment_id to every row.
-The database supplies created_at. No omitted field is an implementation choice.
+exists, bootstrap_deployment inserts these rows after the deployments row; they carry no
+deployment_id (D182). The database supplies created_at. No omitted field is an implementation choice.
 
 All eight entity types are roots: parent_type is null for every row. Document is aligned to the
 external schema.org CreativeWork class through schema_org_ref; CreativeWork is not a ninth
@@ -362,7 +362,6 @@ listed definition field is compared exactly.
 
 ~~~yaml
 manifest_version: core-v1
-deployment_id_source: DeploymentBootstrapInput.deployment_id
 created_at_source: database_default
 
 entity_types:
@@ -684,7 +683,7 @@ normalizer's parent-chain walk means an enabled extension subtype inherits
 the signature of its core ancestor; no wildcard row or ninth catch-all type exists in Postgres.
 
 Universal core, extension definition, and activation are distinct operations. The manifest above
-always creates deployment-scoped tier=core rows with pack_id and scope_id null. A system-shipped
+always creates tier=core rows with pack_id and scope_id null. A system-shipped
 extension pack is defined separately in extension_packs and names tier=extension rows with a real
 core parent and non-null pack_id. Enabling it for one deployment writes
 deployment_extension_packs and then its declared extension registry rows. Pack definition or

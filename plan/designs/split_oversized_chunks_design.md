@@ -61,7 +61,7 @@ a cited split span `[23, 40)` gets raw offsets `[123, 140)`. Other locators keep
 converter's precision.
 
 Section history and resolved document references populate `first_chunk_ids` within the same
-deployment, version and representation. For `span_kind = 'whole'`, including legacy rows,
+version and representation. For `span_kind = 'whole'`, including legacy rows,
 match `chunk.block_start <= section.block_start <= chunk.block_end`. This covers zero-width
 whole chunks. For `span_kind = 'split'`, match the first block's character start with
 `chunk.char_start <= section.char_start < chunk.char_end`. Order by `(version_id, ordinal, chunk_id)`.

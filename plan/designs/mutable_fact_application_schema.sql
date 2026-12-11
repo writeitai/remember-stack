@@ -6,21 +6,19 @@
 ALTER TYPE public.processing_target ADD VALUE IF NOT EXISTS 'fact_application';
 
 CREATE TABLE public.normalization_outputs (
-  deployment_id uuid NOT NULL,
   claim_id uuid NOT NULL,
   normalizer_version text NOT NULL,
   output jsonb NOT NULL CHECK (jsonb_typeof(output) = 'object'),
   accepted_outputs jsonb NOT NULL CHECK (jsonb_typeof(accepted_outputs) = 'array'),
   created_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (deployment_id, claim_id, normalizer_version),
-  FOREIGN KEY (deployment_id, claim_id)
-    REFERENCES public.claims (deployment_id, claim_id) ON DELETE CASCADE
+  PRIMARY KEY (claim_id, normalizer_version),
+  FOREIGN KEY (claim_id)
+    REFERENCES public.claims (claim_id) ON DELETE CASCADE
 );
 
 CREATE SEQUENCE public.fact_application_admission_sequence;
 CREATE TABLE public.fact_applications (
   application_id uuid PRIMARY KEY,
-  deployment_id uuid NOT NULL,
   claim_id uuid NOT NULL,
   normalizer_version text NOT NULL,
   output_kind text NOT NULL CHECK (output_kind IN ('relation', 'observation')),
@@ -40,21 +38,20 @@ CREATE TABLE public.fact_applications (
   support_observation_id uuid,
   support_stance public.evidence_stance NOT NULL DEFAULT 'supports',
   created_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (deployment_id, application_id),
-  UNIQUE (deployment_id, claim_id, normalizer_version, output_kind,
+  UNIQUE (claim_id, normalizer_version, output_kind,
           output_ordinal, adjudicator_version),
-  FOREIGN KEY (deployment_id, claim_id, normalizer_version)
+  FOREIGN KEY (claim_id, normalizer_version)
     REFERENCES public.normalization_outputs
-      (deployment_id, claim_id, normalizer_version) ON DELETE CASCADE,
-  FOREIGN KEY (deployment_id, subject_entity_id)
-    REFERENCES public.entities (deployment_id, entity_id),
-  FOREIGN KEY (deployment_id, object_entity_id)
-    REFERENCES public.entities (deployment_id, entity_id),
-  FOREIGN KEY (deployment_id, support_relation_id)
-    REFERENCES public.relations (deployment_id, relation_id)
+      (claim_id, normalizer_version) ON DELETE CASCADE,
+  FOREIGN KEY (subject_entity_id)
+    REFERENCES public.entities (entity_id),
+  FOREIGN KEY (object_entity_id)
+    REFERENCES public.entities (entity_id),
+  FOREIGN KEY (support_relation_id)
+    REFERENCES public.relations (relation_id)
     ON DELETE SET NULL (support_relation_id),
-  FOREIGN KEY (deployment_id, support_observation_id)
-    REFERENCES public.observations (deployment_id, observation_id)
+  FOREIGN KEY (support_observation_id)
+    REFERENCES public.observations (observation_id)
     ON DELETE SET NULL (support_observation_id),
   CHECK ((output_kind = 'relation' AND object_entity_id IS NOT NULL)
       OR (output_kind = 'observation' AND object_entity_id IS NULL)),
@@ -69,24 +66,24 @@ CREATE TABLE public.fact_applications (
          num_nonnulls(support_relation_id, support_observation_id) = 0)
 );
 CREATE INDEX ix_fact_applications_pending
-  ON public.fact_applications (deployment_id, subject_entity_id, admission_sequence)
+  ON public.fact_applications (subject_entity_id, admission_sequence)
   WHERE applied_at IS NULL;
 CREATE INDEX ix_fact_applications_inputs
   ON public.fact_applications USING gin (input_claim_ids);
 CREATE INDEX ix_fact_applications_relation_support
-  ON public.fact_applications (deployment_id, support_relation_id, claim_id)
+  ON public.fact_applications (support_relation_id, claim_id)
   WHERE support_relation_id IS NOT NULL;
 CREATE INDEX ix_fact_applications_observation_support
-  ON public.fact_applications (deployment_id, support_observation_id, claim_id)
+  ON public.fact_applications (support_observation_id, claim_id)
   WHERE support_observation_id IS NOT NULL;
 
 -- No pending staging rows are permitted at this maintenance boundary.
 ALTER TABLE public.normalize_observation_staging
   ADD COLUMN application_id uuid NOT NULL,
   DROP CONSTRAINT normalize_observation_staging_pkey,
-  ADD PRIMARY KEY (deployment_id, version_id, application_id),
-  ADD FOREIGN KEY (deployment_id, application_id)
-    REFERENCES public.fact_applications (deployment_id, application_id)
+  ADD PRIMARY KEY (version_id, application_id),
+  ADD FOREIGN KEY (application_id)
+    REFERENCES public.fact_applications (application_id)
     ON DELETE CASCADE;
 ALTER TABLE public.normalize_observation_staging ALTER COLUMN statement DROP NOT NULL;
 

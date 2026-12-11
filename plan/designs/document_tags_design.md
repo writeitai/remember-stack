@@ -401,31 +401,29 @@ truth.
 -- D156: the deployment's tag registry. Names keep their declared spelling and are unique
 -- case-insensitively.
 CREATE TABLE tags (
-  deployment_id uuid NOT NULL,
   tag_id        uuid NOT NULL,
   name          text NOT NULL,              -- NFC, 1–128 chars, no whitespace/control
   description   text NOT NULL,              -- up to 2,000 chars; written for agents
   created_at    timestamptz NOT NULL DEFAULT now(),
   updated_at    timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (deployment_id, tag_id),
+  PRIMARY KEY (tag_id),
   CHECK (char_length(name) BETWEEN 1 AND 128),
   CHECK (char_length(description) <= 2000)
 );
-CREATE UNIQUE INDEX ux_tags_name ON tags (deployment_id, lower(name));
+CREATE UNIQUE INDEX ux_tags_name ON tags (lower(name));
 
 -- D156: tag assignments on a document lineage. Stored only here; chunks, claims and facts
 -- inherit through their documents. Not versioned and never part of a reuse key, so a tag
 -- write causes no processing.
 CREATE TABLE document_tags (
-  deployment_id uuid NOT NULL,
   doc_id        uuid NOT NULL,
   tag_id        uuid NOT NULL,
   assigned_at   timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (deployment_id, doc_id, tag_id),
-  FOREIGN KEY (deployment_id, doc_id) REFERENCES documents (deployment_id, doc_id) ON DELETE CASCADE,
-  FOREIGN KEY (deployment_id, tag_id) REFERENCES tags (deployment_id, tag_id) ON DELETE CASCADE
+  PRIMARY KEY (doc_id, tag_id),
+  FOREIGN KEY (doc_id) REFERENCES documents (doc_id) ON DELETE CASCADE,
+  FOREIGN KEY (tag_id) REFERENCES tags (tag_id) ON DELETE CASCADE
 );
-CREATE INDEX ix_document_tags_tag ON document_tags (deployment_id, tag_id, doc_id);
+CREATE INDEX ix_document_tags_tag ON document_tags (tag_id, doc_id);
 ```
 
 The registry's unique index makes case-insensitive names a database rule,

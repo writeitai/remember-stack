@@ -106,7 +106,7 @@ Claims, their occurrence span lists, extraction decisions and derived provenance
 land through the existing atomic catalog transaction. A failed list validation
 cannot leave a claim appearing successfully grounded without its evidence.
 Existing logical-FK/partition disciplines still apply; validation also enforces
-tenant/deployment and representation ownership.
+representation ownership.
 
 ## 5. D56 version reuse remains mandatory
 

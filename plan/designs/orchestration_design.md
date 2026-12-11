@@ -89,7 +89,7 @@ attempt count, backoff, and terminal dead-lettering belong only to `processing_s
   the unlaned `processing_state` row is the only authority consulted by the D61 queue port.
 
 The route is not the idempotency key. `processing_state` remains unique on
-`(deployment, target_kind, target_id, stage, component_version)`, so a backfill seeder cannot
+`(target_kind, target_id, stage, component_version)` in the deployment's database, so a backfill seeder cannot
 duplicate work already discovered by steady ingestion. First insertion establishes the route. A
 duplicate steady enqueue may promote a pending/failed backfill row, preserving the live freshness
 guarantee; a backfill enqueue never demotes steady work. An explicit operator replay may move a
@@ -177,7 +177,7 @@ window) is billed as one row on the claiming processing row; a batch never cross
 lane by construction, so lane budgets and document-level accounting stay exact without cost
 splitting. `cost_ledger.lane` is copied from
 `processing_state.lane` when that call begins. The budget lookup is therefore a range sum on
-`(deployment_id, stage, lane, occurred_at)`; K/P calls can be metered on their unlaned route with
+`(stage, lane, occurred_at)`; K/P calls can be metered on their unlaned route with
 `lane IS NULL`, but they do not silently join either plane-E lane. A delivery envelope or Cloud
 Tasks header cannot choose the attribution.
 
@@ -201,7 +201,7 @@ input policy: `e1_embedding_input_policy.md` §6. Operational rules for implemen
    (halve until size 1) and retry. On the hosted binding, [D162 terminal failures](split_oversized_chunks_design.md#5-terminal-failure) apply.
    On other bindings, a single-chunk poison is typed fail/skip for that chunk.
 5. **Atomic PostgreSQL write.** For each successful batch, one PostgreSQL
-   transaction upserts `chunk_search` by `(deployment_id, chunk_id)` with the
+   transaction upserts `chunk_search` by `chunk_id` with the
    vector/hash/current attestation and stamps the chunk authority row. A vector copy also
    includes the [D162 eligibility recheck](split_oversized_chunks_design.md#3-version-wide-reuse-gate).
    A crash after provider response but before commit may repeat a billable call.

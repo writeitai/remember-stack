@@ -318,7 +318,7 @@ ORCID) is a different future path, not name-lemma auto-merge.
 
 ### 3.1.2 Document-local T0 anchor (D102, amended by D167)
 
-The anchor key is `(deployment_id, doc_id, normalized canonical name)`. It uses
+The anchor key is `(doc_id, normalized canonical name)`. It uses
 the existing document lineage, not a process-local cache and not a new file-
 attribution identity. A new document never inherits the anchor; later versions
 of the same catalog document may.
@@ -326,7 +326,7 @@ of the same catalog document may.
 Every resolver decision stamps the binding contract `document-t0-v2` with
 `doc_id` and the canonical lemma in its existing JSON features and
 transactionally upserts one derived `document_entity_bindings` row keyed by
-`(deployment_id, doc_id, canonical_lemma, entity_id)`. The contract, not the
+`(doc_id, canonical_lemma, entity_id)`. The contract, not the
 resolver generation string, defines compatibility, so an unrelated future
 generation bump does not vacate bindings.
 
@@ -650,9 +650,8 @@ its stored actor value `decided_by = 'human'`, which D166 defines as an explicit
 decision, so the two vocabularies name one thing at two
 levels and no stored decision value changes.
 
-On conflict for the same `(deployment_id, doc_id, canonical_lemma,
-entity_id)` the contract only rises, `document-t0-v1 < document-t0-v2 <
-explicit`, and is never lowered. Anchors follow the contract:
+On conflict for the same `(doc_id, canonical_lemma, entity_id)` the contract
+only rises, `document-t0-v1 < document-t0-v2 < explicit`, and is never lowered. Anchors follow the contract:
 
 - an incoming **v2** anchor replaces a v1 anchor, a missing anchor, or a v2
   anchor older by `(decided_at, decision_id)`, on a v1, v2 or explicit row, so
@@ -691,7 +690,7 @@ supported; a defect is fixed forward.
 Upgrading an existing deployment:
 
 1. The migration first adds the partial index `ix_resdec_explicit ON
-   resolution_decisions (deployment_id, decided_at, decision_id) WHERE
+   resolution_decisions (decided_at, decision_id) WHERE
    decided_by = 'human'` (D166 defines `human` as an explicit decision), built per partition concurrently and attached under
    the D160/D161 migration rules; the concurrent build commits as it goes, so
    an interrupted build leaves the revision unrecorded with nothing else
@@ -1839,7 +1838,7 @@ Minimum rows:
 | T4 failures | the resolver uses the primary `TypeSafeSystemOneClient` only, never the `openai_decisions` backup; `ProviderAccountingError` is non-retryable; `ProviderInvalidResponseError` is a retryable invalid answer; any other `ProviderCallError` is classified in D166's order, `jev_model_unknown` then `jev_unavailable`: an unknown model or any other outage raises a typed `ProviderCallError` subclass that `_dependency_unavailable` recognizes (dependency backoff), a 400/413/422 refusal that is not an unknown model raises a typed non-retryable `ProviderCallError` subclass with code `recognition_jev_refused` (DLQ, replayable); no failure mints, matches or falls back to a generative call |
 | retry idempotency | `resolve` takes an optional recognition coordinate (normalizer generation, output coordinate, `normalized_at`); with it, `mention_id` = UUIDv5 over deployment, claim, generation and coordinate, and every attempt looks up a live decision for that id with `decided_at >= normalized_at` (partition-pruned) in its first lemma-locked transaction, before any provider-free commit, returning it with no provider call; a paid path repeats the lookup in its commit transaction; both transactions run at `READ COMMITTED` and look up only after the lemma lock is granted; without a coordinate, `uuid4` and no lookup (§3.3.4) |
 | provider-free decisions | `document_replay`, `mint_no_candidates`, `mint_names_only` and a `document_default` reached without a model call commit in the first lemma-locked transaction; only T3/T4 use the unlocked two-transaction path |
-| document-local binding | primary key `(deployment_id, doc_id, canonical_lemma, entity_id)` plus `recorded_contract`; the trigger (for decisions with a coordinate), the live-lineage rebuild and the setup rebuild share the §3.1.2 derivation table, and both rebuilds and the explicit pass expand coordinate-less explicit decisions over aliases; the contract only rises v1 < v2 < explicit; the document's entities for a name are the live roots of its v2/explicit rows, read without a row limit at generation `document-t0-v2` (D171); none: first decision by the cascade; one: replay, with or without a valid anchor, unless an effective explicit cannot-link separates its closure from that of another entity bound to the document and lemma under any contract, in which case the mention takes the cascade as before; several: T4's confident match among them or the default (most recent valid anchor, else the lowest entity id), never a mint; a v1 row gives the document no entity, and a retired entity's row contributes nothing |
+| document-local binding | primary key `(doc_id, canonical_lemma, entity_id)` plus `recorded_contract`; the trigger (for decisions with a coordinate), the live-lineage rebuild and the setup rebuild share the §3.1.2 derivation table, and both rebuilds and the explicit pass expand coordinate-less explicit decisions over aliases; the contract only rises v1 < v2 < explicit; the document's entities for a name are the live roots of its v2/explicit rows, read without a row limit at generation `document-t0-v2` (D171); none: first decision by the cascade; one: replay, with or without a valid anchor, unless an effective explicit cannot-link separates its closure from that of another entity bound to the document and lemma under any contract, in which case the mention takes the cascade as before; several: T4's confident match among them or the default (most recent valid anchor, else the lowest entity id), never a mint; a v1 row gives the document no entity, and a retired entity's row contributes nothing |
 | decision snapshot | retain candidate evidence/completeness, the document's entities for the name as read, and the input digest; every outcome reached outside the lock commits only against an unchanged set of those entities (D171); a match by the ordinary cascade then follows an active canonical target, while creation rechecks the candidate set under the lemma lock; `commit_policy` is `document-pair-v1` |
 | resolution decision features | every decision stamps `document-t0-v2`, `doc_id`, canonical lemma and one `recognition_basis`; T4 also retains candidate completeness/order, every T3 score/gate, selectability, chosen option, full probability distribution, threshold and serving Jev model, plus one bounded T3 outcome reason; no provisional authority |
 | document-local T0 decision | normal mention plus method `T0`, `is_new_entity=false`, `recognition_basis` `document_replay` or `document_default`, document contract/coordinate and, when a valid anchor leads to the entity, the most recent one as `source_decision_id`; a replay records that decision's confidence (1.0 without one) and makes no T1/T2, embedding or System One call; a `document_default` records confidence 0.0 and the candidate audit, and after a T4 call also the T4 audit, `model_basis`, `commit_policy` and the input digest, with no selected or committed candidate id |

@@ -21,7 +21,7 @@ What the column costs, counted from the catalog at head:
 
 | Object | Count with `deployment_id` |
 |---|---|
-| Tables (excluding partitions; 6 more are pg_partman templates) | 98 |
+| Tables (excluding partitions; 7 more are pg_partman templates) | 98 |
 | Primary keys | 34 |
 | Unique keys | 37 |
 | Foreign keys | 140 (64 of them only point at `deployments`) |
@@ -64,8 +64,10 @@ Three costs follow:
   databases. That routing keeps its deployment identity. Today `run_task`
   also compares each processing row's `deployment_id` with the context's; with
   the column gone, each context instead checks its database's `deployments`
-  row once before it serves or claims work, so a host that hands a context the
-  wrong database gets an error rather than another deployment's data.
+  row once, through each of its engines (main, graph, retrieval), before it
+  serves or claims work, so a host that hands a context the wrong database
+  gets an error rather than another deployment's data. The SQL sandbox
+  connects by name to the database the main engine verified.
 - *Tests.* A few tests insert a second `deployments` row by hand to prove that
   one deployment cannot see the other's rows (for example
   `test_another_deployments_documents_are_not_visible`,
@@ -158,7 +160,9 @@ check.
 
 One Alembic revision on top of the head at merge time, in one transaction:
 
-1. Refuse when `deployments` has more than one row; then add
+1. Refuse when `deployments` has more than one row, or when any row of a
+   table being changed carries a `deployment_id` other than that row's (not
+   every table has a foreign key to `deployments`); then add
    `CREATE UNIQUE INDEX deployments_one_row ON deployments ((true))`.
 2. Record the owner and grants of every view and of every function that will
    be rewritten, then drop the views (dependents first) and the functions

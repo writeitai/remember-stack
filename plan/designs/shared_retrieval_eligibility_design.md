@@ -133,13 +133,13 @@ by the next, and uses a lookup boundary where needed to prevent reordering:
 | Probe | Key and existing access path |
 | --- | --- |
 | Terminal and reverse members | `v_memory_entity_survivor` by survivor: one range of the stored mapping's terminal index, which holds the terminal and its members ([D181](../../decisions.md#d181-entity-survivors-are-stored-at-write-time)) |
-| Member's candidate decisions | `ix_resdec_entity_live (deployment_id, entity_id, mention_id) WHERE superseded_by IS NULL` |
+| Member's candidate decisions | `ix_resdec_entity_live (entity_id, mention_id) WHERE superseded_by IS NULL` |
 | Latest decision for that mention | `ix_resdec_live (mention_id) WHERE superseded_by IS NULL`, ordered among **all** matching decisions by `decided_at DESC, decision_id DESC`; not restricted to the candidate member |
-| Decision's mention | Partition primary-key prefix `mention_id`; check deployment |
-| Mention's chunk | Partition primary-key prefix `chunk_id`; check the mention's deployment and `doc_id` before other joins |
-| Chunk's version | `document_versions` primary key `version_id`, through the existing visible-version relation with deployment/document checks |
-| Recorded reading | `document_representations` primary key `representation_id`, checked against the chunk's version/deployment and `status=ready` |
-| Independent document bridge | Per-member/deployment probe through the ordered `ix_documents_entity` definition below, with the nondeleted-document predicate; no all-document hashed or competing deployment-wide ordered scan |
+| Decision's mention | Partition primary-key prefix `mention_id` |
+| Mention's chunk | Partition primary-key prefix `chunk_id`; check the mention's `doc_id` before other joins |
+| Chunk's version | `document_versions` primary key `version_id`, through the existing visible-version relation with document checks |
+| Recorded reading | `document_representations` primary key `representation_id`, checked against the chunk's version and `status=ready` |
+| Independent document bridge | Per-member probe through the ordered `ix_documents_entity` definition below, with the nondeleted-document predicate; no all-document hashed or competing deployment-wide ordered scan |
 
 The mention/chunk lookups must precede the broader version/reading joins.
 An entity qualifies through **any ready reading of any nondeleted version of
@@ -156,27 +156,27 @@ supported read sorts or filters on, or shows on a row whose input grows with
 the deployment, is stored at write time. Visibility with zero current counts
 remains valid. Missing,
 inactive, merged-away and provenance-free requested entities remain absent;
-merge cycles/dangling redirects and deployment boundaries keep their existing
-meaning, without an invented recursion-depth cap.
+merge cycles and dangling redirects keep their existing meaning, without an
+invented recursion-depth cap.
 
 #### Ordered document bridge and its online index replacement
 
 A missing bridge must not scan unrelated documents. Under skew, an equality
 predicate with `OFFSET 0` can still choose a sequential scan. An ordinary
-UUID `ORDER BY doc_id LIMIT 1` can instead choose the existing deployment/UUID
-unique index, scanning unrelated member IDs while expecting an early match.
+UUID `ORDER BY doc_id LIMIT 1` can instead choose the `doc_id` primary-key
+index, scanning unrelated member IDs while expecting an early match.
 Measured million-document fixtures demonstrated both failures. Widen the
 existing `ix_documents_entity`, retaining one serving index, to:
 
 ```sql
 CREATE INDEX ix_documents_entity ON public.documents
-  (document_entity_id, deployment_id,
+  (document_entity_id,
    ((doc_id::text) COLLATE pg_catalog."C"))
   WHERE document_entity_id IS NOT NULL;
 ```
 
-The correlated membership probe keeps all three predicates (deployment,
-member and `deleted_at IS NULL`) and uses `ORDER BY document.doc_id::text
+The correlated membership probe keeps both predicates (member and
+`deleted_at IS NULL`) and uses `ORDER BY document.doc_id::text
 COLLATE pg_catalog."C" LIMIT 1 OFFSET 0`. This order selects any live bridge;
 it is not relevance, temporal or identity order. Only this native expression
 index supplies it without sorting. `OFFSET 0` prevents PostgreSQL from
@@ -191,7 +191,7 @@ tombstoned bridges may scan its own history; qualify that cost separately
 from unrelated-row amplification and retain the operation deadline. The
 current source does not actively assign this compatibility bridge (D134 §7),
 but historical/custom stores may populate it. Qualification must include
-populated data, multiple deployments, absent/common/distinct keys and generic
+populated data, absent/common/distinct keys and generic
 prepared plans, using only the final serving index. This is actual-work
 qualification of the supported planner, not a promise about future planners
 or operator-added competing expression indexes.
@@ -267,9 +267,9 @@ variable coordinate is an internal allowlisted choice, not user-provided SQL.
 For a statement's candidate IDs and requested entity IDs:
 
 1. Materialize the distinct requested entities that pass the authoritative
-   current-entity visibility relation for the operation's deployment.
-2. Read `v_memory_mention_current_content`, restricted to that deployment and
-   candidate claim/chunk IDs, and join its survivor IDs to the visible set.
+   current-entity visibility relation.
+2. Read `v_memory_mention_current_content`, restricted to the candidate
+   claim/chunk IDs, and join its survivor IDs to the visible set.
 3. Group by candidate ID and count distinct requested survivor entity IDs.
 4. Join positive coverage to the existing claim/chunk hydration query. Keep
    its existing testimony, source-coordinate, selected-version and occurrence
@@ -338,10 +338,10 @@ mention even if its claim coordinate is null, matching today's semantics.
 
 #### Access paths and the missing chunk index
 
-Claim coverage starts through `ix_mentions_claim (claim_id)`, filtered by
-deployment. Chunk coverage gets a new parent B-tree
-`ix_mentions_deployment_chunk (deployment_id, chunk_id)` with matching leaf
-indexes, so a selected chunk does not scan all mentions of a long document.
+Claim coverage starts through `ix_mentions_claim (claim_id)`. Chunk coverage
+gets a new parent B-tree `ix_mentions_deployment_chunk (chunk_id)` with
+matching leaf indexes, so a selected chunk does not scan all mentions of a
+long document.
 Both still incur the explicit partition fanout above. Reading the existing
 current-content projection must retain its nullable claim-ID gate: a mention
 whose claim is not visible contributes no claim coverage.
@@ -387,7 +387,7 @@ The private view `public.v_memory_fact_source_qualified` provides the
 source and presentation rows in this column order.
 
 ```text
-deployment_id, fact_kind, fact_id, subject_entity_id, predicate,
+fact_kind, fact_id, subject_entity_id, predicate,
 object_entity_id, statement, fact_label, valid_from, valid_until,
 ingested_at, invalidated_at, contradiction_group, confidence,
 evidence_count_current, contradict_count_current, support_state_current,
@@ -396,8 +396,8 @@ valid_precision
 
 Its per-kind `UNION ALL` arms expose the stored relation and observation
 fields with resolved survivor IDs. Source membership requires raw evidence
-of either stance whose deployment, claim and document match a historical or
-carried claim. The D54 lineage counts through
+of either stance whose claim and document match a historical or carried
+claim. The D54 lineage counts through
 `v_memory_evidence_lineage_live` and the D159 archive-aware support state
 keep the deployed `p9_55_0076` definition as their meaning; D153 computes
 them at read time, and under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) a view may instead read them as stored
@@ -405,7 +405,7 @@ values maintained and parity-tested against that definition. Source
 membership is independent of the displayed counts and support state.
 
 `v_memory_fact_visible` also requires the subject survivor to match
-`entities_current` by deployment and ID. A relation requires the same for
+`entities_current` by ID. A relation requires the same for
 its object. `memory_v1.facts_visible_history` projects the eighteen columns
 above explicitly. Preserve existing output types and column sets, including
 for whole-row and `*` consumers.
@@ -431,34 +431,34 @@ eligible candidates. No `SELECT *` forces counts into nomination materialization
 #### Candidate-bound source membership and survivor resolution
 
 For each kind, test source membership with `EXISTS`. Select the fact's
-raw evidence with deployment and fact ID inside a correlated
+raw evidence by fact ID inside a correlated
 `LATERAL (... OFFSET 0)` lookup. Check those rows against the historical and
-carried membership arms, binding deployment, claim ID and document inside
+carried membership arms, binding claim ID and document inside
 each arm. Each fact yields at most one source row, regardless of how many
 evidence links qualify. The lateral lookup receives keys from the previous
 row, and `OFFSET 0` keeps PostgreSQL from flattening it into a join that can
 start with unrelated evidence.
 
 In the private `v_memory_claim_history_by_id` lookup, use the claim's
-deployment, document and origin chunk ID inside a fenced chunk lookup.
+document and origin chunk ID inside a fenced chunk lookup.
 Check the live document and fence the visible-version and ready-representation
 probes by the chunk's full coordinates. Preserve ready origins in superseded
 versions or replaced readings. The carried arm uses the same keyed origin
 check inside `NOT EXISTS (... OFFSET 0)`. It requires current testimony in
 a periodised live document and an occurrence in a non-deleted version's current
-ready reading. Bind the occurrence by deployment and claim ID, then its chunk
-by deployment and chunk ID with a matching document inside the probe.
+ready reading. Bind the occurrence by claim ID, then its chunk by chunk ID
+with a matching document inside the probe.
 [Deployed history](../../src/rememberstack/spine/migrations/versions/p9_04_0025_coordinate_binding.py#L258) ·
 [Deployed carried membership](../../src/rememberstack/spine/migrations/versions/p9_48_0069_shared_eligibility.py#L174)
 
 Resolve each stored endpoint in its own `LATERAL (... OFFSET 0)` lookup
-of `v_memory_entity_survivor`. The fact's deployment and stored subject ID
-bind the lookup; a relation supplies its stored object ID for the second
+of `v_memory_entity_survivor`. The fact's stored subject ID binds the
+lookup; a relation supplies its stored object ID for the second
 lookup. The view reads the stored survivor mapping of
 [D181](entity_survivor_mapping_design.md#71-the-survivor-view): every
 endpoint's survivor, its own when it has no redirect, is one primary-key
 probe of `entity_survivors`, maintained in every redirect's own transaction. Missing
-seeds, dangling targets, cycles and foreign hops yield no survivor, exactly
+seeds, dangling targets and cycles yield no survivor, exactly
 as the per-row recursive walk this replaces (D163's shipped execution, now
 the test oracle). `v_graph_survivor` projects the same view in its existing
 two-column shape. Apply the shared `entities_current` check to the
@@ -476,19 +476,19 @@ ranking, tie breaks, filters, budgets, and presentation of confirmed facts.
 For current belief, use correlated `LATERAL (... OFFSET 0)` lookups in
 this order for both fact kinds.
 
-1. Bind raw evidence by deployment and fact ID, with the requested stance.
-2. Bind `chunk_claims` by that evidence row's deployment and claim ID.
-3. Bind `chunks` by the occurrence's deployment and chunk ID.
+1. Bind raw evidence by fact ID, with the requested stance.
+2. Bind `chunk_claims` by that evidence row's claim ID.
+3. Bind `chunks` by the occurrence's chunk ID.
 4. From the chunk, bind the version and `document_version_scope` by
-   deployment and version. Require the chunk's representation to be the
+   version. Require the chunk's representation to be the
    version's current reading. For undeclared lineages, any live version
    satisfies the time check. For periodised lineages, require a selectable
    version whose in-force interval overlaps the inclusive `TextScope` window.
 
 Pass when a supporting occurrence qualifies, or when there are zero raw
 `supports` rows and an occurrence of either stance qualifies. Place
-`OFFSET 0` **inside** the raw-support `NOT EXISTS` with the fact ID,
-deployment and stance, so the planner cannot hash unrelated evidence.
+`OFFSET 0` **inside** the raw-support `NOT EXISTS` with the fact ID and
+stance, so the planner cannot hash unrelated evidence.
 Support outside the scope, including in a deleted version or replaced
 reading, still disables the either-stance branch. Empty evidence fails.
 Source membership and time scope are independent tests on the fact. One
@@ -502,10 +502,9 @@ metadata only.
 Use the existing indexes under normal join planning. A fact ID selects one
 evidence hash leaf. `ix_chunkclaims_claim` and the `chunks_pkey` prefix
 can probe each retained range leaf for a known claim or chunk ID. Enforce
-the deployment and any document comparison inside each chunk probe with
-`IS NOT DISTINCT FROM` on the non-null coordinates. This leaves `chunk_id`
-as the index search key even when sparse statistics cost a deployment or
-document index as a point lookup. For a
+any document comparison inside each chunk probe with `IS NOT DISTINCT FROM`
+on the non-null coordinates. This leaves `chunk_id` as the index search key
+even when sparse statistics cost a document index as a point lookup. For a
 fact with `E` evidence rows and `O` matching occurrences, a stance probe
 uses at most `E × P_occ + O × P_chunk` such probes, where each `P` is
 that table's retained leaf count. The base `claims` key is unpartitioned.
@@ -568,7 +567,7 @@ The original D153 migration contract records the transition from
   Source/presentation authority is the new private helper; only the small
   endpoint conjunction is assembled at runtime and pinned to the migration.
   Variable table/column fragments are internal enums/literals. Every SQL path
-  binds deployment and IDs normally.
+  binds IDs normally.
 - Replace the per-row claim/chunk coverage aggregates and obsolete callers
   in the same change. Keep no feature-flagged old SQL path or hidden fallback.
 - Install private fact projection/wrapper and entity-provenance view changes
@@ -615,7 +614,7 @@ Start from the deployed archive-aware `p9_55_0076` schema. Use separate
 Alembic revisions in the following upgrade order.
 
 1. Replace `v_memory_entity_survivor` with the walk directly over `entities`
-   and update its comment to describe the deployment-scoped walk.
+   and update its comment to describe the walk.
 2. Replace `v_graph_survivor` with a projection of the memory survivor view.
 3. Create the private keyed claim history lookup.
 
@@ -736,8 +735,7 @@ qualification in §9.1.
    older-version-only provenance, document-entity bridges, duplicate mentions,
    missing entity endpoints, self-relations, unknown/open windows, support
    withdrawal and contradiction-only facts. Include merge cycles, dangling
-   redirects and un-merges; two deployments and a redirect through another
-   deployment; multiple unsuperseded decisions with timestamp/ID ties and a
+   redirects and un-merges; multiple unsuperseded decisions with timestamp/ID ties and a
    latest decision moving to a non-member; mismatched mention/chunk document
    IDs; unready and replaced-but-ready readings; merged-away/inactive/invisible
    requested IDs; nullable claim IDs caused by invisible claims; non-current
@@ -850,7 +848,7 @@ Run the baseline to completion with a recorded diagnostic timeout if needed.
   edition with an older readable version, a replaced reading, version
   deletion, archive/forget and carried claims with a missing origin or
   several occurrences. Test a sole carried occurrence in a different
-  document in the same deployment, with a same-document positive control.
+  document, with a same-document positive control.
 - For each kind, include a fact with two `supports` links. One has a visible
   historical origin in a periodised lineage with all its occurrences outside
   the read scope. The other has a deleted origin version but a reused occurrence
@@ -867,11 +865,7 @@ Run the baseline to completion with a recorded diagnostic timeout if needed.
   still apply.
   [Archive regression](../../src/tests/workers/test_lifecycle_reconciliation.py#L2255)
 - Compare resolved endpoints on valid chains, including self-relations,
-  invisible endpoints, merges and unmerges. Test cycles, dangling and foreign
-  hops. In a separate corrupt-store fixture, A → B → A passes the old
-  adapter's seed/terminal deployment check but fails at the foreign hop in
-  D163, excluding the dependent fact. The redirect foreign key prevents
-  this chain on valid stores.
+  invisible endpoints, merges and unmerges. Test cycles and dangling hops.
 
 **Executed work and latency.** Use PostgreSQL 18 on 2 vCPU / 4 GB with
 normal join planning and fixed vectors. Inspect custom and generic plans

@@ -35,7 +35,7 @@ ids are not version-scoped
    fan-out generation is one **version-scoped entity flush unit**:
    - Durable membership row in `obs_flush_entity_units` (name fixed in impl
      migration) keyed  
-     `(deployment_id, version_id, normalizer_version, adjudicator_version, flush_version, subject_entity_id)`
+     `(version_id, normalizer_version, adjudicator_version, flush_version, subject_entity_id)`
      with a generated `unit_id uuid` primary key.
    - Ledger row: `target_kind = entity`, `target_id = unit_id` (the membership
      PK — **not** the bare canonical `subject_entity_id`),  
@@ -43,7 +43,7 @@ ids are not version-scoped
      `component_version` is the exact composed flush generation pinned under
      D113 §2; the pre-D113 literal remains historical provenance only.
 2. **Why not `target_id = subject_entity_id`:** D12 work identity is
-   `(deployment_id, target_kind, target_id, stage, component_version)` with no
+   `(target_kind, target_id, stage, component_version)` with no
    version column. Canonical entities are deployment-global. Two versions that
    stage observations for the same entity would `ON CONFLICT DO NOTHING` onto
    one row and either skip a version’s slice or open a false barrier. Chunk and
@@ -114,7 +114,7 @@ idle. Analysis §1.
 ### 5.1 Stored version and entity membership
 
 D113 §2 and its SQL define the current columns and keys. Version state is keyed
-by deployment, version, normalizer, observation adjudicator and composed flush
+by version, normalizer, observation adjudicator and composed flush
 generation; entity units add their normalized subject and retain a generated
 `unit_id`. State records the exact expected unit count and each version's own
 source coordinates/hash/lane. Retained assertion membership points to the semantic

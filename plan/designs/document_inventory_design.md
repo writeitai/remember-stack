@@ -90,7 +90,7 @@ else:
 
 ```
 CREATE INDEX ix_documents_inventory_order
-  ON documents (deployment_id, first_seen_at DESC, doc_id DESC)
+  ON documents (first_seen_at DESC, doc_id DESC)
   WHERE deleted_at IS NULL;
 ```
 
