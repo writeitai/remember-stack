@@ -1148,7 +1148,10 @@ class QuerySandboxExecutor:
                     # Join order is left to the planner (D180): forcing the
                     # written order stops a join key from reaching an
                     # inner-joined view, which is then built whole. The
-                    # statement timeout also interrupts planning.
+                    # statement timeout also interrupts planning. JIT is off,
+                    # as in retrieval: the view trees' cost estimates far
+                    # exceed jit_above_cost, so a keyed read that touches a
+                    # few hundred buffers would spend seconds compiling.
                     cursor.execute(
                         pgsql.SQL(
                             "SET LOCAL search_path = memory_v1, pg_catalog;"
@@ -1157,6 +1160,7 @@ class QuerySandboxExecutor:
                             " SET LOCAL lock_timeout = {};"
                             " SET LOCAL idle_in_transaction_session_timeout = {};"
                             " SET LOCAL work_mem = {};"
+                            " SET LOCAL jit = off;"
                             " SET LOCAL max_parallel_workers_per_gather = 0"
                         ).format(
                             pgsql.Literal(statement_timeout_ms),

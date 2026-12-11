@@ -1222,3 +1222,16 @@ def test_the_statement_timeout_interrupts_planning(migrated: str) -> None:
     )
     assert outcome.termination_reason == "failed"
     assert outcome.error_code == QueryErrorCode.STATEMENT_TIMEOUT, outcome.error_message
+
+
+def test_the_sandbox_turns_jit_off(migrated: str) -> None:
+    """A keyed read over deep views must not pay JIT compilation.
+
+    The views' cost estimates exceed `jit_above_cost` even when the read
+    touches a few hundred buffers; on a server with JIT available, compiling
+    such a plan took seconds. Retrieval turns JIT off for the same reason.
+    """
+    with _sandbox_cursor(migrated) as cursor:
+        cursor.execute("SHOW jit")
+        row = cursor.fetchone()
+    assert row == ("off",)
