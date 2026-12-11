@@ -1212,16 +1212,16 @@ def test_a_wide_join_plans_in_about_the_memory_of_the_written_order(
 
 
 def test_the_statement_timeout_interrupts_planning(migrated: str) -> None:
-    """Planning a very wide statement stops at the statement timeout.
+    """Planning a wide statement stops at the statement timeout.
 
-    On an empty database execution is instant, so a timeout on this 34-view
-    statement can only come from planning, which takes seconds.
+    `EXPLAIN` without `ANALYZE` only plans, so a cancellation here can only come
+    from planning. Sixteen views, the most one statement may reference, take
+    most of a second to plan.
     """
-    outcome = _executor(migrated).query_sql(
-        sql=_wide_join(blocks=11), statement_timeout_ms=200
-    )
-    assert outcome.termination_reason == "failed"
-    assert outcome.error_code == QueryErrorCode.STATEMENT_TIMEOUT, outcome.error_message
+    with _sandbox_cursor(migrated) as cursor:
+        cursor.execute("SET LOCAL statement_timeout = '100ms'")
+        with pytest.raises(psycopg.errors.QueryCanceled):
+            cursor.execute(("EXPLAIN " + _wide_join(blocks=5)).encode())
 
 
 def test_the_sandbox_turns_jit_off(migrated: str) -> None:
