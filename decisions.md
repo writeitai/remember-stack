@@ -11578,6 +11578,8 @@ attributes), so this is the cheapest moment to remove it.
      gets an error, not another deployment's data;
    - telemetry, metering and cost export, which report which deployment they
      describe;
+   - browse-cursor scopes (D154), which bind the deployment so that a cursor
+     issued by one deployment's API is refused by another's;
    - object-store buckets, which the `deployments` row names, and the object
      keys that include the ID today (the knowledge planner and writer
      transcript keys). Their format and stored locators stay;
@@ -11607,10 +11609,11 @@ attributes), so this is the cheapest moment to remove it.
    the deployment itself stay; fields and filters that only repeated it on
    data rows go.
 5. **Migration.** One new head migration upgrades an existing database in one
-   transaction and keeps every row. It refuses a database with more than one
-   `deployments` row, and one where any data row's `deployment_id` differs
-   from that row's ID: several tables had no foreign key to `deployments`, so
-   nothing else proved that their rows belong to it. It drops the views and functions that read the column,
+   transaction and keeps every row. It first locks `deployments` and every
+   table it changes against writes, then refuses a database with more than
+   one `deployments` row, and one where any data row's `deployment_id`
+   differs from that row's ID: several tables had no foreign key to
+   `deployments`, so nothing else proved that their rows belong to it. It drops the views and functions that read the column,
    the foreign keys that include it and then the column itself, which also
    drops the keys and indexes containing it. It then recreates the keys,
    foreign keys and indexes without the column, and recreates the views and

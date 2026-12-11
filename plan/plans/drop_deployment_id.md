@@ -28,8 +28,9 @@ Board ticket `fd73567a-d89b-46ba-bb1a-9705e0a6228f`.
      query-space catalog and the checked-in manifest regenerated, shipped
      saved-query examples re-authored;
    - the storage-capture head pins and catalog reader, their fixtures and
-     profile; the benchmark SQL (LoCoMo identity snapshot, D140 and P1
-     seeders);
+     profile; the benchmark SQL (LoCoMo identity snapshot and pre-ingest
+     attestation, which joins on `doc_id` and checks the deployment against
+     `QueryResult.deployment_id`; D140 and P1 seeders);
    - `openapi.json`, the Python `remember` client, the TypeScript
      `@rememberdev/client` and the docs site;
    - tests: removed where they proved isolation between two deployments in one

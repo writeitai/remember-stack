@@ -394,8 +394,8 @@ a future range.
 
 Every scoped operation that pages records `evaluated_at` and `believed_at` in its cursor and
 reuses them for later pages. Ranked single-page searches evaluate both at the request instant.
-Browse cursors also bind all membership filters; changing project or filters
-is a cursor error. Page size is not part of the scope.
+Browse cursors also bind the deployment identity and all membership filters;
+changing project or filters is a cursor error. Page size is not part of the scope.
 
 **The first page's belief instant must be commit-visible.** Ledger rows are stamped while
 their writer holds the lineage lock, before it commits. Pinning a plain `now()` would let a

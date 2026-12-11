@@ -75,8 +75,9 @@ Three costs follow:
   `test_postgres_p1.py`). They test a
   topology that cannot exist after D182 and are removed or rewritten.
 - *Benchmarks.* LoCoMo, D140 and P1 benchmarks bootstrap one deployment per
-  database. Their direct SQL names the column (the LoCoMo identity snapshot,
-  the D140 and P1 seeders) and changes in the implementation pull request.
+  database. Their direct SQL names the column (the LoCoMo identity snapshot
+  and pre-ingest attestation, the D140 and P1 seeders) and changes in the
+  implementation pull request.
 
 **Partition keys.** None uses it. The seven monthly RANGE tables partition on
 `created_at`, `decided_at` or `occurred_at`; the three HASH tables on `doc_id`,
@@ -160,9 +161,11 @@ check.
 
 One Alembic revision on top of the head at merge time, in one transaction:
 
-1. Refuse when `deployments` has more than one row, or when any row of a
-   table being changed carries a `deployment_id` other than that row's (not
-   every table has a foreign key to `deployments`); then add
+1. Lock `deployments` and every table being changed (partitions included)
+   against writes until commit. Refuse when `deployments` has more than one
+   row, or when any row of a table being changed carries a `deployment_id`
+   other than that row's (not every table has a foreign key to
+   `deployments`); then add
    `CREATE UNIQUE INDEX deployments_one_row ON deployments ((true))`.
 2. Record the owner and grants of every view and of every function that will
    be rewritten, then drop the views (dependents first) and the functions
