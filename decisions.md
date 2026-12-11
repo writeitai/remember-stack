@@ -11284,7 +11284,11 @@ P2 graph design's survivor closure, provenance and one-hop guard, the D140
 design's historical belief check and filter-only document walk, the open
 query space design's bound examples, the archive and forget design's forget
 list, the registries design's redirect rule and document inventory §4 in
-place.
+place. Beyond these marks, where any earlier design prescribes how a
+supported read executes and that execution grows with the deployment, D180
+governs the execution and the earlier design's semantics stay binding; rule
+0 review and the baseline find such cases, and each is marked when its fix
+lands.
 **Design.** [Read performance](plan/designs/read_performance_design.md).
 **Analysis.** [Why reads must do work proportional to the page](plan/analysis/read_performance_growth_policy.md).
 **Delivery.** [Plan](plan/plans/read_performance.md).

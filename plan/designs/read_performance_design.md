@@ -728,6 +728,12 @@ same for the console. A reviewer asks:
 
 ## 15. Relationship to other decisions and work
 
+Where an earlier design prescribes how a supported read executes and that
+execution grows with the deployment, this design governs the execution and
+the earlier design's semantics stay binding. The designs below are marked
+in place because they were known at acceptance; rule 0 review and the
+baseline (§8.5) find further cases, and each is marked when its fix lands.
+
 - **D48, D41, D54, D159** — unchanged in meaning; §5.2 is how stored values
   respect them.
 - **D89** — clarified in §6.
