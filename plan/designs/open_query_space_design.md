@@ -564,7 +564,10 @@ meaning, or weakening visibility normally requires `memory_v2`. D98 is the one
 explicit pre-release clean-cut exception: there are no consumers, so the
 migration drops/recreates the unshipped v1 graph functions and rolls the
 manifest in place. This exception expires with the first stable release and
-does not weaken the future major-version rule. `SELECT *` is valid SQL but never
+does not weaken the future major-version rule. D182 used the same pre-release
+exception for the same reason: it removed `deployment_id` from every view and
+function in place (one database holds one deployment, so the column only
+repeated a constant). `SELECT *` is valid SQL but never
 a compatibility promise. Old major schemas remain read-only during any later
 published compatibility window.
 

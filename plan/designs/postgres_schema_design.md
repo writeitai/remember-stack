@@ -149,23 +149,22 @@ These rules apply to every table unless a module overrides them with a stated re
   The relation pair (valid + transaction) = "bi-temporal". A relation answers "true in the world at
   T?" and "believed by us at T?"; a claim answers "asserted when / ingested when / asserted to hold
   over what world-interval?" — all three immutable.
-- **Tenancy (`deployment_id`) and cross-deployment isolation (D68).** The system runs as **N
+- **Tenancy and the one deployment row (D68, D182).** The system runs as **N
   independent deployments**, one per problem domain (personal assistant, agency, a manufacturer's
-  migration, a legal engine), and each deployment has its own Postgres instance or isolated schema.
-  There is no shared operational database that routes rows for several deployments; entity spaces
-  are **never shared across deployments** (`registries_design.md` §1, D16, D50). Every
-  deployment-scoped table still carries `deployment_id`, which is constant inside that
-  database/schema. The column is retained as a stable deployment identity and structural defense in
-  depth, not as a cross-deployment routing key. Every deployment-scoped parent table therefore
-  carries a `UNIQUE (deployment_id, <pk>)` key, and every deployment-scoped foreign key is
-  **composite** — `FOREIGN KEY (deployment_id, x_id) REFERENCES parent (deployment_id, x_id)` — so
-  an accidental mismatched identifier remains unrepresentable even though UUIDs are globally
-  unique. **The one documented exception is a
-  *self-referential* FK** — a row pointing at another row of the *same* table (a section's parent
-  section; a merge or adjudication supersession chain: `merge_events.reversed_by`,
-  `relation_adjudications.superseded_by`). Both rows are by construction in the same deployment (same
-  document, same registry), so these remain single-column for brevity; they cannot cross deployments
-  because the worker only ever links rows it created within one deployment.
+  migration, a legal engine), and each deployment has its own PostgreSQL database. There is no
+  shared operational database that routes rows for several deployments; entity spaces are **never
+  shared across deployments** (`registries_design.md` §1, D16, D50). Because a database holds one
+  deployment, data rows do not repeat its identity: **only `deployments` has a `deployment_id`
+  column**, and a unique index on a constant (`deployments_one_row ON deployments ((true))`) keeps
+  that table to at most one row. Keys, foreign keys and indexes are written on the table's own
+  identifiers — `FOREIGN KEY (doc_id) REFERENCES documents (doc_id)` — with no leading deployment
+  column, so a query that names no deployment still uses every index's order. Tables that hold one
+  row of deployment-level state (`deployment_processing_layers`, `perimeter_state`,
+  `saved_query_registry_state`, `surface_cost_meter_state`, `identity_convergence_generations`) are
+  keyed by `singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton)`. Code that needs the
+  deployment's identity (multi-deployment routing, telemetry, metering, buckets, identifiers derived
+  from it) reads it from the deployment's settings or the `deployments` row, never from a data row.
+  The D182 implementation removes the column from the DDL listings in the rest of this document.
 - **Foreign keys at scale (D23/D94).** Eight large append-only E-plane tables are partitioned and use
   **logical foreign keys** — referential integrity is enforced by idempotent workers and verified
   by a periodic **auditor query**, not by a DB-level `FOREIGN KEY`. Six use monthly RANGE
@@ -388,7 +387,7 @@ CREATE TABLE deployments (
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
 COMMENT ON TABLE deployments IS
-  'Identity root for the independent deployment served by this Postgres instance/schema (D16/D68). Entity spaces, registries, graphs and buckets are never shared across deployments; deployment_id is constant here and participates in every scoped FK as defense in depth. document_binding_generation is NULL while D102 bindings are unavailable/rebuilding and document-t0-v2 (D167) only after a verified v2 rebuild; document-t0-v1 is a pre-D167 value that disables replay.';
+  'Identity root for the one deployment this database serves (D16/D68/D182); it holds at most one row. Entity spaces, registries, graphs and buckets are never shared across deployments, and no other table carries deployment_id. document_binding_generation is NULL while D102 bindings are unavailable/rebuilding and document-t0-v2 (D167) only after a verified v2 rebuild; document-t0-v1 is a pre-D167 value that disables replay.';
 
 -- D94 current-only P1 control state. This is not a search-row mirror or a
 -- generation history: exactly one row describes each target/channel now served.
@@ -3179,7 +3178,7 @@ Labs."*
 | D58 chunk packing + multi-granularity retrieval | `chunks.block_start/end` + `chunk_content_hash` (= ordered block hashes); role filter joins chunk/section authority; no-overlap invariant is worker discipline, not DDL |
 | D67 normalized queue route, due time, parking, retry/DLQ, and lane costs | `processing_lane` / `processing_defer_reason`; `processing_state.lane/not_before/defer_reason/attempts/max_attempts`; transactional `tr_processing_state_initial_wake`; `ix_procstate_due`; `cost_ledger.processing_id/attempt/call_key/lane` + per-call UNIQUE; `ix_cost_budget_window`; `payload` explicitly non-authoritative |
 | D145 claim leases and the reaper | `processing_state.lease_until` + running-requires-lease CHECK; `ix_procstate_running_lease`; attempt-conditional renew/complete/fail |
-| D68 schema-/database-per-deployment | §0 tenancy contract; one deployment identity row; composite scoped keys retained as defense in depth; single-column `ix_entities_name_trgm`, `ix_aliases_lemma_trgm`, `ix_aliases_lemma_dm`; no `btree_gin` |
+| D68/D182 database-per-deployment | §0 tenancy contract; one `deployments` row and no `deployment_id` on any other table; single-column `ix_entities_name_trgm`, `ix_aliases_lemma_trgm`, `ix_aliases_lemma_dm`; no `btree_gin` |
 | D133/D138 format families and extraction eligibility | `chunks.extraction_eligible` + policy version; `computed` evidence mode; formats themselves need no new table |
 | D134 document metadata and search | `document_metadata`, `document_people` (general fields per version), `document_names` (every observed name, trigram + BM25 indexes); `claims.own_document_name_span`; search filters join them; no new search sidecar (content channel reuses `chunk_search`) |
 | D69 unbounded graph-edge retention + post-head deployment bootstrap | `memory_v1.graph_edges_visible_history` in `p2_graph_design.md` (endpoint-bounded, no invalidation-age filter); §2 typed input map, sequence, transaction/idempotency/conflict contract; §3 bootstrap-owned universal core cross-link |
