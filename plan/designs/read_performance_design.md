@@ -473,8 +473,10 @@ reviewed generator change.
 
 **States that the D48 and D41 filters must exclude**, as synthetic shares:
 2% of documents archived, 1% forgotten and hidden but not yet swept (the
-fail-closed case), 2.5% with a superseded earlier version, 18% of entities
-merged away (the Brain's merge events per survivor), and facts with ended
+fail-closed case), 2.5% with a superseded earlier version, merged entities
+at the Brain's ratio of about 18 merge events per 100 survivors (7.5 per
+document against 42 survivors; each event absorbs one entity, so about 15%
+of all entities are merged away), and facts with ended
 validity and invalidated belief.
 
 **Floors.** Every value bound to a next-page entry has at least 60
@@ -545,11 +547,12 @@ server runs nothing else.
   expected sequence, which its entry's `oracle` (an SQL statement run
   outside measurement) returns as item IDs in the read's order. The target
   is `min(2 × page_size, the oracle's row count)` items. The harness follows
-  the cursor, at most 20 requests, until it has collected the target; the
-  collected items must equal exactly the oracle's first target items. A
-  cursor that ends before the target, a request limit reached first, or an
-  empty page whose cursor repeats one already seen fails the outcome. The
-  measured statement is the read after the first page. A
+  the cursor, at most 20 requests, until a whole response brings the
+  collected items to at least the target; all collected IDs must equal the
+  oracle's prefix of the same length. A response without a cursor while the
+  oracle still has matches beyond the collected items, a non-null cursor
+  that repeats one already seen, or reaching the request limit first fails
+  the outcome. The measured statement is the read after the first page. A
   detail entry's item must be present and carry the bound ID; a wrapper row
   with no item fails. A
   timeout, a deadline boundary or the query role's temporary-file limit is a
@@ -810,4 +813,7 @@ baseline (§8.5) find further cases, and each is marked when its fix lands.
   a measured miss. Rule 0 replaces that trigger: a per-row recursive
   survivor walk is a defect, and the stored mapping is the expected remedy.
 - **Board tickets T2 `c096c716`, T3 `c62a80c2`, T4 `7af9a852`** — instances
-  of rule 1 violations on the console; the baseline (§8.5) lists them.
+  of rule 1 violations on the console. The baseline links them rather than
+  filing duplicates, and `known_violations.json` records them only for the
+  pairs and gates their patterns actually fail (§8.5); a production defect
+  stays ticketed even if its synthetic pattern passes.

@@ -490,6 +490,7 @@ changes.
 
 | Where | What changes | What stays |
 |---|---|---|
+| D44 | Resolving endpoints by a recursive walk of the merge redirects on each read is historical execution; a stored survivor mapping supplies the survivor. | Deployment-keyed, cycle-safe survivor resolution and endpoint retention. |
 | D89 | "Application code may not reconstruct evidence counts or review state" is clarified: engine-maintained stored values under D180's contract are part of the single authority. | Retained operations read `memory_v1`; no second authority in application code. |
 | D149 | Read-time demand pruning is no longer the scaling strategy for values that reads sort, filter or join on; those are stored. Its forward and reverse redirect walks are marked as the execution of the time; a growing merge expansion must still do work proportional to the page. | Pruning unrequested statistics stays a valid optimization; request embedding reuse is unchanged. |
 | Effective time and section references design (D140 historical belief check, filter-only document walk) | Where a fact's surviving evidence lineages grow with the deployment, how the check executes falls under D180; the capped filter-only walk is shipped execution, and a supported filter reaches rare matches through a direct access path. | Its eligibility and clock semantics; the pinned belief instant, the immutable candidate order and the cursor. |
