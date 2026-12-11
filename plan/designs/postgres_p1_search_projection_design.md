@@ -394,8 +394,11 @@ mention/document or evidence statistics. `entities_current` and
 aggregate with `LEFT JOIN LATERAL ... ON true`, allowing the planner to remove
 them when neither count column is selected. Each aggregate has no grouping or
 HAVING and always produces one row, so this preserves count values and all
-provenance/merge/forgetting membership checks. No counts are cached and no
-stored ingestion products are rewritten. This SQL AST change is included in
+provenance/merge/forgetting membership checks. This change caches no counts
+and rewrites no stored ingestion products. Counts that a supported read
+sorts, filters or joins on, or shows on a row whose input grows with the
+deployment, are stored at write time under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) ([read performance §5.2](read_performance_design.md#52-the-maintenance-contract)); pruning remains the
+optimization for the rest. This SQL AST change is included in
 the query-space manifest identity, so ordinary setup atomically suspends active
 saved queries for revalidation before publishing the new hash. It also rolls
 the current benchmark surface pin; recorded run identities remain unchanged.
@@ -714,8 +717,10 @@ an explicit boundary, never proof of absence.
 Entity provenance follows actual recorded decision/mention/chunk/version/
 ready-reading coordinates; any ready historical reading may establish entity
 visibility even with zero current mention counts. UUID-only monthly-partition
-probes retain explicit linear partition fanout. No guessed time bound, global
-visibility cache, persisted activity flag or unbounded exact fallback is used.
+probes retain explicit linear partition fanout. D153 adds no guessed time
+bound, global visibility cache, persisted activity flag or unbounded exact
+fallback. A stored liveness value is allowed under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)'s maintenance
+contract ([read performance §5.2](read_performance_design.md#52-the-maintenance-contract)), never as an unmaintained cache.
 Private facts retain the actual D140 carried-claim evidence and D54 lineage
 counts. Source/presentation authority is authored once; the runtime endpoint
 conjunction is pinned against the migrated independent reference.

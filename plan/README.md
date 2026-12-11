@@ -127,6 +127,14 @@ its [analysis](analysis/index_driven_ranked_search.md), the unchosen
 [distinct-text index proposal](proposals/distinct_text_search_index.md) and the
 [delivery plan](plans/index_driven_ranked_search.md).
 
+For why every supported read must do work proportional to the page rather than to
+the deployment, which derived values are stored at write time and under what contract,
+the engine-owned workload catalog and the synthetic growth gate, start with
+[D180's read performance design](designs/read_performance_design.md), its
+[analysis](analysis/read_performance_growth_policy.md) and
+[delivery order](plans/read_performance.md). It amends D149's and D153's scaling stance
+and clarifies D89.
+
 For measured SQL-plan amplification during the full LoCoMo campaign, why the
 affected scoped searches bypass continuation, and a non-binding comparison of
 filter-first ranking with indexed broad search, see the

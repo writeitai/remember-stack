@@ -4105,6 +4105,14 @@ only — D86 drop/retry rules remain binding inside each claim job.
 
 ## D89. Fact retrieval shares one PostgreSQL authority and one operation deadline
 
+> **Clarified by [D180](#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (2026-12-11).** "Application code may not reconstruct
+> evidence counts or review state from base tables" keeps its intent: no
+> second, drifting authority in `QueryEngine`. A value the engine's write
+> paths store in the same transaction as every change that affects it,
+> parity-tested against the view definition and reconciled on a schedule, is
+> part of the single authority; `memory_v1` may read it. Retained operations
+> still read `memory_v1`, never base tables.
+
 > **D98 amendment.** The fact-authority/deadline decision remains binding. Its
 > v13 benchmark identity is historical; D98 rolls the current protocol to v14
 > and the 21-tool live-graph catalog without changing these fact SQL contracts.
@@ -8297,6 +8305,12 @@ lists the attributes; the observability docs describe them.
 
 ## D149. Reuse query embeddings within a request; prune unrequested fact statistics
 
+> **Amended by [D180](#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (2026-12-11).** Read-time pruning of unrequested
+> statistics stays a valid optimization, but it is no longer the scaling
+> strategy: a value that a supported read sorts, filters or joins on, or
+> shows on a row whose input grows with the deployment, is stored at write
+> time under D180's contract. Request embedding reuse is unchanged.
+
 **D168 amendment (2026-12-01).** A receipt held until its read releases its
 session has not failed when its vector is cached; if it then cannot be
 recorded, the release fails the request, so no returned answer used it.
@@ -8526,6 +8540,14 @@ must qualify before advertising chargeable evidence.
 
 
 ## D153. Shared eligibility and candidate-constrained provenance
+
+> **Amended by [D180](#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (2026-12-11).** The rejection of persisted activity
+> flags ("this evidence does not justify that state") and D153's
+> demand-prunable read-time counts no longer bind where a supported read's
+> work would grow with the deployment. D180 supplies the atomic maintenance
+> contract such stored values need and makes them the expected remedy. Shared
+> eligibility, the provenance order, the endpoint rule and every correctness
+> boundary below stay binding.
 
 > [D161](#d161-release-corpus-read-transactions-before-object-io-and-retry-contended-migrations)
 > amends the migration lock wait and retry policy. The session guard and
@@ -11235,3 +11257,84 @@ commit is still running when the release finishes, the retry fails and names
 that run; re-run it once it finishes. The release workflow needs no new
 permission; the publish workflow's retry job needs `actions: write` to start
 the re-run.
+
+## D180. Reads do work proportional to the page, not to the deployment
+
+**Date.** 2026-12-11. **Status.** Accepted on reviewed merge. **Authority.**
+Owner approval of the read-performance policy, 2026-12-11.
+**Amends.** D89 (clarified), D149 (scaling strategy) and D153 (persisted
+flags), marked in their entries; reconciles open query space §3.3 and §9.4,
+P1 search §8.2 and §8.7, shared retrieval eligibility §8 and document
+inventory §4 in place.
+**Design.** [Read performance](plan/designs/read_performance_design.md).
+**Analysis.** [Why reads must do work proportional to the page](plan/analysis/read_performance_growth_policy.md).
+**Delivery.** [Plan](plan/plans/read_performance.md).
+
+**Context.** remember.dev console screens time out on the 40-document WriteIt
+Brain: observations sorted by mentions or by update time (Board T2
+`c096c716`), entity detail (T3 `c62a80c2`), and the heaviest document's
+detail at about half the deadline (T4 `7af9a852`). On the same deployment a
+plain `count(*)` over `fact_claim_evidence_live` or `evidence_lineage` does
+not finish in five seconds. Individual queries have been patched every few
+days (D149, D153, D163, #816, UMC #1630). The cause is structural: the
+`memory_v1` views compute derived values per row at read time (lateral
+counts over mentions and evidence lineages, recursive merge-survivor walks,
+provenance joins). A read that sorts or filters on such a value must compute
+it for every row of the deployment, and no index can help. The working
+stance, "measure first; build only when a real miss proves it", let users
+find these defects. The views are also the public surface customers' agents
+query, so the fix belongs in the engine.
+
+**Decision.**
+
+0. Growth reasoning is enough to act. A supported read that by construction
+   does work proportional to the deployment's size is a defect now, whatever
+   current timings say. Measurement confirms the prediction and guards
+   against regressions; it is not a gate before acting.
+1. Every supported read does work proportional to the page: index lookups
+   or range scans, bounded keyset-paged pages, and per-row work that does
+   not grow with the deployment.
+2. Values that reads filter, sort or join on (counts, liveness, survivor IDs,
+   current-version pointers) are stored at write time and indexed, updated
+   in the same transaction as every change that affects them so D48 stays
+   immediate, proven equal to the view definition by parity tests, and
+   reconciled on a schedule that repairs and reports drift as a bug.
+   Read-time computation remains only for displayed values whose input
+   cannot grow with the deployment. Materialized views are not used: refresh
+   lag would show forgotten content.
+3. `memory_v1` stays the contract, with unchanged semantics, and reads the
+   stored values. D89 is clarified: engine-maintained stored values under
+   this contract are part of the single authority, not application code
+   reconstructing counts.
+4. An engine-owned workload catalog lists every supported read: the
+   console's statements (exported from UMC and kept in sync by a UMC check),
+   the four assured operations and the documented examples. Other customer
+   SQL is best effort under the existing limits.
+5. A deterministic synthetic dataset at 10,000 and 100,000 documents, with
+   fan-out from the Brain's real ratios, tests growth: per pattern, database
+   work (shared buffers hit plus read) at 100,000 must be at most twice the
+   work at 10,000, and interactive p95 at 100,000 at most 1,000 ms. It runs
+   nightly and as a release gate; pull requests that change read paths run
+   the same gate on a 1,000/10,000 pair.
+6. In production the engine recognises catalog patterns by `query_hash` and
+   logs a coded ERROR when a pattern's hourly p95 exceeds 2,500 ms. The
+   WriteIt Brain checks stay the post-release smoke test.
+7. Review checks new reads and schema changes against rules 0–2
+   (`CLAUDE.md` Rule 5).
+
+**Alternatives.** Keep patching single queries (no guard; the next screen
+fails the same way). Raise the deadline (hides growth). More read-time
+pruning (cannot help a sort, filter or hub value). Scheduled materialized
+views (refresh lag breaks D48 and D159). A cache in UMC (fixes only the
+console; stale entries break D48). Time-based CI gates alone (too noisy on
+shared runners). A plan-shape check on pull requests (a second, weaker
+definition of growth).
+
+**Consequences.** Writes do more bounded work; reads on hubs and sorted
+lists stop growing with the deployment. Draft PR #820's measured-miss
+trigger for a stored survivor mapping no longer applies; the mapping is the
+expected remedy for per-row survivor walks. The first baseline records every
+failing pattern with a Board ticket in a list that only shrinks. The
+reference job runs on GitHub-hosted runners because the repository is public;
+if it does not fit, a larger runner is an owner decision and the scale is not
+reduced.

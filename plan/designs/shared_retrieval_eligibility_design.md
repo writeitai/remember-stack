@@ -10,6 +10,14 @@ record why the existing document index must change. This amends D142/D149's
 physical execution and D23's unsupported UUID-derived pruning assumption;
 eligibility, ranking, finite budgets and D56 reuse semantics remain intact.
 
+> **[D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) amendment (2026-12-11).** Where this design keeps mention and
+> evidence counts as demand-prunable read-time aggregates (§4.1, §4.3) and
+> rejects persisted activity flags (§8), D180 now governs: a value that a
+> supported read sorts, filters or joins on, or shows on a row whose input
+> grows with the deployment, is stored at write time under [read performance §5.2](read_performance_design.md#52-the-maintenance-contract). Shared
+> eligibility, the provenance order, the endpoint rule and every correctness
+> boundary stay binding.
+
 > **D163 amendment (2026-11-27).** §§4.3, 6.1 and 9.1 specify
 > evidence-first fact eligibility and stored-endpoint survivor lookups.
 > [D163](../../decisions.md#d163-drive-fact-eligibility-from-its-own-evidence) ·
@@ -673,8 +681,11 @@ Rejected alternatives:
 - Adding `WHERE` text alone leaves view expansion/join ordering unbounded.
 - Per-ID fences alone did not fix the measured repeated-entity cases.
 - Materializing every eligible project row recreates full-corpus work.
-- Persistent activity flags would require a new atomic propagation contract
-  for deletion, versions and merges; this evidence does not justify that state.
+- Persistent activity flags need an atomic propagation contract for
+  deletion, versions and merges. D153's physical changes did not add one.
+  [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (2026-12-11) supplies that contract ([read performance §5.2](read_performance_design.md#52-the-maintenance-contract)) and makes stored liveness
+  the expected remedy wherever a supported read's per-row work would
+  otherwise grow with the deployment.
 - A larger deadline masks repeated work, and another model/reranker does not
   repair SQL eligibility execution.
 
