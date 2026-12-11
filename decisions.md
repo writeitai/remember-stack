@@ -11277,8 +11277,9 @@ Owner approval of the read-performance policy, 2026-12-11.
 **Amends.** D89 (clarified), D149 (scaling strategy), D153 (persisted
 flags, read-time counts) and D163 (the per-row survivor walk), marked in
 their entries; reconciles open query space §3.3 and §9 gate 4, P1 search
-§8.2 and §8.7, shared retrieval eligibility §3, §4.1, §4.3 and §8, the P2
-graph design's survivor closure, the registries design's redirect rule and
+§8.2, §8.6 and §8.7, shared retrieval eligibility §3, §4.1, §4.3 and §8, the
+P2 graph design's survivor closure, provenance and one-hop guard, the D140
+design's historical belief check, the registries design's redirect rule and
 document inventory §4 in place.
 **Design.** [Read performance](plan/designs/read_performance_design.md).
 **Analysis.** [Why reads must do work proportional to the page](plan/analysis/read_performance_growth_policy.md).
@@ -11350,9 +11351,9 @@ shared runners). A plan-shape check on pull requests (a second, weaker
 definition of growth).
 
 **Consequences.** Writes do more bounded work; reads on hubs and sorted
-lists stop growing with the deployment. Draft PR #820's measured-miss
-trigger for a stored survivor mapping no longer applies; the mapping is the
-expected remedy for per-row survivor walks. The first baseline records every
+lists stop growing with the deployment. The measured-miss trigger draft
+PR #820 first proposed for a stored survivor mapping no longer applies; the
+mapping is the expected remedy for per-row survivor walks. The first baseline records every
 failing pattern with a Board ticket in a known-violations list; fixes remove
 entries, and adding one needs the owner's approval. A console statement that
 itself aggregates across the deployment changes in UMC once the engine

@@ -223,9 +223,13 @@ enters a deployment-correlated lateral subquery. Inside that bound it computes
 the recursive survivor closure and materializes the
 `(entity_id, survivor_entity_id)` map and survivor provenance once per view
 expansion, then semi-joins active registry entities to that keyset. That is
-the shipped execution; computing the closure over the whole deployment on
-each read is a growth defect under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), and a stored survivor mapping
-maintained under D180's contract, with the same map, is its remedy. Every
+the shipped execution. Both materializations, the survivor closure and the
+survivor provenance built from the deployment's mentions and documents, are
+computed over the whole deployment on each read, which is a growth defect
+under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment). The remedy keeps the same map and the same D48
+surviving-provenance membership but bounds the work by the candidates: a
+stored survivor mapping maintained under D180's contract, and provenance
+checked for the candidate entities only. Every
 entity, resolution-event, mention, chunk, and document branch must filter the
 outer deployment **before** either materialization fence. This is a
 planner-shape requirement, not a projection: the CTE copies no durable rows and

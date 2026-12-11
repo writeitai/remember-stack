@@ -237,14 +237,21 @@ The catalog lists every supported read pattern:
    `web/src/lib/memory/memoryQueries.ts` and `memoryChoices.ts`), exported
    from UMC's Brain-checks suite A registry
    (`web/prod-checks/consoleStatements.ts`):
-   - every detail and choice statement in every form the registry builds,
-     including the label lookup for a selected predicate and entity
-     together: these statements read a fixed set of IDs, so the one-filter
-     rule below does not apply to them;
-   - for each list, the default statement (no control changed: documents
-     newest first with every status, claims current, observations by
-     recording time, entities by name, relations still believed) with every
-     order, and every value of every filter alone with every order. A filter
+   - every item-detail statement, and every label lookup for selected
+     choices (`selectedMemoryChoices`) in every form the registry builds,
+     including the lookup for a selected predicate and entity together:
+     these read a fixed set of IDs, so the one-filter rule below does not
+     apply to them;
+   - the choice searches (`memoryChoiceSearch`), which page through the
+     values a filter can take, as lists: each field with no term and with a
+     term that matches nothing, on the first and the next page;
+   - for each list, the default statement with every order, and every value
+     of every filter alone with every order. The default statement is what
+     a list sends with no control changed, built-in predicates included:
+     documents newest first, excluding archived documents; claims current,
+     reading `claims_live`, which excludes archived documents; observations
+     by recording time and relations still believed, both excluding
+     invalidated facts; entities by name. A filter
      is one control set away from its default. Its values are: for
      documents, each status choice, each date field with a lower bound, an
      upper bound or both, each file type and each tag mode with the role
@@ -259,13 +266,15 @@ The catalog lists every supported read pattern:
      parameter share a statement text).
 
    The registry today samples representative cases and a few combinations;
-   it grows to this coverage, and the export contains exactly the cases with
-   at most one filter. Registry-only probes the console never sends (the
-   statement that finds the heaviest document) are not exported;
+   it grows to this coverage. The export contains the detail and label
+   lookups, and the list and choice-search cases with at most one filter.
+   Registry-only probes the console never sends (the statement that finds
+   the heaviest document) are not exported;
 2. the four assured operations — `resolve_entity`,
    `claims_and_sources_context`, `facts_context`, `combined_context` — with
    representative arguments, including each temporal mode and an
-   entity-scoped call;
+   entity-scoped call, and the other read operations of the HTTP API that
+   the docs show (for example `search_documents`);
 3. the documented examples: the shipped `examples.*` saved queries and every
    runnable read the docs site shows, in its guides and in its CLI, SDK and
    query-space references, except examples written to show a rejection.
@@ -311,7 +320,7 @@ is JSON. Each entry has:
 | `id` | Stable pattern ID: `console.<builder>:<variant>`, `operation.<name>:<variant>` or `example.<name>`. A next-page entry appends `:page2`. |
 | `kind` | `sql`, `operation` or `saved_query` |
 | `sql`, `parameters` | for `sql`: the exact statement and its parameter list |
-| `operation`, `arguments` | for `operation`: the operation name and its arguments |
+| `operation`, `arguments` | for `operation`: a read operation of the HTTP API, named as its route is (one of the four assured operations, or another documented read such as `search_documents`), and its request body |
 | `saved_query`, `parameters` | for `saved_query`: the example's name and parameters |
 | `next_page_of`, `page_by`, `page_size` | for a next-page entry: the first-page entry, the ID column that, with `sort_key`, continues the list, and the number of rows a page shows (the console fetches one more as lookahead) |
 | `expect` | `rows` (at least one row or item), `more` (a list whose first page has its lookahead row, so a next page exists) or `empty` (a term that matches nothing) |
@@ -448,7 +457,10 @@ sample holds the ANN index's size constant between the two sizes, so the
 gate tests the relational work around nomination (D142's confirmation and
 eligibility joins), which runs against full-size data. The ANN index's own
 work is not bounded by the candidate limit (D142) and stays under D142's
-recall and latency qualification.
+recall and latency qualification. The fixed sample also holds constant any
+work proportional to the number of embedded rows, such as counting the
+searchable rows; the gate cannot see that growth, so such work is found by
+rule 0 reasoning (P1 search §8.6 records the one known case).
 
 **Derived values.** The generator writes source rows directly, then derives
 everything the write paths maintain (D54's cached counts, the search
@@ -471,8 +483,9 @@ the package, because they compose adapters. The harness runs each pattern
 through the production code path: `QuerySandboxExecutor` for SQL, the
 open-query facade's `run_saved_query` for saved queries (so registry
 resolution and stored limits are part of the read), both with the
-deployment-bound query role, and the operation executor for assured
-operations, with the deterministic test embedder. The measurement
+deployment-bound query role, and the engine's HTTP API, called in process
+as the SDKs and the CLI call it, for operations, with the deterministic test
+embedder. The measurement
 server runs nothing else.
 
 - **Outcome.** Before a run counts, its result must be the expected one: a
@@ -480,14 +493,17 @@ server runs nothing else.
   next-page entry a page whose first row is the first page's lookahead row
   (on the static fixture nothing moves between the two reads, so any other
   first row means the continuation skipped or repeated rows). A
-  timeout, a deadline boundary or the query role's temporary-file limit
-  (`resource_limit`) is a gate failure of that run (below): each is how a
-  read whose work grows hits the limits production enforces. Any other
+  timeout, a deadline boundary or the query role's temporary-file limit is a
+  gate failure of that run (below): each is how a read whose work grows hits
+  the limits production enforces. The executor reports the temporary-file
+  limit as `resource_limit`, a code it also uses for a full disk, memory or
+  connection exhaustion, so the harness counts it only when the server log
+  shows the `temp_file_limit` error (SQLSTATE 53400) for that statement;
+  any other `resource_limit` is "not measured". Any other
   outcome, another error, a quota refusal, missing rows or a missing cursor,
   is "not measured" and fails the run outright: it is a fixture or
   infrastructure fault, and an empty index or a refused read must never pass
-  as a fast one. A runner fault, such as a full disk, surfaces as a
-  database or harness error, never as `resource_limit`.
+  as a fast one.
 - **Work run.** The server loads `pg_stat_statements` with `track = top`,
   `track_utility = on` and `track_planning = on`. The harness runs a pattern
   once to warm it and fill its roles, resets the statistics, runs it again and
@@ -563,8 +579,10 @@ is fixed in that pull request. A new pattern must pass.
 Read-affecting paths are one rule in `.github/ci/changed-scope.sh`, shared by
 the pull-request selection and the release check: any change under
 `src/rememberstack/` except `workers/`, `llm/` and `eval/` (ingestion, model
-calls and evaluation, which compose no read); the PostgreSQL image and server
-configuration (`Dockerfile.postgres`, `.github/ci/start-postgres.sh`); the docs
+calls and evaluation, which compose no read); the dependency inputs
+(`pyproject.toml`, `uv.lock`), since libraries such as `pglast` produce the SQL
+the sandbox runs; the PostgreSQL image and server configuration
+(`Dockerfile.postgres`, `.github/ci/start-postgres.sh`); the docs
 site's pages with runnable reads; the catalog, the generator and the harness.
 A directory rule rather than a list of modules, because every SQL-composing
 module a supported read runs (query space, eligibility, tags, processing
@@ -703,9 +721,8 @@ same for the console. A reviewer asks:
 - **D154** — already requires keyset pagination for browse lists.
 - **D142** — its ranking, completeness and ANN qualification stay; its read
   paths are catalog patterns and pass §8.
-- **Draft PR #820** — proposes a stored survivor mapping but recommends
-  waiting for a measured miss. Rule 0 replaces that trigger: a per-row
-  recursive survivor walk is a defect, and the stored mapping is the expected
-  remedy.
+- **Draft PR #820** — a stored survivor mapping, first proposed to wait for
+  a measured miss. Rule 0 replaces that trigger: a per-row recursive
+  survivor walk is a defect, and the stored mapping is the expected remedy.
 - **Board tickets T2 `c096c716`, T3 `c62a80c2`, T4 `7af9a852`** — instances
   of rule 1 violations on the console; the baseline (§8.5) lists them.

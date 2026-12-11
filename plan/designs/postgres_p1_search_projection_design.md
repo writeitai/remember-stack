@@ -691,6 +691,10 @@ nominations:
   predicates, non-null vector) is no greater than the number of distinct rows
   the cursor produced; that count runs only when a stream ends short, inside
   the work budget and deadline. Otherwise the termination is `ann_scan_bound`.
+  The shipped check counts every searchable row; under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) it must keep these
+  exhaustion semantics with bounded work, by proving only whether the
+  searchable rows outnumber the rows produced (a count that stops one row
+  past that number).
   Writers reject zero-norm and non-finite vectors, so every searchable row is
   reachable by the index.
 

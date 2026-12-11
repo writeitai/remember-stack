@@ -170,10 +170,11 @@ mentions is not.
 ## 4. Why the current stance fails
 
 The working rule so far was "measure first; build only when a real miss
-proves it". Draft PR #820 ("Evaluate indexed entity membership for fact
-lookup") states it directly for a stored survivor mapping: keep the
-recursive lookup until "a representative profile or recurring database
-budget miss implicates membership". D153's design rejects "persistent
+proves it". Draft PR #820, as first proposed ("Evaluate indexed entity
+membership for fact lookup"), stated it directly for a stored survivor
+mapping: keep the recursive lookup until "a representative profile or
+recurring database budget miss implicates membership". The draft has since
+been retitled to store the survivors at write time. D153's design rejects "persistent
 activity flags" because "this evidence does not justify that state"
 ([shared retrieval eligibility §8](../designs/shared_retrieval_eligibility_design.md#8-economics-and-alternatives)).
 
@@ -288,8 +289,9 @@ read-only SQL; no engine can make every possible query fast. The list is:
    per combination could serve every rare intersection;
 2. the four assured operations (`resolve_entity`, `claims_and_sources_context`,
    `facts_context`, `combined_context`) with representative arguments;
-3. the documented examples: the shipped `examples.*` saved queries and the
-   SQL statements on the docs site.
+3. the documented examples: the shipped `examples.*` saved queries and every
+   runnable read the docs site shows (SQL statements and HTTP read
+   operations such as `search_documents`).
 
 Customer SQL outside this list stays best effort under the query space's
 existing limits (§4.3: statement timeout, memory, temp and row caps).
@@ -491,9 +493,9 @@ changes.
 | D153 | The rejection of persisted activity flags and visibility projections and demand-prunable read-time counts no longer bind where a supported read's work would grow; stored values are allowed and expected under D180's contract. | Shared eligibility, provenance order, the endpoint rule, the accepted partition-probe overhead (it grows with a deployment's age, not its size), the ban on guessed time bounds and all correctness boundaries. |
 | D163 | The per-row recursive survivor walk for each stored endpoint is replaced by a stored survivor mapping under D180's contract. | Evidence-first eligibility, endpoint semantics, deployment-keyed lookups. |
 | Open query space design §3.3 and §9 gate 4 | The "Counts" row and the stored support-state rule now permit stored values under D180's contract, maintained with every queue change and every archive or unarchive (D159); a value that can drift stays forbidden. | D41/D48/D54/D159 semantics, the view surface and manifest rules. |
-| P1 search design §8.2 and §8.7 | "No counts are cached", the absorbed-member walk and the persisted-activity-flag exclusion now state what D153 built and refer to D180. | Ranking, nomination and confirmation contracts; partition fanout. |
+| P1 search design §8.2, §8.6 and §8.7 | "No counts are cached", the absorbed-member and redirect walks, the HNSW exhaustion count over every searchable row and the persisted-activity-flag exclusion now state what was built and what D180 requires. | Ranking, nomination, confirmation and exhaustion semantics; partition fanout. |
 | Shared retrieval eligibility design (banner, §3, §4.1, §4.3, §8) | Each clause that forbids a persistent projection, prescribes read-time counts or prescribes the per-endpoint recursive walk now distinguishes the shipped execution from D180's contract. | Eligibility, provenance order, endpoint semantics, partition-probe overhead, no guessed time bounds. |
-| P2 graph design (private entity node view) and registries design (redirect invariant) | Computing the survivor closure over the whole deployment on each read is a growth defect; a stored survivor mapping, maintained in the merge's own transaction, may supply the closure. | A merge is a redirect, never a rewrite; stored IDs still resolve; un-merge stays reversible. |
+| P2 graph design (private entity node view, one-hop guard) and registries design (redirect invariant) | Computing the survivor closure and survivor provenance over the whole deployment on each read, and expanding a growing merge cluster in the guard, are growth defects; a stored survivor mapping and candidate-bounded provenance are the remedy. | A merge is a redirect, never a rewrite; stored IDs still resolve; un-merge stays reversible; D48 membership; the guard's truncation. |
 | Document inventory design §4 | Filtering by status walks the order index until a page fills; that was accepted as inherent. Under D180 it is a growth defect whose remedy is a stored, indexed filter value (not a sort key, so §3's objection to moving order keys does not apply; D154 already accepts rows entering or leaving a filtered listing). | The immutable `first_seen_at` order. |
 
 **Checked and not affected:**
@@ -515,10 +517,11 @@ changes.
   observed read-performance miss. The pgvectorscale entry concerns the ANN
   index implementation, whose own work stays under D142's qualification.
 - Draft PR #820 is not merged, so nothing on `main` carries its stance. Its
-  recommendation to keep the recursive survivor lookup until a measured miss
-  is superseded by D180 rule 0; a per-row recursive walk is a growth defect,
-  and a stored survivor mapping is the default remedy. A follow-up finishes
-  #820 under D180.
+  original recommendation to keep the recursive survivor lookup until a
+  measured miss is superseded by D180 rule 0; a per-row recursive walk is a
+  growth defect, and a stored survivor mapping is the default remedy. The
+  draft now proposes storing the survivors at write time and is finished
+  under D180.
 
 **ultimate-memory-cloud, marked in a separate pull request after this one
 merges:** the Memory search design (`design/designs/fe/memory-search.md`),
