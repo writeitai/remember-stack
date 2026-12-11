@@ -337,6 +337,13 @@ relevance order the index can supply.
   An unanchored `facts_context` scopes a second channel to its top 20
   profile entities. One hub among them makes a plain question refuse
   (`4f11e959`).
+- **Layer-state probe before a read.** On deployments with processing
+  layers configured, every `/query/sql` statement and `EXPLAIN` checks layer
+  state before planning (`_gate_layers`, `surfaces/query_sandbox/executor.py:710`).
+  So do engine layer admission for claim search and the assured operations
+  (`layer_states_on`, `spine/processing_layers.py:546`). That check can read
+  every open gap on an archived document (§4, `212997aa`). Every "bounded"
+  verdict for those reads assumes few archived gaps.
 - **ANN exhaustion proof.** When a vector cursor runs out, the engine counts
   the whole searchable table (`ef32fd87`).
 - **Time-scoped claim browsing** computes the in-scope version set of every
@@ -433,10 +440,10 @@ shapes and are listed for completeness.
 | `GET /documents/{id}/sections/{key}/history` (*to verify*) | grows with a document or a hub section | loads every version and pages in Python | `9d3534d6` |
 | `POST /documents/references`, incoming (and the default `both`) | grows with a hub document | index column order forces a sort of all incoming references | `9d3534d6` |
 | `POST /documents/references`, outgoing | grows with one document | loads the source lineage's version history, then sorts the document's outgoing references in an order `ix_crossrefs_from` does not supply | `9d3534d6` |
-| `GET /documents/{id}/versions/{vid}/references` | grows with one version, so bounded by the document | sorts that version's reference generations, `LIMIT 100` with no cursor | — |
+| `GET /documents/{id}/versions/{vid}/references` | grows with the version's reference-generation history | repeated replacements add generations to the same unchanged version; the query sorts all of them before taking the newest 100, with no cursor (`spine/references.py:895`). It needs an index that supplies newest-first order, while still including active generations | `9d3534d6` |
 | `POST /readiness` | grows with forget history | inspects the versions named in the request, but checks them against `forgets.version_ids` with an overlap no index serves (`spine/readiness.py:571`) | `9d3534d6` |
 | `GET /forgets` | grows | unpaged (known, design §7.1) | `9d3534d6` |
-| `GET /documents` | default bounded except under archive skew; a rare status grows | the order index supplies the default but includes archived documents, which the default hides; the newest-version status is computed per row | `3a07bca8` |
+| `GET /documents` | default bounded except under archive or version-deletion skew; a rare status grows | the order index supplies the default but includes archived documents, which the default hides. Lineages whose versions are all tombstoned are dropped by the inner `JOIN LATERAL` after the scan reaches them, and the latest-version lookup skips tombstoned versions (`spine/document_inventory.py:90`). The newest-version status is computed per row | `3a07bca8` |
 | `GET /query/saved` | grows with the saved-query registry | returns every matching saved query without a page (`surfaces/query_sandbox/saved_queries.py:849`); the registry grows with saved queries, not with documents, up to its quota of 1,000 identities per deployment with 50 versions each (`saved_queries.py:52`) | `9d3534d6` |
 | `GET /processing-layers`, `GET /operations`, `GET /deployment` | grows with archived processing gaps | all three use the same layer-state check, `_OPEN_GAP_EXISTS` (`spine/processing_layers.py:1434`). Its partial index includes the open gaps of archived documents, which are kept for unarchive, and the probe drops them only after the join, so an enabled layer with many archived gaps and no live one reads all of them | `212997aa` |
 | `GET /identity/merges` | grows under reversal skew | `ix_merge_events_recent` orders every event; the page drops reversal rows with `NOT EXISTS` before filling (`spine/identity_surface.py:238`), so a run of reversals ahead of the first forward merge is read row by row | `212997aa` |
@@ -446,8 +453,13 @@ shapes and are listed for completeness.
 
 No shipped `examples.*` saved query is bounded in every case:
 
-- `claims_hybrid_rrf` and `chunks_hybrid_rrf` are bounded unless their
-  semantic call drains the vector cursor (`ef32fd87`).
+- `chunks_hybrid_rrf` is bounded unless its semantic call drains the
+  vector cursor (`ef32fd87`).
+- `claims_hybrid_rrf` has the same exhaustion path. Under the sandbox's
+  current settings, it also grows when the cursor fills normally: both of
+  its channels confirm nominations against `claims_live` with
+  `claim_id = ANY(...)` (`surfaces/query_sandbox/nomination.py:325`), and the
+  version join loses its key as in §2.1 (`0487689d`).
 - `graph_citation_path` grows with the head document's references
   (`c930993e`).
 
