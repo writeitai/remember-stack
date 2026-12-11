@@ -298,8 +298,10 @@ The catalog lists every supported read pattern:
    reads one bounded row, not `count(*)` over a whole view; an example that
    aggregates the whole deployment is rewritten to a bounded scope (one
    entity, one document); a documented read that returns a whole collection
-   without paging (today `GET /forgets`) gains a page. Until fixed, such
-   examples are known violations (§8.5).
+   without paging (today `GET /forgets`) gains a page. Each such example
+   is a rule 0 defect with a ticket until it is fixed, whether or not it
+   fails the gates; `known_violations.json` lists it only for the pairs and
+   gates it actually fails (§8.5).
 
 **Combined filters.** The console's builders append each filter
 independently, so one list can emit thousands of distinct statements (the
@@ -340,6 +342,7 @@ is JSON. Each entry has:
 | `options` | for `sql` and `saved_query`: the execution options the request passes outside the statement, such as `max_rows` |
 | `method`, `route`, `path`, `query`, `body` | for `http`: the HTTP method, the route template (an assured operation is `POST /operations/{name}`), and the values of its path parameters, query parameters and JSON body, each where the route expects them |
 | `saved_query`, `parameters` | for `saved_query`: the example's name and parameters |
+| `oracle` | for a cursor-paged `http` read: an SQL statement that returns the fixture's matching item IDs in the read's order (§8.3) |
 | `next_page_of`, `page_by`, `page_size` | for a next-page entry: the first-page entry; for SQL keyset paging, the ID column that, with `sort_key`, continues the list, and the number of rows a page shows (the console fetches one more as lookahead); for an `http` read that pages by an opaque cursor, `page_by` is `cursor` and the entry binds the `next_cursor` the first response returned |
 | `expect` | `rows` (at least one row or item), `more` (a list whose first page has its lookahead row, or for an `http` read a `next_cursor`, so a next page exists), `item` (a detail read: its item is present and carries the bound ID) or `empty` (a term that matches nothing) |
 | `not_null` | columns that must be non-null in every returned row, for statements whose answer is a value rather than an item, such as the claim detail's passage fetch (`source_text`) |
@@ -367,9 +370,11 @@ it in the engine repository reveals nothing new.
 1. UMC exports its statements to JSON with the fields above. The export calls
    each registry case's builder with placeholder IDs and replaces each
    placeholder with its role name, so the export contains no Brain data.
-2. The engine keeps that export, byte for byte, as
-   `src/rememberstack/spine/query_space/workload/umc_console.json`. Updating it is an
-   ordinary engine pull request, which runs the growth test.
+2. The engine keeps that export's entries, unchanged, in
+   `src/rememberstack/spine/query_space/workload/umc_console.json`, together
+   with any entry the deployed console still sends while a §7.4 change rolls
+   out. Updating it is an ordinary engine pull request, which runs the
+   growth test.
 3. A UMC CI check, run when the console's query builders or the registry
    change, regenerates the export and requires that every entry it contains
    is present, with the same content, in the engine's copy on
@@ -387,14 +392,17 @@ example sorting observations by a count of distinct evidence claims computed
 in the statement. Making the views thin cannot fix those. The order is:
 
 1. The engine stores the value and exposes it (§6). The console's statement
-   does not change yet; it stays a known violation.
-2. An engine pull request replaces that entry in `umc_console.json` with the
-   console's new statement, exported from the UMC branch under the same ID.
-   The new statement must pass, and the known-violation entry is removed.
+   does not change yet; it keeps its ticket and its known-violation entry.
+2. An engine pull request adds the console's new statement to
+   `umc_console.json` as its own entry, exported from the UMC branch under a
+   new variant ID. It must pass. The old entry and its known-violation
+   entry stay, because the deployed console still sends the old statement,
+   so it keeps its gate coverage and its telemetry group.
 3. UMC merges the console change once the engine release that exposes the
-   value serves every Project. Its sync check now passes. Until it deploys,
-   the console still sends the old statement, which is briefly outside the
-   catalog; it was a known violation already.
+   value serves every Project; its sync check passes, since the new entry
+   is in the engine's copy. Once that console change is deployed, the old
+   entry is one UMC no longer sends (§7.3's warning), and an engine pull
+   request removes it together with its known-violation entry.
 
 ## 8. Rule 5 — test growth, not milliseconds
 
@@ -466,8 +474,9 @@ merged away (the Brain's merge events per survivor), and facts with ended
 validity and invalidated belief.
 
 **Floors.** Every value bound to a next-page entry has at least 60
-qualifying rows at every size, so its first page is full and has its
-lookahead row: for example at least 60 archived documents, 60 documents
+qualifying rows at every size, so a console SQL first page is full and has
+its lookahead row, and a cursor-paged `http` read has at least two pages of
+matches: for example at least 60 archived documents, 60 documents
 carrying both role tags, 60 relations of the role predicate and 60 of
 `hub_entity`. A floor overrides a share above where the share would give
 fewer rows (2% archived is 20 documents at 1,000). The generator asserts
@@ -525,12 +534,14 @@ server runs nothing else.
   next-page entry a continuation that neither skips nor repeats rows (on the
   static fixture nothing moves between the reads). For console SQL keyset
   paging, the first page is full and the next page's first row is the first
-  page's lookahead row. For a cursor-paged `http` read, which D154 lets
-  return a short or empty page with a cursor, the harness follows the
-  cursor until it has as many items as two full pages or the cursor ends,
-  and the items it collected must equal, in order, those one read with a
-  limit of two pages returns; the measured statement is the read after the
-  first page. A
+  page's lookahead row. A cursor-paged `http` read, which D154 lets return
+  a short or empty page with a cursor, is checked against the fixture's
+  expected sequence, which its entry's `oracle` (an SQL statement run
+  outside measurement) returns as item IDs in the read's order: the harness
+  follows the cursor until it has as many items as two full pages or the
+  cursor ends, every empty page must return a cursor different from the one
+  it was given, and the items collected must equal the oracle's sequence
+  from its start. The measured statement is the read after the first page. A
   detail entry's item must be present and carry the bound ID; a wrapper row
   with no item fails. A
   timeout, a deadline boundary or the query role's temporary-file limit is a
@@ -770,7 +781,10 @@ in place because they were known at acceptance; rule 0 review and the
 baseline (§8.5) find further cases, and each is marked when its fix lands.
 
 - **D48, D41, D54, D159** — unchanged in meaning; §5.2 is how stored values
-  respect them.
+  respect them. D159's statement that forget takes no lock beyond the
+  lineage row lock is amended: the hiding transaction also updates, and
+  locks, the stored values that depend on the document (archive and forget
+  design §3.2).
 - **D89** — clarified in §6.
 - **D149** — read-time pruning of unrequested statistics stays a valid
   optimization; it is no longer the scaling strategy for values that reads

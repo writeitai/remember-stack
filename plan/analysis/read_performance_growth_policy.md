@@ -399,7 +399,8 @@ and superseded rows that every D48 filter has something to exclude.
 Embeddings are 1,536-dimensional (`vector(1536)`, 6 KiB each). At 100,000
 documents every claim, chunk, fact and entity would need one: about 20
 million vectors, roughly 120 GB before HNSW indexes, and many hours to build
-the indexes. No CI runner can hold that.
+the indexes. A standard GitHub-hosted runner cannot hold that; a paid larger
+runner could, at a cost the growth test does not need (below).
 
 The growth gate does not need the full set. The relational work around
 nomination, the D142 confirmation and eligibility joins, is what this policy
@@ -495,6 +496,7 @@ changes.
 | Open query space design (bound two-layer examples) | The RIGHT query, predicate discovery, divergence and full audit trail are known growth defects until bounded forms replace them. | The four lessons the examples teach. |
 | Archive and forget design §3.5 (forget list) | `GET /forgets` gains a page. | The forget record and its statuses. |
 | D153 | The rejection of persisted activity flags and visibility projections and demand-prunable read-time counts no longer bind where a supported read's work would grow; stored values are allowed and expected under D180's contract. | Shared eligibility, provenance order, the endpoint rule, the accepted partition-probe overhead (it grows with a deployment's age, not its size), the ban on guessed time bounds and all correctness boundaries. |
+| D159 | Forget's hiding transaction also updates, with the row locks that takes, the stored values that depend on the document; the "no lock beyond the lineage row lock" clause is amended. | Immediate hiding, the forget record, the re-ingest guard and the sweep. |
 | D163 | The per-row recursive survivor walk for each stored endpoint is replaced by a stored survivor mapping under D180's contract. | Evidence-first eligibility, endpoint semantics, deployment-keyed lookups. |
 | Open query space design §3.3 and §9 gate 4 | The "Counts" row and the stored support-state rule now permit stored values under D180's contract, maintained with every queue change and every archive or unarchive (D159); a value that can drift stays forbidden. | D41/D48/D54/D159 semantics, the view surface and manifest rules. |
 | P1 search design §8.2, §8.6 and §8.7 | "No counts are cached", the absorbed-member and redirect walks, the HNSW exhaustion count over every searchable row and the persisted-activity-flag exclusion now state what was built and what D180 requires. | Ranking, nomination, confirmation and exhaustion semantics; partition fanout. |

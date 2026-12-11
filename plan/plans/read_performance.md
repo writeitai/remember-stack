@@ -64,9 +64,10 @@ evidence selection and ranking before its final limit; the full audit trail
 pages one fact's evidence; the shipped `examples.claims_as_of` stops counting
 unknown-precision claims across the whole deployment at read time, keeping
 D41's exact `unknown_precision_excluded` meaning through a stored count; `GET /forgets` gains a
-page (archive and forget design §3.5). These are rule 0 defects: they stay
-on this list, with a ticket, even if a fixture happens to pass the numeric
-gate. The first stored value
+page (archive and forget design §3.5). These are rule 0 defects: each has
+a ticket and stays on this delivery list even if it passes the gates
+numerically; `known_violations.json` records only the pairs and gates a
+pattern actually fails. The first stored value
 also brings the reconciliation task of design §5.2. Each stored value's view
 switch follows design §5.2's upgrade rule: with the trigger in the same
 release, or, for application-side maintenance, in the next release, whose

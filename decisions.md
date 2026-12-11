@@ -9057,7 +9057,9 @@ no deprecation).
   still cite the document wait for their owner's edit.
 
 Forget adds no lock, barrier, admission gate or startup step beyond the lineage row lock ingest
-already takes; nothing else waits for it. Its record is one content-free PostgreSQL row, which
+already takes; nothing else waits for it. *(Amended by [D180](#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment): the hiding transaction also
+updates the stored values that depend on the document, taking the row locks those updates
+need, so hiding stays immediate for counts too; the sweep is unchanged.)* Its record is one content-free PostgreSQL row, which
 also guards re-ingest: forgotten content is refused with `document_forgotten` unless that one
 request sets `allow_forgotten=true` (the content returns under a fresh document ID). After restoring stores from a backup the operator can run
 `remember ops forget-reapply`, an ordinary command that re-runs the sweep for every forget
@@ -11277,8 +11279,8 @@ the re-run.
 **Date.** 2026-12-11. **Status.** Accepted on reviewed merge. **Authority.**
 Owner approval of the read-performance policy, 2026-12-11.
 **Amends.** D89 (clarified), D149 (scaling strategy), D153 (persisted
-flags, read-time counts) and D163 (the per-row survivor walk), marked in
-their entries; reconciles open query space §3.3 and §9 gate 4, P1 search
+flags, read-time counts), D159 (the hide's writes and locks) and D163 (the
+per-row survivor walk), marked in their entries; reconciles open query space §3.3 and §9 gate 4, P1 search
 §8.2, §8.6 and §8.7, shared retrieval eligibility §3, §4.1, §4.3 and §8, the
 P2 graph design's survivor closure, provenance and one-hop guard, the D140
 design's historical belief check and filter-only document walk, the open
