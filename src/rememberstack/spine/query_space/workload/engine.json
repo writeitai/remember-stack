@@ -1,0 +1,1739 @@
+[
+  {
+    "id": "operation.resolve_entity:name",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "resolve_entity"
+    },
+    "body": {
+      "name": "Dana"
+    },
+    "expect": "rows",
+    "source": [
+      "guides/agent-context",
+      "guides/bring-your-data",
+      "guides/unknowns-and-ambiguity",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "operation.claims_and_sources_context:current",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "claims_and_sources_context"
+    },
+    "body": {
+      "query": "invoice exporter rewrite"
+    },
+    "expect": "rows",
+    "source": [
+      "guides/agent-context",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "operation.claims_and_sources_context:at",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "claims_and_sources_context"
+    },
+    "body": {
+      "query": "invoice exporter rewrite",
+      "time": {
+        "mode": "at",
+        "at": "2026-07-01T00:00:00Z"
+      }
+    },
+    "expect": "rows"
+  },
+  {
+    "id": "operation.claims_and_sources_context:overlap",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "claims_and_sources_context"
+    },
+    "body": {
+      "query": "invoice exporter rewrite",
+      "time": {
+        "mode": "overlap",
+        "from": "2026-07-01T00:00:00Z",
+        "to": "2026-09-30T23:59:59Z"
+      }
+    },
+    "expect": "rows"
+  },
+  {
+    "id": "operation.claims_and_sources_context:history",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "claims_and_sources_context"
+    },
+    "body": {
+      "query": "invoice exporter rewrite",
+      "time": {
+        "mode": "history"
+      }
+    },
+    "expect": "rows"
+  },
+  {
+    "id": "operation.claims_and_sources_context:entity",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "claims_and_sources_context"
+    },
+    "body": {
+      "query": "invoice exporter rewrite",
+      "entity_ids": [
+        {
+          "role": "hub_entity"
+        }
+      ]
+    },
+    "expect": "rows"
+  },
+  {
+    "id": "operation.claims_and_sources_context:documents_tags",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "claims_and_sources_context"
+    },
+    "body": {
+      "query": "invoice cutover",
+      "documents": {
+        "tags": {
+          "all": {
+            "role": "tags"
+          }
+        }
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/tag-documents"
+    ]
+  },
+  {
+    "id": "operation.facts_context:current",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "facts_context"
+    },
+    "body": {
+      "query": "Who owns the invoice exporter?"
+    },
+    "expect": "rows",
+    "source": [
+      "guides/agent-context",
+      "guides/ask-about-the-past",
+      "guides/bring-your-data",
+      "guides/cite-sources",
+      "guides/unknowns-and-ambiguity",
+      "reference/cli",
+      "reference/http-api/operations",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "operation.facts_context:at",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "facts_context"
+    },
+    "body": {
+      "query": "When does the billing migration go live?",
+      "time": {
+        "mode": "at",
+        "at": "2026-07-01T00:00:00Z"
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/ask-about-the-past",
+      "guides/versions-in-force"
+    ]
+  },
+  {
+    "id": "operation.facts_context:overlap",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "facts_context"
+    },
+    "body": {
+      "query": "Who owns the invoice exporter?",
+      "time": {
+        "mode": "overlap",
+        "from": "2026-07-01T00:00:00Z",
+        "to": "2026-09-30T23:59:59Z"
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/ask-about-the-past"
+    ]
+  },
+  {
+    "id": "operation.facts_context:history",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "facts_context"
+    },
+    "body": {
+      "query": "billing migration go-live date",
+      "time": {
+        "mode": "history"
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/ask-about-the-past",
+      "reference/cli",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "operation.facts_context:entity",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "facts_context"
+    },
+    "body": {
+      "query": "What does John own?",
+      "entity_ids": [
+        {
+          "role": "hub_entity"
+        }
+      ]
+    },
+    "expect": "rows",
+    "source": [
+      "guides/agent-context"
+    ]
+  },
+  {
+    "id": "operation.facts_context:documents_tags",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "facts_context"
+    },
+    "body": {
+      "query": "When is the invoice cutover?",
+      "documents": {
+        "tags": {
+          "all": {
+            "role": "tags"
+          }
+        }
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/tag-documents",
+      "reference/cli",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "operation.combined_context:current",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "combined_context"
+    },
+    "body": {
+      "query": "What changed in the billing migration plan?"
+    },
+    "expect": "rows",
+    "source": [
+      "guides/agent-context",
+      "guides/build-an-agent",
+      "reference/cli",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "operation.combined_context:at",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "combined_context"
+    },
+    "body": {
+      "query": "What changed in the billing migration plan?",
+      "time": {
+        "mode": "at",
+        "at": "2026-07-01T00:00:00Z"
+      }
+    },
+    "expect": "rows"
+  },
+  {
+    "id": "operation.combined_context:overlap",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "combined_context"
+    },
+    "body": {
+      "query": "What changed in the billing migration plan?",
+      "time": {
+        "mode": "overlap",
+        "from": "2026-07-01T00:00:00Z",
+        "to": "2026-09-30T23:59:59Z"
+      }
+    },
+    "expect": "rows"
+  },
+  {
+    "id": "operation.combined_context:history",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "combined_context"
+    },
+    "body": {
+      "query": "What changed in the billing migration plan?",
+      "time": {
+        "mode": "history"
+      }
+    },
+    "expect": "rows"
+  },
+  {
+    "id": "operation.combined_context:entity",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "combined_context"
+    },
+    "body": {
+      "query": "What changed in the billing migration plan?",
+      "entity_ids": [
+        {
+          "role": "hub_entity"
+        }
+      ]
+    },
+    "expect": "rows"
+  },
+  {
+    "id": "operation.combined_context:documents_tags",
+    "kind": "http",
+    "method": "POST",
+    "route": "/operations/{name}",
+    "path": {
+      "name": "combined_context"
+    },
+    "body": {
+      "query": "invoice cutover risks",
+      "documents": {
+        "tags": {
+          "all": {
+            "role": "tags"
+          }
+        }
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/tag-documents"
+    ]
+  },
+  {
+    "id": "api.deployment_build_info:default",
+    "kind": "http",
+    "method": "GET",
+    "route": "/deployment",
+    "expect": "rows",
+    "source": [
+      "reference/http-api/deployment",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.processing_layers:default",
+    "kind": "http",
+    "method": "GET",
+    "route": "/processing-layers",
+    "expect": "rows",
+    "source": [
+      "reference/http-api/deployment",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.list_operations:default",
+    "kind": "http",
+    "method": "GET",
+    "route": "/operations",
+    "expect": "rows",
+    "source": [
+      "reference/http-api/operations",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.describe_query_space:pattern",
+    "kind": "http",
+    "method": "GET",
+    "route": "/query/space",
+    "query": {
+      "pattern": "facts_*"
+    },
+    "expect": "rows",
+    "source": [
+      "guides/sql",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.describe_query_space:pattern_examples",
+    "kind": "http",
+    "method": "GET",
+    "route": "/query/space",
+    "query": {
+      "pattern": "facts_*",
+      "include_examples": true
+    },
+    "expect": "rows",
+    "source": [
+      "reference/http-api/query"
+    ]
+  },
+  {
+    "id": "api.search_query_space:query",
+    "kind": "http",
+    "method": "GET",
+    "route": "/query/space/search",
+    "query": {
+      "query": "contradiction",
+      "k": 5
+    },
+    "expect": "rows",
+    "source": [
+      "guides/sql",
+      "reference/http-api/query"
+    ]
+  },
+  {
+    "id": "api.explain_sql:statement",
+    "kind": "http",
+    "method": "POST",
+    "route": "/query/sql/explain",
+    "body": {
+      "sql": "SELECT count(*) FROM facts_current WHERE subject_entity_id = $1::uuid",
+      "parameters": [
+        {
+          "role": "hub_entity"
+        }
+      ]
+    },
+    "expect": "rows",
+    "source": [
+      "guides/sql",
+      "reference/http-api/query"
+    ]
+  },
+  {
+    "id": "api.list_saved_queries:namespace",
+    "kind": "http",
+    "method": "GET",
+    "route": "/query/saved",
+    "query": {
+      "namespace": "examples"
+    },
+    "expect": "rows",
+    "source": [
+      "guides/saved-queries",
+      "reference/http-api/query"
+    ]
+  },
+  {
+    "id": "api.describe_saved_query:example",
+    "kind": "http",
+    "method": "GET",
+    "route": "/query/saved/{namespace}/{name}",
+    "path": {
+      "namespace": "examples",
+      "name": "documents_about"
+    },
+    "expect": "rows",
+    "source": [
+      "guides/saved-queries",
+      "reference/http-api/query"
+    ]
+  },
+  {
+    "id": "api.resolve:name",
+    "kind": "http",
+    "method": "GET",
+    "route": "/resolve",
+    "query": {
+      "name": "Dana"
+    },
+    "expect": "rows",
+    "source": [
+      "reference/http-api/entities-and-facts"
+    ]
+  },
+  {
+    "id": "api.resolve:context",
+    "kind": "http",
+    "method": "GET",
+    "route": "/resolve",
+    "query": {
+      "name": "Dana",
+      "context_entity_ids": [
+        {
+          "role": "hub_entity"
+        }
+      ]
+    },
+    "expect": "rows",
+    "source": [
+      "guides/unknowns-and-ambiguity",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.lookup_relations:subject_valid_at",
+    "kind": "http",
+    "method": "GET",
+    "route": "/lookup/relations",
+    "query": {
+      "subject_entity_id": {
+        "role": "hub_entity"
+      },
+      "valid_at": "2026-06-01T00:00:00Z"
+    },
+    "expect": "more",
+    "source": [
+      "reference/http-api/entities-and-facts"
+    ]
+  },
+  {
+    "id": "api.lookup_relations:subject_valid_at:page2",
+    "kind": "http",
+    "method": "GET",
+    "route": "/lookup/relations",
+    "query": {
+      "subject_entity_id": {
+        "role": "hub_entity"
+      },
+      "valid_at": "2026-06-01T00:00:00Z",
+      "cursor": {
+        "role": "next_cursor"
+      }
+    },
+    "oracle": {
+      "sql": "SELECT relation_id FROM graph_edges_visible_history WHERE subject_entity_id = $1::uuid AND invalidated_at IS NULL AND (valid_from IS NULL OR valid_from <= $2::timestamptz) AND (valid_until IS NULL OR valid_until > $2::timestamptz) ORDER BY ingested_at DESC, relation_id DESC LIMIT 101",
+      "parameters": [
+        {
+          "role": "hub_entity"
+        },
+        "2026-06-01T00:00:00Z"
+      ]
+    },
+    "next_page_of": "api.lookup_relations:subject_valid_at",
+    "page_by": "cursor",
+    "page_size": 50,
+    "expect": "rows",
+    "source": [
+      "reference/http-api/entities-and-facts"
+    ]
+  },
+  {
+    "id": "api.lookup_relations:subject_predicate",
+    "kind": "http",
+    "method": "GET",
+    "route": "/lookup/relations",
+    "query": {
+      "subject_entity_id": {
+        "role": "hub_entity"
+      },
+      "predicate": {
+        "role": "predicate"
+      }
+    },
+    "expect": "more",
+    "source": [
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.lookup_relations:subject_predicate:page2",
+    "kind": "http",
+    "method": "GET",
+    "route": "/lookup/relations",
+    "query": {
+      "subject_entity_id": {
+        "role": "hub_entity"
+      },
+      "predicate": {
+        "role": "predicate"
+      },
+      "cursor": {
+        "role": "next_cursor"
+      }
+    },
+    "oracle": {
+      "sql": "SELECT relation_id FROM graph_edges_current WHERE subject_entity_id = $1::uuid AND predicate = $2 ORDER BY ingested_at DESC, relation_id DESC LIMIT 101",
+      "parameters": [
+        {
+          "role": "hub_entity"
+        },
+        {
+          "role": "predicate"
+        }
+      ]
+    },
+    "next_page_of": "api.lookup_relations:subject_predicate",
+    "page_by": "cursor",
+    "page_size": 50,
+    "expect": "rows",
+    "source": [
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.lookup_observations:property",
+    "kind": "http",
+    "method": "GET",
+    "route": "/lookup/observations",
+    "query": {
+      "entity_id": {
+        "role": "hub_entity"
+      },
+      "property_query": "schedule",
+      "k": 10
+    },
+    "expect": "rows",
+    "source": [
+      "reference/http-api/entities-and-facts",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.hydrate_relation:relation",
+    "kind": "http",
+    "method": "GET",
+    "route": "/hydrate/relation/{relation_id}",
+    "path": {
+      "relation_id": {
+        "role": "relation"
+      }
+    },
+    "expect": "item",
+    "source": [
+      "guides/cite-sources",
+      "reference/http-api/entities-and-facts",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.transcript_relation:relation",
+    "kind": "http",
+    "method": "GET",
+    "route": "/transcript/relation/{relation_id}",
+    "path": {
+      "relation_id": {
+        "role": "relation"
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/cite-sources",
+      "reference/http-api/entities-and-facts"
+    ]
+  },
+  {
+    "id": "api.search_claims:semantic",
+    "kind": "http",
+    "method": "GET",
+    "route": "/search/claims",
+    "query": {
+      "query": "billing migration cutover date",
+      "k": 20
+    },
+    "expect": "rows",
+    "source": [
+      "reference/http-api/search"
+    ]
+  },
+  {
+    "id": "api.post_search_claims:bm25",
+    "kind": "http",
+    "method": "POST",
+    "route": "/search/claims",
+    "body": {
+      "query": "billing migration cutover date",
+      "k": 20,
+      "channel": "bm25"
+    },
+    "expect": "rows",
+    "source": [
+      "reference/http-api/search"
+    ]
+  },
+  {
+    "id": "api.post_search_claims:documents_tags",
+    "kind": "http",
+    "method": "POST",
+    "route": "/search/claims",
+    "body": {
+      "query": "invoice cutover date",
+      "documents": {
+        "tags": {
+          "all": {
+            "role": "tags"
+          }
+        }
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/tag-documents"
+    ]
+  },
+  {
+    "id": "api.post_search_claims:documents_authors",
+    "kind": "http",
+    "method": "POST",
+    "route": "/search/claims",
+    "body": {
+      "query": "Project X",
+      "channel": "bm25",
+      "documents": {
+        "authors": [
+          "alice@acme.com"
+        ]
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.search_chunks:bm25",
+    "kind": "http",
+    "method": "GET",
+    "route": "/search/chunks",
+    "query": {
+      "query": "rollback plan",
+      "channel": "bm25"
+    },
+    "expect": "rows",
+    "source": [
+      "reference/http-api/search",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.post_search_chunks:query",
+    "kind": "http",
+    "method": "POST",
+    "route": "/search/chunks",
+    "body": {
+      "query": "rollback plan",
+      "k": 10
+    },
+    "expect": "rows",
+    "source": [
+      "reference/http-api/search"
+    ]
+  },
+  {
+    "id": "api.post_search_chunks:time_at",
+    "kind": "http",
+    "method": "POST",
+    "route": "/search/chunks",
+    "body": {
+      "query": "daily allowance",
+      "time": {
+        "mode": "at",
+        "at": "2026-02-01T00:00:00Z"
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "guides/versions-in-force",
+      "reference/http-api/search"
+    ]
+  },
+  {
+    "id": "api.adjacent_chunks:window",
+    "kind": "http",
+    "method": "GET",
+    "route": "/chunks/{chunk_id}/adjacent",
+    "path": {
+      "chunk_id": {
+        "role": "chunk"
+      }
+    },
+    "query": {
+      "window": 1
+    },
+    "expect": "rows",
+    "source": [
+      "guides/cite-sources",
+      "reference/cli",
+      "reference/http-api/search",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.post_adjacent_chunks:window",
+    "kind": "http",
+    "method": "POST",
+    "route": "/chunks/adjacent",
+    "body": {
+      "chunk_id": {
+        "role": "chunk"
+      },
+      "window": 1
+    },
+    "expect": "rows",
+    "source": [
+      "reference/http-api/search"
+    ]
+  },
+  {
+    "id": "api.graph_neighborhood:hops1",
+    "kind": "http",
+    "method": "POST",
+    "route": "/graph/neighborhood",
+    "body": {
+      "entity_id": {
+        "role": "hub_entity"
+      },
+      "hops": 1
+    },
+    "boundaries": [
+      "depth_budget",
+      "expansion_budget",
+      "frontier_budget",
+      "result_budget"
+    ],
+    "expect": "rows",
+    "source": [
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.graph_neighborhood:hops2_paths",
+    "kind": "http",
+    "method": "POST",
+    "route": "/graph/neighborhood",
+    "body": {
+      "entity_id": {
+        "role": "hub_entity"
+      },
+      "hops": 2,
+      "limit": 100,
+      "include_paths": true
+    },
+    "boundaries": [
+      "depth_budget",
+      "expansion_budget",
+      "frontier_budget",
+      "result_budget"
+    ],
+    "expect": "rows",
+    "source": [
+      "reference/cli",
+      "reference/http-api/graph"
+    ]
+  },
+  {
+    "id": "api.graph_path:max_hops",
+    "kind": "http",
+    "method": "POST",
+    "route": "/graph/path",
+    "body": {
+      "from_entity_id": {
+        "role": "hub_entity"
+      },
+      "to_entity_id": {
+        "role": "typical_entity"
+      },
+      "max_hops": 3
+    },
+    "boundaries": [
+      "depth_budget",
+      "expansion_budget",
+      "frontier_budget",
+      "result_budget"
+    ],
+    "expect": "rows",
+    "source": [
+      "reference/http-api/graph"
+    ]
+  },
+  {
+    "id": "api.graph_citation_path:documents",
+    "kind": "http",
+    "method": "POST",
+    "route": "/graph/citation-path",
+    "body": {
+      "from_doc_id": {
+        "role": "heaviest_document"
+      },
+      "to_doc_id": {
+        "role": "typical_document"
+      }
+    },
+    "boundaries": [
+      "depth_budget",
+      "expansion_budget",
+      "frontier_budget",
+      "result_budget"
+    ],
+    "expect": "rows",
+    "source": [
+      "reference/http-api/graph"
+    ]
+  },
+  {
+    "id": "api.list_documents:default",
+    "kind": "http",
+    "method": "GET",
+    "route": "/documents",
+    "expect": "more",
+    "source": [
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.list_documents:default:page2",
+    "kind": "http",
+    "method": "GET",
+    "route": "/documents",
+    "query": {
+      "cursor": {
+        "role": "next_cursor"
+      }
+    },
+    "oracle": {
+      "sql": "SELECT doc_id FROM documents_live WHERE archived_at IS NULL ORDER BY first_seen_at DESC, doc_id DESC LIMIT 101",
+      "parameters": []
+    },
+    "next_page_of": "api.list_documents:default",
+    "page_by": "cursor",
+    "page_size": 50,
+    "expect": "rows",
+    "source": [
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.list_documents:include_archived",
+    "kind": "http",
+    "method": "GET",
+    "route": "/documents",
+    "query": {
+      "include_archived": true
+    },
+    "expect": "more",
+    "source": [
+      "guides/keep-sources-current"
+    ]
+  },
+  {
+    "id": "api.list_documents:include_archived:page2",
+    "kind": "http",
+    "method": "GET",
+    "route": "/documents",
+    "query": {
+      "include_archived": true,
+      "cursor": {
+        "role": "next_cursor"
+      }
+    },
+    "oracle": {
+      "sql": "SELECT doc_id FROM documents_live ORDER BY first_seen_at DESC, doc_id DESC LIMIT 101",
+      "parameters": []
+    },
+    "next_page_of": "api.list_documents:include_archived",
+    "page_by": "cursor",
+    "page_size": 50,
+    "expect": "rows",
+    "source": [
+      "guides/keep-sources-current"
+    ]
+  },
+  {
+    "id": "api.list_documents:status_failed",
+    "kind": "http",
+    "method": "GET",
+    "route": "/documents",
+    "query": {
+      "status": "failed",
+      "limit": 20
+    },
+    "expect": "more",
+    "source": [
+      "reference/cli",
+      "reference/http-api/ingest"
+    ]
+  },
+  {
+    "id": "api.list_documents:status_failed:page2",
+    "kind": "http",
+    "method": "GET",
+    "route": "/documents",
+    "query": {
+      "status": "failed",
+      "limit": 20,
+      "cursor": {
+        "role": "next_cursor"
+      }
+    },
+    "oracle": {
+      "sql": "SELECT doc_id FROM documents_live WHERE archived_at IS NULL AND current_version_status = 'failed' ORDER BY first_seen_at DESC, doc_id DESC LIMIT 41",
+      "parameters": []
+    },
+    "next_page_of": "api.list_documents:status_failed",
+    "page_by": "cursor",
+    "page_size": 20,
+    "expect": "rows",
+    "source": [
+      "reference/cli",
+      "reference/http-api/ingest"
+    ]
+  },
+  {
+    "id": "api.search_documents:query",
+    "kind": "http",
+    "method": "POST",
+    "route": "/documents/search",
+    "body": {
+      "query": "audit report"
+    },
+    "expect": "rows",
+    "source": [
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.search_documents:query_family",
+    "kind": "http",
+    "method": "POST",
+    "route": "/documents/search",
+    "body": {
+      "query": "q3 sales",
+      "filters": {
+        "family": [
+          "spreadsheet"
+        ]
+      },
+      "k": 5
+    },
+    "expect": "rows",
+    "source": [
+      "reference/cli",
+      "reference/http-api/ingest"
+    ]
+  },
+  {
+    "id": "api.search_documents:authors",
+    "kind": "http",
+    "method": "POST",
+    "route": "/documents/search",
+    "body": {
+      "filters": {
+        "authors": [
+          "alice@acme.com"
+        ]
+      },
+      "limit": 50
+    },
+    "expect": "rows",
+    "source": [
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.search_documents:authors_created_from",
+    "kind": "http",
+    "method": "POST",
+    "route": "/documents/search",
+    "body": {
+      "filters": {
+        "authors": [
+          "alice@acme.com"
+        ],
+        "created_from": "2025-01-01T00:00:00+00:00"
+      }
+    },
+    "expect": "rows",
+    "source": [
+      "reference/cli"
+    ]
+  },
+  {
+    "id": "api.search_documents:tags",
+    "kind": "http",
+    "method": "POST",
+    "route": "/documents/search",
+    "body": {
+      "filters": {
+        "tags": {
+          "all": {
+            "role": "tags"
+          }
+        }
+      }
+    },
+    "expect": "more",
+    "source": [
+      "guides/tag-documents",
+      "reference/cli",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.search_documents:tags:page2",
+    "kind": "http",
+    "method": "POST",
+    "route": "/documents/search",
+    "body": {
+      "filters": {
+        "tags": {
+          "all": {
+            "role": "tags"
+          }
+        }
+      },
+      "cursor": {
+        "role": "next_cursor"
+      }
+    },
+    "oracle": {
+      "sql": "WITH walk AS (SELECT doc_id, max(ingested_at) AS walk_at FROM document_versions_visible GROUP BY doc_id) SELECT d.doc_id FROM documents_live AS d JOIN walk AS w ON w.doc_id = d.doc_id WHERE d.archived_at IS NULL AND (SELECT count(*) FROM document_tags_live AS t WHERE t.doc_id = d.doc_id AND t.tag_id = ANY($1::uuid[])) = cardinality($1::uuid[]) ORDER BY w.walk_at DESC, d.doc_id LIMIT 101",
+      "parameters": [
+        {
+          "role": "tags"
+        }
+      ]
+    },
+    "next_page_of": "api.search_documents:tags",
+    "page_by": "cursor",
+    "page_size": 50,
+    "expect": "rows",
+    "source": [
+      "guides/tag-documents",
+      "reference/cli",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "api.list_forgets:default",
+    "kind": "http",
+    "method": "GET",
+    "route": "/forgets",
+    "expect": "rows",
+    "source": [
+      "reference/http-api/ingest"
+    ]
+  },
+  {
+    "id": "api.list_tags:default",
+    "kind": "http",
+    "method": "GET",
+    "route": "/tags",
+    "expect": "rows",
+    "source": [
+      "guides/tag-documents",
+      "reference/cli"
+    ]
+  },
+  {
+    "id": "api.list_tags:query",
+    "kind": "http",
+    "method": "GET",
+    "route": "/tags",
+    "query": {
+      "query": "billing"
+    },
+    "expect": "rows",
+    "source": [
+      "reference/cli",
+      "reference/http-api/ingest"
+    ]
+  },
+  {
+    "id": "api.list_identity_merges:limit",
+    "kind": "http",
+    "method": "GET",
+    "route": "/identity/merges",
+    "query": {
+      "limit": 20
+    },
+    "expect": "more",
+    "source": [
+      "reference/cli",
+      "reference/http-api/identity"
+    ]
+  },
+  {
+    "id": "api.list_identity_merges:limit:page2",
+    "kind": "http",
+    "method": "GET",
+    "route": "/identity/merges",
+    "query": {
+      "limit": 20,
+      "cursor": {
+        "role": "next_cursor"
+      }
+    },
+    "oracle": {
+      "sql": "SELECT event_id FROM identity_events_visible WHERE object_kind = 'merge_event' AND outcome = 'merge' ORDER BY decided_at DESC, event_id DESC LIMIT 41",
+      "parameters": []
+    },
+    "next_page_of": "api.list_identity_merges:limit",
+    "page_by": "cursor",
+    "page_size": 20,
+    "expect": "rows",
+    "source": [
+      "reference/cli",
+      "reference/http-api/identity"
+    ]
+  },
+  {
+    "id": "example.guide_sql_first_query",
+    "kind": "sql",
+    "sql": "SELECT fact_kind, fact_label, valid_from, valid_until, evidence_count FROM facts_current WHERE fact_label ~~* $1 ORDER BY evidence_count DESC LIMIT 20",
+    "parameters": [
+      "%invoice exporter%"
+    ],
+    "expect": "rows",
+    "source": [
+      "guides/sql"
+    ]
+  },
+  {
+    "id": "example.guide_sql_first_query_mcp",
+    "kind": "sql",
+    "sql": "SELECT fact_label, evidence_count FROM facts_current WHERE fact_label ~~* $1 LIMIT 20",
+    "parameters": [
+      "%invoice exporter%"
+    ],
+    "expect": "rows",
+    "source": [
+      "guides/sql"
+    ]
+  },
+  {
+    "id": "example.guide_sql_facts_with_testimony",
+    "kind": "sql",
+    "sql": "SELECT f.fact_label, f.valid_from, f.evidence_count, f.contradiction_group,\n       e.stance, e.source_handle, e.asserted_at\nFROM facts_current AS f\nJOIN fact_claim_evidence_live AS e\n  ON e.fact_kind = f.fact_kind AND e.fact_id = f.fact_id\nWHERE f.fact_label ~~* $1\nORDER BY f.evidence_count DESC, f.fact_id, e.stance, e.asserted_at DESC\nLIMIT 50",
+    "parameters": [
+      "%invoice exporter%"
+    ],
+    "expect": "rows",
+    "source": [
+      "guides/sql"
+    ]
+  },
+  {
+    "id": "example.guide_sql_newest_testimony_disagrees",
+    "kind": "sql",
+    "sql": "WITH ranked AS (\n  SELECT e.fact_kind, e.fact_id, e.claim_id, e.stance,\n         c.claim_text, c.source_handle, c.asserted_at,\n         row_number() OVER (\n           PARTITION BY e.fact_kind, e.fact_id\n           ORDER BY c.asserted_at DESC NULLS LAST, c.claim_id\n         ) AS testimony_rank\n  FROM fact_claim_evidence_live AS e\n  JOIN claims_live AS c ON c.claim_id = e.claim_id\n)\nSELECT f.fact_label, f.evidence_count, f.contradict_count,\n       r.claim_text AS newest_claim, r.source_handle, r.asserted_at\nFROM facts_current AS f\nJOIN ranked AS r ON r.fact_kind = f.fact_kind AND r.fact_id = f.fact_id\nWHERE r.testimony_rank = 1\n  AND r.stance = 'contradicts'\nORDER BY r.asserted_at DESC\nLIMIT 50",
+    "parameters": [],
+    "expect": "rows",
+    "source": [
+      "guides/sql"
+    ]
+  },
+  {
+    "id": "example.guide_sql_semantic_claims",
+    "kind": "sql",
+    "sql": "SELECT s.rank, c.claim_text, c.source_handle, c.asserted_at FROM semantic_claims($1, 20) AS s JOIN claims_live AS c ON c.claim_id = s.claim_id ORDER BY s.rank LIMIT 20",
+    "parameters": [
+      "why did the billing migration slip"
+    ],
+    "expect": "rows",
+    "source": [
+      "guides/sql"
+    ]
+  },
+  {
+    "id": "example.guide_sql_count_documents",
+    "kind": "sql",
+    "sql": "SELECT count(*) FROM documents_live",
+    "parameters": [],
+    "expect": "rows",
+    "source": [
+      "guides/sql"
+    ]
+  },
+  {
+    "id": "example.guide_sql_graph_neighborhood",
+    "kind": "sql",
+    "sql": "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops",
+    "parameters": [
+      {
+        "role": "deployment"
+      },
+      {
+        "role": "hub_entity"
+      }
+    ],
+    "boundaries": [
+      "row_cap",
+      "depth_budget",
+      "expansion_budget",
+      "frontier_budget",
+      "result_budget"
+    ],
+    "expect": "rows",
+    "source": [
+      "guides/sql"
+    ]
+  },
+  {
+    "id": "example.guide_sql_keyset_page",
+    "kind": "sql",
+    "sql": "SELECT fact_id, ingested_at, fact_label\nFROM facts_current\nWHERE (ingested_at, fact_id) < ($1::timestamptz, $2::uuid)\nORDER BY ingested_at DESC, fact_id DESC\nLIMIT 200",
+    "parameters": [
+      {
+        "role": "today"
+      },
+      "ffffffff-ffff-ffff-ffff-ffffffffffff"
+    ],
+    "expect": "rows",
+    "source": [
+      "guides/sql"
+    ]
+  },
+  {
+    "id": "example.guide_ask_about_the_past_facts_as_of",
+    "kind": "sql",
+    "sql": "SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz) WHERE fact_label ~~* $3 ORDER BY valid_from",
+    "parameters": [
+      "2026-07-01T00:00:00Z",
+      "2026-08-01T00:00:00Z",
+      "%migration%"
+    ],
+    "boundaries": [
+      "row_cap"
+    ],
+    "expect": "rows",
+    "source": [
+      "guides/ask-about-the-past"
+    ]
+  },
+  {
+    "id": "example.guide_cite_sources_document",
+    "kind": "sql",
+    "sql": "SELECT doc_id, title, source_kind, source_ref, current_version_no FROM documents_live WHERE doc_id = $1::uuid",
+    "parameters": [
+      {
+        "role": "heaviest_document"
+      }
+    ],
+    "expect": "rows",
+    "source": [
+      "guides/cite-sources"
+    ]
+  },
+  {
+    "id": "example.cli_predicate_counts",
+    "kind": "sql",
+    "sql": "SELECT predicate, count(*) AS n FROM facts_current GROUP BY 1 ORDER BY 2 DESC LIMIT $1",
+    "parameters": [
+      10
+    ],
+    "expect": "rows",
+    "source": [
+      "reference/cli",
+      "reference/python-sdk"
+    ]
+  },
+  {
+    "id": "example.http_query_source_kind_counts",
+    "kind": "sql",
+    "sql": "SELECT source_kind, count(*) AS documents FROM documents_live GROUP BY source_kind ORDER BY documents DESC",
+    "parameters": [],
+    "options": {
+      "max_rows": 50
+    },
+    "expect": "rows",
+    "source": [
+      "reference/http-api/query"
+    ]
+  },
+  {
+    "id": "example.query_space_recursion",
+    "kind": "sql",
+    "sql": "WITH RECURSIVE reach AS (\n  SELECT object_entity_id AS entity_id, 0 AS depth\n  FROM graph_edges_current\n  WHERE subject_entity_id = $1::uuid\n  UNION\n  SELECT e.object_entity_id, r.depth + 1\n  FROM reach AS r\n  JOIN graph_edges_current AS e ON e.subject_entity_id = r.entity_id\n  WHERE r.depth < 3\n)\nSELECT DISTINCT entity_id FROM reach",
+    "parameters": [
+      {
+        "role": "hub_entity"
+      }
+    ],
+    "boundaries": [
+      "row_cap"
+    ],
+    "expect": "rows",
+    "source": [
+      "reference/query-space"
+    ]
+  },
+  {
+    "id": "example.query_space_graph_neighborhood",
+    "kind": "sql",
+    "sql": "SELECT hops, relation_ids, node_ids\nFROM graph_neighborhood($1::uuid, $2::uuid, 2)\nORDER BY hops, relation_ids",
+    "parameters": [
+      {
+        "role": "deployment"
+      },
+      {
+        "role": "hub_entity"
+      }
+    ],
+    "boundaries": [
+      "row_cap",
+      "depth_budget",
+      "expansion_budget",
+      "frontier_budget",
+      "result_budget"
+    ],
+    "expect": "rows",
+    "source": [
+      "reference/query-space"
+    ]
+  },
+  {
+    "id": "example.query_space_versions_in_scope",
+    "kind": "sql",
+    "sql": "SELECT doc_id, version_id, effective_from, effective_until\nFROM versions_in_scope($1::uuid, 'at', $2::timestamptz)\nORDER BY doc_id, effective_from",
+    "parameters": [
+      {
+        "role": "deployment"
+      },
+      {
+        "role": "today"
+      }
+    ],
+    "boundaries": [
+      "row_cap"
+    ],
+    "expect": "rows",
+    "source": [
+      "reference/query-space"
+    ]
+  },
+  {
+    "id": "example.query_space_fact_in_scope_support",
+    "kind": "sql",
+    "sql": "SELECT fact_kind, fact_id, statement\nFROM facts_current AS f\nWHERE fact_in_scope_support(f.deployment_id, f.fact_kind, f.fact_id, 'current')\nLIMIT 50",
+    "parameters": [],
+    "expect": "rows",
+    "source": [
+      "reference/query-space"
+    ]
+  },
+  {
+    "id": "example.claims_verbatim",
+    "kind": "saved_query",
+    "saved_query": "examples.claims_verbatim",
+    "parameters": [
+      "billing migration"
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.claims_about",
+    "kind": "saved_query",
+    "saved_query": "examples.claims_about",
+    "parameters": [
+      {
+        "role": "hub_entity"
+      }
+    ],
+    "options": {
+      "max_rows": 20
+    },
+    "expect": "rows",
+    "source": [
+      "reference/http-api/query"
+    ]
+  },
+  {
+    "id": "example.claims_as_of",
+    "kind": "saved_query",
+    "saved_query": "examples.claims_as_of",
+    "parameters": [
+      "2026-06-01T00:00:00Z",
+      "2026-06-30T23:59:59Z"
+    ],
+    "expect": "rows",
+    "source": [
+      "guides/ask-about-the-past"
+    ]
+  },
+  {
+    "id": "example.claims_hybrid_rrf",
+    "kind": "saved_query",
+    "saved_query": "examples.claims_hybrid_rrf",
+    "parameters": [
+      "billing migration"
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.chunks_hybrid_rrf",
+    "kind": "saved_query",
+    "saved_query": "examples.chunks_hybrid_rrf",
+    "parameters": [
+      "billing migration"
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.chunk_neighbors",
+    "kind": "saved_query",
+    "saved_query": "examples.chunk_neighbors",
+    "parameters": [
+      {
+        "role": "chunk"
+      }
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.documents_about",
+    "kind": "saved_query",
+    "saved_query": "examples.documents_about",
+    "parameters": [
+      {
+        "role": "hub_entity"
+      }
+    ],
+    "options": {
+      "max_rows": 20
+    },
+    "expect": "rows",
+    "source": [
+      "guides/saved-queries"
+    ]
+  },
+  {
+    "id": "example.pages_about",
+    "kind": "saved_query",
+    "saved_query": "examples.pages_about",
+    "parameters": [
+      {
+        "role": "hub_entity"
+      }
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.relation_current",
+    "kind": "saved_query",
+    "saved_query": "examples.relation_current",
+    "parameters": [
+      {
+        "role": "hub_entity"
+      }
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.observation_current",
+    "kind": "saved_query",
+    "saved_query": "examples.observation_current",
+    "parameters": [
+      {
+        "role": "hub_entity"
+      }
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.identity_as_of",
+    "kind": "saved_query",
+    "saved_query": "examples.identity_as_of",
+    "parameters": [
+      {
+        "role": "hub_entity"
+      },
+      {
+        "role": "today"
+      }
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.entity_timeline",
+    "kind": "saved_query",
+    "saved_query": "examples.entity_timeline",
+    "parameters": [
+      {
+        "role": "hub_entity"
+      }
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.explain",
+    "kind": "saved_query",
+    "saved_query": "examples.explain",
+    "parameters": [
+      {
+        "role": "hub_observation"
+      }
+    ],
+    "expect": "rows",
+    "source": [
+      "guides/cite-sources"
+    ]
+  },
+  {
+    "id": "example.multi_hop_context",
+    "kind": "saved_query",
+    "saved_query": "examples.multi_hop_context",
+    "parameters": [
+      {
+        "role": "deployment"
+      },
+      {
+        "role": "hub_entity"
+      },
+      {
+        "role": "typical_entity"
+      },
+      "billing migration"
+    ],
+    "boundaries": [
+      "depth_budget",
+      "expansion_budget",
+      "frontier_budget",
+      "result_budget"
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.changed_since",
+    "kind": "saved_query",
+    "saved_query": "examples.changed_since",
+    "parameters": [
+      "2026-09-18T00:00:00Z"
+    ],
+    "expect": "rows",
+    "source": [
+      "guides/ask-about-the-past",
+      "reference/query-space"
+    ]
+  },
+  {
+    "id": "example.graph_neighborhood",
+    "kind": "saved_query",
+    "saved_query": "examples.graph_neighborhood",
+    "parameters": [
+      {
+        "role": "deployment"
+      },
+      {
+        "role": "hub_entity"
+      }
+    ],
+    "boundaries": [
+      "row_cap",
+      "depth_budget",
+      "expansion_budget",
+      "frontier_budget",
+      "result_budget"
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.graph_path",
+    "kind": "saved_query",
+    "saved_query": "examples.graph_path",
+    "parameters": [
+      {
+        "role": "deployment"
+      },
+      {
+        "role": "hub_entity"
+      },
+      {
+        "role": "typical_entity"
+      }
+    ],
+    "boundaries": [
+      "depth_budget",
+      "expansion_budget",
+      "frontier_budget",
+      "result_budget"
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.graph_citation_path",
+    "kind": "saved_query",
+    "saved_query": "examples.graph_citation_path",
+    "parameters": [
+      {
+        "role": "deployment"
+      },
+      {
+        "role": "heaviest_document"
+      },
+      {
+        "role": "typical_document"
+      }
+    ],
+    "boundaries": [
+      "depth_budget",
+      "expansion_budget",
+      "frontier_budget",
+      "result_budget"
+    ],
+    "expect": "rows"
+  },
+  {
+    "id": "example.facts_by_tag",
+    "kind": "saved_query",
+    "saved_query": "examples.facts_by_tag",
+    "parameters": [
+      "project:billing-migration"
+    ],
+    "expect": "rows"
+  }
+]
