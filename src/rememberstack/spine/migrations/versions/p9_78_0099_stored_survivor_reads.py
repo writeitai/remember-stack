@@ -1,0 +1,178 @@
+"""D181: switch the survivor readers to the stored mapping.
+
+revision: p9_78_0099
+
+p9_77_0098 filled ``entity_survivors``. A snapshot taken before that
+backfill finished sees a merged entity's redirect but not its stored row, and
+PostgreSQL expands a view from the current catalog whatever the snapshot, so
+such a ``REPEATABLE READ`` reader would lose merged entities if it first read
+a switched view. The revision therefore first drains: it records the
+transactions open in this database that may hold a snapshot and waits until
+each has ended. A transaction that starts later takes its snapshot after the
+backfill. The drain honours the runner's lock timeout (D161): when it runs
+out it raises ``55P03`` before anything is switched, and the runner retries
+from p9_77_0098.
+
+Then ``v_memory_entity_survivor``, ``memory_v1.entities_current`` (its
+provenance members) and the graph node view (its survivor map) read the
+stored mapping, each replaced in its own committed step: replacing a view and
+a view it depends on in one transaction can deadlock with a reader that
+holds one and waits for the other (D163 §6.1). Every step is a ``CREATE OR
+REPLACE``, so a rerun repeats it. Offline ``--sql`` mode is refused.
+"""
+
+from collections.abc import Sequence
+
+from alembic import op
+
+from rememberstack.spine.migrations._helpers import apply_view_ddl
+from rememberstack.spine.migrations.versions.p9_18_0039_graph_entity_provenance_plan import (
+    _MATERIALIZED_ENTITY_VIEW,
+)
+from rememberstack.spine.migrations.versions.p9_48_0069_shared_eligibility import (
+    ENTITIES_CONSTRAINED_PROVENANCE_DDL,
+)
+from rememberstack.spine.migrations.versions.p9_76_0097_entity_survivors import (
+    restore_walk_views,
+)
+from rememberstack.spine.postgres_graph_sql import _replace_exact
+
+revision: str = "p9_78_0099"
+down_revision: str | None = "p9_77_0098"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+STORED_SURVIVOR_VIEW_DDL = r"""
+CREATE OR REPLACE VIEW v_memory_entity_survivor (
+  deployment_id,
+  entity_id,
+  survivor_entity_id
+) AS
+SELECT terminal.deployment_id, terminal.entity_id, terminal.entity_id
+FROM public.entities AS terminal
+WHERE terminal.merged_into IS NULL
+UNION ALL
+SELECT stored.deployment_id, stored.member_entity_id, stored.terminal_entity_id
+FROM public.entity_survivors AS stored;
+COMMENT ON VIEW v_memory_entity_survivor IS
+  'Private deployment-scoped survivor of every entity (D181): an entity without a redirect is its own survivor; a merged entity''s survivor is its stored entity_survivors row, maintained in every redirect''s own transaction. Cyclic, dangling or foreign redirects yield no row. A bounded internal graph role may receive exact-column read access.';
+"""
+"""The survivor helper over the stored mapping (D181 §7.1)."""
+
+DRAIN_OLDER_SNAPSHOTS = r"""
+DO $drain$
+DECLARE
+  budget interval := current_setting('lock_timeout')::interval;
+  started timestamptz := clock_timestamp();
+  waiting text[];
+BEGIN
+  -- Transactions open now that may hold a snapshot: those whose activity
+  -- shows one, and those of another login whose activity is hidden from this
+  -- role (the query role's sandbox, say). Background processes have no login.
+  SELECT coalesce(array_agg(own.virtualxid), '{}') INTO waiting
+  FROM pg_locks AS own
+  JOIN pg_stat_activity AS activity ON activity.pid = own.pid
+  WHERE own.locktype = 'virtualxid'
+    AND own.mode = 'ExclusiveLock'
+    AND own.granted
+    AND own.pid <> pg_backend_pid()
+    AND activity.datname = current_database()
+    AND activity.usesysid IS NOT NULL
+    AND (activity.backend_type IS NULL OR activity.backend_xmin IS NOT NULL);
+  LOOP
+    EXIT WHEN NOT EXISTS (
+      SELECT 1 FROM pg_locks AS own
+      WHERE own.locktype = 'virtualxid'
+        AND own.mode = 'ExclusiveLock'
+        AND own.granted
+        AND own.virtualxid = ANY (waiting)
+    );
+    IF budget > interval '0' AND clock_timestamp() - started >= budget THEN
+      RAISE EXCEPTION
+        'D181: a transaction older than the survivor backfill is still open'
+        USING ERRCODE = 'lock_not_available';
+    END IF;
+    PERFORM pg_sleep(0.02);
+  END LOOP;
+END
+$drain$
+"""
+"""Wait for every snapshot that could predate the p9_77_0098 backfill (D181 §10.1)."""
+
+ENTITIES_STORED_MEMBERS_DDL = _replace_exact(
+    statement=ENTITIES_CONSTRAINED_PROVENANCE_DDL,
+    old="""    WITH RECURSIVE members(entity_id) AS (
+      SELECT e.entity_id
+      UNION
+      SELECT redirect.entity_id
+      FROM entities AS redirect
+      JOIN members ON redirect.merged_into = members.entity_id
+      WHERE redirect.deployment_id = e.deployment_id
+    )
+""",
+    new="""    WITH members(entity_id) AS (
+      SELECT survivor.entity_id
+      FROM public.v_memory_entity_survivor AS survivor
+      WHERE survivor.deployment_id = e.deployment_id
+        AND survivor.survivor_entity_id = e.entity_id
+    )
+""",
+)
+"""``entities_current`` with its provenance members read by survivor (D181 §7.2)."""
+
+ENTITIES_LIVE_STORED_SURVIVOR_DDL = _replace_exact(
+    statement=_MATERIALIZED_ENTITY_VIEW,
+    old="""  WITH RECURSIVE survivor_chain(entity_id, current_entity_id) AS (
+    SELECT source.entity_id, source.entity_id
+    FROM entities AS source
+    WHERE source.deployment_id = deployment.deployment_id
+    UNION
+    SELECT chain.entity_id, merged.merged_into
+    FROM survivor_chain AS chain
+    JOIN entities AS merged
+      ON merged.deployment_id = deployment.deployment_id
+     AND merged.entity_id = chain.current_entity_id
+    WHERE merged.merged_into IS NOT NULL
+  ),
+  survivor_map AS MATERIALIZED (
+    SELECT chain.entity_id, chain.current_entity_id AS survivor_entity_id
+    FROM survivor_chain AS chain
+    JOIN entities AS terminal
+      ON terminal.deployment_id = deployment.deployment_id
+     AND terminal.entity_id = chain.current_entity_id
+     AND terminal.merged_into IS NULL
+  ),
+""",
+    new="""  WITH survivor_map AS MATERIALIZED (
+    SELECT survivor.entity_id, survivor.survivor_entity_id
+    FROM public.v_memory_entity_survivor AS survivor
+    WHERE survivor.deployment_id = deployment.deployment_id
+  ),
+""",
+)
+"""The graph node view with its survivor map read from the stored mapping.
+
+The graph catalog repair replays this definition while ``entity_survivors``
+exists (``fact_graph_contract``).
+"""
+
+
+def upgrade() -> None:
+    """Drain older snapshots, then switch each view in its own committed step."""
+    if op.get_context().as_sql:
+        raise RuntimeError(
+            "D181 p9_78_0099 waits for open transactions and cannot run in"
+            " offline --sql mode; run `upgrade` against the database"
+        )
+    with op.get_context().autocommit_block():
+        op.get_bind().exec_driver_sql(DRAIN_OLDER_SNAPSHOTS)
+        apply_view_ddl(sql=STORED_SURVIVOR_VIEW_DDL)
+        apply_view_ddl(sql=ENTITIES_STORED_MEMBERS_DDL)
+        apply_view_ddl(sql=ENTITIES_LIVE_STORED_SURVIVOR_DDL)
+
+
+def downgrade() -> None:
+    """Restore the walks, dependents first, each in its own committed step."""
+    if op.get_context().as_sql:
+        raise RuntimeError("D181 p9_78_0099 requires an online downgrade")
+    restore_walk_views()

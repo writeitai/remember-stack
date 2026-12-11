@@ -328,6 +328,38 @@ Jev verdicts for the pairs the job nominates. Recognition uses provenance when
 a mention reaches T4. Existing recognition decisions and extraction and
 embedding reuse carry forward.
 
+### Stored entity survivors
+
+The upgrade stores the survivor of every merged entity
+([Stored values](/docs/self-hosting/operating#stored-values)) in three
+migration revisions, `p9_76_0097` to `p9_78_0099`. The first adds the table
+and keeps it current from then on; the second fills it in short batches
+while the previous release keeps serving (a batch waits for merges and
+forgets in progress, as a merge does); the third switches reads to it.
+Before it switches, it waits for every database transaction that was
+already open, because a transaction that began earlier could miss merged
+entities. Like every lock wait during an upgrade, it gives up after the
+lock timeout and retries. If a transaction stays open through every retry,
+such as a long `pg_dump`, the migration fails before switching anything;
+run it again once that transaction has ended.
+
+The switch changes how three views compute their rows, not their columns or
+results, so the SQL surface changes. To keep the previous API online, run
+the incoming release's `alembic upgrade head` first, drain the previous
+readers, then run the incoming release's `setup`. It publishes the new SQL
+surface and moves active saved queries to pending revalidation; revalidate
+them to resume them. Until the previous release's processes are replaced,
+their `remember ops inspect` fails on the new `reconcile_stored_values`
+stage.
+
+The migration is reversible. To go back, stop the incoming API and
+workers, run `alembic downgrade p9_75_0096` with the incoming release, then
+run the previous release's `setup` before restarting its API, and
+revalidate saved queries under the restored surface. This also works after
+an interrupted upgrade. Pause and drain managed storage captures before
+migrating in either direction, and install the target release's capture
+helpers before resuming them.
+
 ## Several deployments on one PostgreSQL server
 
 The Compose file runs one deployment with its own PostgreSQL. If you run

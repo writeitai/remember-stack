@@ -11873,6 +11873,22 @@ The output has `ready`, `changed`, `problems_before` and `problems_after`.
 It also checks the versions of `pgvector`,
 `pg_textsearch` and `pg_partman`.
 
+## Stored values
+
+Some values that reads need are stored when they change instead of being
+computed on every read. The first is the survivor of every merged entity:
+the entity a chain of merges ends in. The transaction that merges, un-merges
+or forgets an entity updates the stored survivors too, so a read never sees
+them disagree with the merges.
+
+Once a day per deployment, the `reconcile_stored_values` stage of the `llm`
+worker recomputes every stored value from its source and repairs any
+difference. A repair is logged at ERROR with the code `stored_value_drift`,
+the value's name and the number of rows repaired, never an entity. It means
+something changed the source without the engine, or an engine bug: the
+repair keeps reads correct, and the log is worth reporting. `setup` seeds
+the next seven daily runs, and each run seeds the seven after its own.
+
 ## Forgetting a document
 
 A forget erases one document and everything derived only from it. Request it
@@ -13192,6 +13208,38 @@ with a published profile for one check. The new question and state use fresh
 Jev verdicts for the pairs the job nominates. Recognition uses provenance when
 a mention reaches T4. Existing recognition decisions and extraction and
 embedding reuse carry forward.
+
+### Stored entity survivors
+
+The upgrade stores the survivor of every merged entity
+([Stored values](https://remember.dev/docs/self-hosting/operating#stored-values)) in three
+migration revisions, `p9_76_0097` to `p9_78_0099`. The first adds the table
+and keeps it current from then on; the second fills it in short batches
+while the previous release keeps serving (a batch waits for merges and
+forgets in progress, as a merge does); the third switches reads to it.
+Before it switches, it waits for every database transaction that was
+already open, because a transaction that began earlier could miss merged
+entities. Like every lock wait during an upgrade, it gives up after the
+lock timeout and retries. If a transaction stays open through every retry,
+such as a long `pg_dump`, the migration fails before switching anything;
+run it again once that transaction has ended.
+
+The switch changes how three views compute their rows, not their columns or
+results, so the SQL surface changes. To keep the previous API online, run
+the incoming release's `alembic upgrade head` first, drain the previous
+readers, then run the incoming release's `setup`. It publishes the new SQL
+surface and moves active saved queries to pending revalidation; revalidate
+them to resume them. Until the previous release's processes are replaced,
+their `remember ops inspect` fails on the new `reconcile_stored_values`
+stage.
+
+The migration is reversible. To go back, stop the incoming API and
+workers, run `alembic downgrade p9_75_0096` with the incoming release, then
+run the previous release's `setup` before restarting its API, and
+revalidate saved queries under the restored surface. This also works after
+an interrupted upgrade. Pause and drain managed storage captures before
+migrating in either direction, and install the target release's capture
+helpers before resuming them.
 
 ## Several deployments on one PostgreSQL server
 

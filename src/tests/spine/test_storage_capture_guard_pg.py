@@ -481,3 +481,34 @@ def test_collector_temporary_catalog_cannot_execute_as_definer(
                     sql.Identifier(native_scope.collector_role),
                 )
             )
+
+
+@pytest.mark.parametrize("stamp", ["p9_77_0098", "p9_76_0097", "p9_75_0096"])
+def test_guard_refuses_any_other_schema_head(native_scope: _Scope, stamp: str) -> None:
+    """D181 §10.3: a half-migrated or previous schema never yields a sample."""
+    with native_scope.connect(role=native_scope.admin_role) as admin:
+        head = admin.execute(
+            "SELECT version_num FROM public.alembic_version"
+        ).fetchone()
+        assert head is not None
+        admin.execute("UPDATE public.alembic_version SET version_num = %s", (stamp,))
+        try:
+            with native_scope.connect(role=native_scope.collector_role) as collector:
+                collector.execute("BEGIN")
+                try:
+                    with pytest.raises(psycopg.Error) as refused:
+                        _sample(collector=collector)
+                    assert refused.value.sqlstate == "55000"
+                    assert "native_guard_schema" in str(refused.value)
+                finally:
+                    collector.execute("ROLLBACK")
+        finally:
+            admin.execute(
+                "UPDATE public.alembic_version SET version_num = %s", (head[0],)
+            )
+        with native_scope.connect(role=native_scope.collector_role) as collector:
+            collector.execute("BEGIN")
+            try:
+                _sample(collector=collector)
+            finally:
+                collector.execute("ROLLBACK")

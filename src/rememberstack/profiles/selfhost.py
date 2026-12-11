@@ -135,6 +135,7 @@ _SUPPORTED_WORKER_STAGES = (
     PipelineStage.FORGET,
     PipelineStage.CONVERGE_IDENTITIES,
     PipelineStage.DISCARD_OBJECT,
+    PipelineStage.RECONCILE_STORED_VALUES,
 )
 
 #: The worker classes (D146). ``convert`` is the one input-size-dependent,
@@ -1415,6 +1416,7 @@ class SelfHostProfile:
             settings=IdentityConvergenceSettings.model_validate({}),
         )
         self.seed_corpus_work()
+        self.seed_stored_value_reconciliation()
 
     def api(self, *, ingest_scope_routes: Collection[tuple[str, str]] = ()) -> FastAPI:
         """Build the existing HTTP surface over this self-host dependency graph.
@@ -1915,6 +1917,26 @@ class SelfHostProfile:
             corpus_store=self._corpusfs_store,
         )
 
+    def seed_stored_value_reconciliation(self) -> None:
+        """Seed the next daily stored-value reconciliation runs (D181 §8)."""
+        from rememberstack.spine import WorkLedger
+        from rememberstack.spine.new_work import announce_new_work
+        from rememberstack.spine.new_work import collect_new_work
+        from rememberstack.spine.stored_values import StoredValueReconciler
+
+        with collect_new_work() as created:
+            StoredValueReconciler(engine=self._engine).schedule(
+                deployment_id=self._settings.deployment_id
+            )
+        announce_new_work(
+            queue=self._queue(
+                ledger=WorkLedger(
+                    engine=self._engine, settings=self._work_ledger_settings
+                )
+            ),
+            work=created,
+        )
+
     def seed_corpus_work(self) -> None:
         """Seed current-policy publication and the next ordinary delayed verify."""
         from rememberstack.spine import WorkLedger
@@ -1986,6 +2008,13 @@ class SelfHostProfile:
             from rememberstack.workers import ConvergeIdentitiesHandler
 
             return ConvergeIdentitiesHandler(build=self.identity_convergence)
+        if stage is PipelineStage.RECONCILE_STORED_VALUES:
+            from rememberstack.spine.stored_values import StoredValueReconciler
+            from rememberstack.workers.stored_values import ReconcileStoredValuesHandler
+
+            return ReconcileStoredValuesHandler(
+                reconciler=StoredValueReconciler(engine=self._engine)
+            )
         if stage is PipelineStage.DISCARD_OBJECT:
             from rememberstack.spine import DocumentCatalog
             from rememberstack.workers.discard import DiscardObjectHandler

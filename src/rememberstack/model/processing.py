@@ -32,6 +32,7 @@ class ProcessingTarget(StrEnum):
     FORGET = "forget"
     IDENTITY_CONVERGENCE = "identity_convergence"  # appended by D166
     RAW_OBJECT = "raw_object"
+    STORED_VALUES = "stored_values"  # appended by D181
 
 
 class ProcessingStatus(StrEnum):

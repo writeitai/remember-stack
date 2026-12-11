@@ -124,6 +124,7 @@ def graph_catalog_problems(*, connection: Connection) -> tuple[str, ...]:
         return tuple(problems)
 
     _check_helpers(connection=connection, problems=problems)
+    _check_node_view(connection=connection, problems=problems)
     _check_citation_traversal(connection=connection, problems=problems)
     _check_role(connection=connection, problems=problems)
     return tuple(problems)
@@ -391,6 +392,25 @@ def _check_role(*, connection: Connection, problems: list[str]) -> None:
         or privilege_row["graph_guard_select"] is not True
     ):
         problems.append("deployment query role graph grants mismatch")
+
+
+def _check_node_view(*, connection: Connection, problems: list[str]) -> None:
+    """D181 §7.2: with stored survivors, the node view reads them, not a walk."""
+    stale = connection.execute(
+        text(
+            "SELECT to_regclass('public.entity_survivors') IS NOT NULL"
+            " AND NOT EXISTS ("
+            " SELECT 1 FROM pg_rewrite AS rule"
+            " JOIN pg_depend AS dependency"
+            "   ON dependency.classid = 'pg_rewrite'::regclass"
+            "  AND dependency.objid = rule.oid"
+            " WHERE rule.ev_class ="
+            "   'rememberstack_graph_internal.entities_live'::regclass"
+            "   AND dependency.refobjid = 'public.v_memory_entity_survivor'::regclass)"
+        )
+    ).scalar_one()
+    if stale:
+        problems.append("graph node view does not read the stored survivor mapping")
 
 
 def _replay_graph_catalog(*, connection: Connection) -> None:

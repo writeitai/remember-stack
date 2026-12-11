@@ -4062,7 +4062,7 @@ def _plan_nodes(*, node: dict[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 def test_mention_count_plan_keys_survivor_walk(corpus: _Corpus) -> None:
-    """A browse count can walk only the seed named by each resolution."""
+    """A browse count looks up only the survivor of each resolution's entity."""
     with corpus.engine.begin() as connection:
         database = connection.exec_driver_sql("SELECT current_database()").scalar_one()
         role = connection.dialect.identifier_preparer.quote(query_role_name(database))
@@ -4079,16 +4079,18 @@ def test_mention_count_plan_keys_survivor_walk(corpus: _Corpus) -> None:
             {"deployment": _DEPLOYMENT_ID},
         ).scalar_one()[0]["Plan"]
     nodes = tuple(_plan_nodes(node=plan))
-    survivor_seeds = [
-        node
+    # The stored survivor view (D181): both branches keyed by the resolution.
+    survivor_lookups = {
+        node.get("Alias"): f"{node.get('Index Cond', '')} {node.get('Filter', '')}"
         for node in nodes
-        if node.get("Relation Name") == "entities" and node.get("Alias") == "seed"
-    ]
-    assert survivor_seeds
-    for seed in survivor_seeds:
-        conditions = f"{seed.get('Index Cond', '')} {seed.get('Filter', '')}"
-        assert "seed.deployment_id = m.deployment_id" in conditions
-        assert "seed.entity_id = rd.entity_id" in conditions
+        if (node.get("Relation Name"), node.get("Alias"))
+        in {("entities", "terminal"), ("entity_survivors", "stored")}
+    }
+    assert set(survivor_lookups) == {"terminal", "stored"}
+    assert "terminal.deployment_id = m.deployment_id" in survivor_lookups["terminal"]
+    assert "terminal.entity_id = rd.entity_id" in survivor_lookups["terminal"]
+    assert "stored.deployment_id = m.deployment_id" in survivor_lookups["stored"]
+    assert "stored.member_entity_id = rd.entity_id" in survivor_lookups["stored"]
 
 
 def test_fact_identity_reads_skip_unrequested_evidence_counts(corpus: _Corpus) -> None:

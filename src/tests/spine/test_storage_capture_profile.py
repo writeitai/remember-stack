@@ -80,7 +80,7 @@ def test_original_breakdown_mapping_binds_format_without_changing_terminal_versi
 def test_generated_live_profile_is_current() -> None:
     assert FIXTURE.read_text() == render()
     fixture = json.loads(FIXTURE.read_text())
-    assert fixture["schema"]["head"] == "p9_76_0097"
+    assert fixture["schema"]["head"] == "p9_78_0099"
 
 
 def test_native_capture_helpers_accept_the_profile_schema_head() -> None:

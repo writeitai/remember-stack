@@ -494,3 +494,28 @@ def test_past_cut_and_borrowed_transaction_refuse(capture_scope: _Scope) -> None
         ):
             pytest.fail("borrowed original snapshot cannot complete")
     assert borrowed.closed
+
+
+@pytest.mark.parametrize("stamp", ["p9_77_0098", "p9_76_0097", "p9_75_0096"])
+def test_reader_refuses_any_other_schema_head(
+    capture_scope: _Scope, stamp: str
+) -> None:
+    """D181 §10.3: the reader serves only the head it was installed for."""
+    with capture_scope.connect(role=capture_scope.admin_role) as admin:
+        head = admin.execute(
+            "SELECT version_num FROM public.alembic_version"
+        ).fetchone()
+        assert head is not None
+        admin.execute("UPDATE public.alembic_version SET version_num = %s", (stamp,))
+        try:
+            with pytest.raises(
+                NativeStorageCaptureRefused, match="native_catalog_scope"
+            ):
+                with _catalog(scope=capture_scope).open_view(
+                    request=_request(scope=capture_scope)
+                ):
+                    pytest.fail("another schema head cannot complete")
+        finally:
+            admin.execute(
+                "UPDATE public.alembic_version SET version_num = %s", (head[0],)
+            )

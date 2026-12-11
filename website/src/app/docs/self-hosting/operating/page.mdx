@@ -374,6 +374,22 @@ The output has `ready`, `changed`, `problems_before` and `problems_after`.
 It also checks the versions of `pgvector`,
 `pg_textsearch` and `pg_partman`.
 
+## Stored values
+
+Some values that reads need are stored when they change instead of being
+computed on every read. The first is the survivor of every merged entity:
+the entity a chain of merges ends in. The transaction that merges, un-merges
+or forgets an entity updates the stored survivors too, so a read never sees
+them disagree with the merges.
+
+Once a day per deployment, the `reconcile_stored_values` stage of the `llm`
+worker recomputes every stored value from its source and repairs any
+difference. A repair is logged at ERROR with the code `stored_value_drift`,
+the value's name and the number of rows repaired, never an entity. It means
+something changed the source without the engine, or an engine bug: the
+repair keeps reads correct, and the log is worth reporting. `setup` seeds
+the next seven daily runs, and each run seeds the seven after its own.
+
 ## Forgetting a document
 
 A forget erases one document and everything derived only from it. Request it

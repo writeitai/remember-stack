@@ -429,6 +429,7 @@ _OTHER_TABLES: dict[str, str] = {
     "entities": "swept: exclusive entities retired content-free, shared reworded",
     "aliases": "swept: aliases only the document used are deleted",
     "merge_events": "swept: merge evidence and lemmas of touched entities cleared",
+    "entity_survivors": "recomputed: D181 triggers follow the sweep's redirect changes (IDs only)",
     "predicates": "swept: source-generated predicates no relation uses are deleted",
     "review_queue": "swept: reviews of the document's facts deleted",
     "fact_window_review_attempts": "swept: attempts on swept facts deleted",

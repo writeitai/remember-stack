@@ -279,8 +279,10 @@ def test_scoped_fact_nomination_uses_indexed_reverse_survivor_expansion() -> Non
 
     ranked_sql = str(connection.execute.call_args_list[-1].args[0])
     parameters = connection.execute.call_args_list[-1].args[1]
-    assert "redirect.merged_into = scoped.entity_id" in ranked_sql
-    assert "AND merged_into IS NULL" in ranked_sql
+    assert "FROM v_memory_entity_survivor AS survivor" in ranked_sql
+    assert (
+        "survivor.survivor_entity_id = ANY(CAST(:entity_ids AS uuid[]))" in ranked_sql
+    )
     assert "public.v_memory_claim_history_by_id" in ranked_sql
     assert "memory_v1.entities_current" in ranked_sql
     assert "AS coverage" in ranked_sql
@@ -330,7 +332,8 @@ def test_scoped_testimony_nomination_uses_canonical_current_coverage(
         if name.endswith("execute") and call.args
     ]
     coverage_sql = next(sql for sql in executed if sql.endswith("FROM scope_coverage"))
-    assert "redirect.merged_into = member.entity_id" in coverage_sql
+    assert "JOIN v_memory_entity_survivor AS survivor" in coverage_sql
+    assert "survivor.survivor_entity_id = visible.entity_id" in coverage_sql
     assert "memory_v1.entities_current" in coverage_sql
     assert "resolution_decisions" in coverage_sql
     assert "FROM mentions" in coverage_sql

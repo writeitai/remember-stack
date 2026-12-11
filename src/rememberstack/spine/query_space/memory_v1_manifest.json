@@ -13203,496 +13203,86 @@
             ],
             "query": {
               "@": "SelectStmt",
-              "all": false,
-              "fromClause": [
-                {
-                  "@": "JoinExpr",
-                  "isNatural": false,
-                  "jointype": {
-                    "#": "JoinType",
-                    "name": "JOIN_INNER"
-                  },
-                  "larg": {
+              "all": true,
+              "groupDistinct": false,
+              "larg": {
+                "@": "SelectStmt",
+                "all": false,
+                "fromClause": [
+                  {
                     "@": "RangeVar",
                     "alias": {
                       "@": "Alias",
-                      "aliasname": "seed"
+                      "aliasname": "terminal"
                     },
                     "inh": true,
                     "relname": "entities",
                     "relpersistence": "p",
                     "schemaname": "public"
-                  },
-                  "rarg": {
-                    "@": "RangeSubselect",
-                    "alias": {
-                      "@": "Alias",
-                      "aliasname": "terminal"
-                    },
-                    "lateral": true,
-                    "subquery": {
-                      "@": "SelectStmt",
-                      "all": false,
-                      "fromClause": [
+                  }
+                ],
+                "groupDistinct": false,
+                "limitOption": {
+                  "#": "LimitOption",
+                  "name": "LIMIT_OPTION_DEFAULT"
+                },
+                "op": {
+                  "#": "SetOperation",
+                  "name": "SETOP_NONE"
+                },
+                "targetList": [
+                  {
+                    "@": "ResTarget",
+                    "val": {
+                      "@": "ColumnRef",
+                      "fields": [
                         {
-                          "@": "RangeVar",
-                          "inh": true,
-                          "relname": "chain",
-                          "relpersistence": "p"
-                        }
-                      ],
-                      "groupDistinct": false,
-                      "limitOption": {
-                        "#": "LimitOption",
-                        "name": "LIMIT_OPTION_DEFAULT"
-                      },
-                      "op": {
-                        "#": "SetOperation",
-                        "name": "SETOP_NONE"
-                      },
-                      "targetList": [
-                        {
-                          "@": "ResTarget",
-                          "val": {
-                            "@": "ColumnRef",
-                            "fields": [
-                              {
-                                "@": "String",
-                                "sval": "entity_id"
-                              }
-                            ]
-                          }
-                        }
-                      ],
-                      "whereClause": {
-                        "@": "NullTest",
-                        "arg": {
-                          "@": "ColumnRef",
-                          "fields": [
-                            {
-                              "@": "String",
-                              "sval": "merged_into"
-                            }
-                          ]
+                          "@": "String",
+                          "sval": "terminal"
                         },
-                        "argisrow": false,
-                        "nulltesttype": {
-                          "#": "NullTestType",
-                          "name": "IS_NULL"
+                        {
+                          "@": "String",
+                          "sval": "deployment_id"
                         }
-                      },
-                      "withClause": {
-                        "@": "WithClause",
-                        "ctes": [
-                          {
-                            "@": "CommonTableExpr",
-                            "aliascolnames": [
-                              {
-                                "@": "String",
-                                "sval": "entity_id"
-                              },
-                              {
-                                "@": "String",
-                                "sval": "merged_into"
-                              }
-                            ],
-                            "ctematerialized": {
-                              "#": "CTEMaterialize",
-                              "name": "CTEMaterializeDefault"
-                            },
-                            "ctename": "chain",
-                            "ctequery": {
-                              "@": "SelectStmt",
-                              "all": false,
-                              "groupDistinct": false,
-                              "larg": {
-                                "@": "SelectStmt",
-                                "all": false,
-                                "groupDistinct": false,
-                                "limitOption": {
-                                  "#": "LimitOption",
-                                  "name": "LIMIT_OPTION_DEFAULT"
-                                },
-                                "op": {
-                                  "#": "SetOperation",
-                                  "name": "SETOP_NONE"
-                                },
-                                "targetList": [
-                                  {
-                                    "@": "ResTarget",
-                                    "val": {
-                                      "@": "ColumnRef",
-                                      "fields": [
-                                        {
-                                          "@": "String",
-                                          "sval": "seed"
-                                        },
-                                        {
-                                          "@": "String",
-                                          "sval": "entity_id"
-                                        }
-                                      ]
-                                    }
-                                  },
-                                  {
-                                    "@": "ResTarget",
-                                    "val": {
-                                      "@": "ColumnRef",
-                                      "fields": [
-                                        {
-                                          "@": "String",
-                                          "sval": "seed"
-                                        },
-                                        {
-                                          "@": "String",
-                                          "sval": "merged_into"
-                                        }
-                                      ]
-                                    }
-                                  }
-                                ]
-                              },
-                              "limitOption": {
-                                "#": "LimitOption",
-                                "name": "LIMIT_OPTION_DEFAULT"
-                              },
-                              "op": {
-                                "#": "SetOperation",
-                                "name": "SETOP_UNION"
-                              },
-                              "rarg": {
-                                "@": "SelectStmt",
-                                "all": false,
-                                "fromClause": [
-                                  {
-                                    "@": "JoinExpr",
-                                    "isNatural": false,
-                                    "jointype": {
-                                      "#": "JoinType",
-                                      "name": "JOIN_INNER"
-                                    },
-                                    "larg": {
-                                      "@": "RangeSubselect",
-                                      "alias": {
-                                        "@": "Alias",
-                                        "aliasname": "hop"
-                                      },
-                                      "lateral": false,
-                                      "subquery": {
-                                        "@": "SelectStmt",
-                                        "all": false,
-                                        "fromClause": [
-                                          {
-                                            "@": "RangeVar",
-                                            "inh": true,
-                                            "relname": "chain",
-                                            "relpersistence": "p"
-                                          }
-                                        ],
-                                        "groupDistinct": false,
-                                        "limitCount": {
-                                          "@": "A_Const",
-                                          "isnull": false,
-                                          "val": {
-                                            "@": "Integer",
-                                            "ival": 1
-                                          }
-                                        },
-                                        "limitOption": {
-                                          "#": "LimitOption",
-                                          "name": "LIMIT_OPTION_COUNT"
-                                        },
-                                        "op": {
-                                          "#": "SetOperation",
-                                          "name": "SETOP_NONE"
-                                        },
-                                        "targetList": [
-                                          {
-                                            "@": "ResTarget",
-                                            "val": {
-                                              "@": "ColumnRef",
-                                              "fields": [
-                                                {
-                                                  "@": "String",
-                                                  "sval": "merged_into"
-                                                }
-                                              ]
-                                            }
-                                          }
-                                        ]
-                                      }
-                                    },
-                                    "rarg": {
-                                      "@": "RangeSubselect",
-                                      "alias": {
-                                        "@": "Alias",
-                                        "aliasname": "target"
-                                      },
-                                      "lateral": true,
-                                      "subquery": {
-                                        "@": "SelectStmt",
-                                        "all": false,
-                                        "fromClause": [
-                                          {
-                                            "@": "RangeVar",
-                                            "alias": {
-                                              "@": "Alias",
-                                              "aliasname": "next"
-                                            },
-                                            "inh": true,
-                                            "relname": "entities",
-                                            "relpersistence": "p",
-                                            "schemaname": "public"
-                                          }
-                                        ],
-                                        "groupDistinct": false,
-                                        "limitOffset": {
-                                          "@": "A_Const",
-                                          "isnull": false,
-                                          "val": {
-                                            "@": "Integer",
-                                            "ival": 0
-                                          }
-                                        },
-                                        "limitOption": {
-                                          "#": "LimitOption",
-                                          "name": "LIMIT_OPTION_COUNT"
-                                        },
-                                        "op": {
-                                          "#": "SetOperation",
-                                          "name": "SETOP_NONE"
-                                        },
-                                        "targetList": [
-                                          {
-                                            "@": "ResTarget",
-                                            "val": {
-                                              "@": "ColumnRef",
-                                              "fields": [
-                                                {
-                                                  "@": "String",
-                                                  "sval": "next"
-                                                },
-                                                {
-                                                  "@": "String",
-                                                  "sval": "entity_id"
-                                                }
-                                              ]
-                                            }
-                                          },
-                                          {
-                                            "@": "ResTarget",
-                                            "val": {
-                                              "@": "ColumnRef",
-                                              "fields": [
-                                                {
-                                                  "@": "String",
-                                                  "sval": "next"
-                                                },
-                                                {
-                                                  "@": "String",
-                                                  "sval": "merged_into"
-                                                }
-                                              ]
-                                            }
-                                          }
-                                        ],
-                                        "whereClause": {
-                                          "@": "BoolExpr",
-                                          "args": [
-                                            {
-                                              "@": "A_Expr",
-                                              "kind": {
-                                                "#": "A_Expr_Kind",
-                                                "name": "AEXPR_OP"
-                                              },
-                                              "lexpr": {
-                                                "@": "ColumnRef",
-                                                "fields": [
-                                                  {
-                                                    "@": "String",
-                                                    "sval": "next"
-                                                  },
-                                                  {
-                                                    "@": "String",
-                                                    "sval": "deployment_id"
-                                                  }
-                                                ]
-                                              },
-                                              "name": [
-                                                {
-                                                  "@": "String",
-                                                  "sval": "="
-                                                }
-                                              ],
-                                              "rexpr": {
-                                                "@": "ColumnRef",
-                                                "fields": [
-                                                  {
-                                                    "@": "String",
-                                                    "sval": "seed"
-                                                  },
-                                                  {
-                                                    "@": "String",
-                                                    "sval": "deployment_id"
-                                                  }
-                                                ]
-                                              },
-                                              "rexpr_list_end": 0,
-                                              "rexpr_list_start": 0
-                                            },
-                                            {
-                                              "@": "A_Expr",
-                                              "kind": {
-                                                "#": "A_Expr_Kind",
-                                                "name": "AEXPR_OP"
-                                              },
-                                              "lexpr": {
-                                                "@": "ColumnRef",
-                                                "fields": [
-                                                  {
-                                                    "@": "String",
-                                                    "sval": "next"
-                                                  },
-                                                  {
-                                                    "@": "String",
-                                                    "sval": "entity_id"
-                                                  }
-                                                ]
-                                              },
-                                              "name": [
-                                                {
-                                                  "@": "String",
-                                                  "sval": "="
-                                                }
-                                              ],
-                                              "rexpr": {
-                                                "@": "ColumnRef",
-                                                "fields": [
-                                                  {
-                                                    "@": "String",
-                                                    "sval": "hop"
-                                                  },
-                                                  {
-                                                    "@": "String",
-                                                    "sval": "merged_into"
-                                                  }
-                                                ]
-                                              },
-                                              "rexpr_list_end": 0,
-                                              "rexpr_list_start": 0
-                                            }
-                                          ],
-                                          "boolop": {
-                                            "#": "BoolExprType",
-                                            "name": "AND_EXPR"
-                                          }
-                                        }
-                                      }
-                                    },
-                                    "rtindex": 0
-                                  }
-                                ],
-                                "groupDistinct": false,
-                                "limitOption": {
-                                  "#": "LimitOption",
-                                  "name": "LIMIT_OPTION_DEFAULT"
-                                },
-                                "op": {
-                                  "#": "SetOperation",
-                                  "name": "SETOP_NONE"
-                                },
-                                "targetList": [
-                                  {
-                                    "@": "ResTarget",
-                                    "val": {
-                                      "@": "ColumnRef",
-                                      "fields": [
-                                        {
-                                          "@": "String",
-                                          "sval": "target"
-                                        },
-                                        {
-                                          "@": "String",
-                                          "sval": "entity_id"
-                                        }
-                                      ]
-                                    }
-                                  },
-                                  {
-                                    "@": "ResTarget",
-                                    "val": {
-                                      "@": "ColumnRef",
-                                      "fields": [
-                                        {
-                                          "@": "String",
-                                          "sval": "target"
-                                        },
-                                        {
-                                          "@": "String",
-                                          "sval": "merged_into"
-                                        }
-                                      ]
-                                    }
-                                  }
-                                ]
-                              }
-                            },
-                            "cterecursive": false,
-                            "cterefcount": 0
-                          }
-                        ],
-                        "recursive": true
-                      }
+                      ]
                     }
                   },
-                  "rtindex": 0
-                }
-              ],
-              "groupDistinct": false,
-              "limitOption": {
-                "#": "LimitOption",
-                "name": "LIMIT_OPTION_DEFAULT"
-              },
-              "op": {
-                "#": "SetOperation",
-                "name": "SETOP_NONE"
-              },
-              "targetList": [
-                {
-                  "@": "ResTarget",
-                  "val": {
-                    "@": "ColumnRef",
-                    "fields": [
-                      {
-                        "@": "String",
-                        "sval": "seed"
-                      },
-                      {
-                        "@": "String",
-                        "sval": "deployment_id"
-                      }
-                    ]
+                  {
+                    "@": "ResTarget",
+                    "val": {
+                      "@": "ColumnRef",
+                      "fields": [
+                        {
+                          "@": "String",
+                          "sval": "terminal"
+                        },
+                        {
+                          "@": "String",
+                          "sval": "entity_id"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "@": "ResTarget",
+                    "val": {
+                      "@": "ColumnRef",
+                      "fields": [
+                        {
+                          "@": "String",
+                          "sval": "terminal"
+                        },
+                        {
+                          "@": "String",
+                          "sval": "entity_id"
+                        }
+                      ]
+                    }
                   }
-                },
-                {
-                  "@": "ResTarget",
-                  "val": {
-                    "@": "ColumnRef",
-                    "fields": [
-                      {
-                        "@": "String",
-                        "sval": "seed"
-                      },
-                      {
-                        "@": "String",
-                        "sval": "entity_id"
-                      }
-                    ]
-                  }
-                },
-                {
-                  "@": "ResTarget",
-                  "val": {
+                ],
+                "whereClause": {
+                  "@": "NullTest",
+                  "arg": {
                     "@": "ColumnRef",
                     "fields": [
                       {
@@ -13701,12 +13291,101 @@
                       },
                       {
                         "@": "String",
-                        "sval": "entity_id"
+                        "sval": "merged_into"
                       }
                     ]
+                  },
+                  "argisrow": false,
+                  "nulltesttype": {
+                    "#": "NullTestType",
+                    "name": "IS_NULL"
                   }
                 }
-              ]
+              },
+              "limitOption": {
+                "#": "LimitOption",
+                "name": "LIMIT_OPTION_DEFAULT"
+              },
+              "op": {
+                "#": "SetOperation",
+                "name": "SETOP_UNION"
+              },
+              "rarg": {
+                "@": "SelectStmt",
+                "all": false,
+                "fromClause": [
+                  {
+                    "@": "RangeVar",
+                    "alias": {
+                      "@": "Alias",
+                      "aliasname": "stored"
+                    },
+                    "inh": true,
+                    "relname": "entity_survivors",
+                    "relpersistence": "p",
+                    "schemaname": "public"
+                  }
+                ],
+                "groupDistinct": false,
+                "limitOption": {
+                  "#": "LimitOption",
+                  "name": "LIMIT_OPTION_DEFAULT"
+                },
+                "op": {
+                  "#": "SetOperation",
+                  "name": "SETOP_NONE"
+                },
+                "targetList": [
+                  {
+                    "@": "ResTarget",
+                    "val": {
+                      "@": "ColumnRef",
+                      "fields": [
+                        {
+                          "@": "String",
+                          "sval": "stored"
+                        },
+                        {
+                          "@": "String",
+                          "sval": "deployment_id"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "@": "ResTarget",
+                    "val": {
+                      "@": "ColumnRef",
+                      "fields": [
+                        {
+                          "@": "String",
+                          "sval": "stored"
+                        },
+                        {
+                          "@": "String",
+                          "sval": "member_entity_id"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "@": "ResTarget",
+                    "val": {
+                      "@": "ColumnRef",
+                      "fields": [
+                        {
+                          "@": "String",
+                          "sval": "stored"
+                        },
+                        {
+                          "@": "String",
+                          "sval": "terminal_entity_id"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
             },
             "replace": true,
             "view": {
@@ -39084,23 +38763,116 @@
                             "ctequery": {
                               "@": "SelectStmt",
                               "all": false,
+                              "fromClause": [
+                                {
+                                  "@": "RangeVar",
+                                  "alias": {
+                                    "@": "Alias",
+                                    "aliasname": "survivor"
+                                  },
+                                  "inh": true,
+                                  "relname": "v_memory_entity_survivor",
+                                  "relpersistence": "p",
+                                  "schemaname": "public"
+                                }
+                              ],
                               "groupDistinct": false,
-                              "larg": {
-                                "@": "SelectStmt",
-                                "all": false,
-                                "groupDistinct": false,
-                                "limitOption": {
-                                  "#": "LimitOption",
-                                  "name": "LIMIT_OPTION_DEFAULT"
-                                },
-                                "op": {
-                                  "#": "SetOperation",
-                                  "name": "SETOP_NONE"
-                                },
-                                "targetList": [
+                              "limitOption": {
+                                "#": "LimitOption",
+                                "name": "LIMIT_OPTION_DEFAULT"
+                              },
+                              "op": {
+                                "#": "SetOperation",
+                                "name": "SETOP_NONE"
+                              },
+                              "targetList": [
+                                {
+                                  "@": "ResTarget",
+                                  "val": {
+                                    "@": "ColumnRef",
+                                    "fields": [
+                                      {
+                                        "@": "String",
+                                        "sval": "survivor"
+                                      },
+                                      {
+                                        "@": "String",
+                                        "sval": "entity_id"
+                                      }
+                                    ]
+                                  }
+                                }
+                              ],
+                              "whereClause": {
+                                "@": "BoolExpr",
+                                "args": [
                                   {
-                                    "@": "ResTarget",
-                                    "val": {
+                                    "@": "A_Expr",
+                                    "kind": {
+                                      "#": "A_Expr_Kind",
+                                      "name": "AEXPR_OP"
+                                    },
+                                    "lexpr": {
+                                      "@": "ColumnRef",
+                                      "fields": [
+                                        {
+                                          "@": "String",
+                                          "sval": "survivor"
+                                        },
+                                        {
+                                          "@": "String",
+                                          "sval": "deployment_id"
+                                        }
+                                      ]
+                                    },
+                                    "name": [
+                                      {
+                                        "@": "String",
+                                        "sval": "="
+                                      }
+                                    ],
+                                    "rexpr": {
+                                      "@": "ColumnRef",
+                                      "fields": [
+                                        {
+                                          "@": "String",
+                                          "sval": "e"
+                                        },
+                                        {
+                                          "@": "String",
+                                          "sval": "deployment_id"
+                                        }
+                                      ]
+                                    },
+                                    "rexpr_list_end": 0,
+                                    "rexpr_list_start": 0
+                                  },
+                                  {
+                                    "@": "A_Expr",
+                                    "kind": {
+                                      "#": "A_Expr_Kind",
+                                      "name": "AEXPR_OP"
+                                    },
+                                    "lexpr": {
+                                      "@": "ColumnRef",
+                                      "fields": [
+                                        {
+                                          "@": "String",
+                                          "sval": "survivor"
+                                        },
+                                        {
+                                          "@": "String",
+                                          "sval": "survivor_entity_id"
+                                        }
+                                      ]
+                                    },
+                                    "name": [
+                                      {
+                                        "@": "String",
+                                        "sval": "="
+                                      }
+                                    ],
+                                    "rexpr": {
                                       "@": "ColumnRef",
                                       "fields": [
                                         {
@@ -39112,156 +38884,14 @@
                                           "sval": "entity_id"
                                         }
                                       ]
-                                    }
-                                  }
-                                ]
-                              },
-                              "limitOption": {
-                                "#": "LimitOption",
-                                "name": "LIMIT_OPTION_DEFAULT"
-                              },
-                              "op": {
-                                "#": "SetOperation",
-                                "name": "SETOP_UNION"
-                              },
-                              "rarg": {
-                                "@": "SelectStmt",
-                                "all": false,
-                                "fromClause": [
-                                  {
-                                    "@": "JoinExpr",
-                                    "isNatural": false,
-                                    "jointype": {
-                                      "#": "JoinType",
-                                      "name": "JOIN_INNER"
                                     },
-                                    "larg": {
-                                      "@": "RangeVar",
-                                      "alias": {
-                                        "@": "Alias",
-                                        "aliasname": "redirect"
-                                      },
-                                      "inh": true,
-                                      "relname": "entities",
-                                      "relpersistence": "p"
-                                    },
-                                    "quals": {
-                                      "@": "A_Expr",
-                                      "kind": {
-                                        "#": "A_Expr_Kind",
-                                        "name": "AEXPR_OP"
-                                      },
-                                      "lexpr": {
-                                        "@": "ColumnRef",
-                                        "fields": [
-                                          {
-                                            "@": "String",
-                                            "sval": "redirect"
-                                          },
-                                          {
-                                            "@": "String",
-                                            "sval": "merged_into"
-                                          }
-                                        ]
-                                      },
-                                      "name": [
-                                        {
-                                          "@": "String",
-                                          "sval": "="
-                                        }
-                                      ],
-                                      "rexpr": {
-                                        "@": "ColumnRef",
-                                        "fields": [
-                                          {
-                                            "@": "String",
-                                            "sval": "members"
-                                          },
-                                          {
-                                            "@": "String",
-                                            "sval": "entity_id"
-                                          }
-                                        ]
-                                      },
-                                      "rexpr_list_end": 0,
-                                      "rexpr_list_start": 0
-                                    },
-                                    "rarg": {
-                                      "@": "RangeVar",
-                                      "inh": true,
-                                      "relname": "members",
-                                      "relpersistence": "p"
-                                    },
-                                    "rtindex": 0
+                                    "rexpr_list_end": 0,
+                                    "rexpr_list_start": 0
                                   }
                                 ],
-                                "groupDistinct": false,
-                                "limitOption": {
-                                  "#": "LimitOption",
-                                  "name": "LIMIT_OPTION_DEFAULT"
-                                },
-                                "op": {
-                                  "#": "SetOperation",
-                                  "name": "SETOP_NONE"
-                                },
-                                "targetList": [
-                                  {
-                                    "@": "ResTarget",
-                                    "val": {
-                                      "@": "ColumnRef",
-                                      "fields": [
-                                        {
-                                          "@": "String",
-                                          "sval": "redirect"
-                                        },
-                                        {
-                                          "@": "String",
-                                          "sval": "entity_id"
-                                        }
-                                      ]
-                                    }
-                                  }
-                                ],
-                                "whereClause": {
-                                  "@": "A_Expr",
-                                  "kind": {
-                                    "#": "A_Expr_Kind",
-                                    "name": "AEXPR_OP"
-                                  },
-                                  "lexpr": {
-                                    "@": "ColumnRef",
-                                    "fields": [
-                                      {
-                                        "@": "String",
-                                        "sval": "redirect"
-                                      },
-                                      {
-                                        "@": "String",
-                                        "sval": "deployment_id"
-                                      }
-                                    ]
-                                  },
-                                  "name": [
-                                    {
-                                      "@": "String",
-                                      "sval": "="
-                                    }
-                                  ],
-                                  "rexpr": {
-                                    "@": "ColumnRef",
-                                    "fields": [
-                                      {
-                                        "@": "String",
-                                        "sval": "e"
-                                      },
-                                      {
-                                        "@": "String",
-                                        "sval": "deployment_id"
-                                      }
-                                    ]
-                                  },
-                                  "rexpr_list_end": 0,
-                                  "rexpr_list_start": 0
+                                "boolop": {
+                                  "#": "BoolExprType",
+                                  "name": "AND_EXPR"
                                 }
                               }
                             },
@@ -39269,7 +38899,7 @@
                             "cterefcount": 0
                           }
                         ],
-                        "recursive": true
+                        "recursive": false
                       }
                     }
                   }
@@ -50950,5 +50580,5 @@
     }
   },
   "manifest_contract": "memory_v1.manifest/2",
-  "surface_manifest_hash": "cf3201cf26b185338c4b23d1a78c5688908ec00e084da73af9fc20f16167806e"
+  "surface_manifest_hash": "02990ca291812711421011c2be1b68ee37110c45d96fdb51c88d550eeb16e843"
 }

@@ -72,7 +72,30 @@ def rebuild_fact_graphs(*, connection: Connection, archive: bool | None = None) 
         grants=grants,
         d140=d140,
         archive=bool(archive),
+        entity_view=graph_node_view_ddl(connection=connection),
     )
+
+
+def graph_node_view_ddl(*, connection: Connection) -> str:
+    """The graph node view definition that matches the schema.
+
+    D181 §7.2: once ``entity_survivors`` exists the survivor map reads the
+    stored mapping, so a repair never restores the recursive closure.
+    """
+    stored = connection.exec_driver_sql(
+        "SELECT to_regclass('public.entity_survivors') IS NOT NULL"
+    ).scalar_one()
+    if stored:
+        from rememberstack.spine.migrations.versions.p9_78_0099_stored_survivor_reads import (
+            ENTITIES_LIVE_STORED_SURVIVOR_DDL,
+        )
+
+        return ENTITIES_LIVE_STORED_SURVIVOR_DDL
+    from rememberstack.spine.migrations.versions.p9_18_0039_graph_entity_provenance_plan import (
+        _MATERIALIZED_ENTITY_VIEW,
+    )
+
+    return _MATERIALIZED_ENTITY_VIEW
 
 
 def chosen_window_helpers() -> tuple[str, str]:
@@ -106,14 +129,12 @@ def _rebuild(
     grants: str,
     d140: bool,
     archive: bool,
+    entity_view: str,
 ) -> None:
     """Execute the drop-and-recreate sequence."""
     from rememberstack.spine.migrations._helpers import _split_sql
     from rememberstack.spine.migrations.versions import (
         p9_17_0038_postgres19_live_graph as graph,
-    )
-    from rememberstack.spine.migrations.versions.p9_18_0039_graph_entity_provenance_plan import (
-        _MATERIALIZED_ENTITY_VIEW,
     )
     from rememberstack.spine.migrations.versions.p9_19_0040_graph_tenant_planner_settings import (
         _GRAPH_HELPER_INDEX_SETTINGS,
@@ -125,7 +146,7 @@ def _rebuild(
         "DROP FUNCTION IF EXISTS memory_v1.graph_neighborhood(uuid,uuid,integer,text[],timestamptz,timestamptz,integer,integer,integer,integer)",
         "DROP SCHEMA IF EXISTS rememberstack_graph_internal CASCADE",
         sources,
-        _MATERIALIZED_ENTITY_VIEW,
+        entity_view,
         *helpers,
         graph._CITATION_PATH_HELPER,
         "REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA memory_v1 FROM PUBLIC",

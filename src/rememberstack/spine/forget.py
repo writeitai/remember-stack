@@ -284,8 +284,15 @@ class ForgetCatalog:
             )
 
     def sweep_postgres(self, *, forget: Forget) -> SweepFindings:
-        """Collect, then delete or clear, in one transaction (D159 §3.3 steps 0-1)."""
-        with self._engine.begin() as connection:
+        """Collect, then delete or clear, in one transaction (D159 §3.3 steps 0-1).
+
+        READ COMMITTED whatever the engine's default: retiring an entity clears
+        its redirect, and the stored survivor trigger must see every redirect
+        change committed before this sweep's locks were granted (D181 §5.1).
+        """
+        with self._engine.execution_options(
+            isolation_level="READ COMMITTED"
+        ).begin() as connection:
             return _Sweep(connection=connection, forget=forget).run()
 
     def accepted_hashes(
