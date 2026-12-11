@@ -301,6 +301,7 @@ class IssuerProbe(WireProbe):
         self.held = Event()
         self.release = Event()
         self.mount_posts = 0
+        self.refuse_mount_close = False
 
     def hold(self, stage: str) -> None:
         """Pause this request until released, when the check holds its stage."""
@@ -424,6 +425,9 @@ class IssuerProbe(WireProbe):
                 response = {"deployment_id": ID, "request_id": ID}
             elif request.method == "POST" and path.endswith("/keys"):
                 response = {"key": "new-key-returned-once", "id": ID}
+            elif request.method == "DELETE" and self.refuse_mount_close:
+                status = 401
+                response = {"detail": "fixture close refused"}
             elif request.method == "DELETE":
                 response = {"revoked": True}
             else:
@@ -607,6 +611,9 @@ if [ "$REMEMBER_TEST_MOUNT_ORPHAN_INVALID" = yes ]; then
     (sleep 0.3; printf 'not JSON\n'; exec sleep 30) &
     echo $! >> "$REMEMBER_TEST_ORPHANS"
 fi
+if [ "$REMEMBER_TEST_MOUNT_LINGER" = yes ]; then
+    sleep 1
+fi
 if [ "$REMEMBER_TEST_MOUNT_NOISE" = yes ]; then
     while sleep 0.1; do printf 'fixture diagnostic\n' >&2; done
 fi
@@ -743,6 +750,34 @@ fi
             for pid in orphans.read_text().split() if orphans.exists() else []:
                 with suppress(ProcessLookupError):
                     os.kill(int(pid), signal.SIGKILL)
+        # A refused close with stderr's reader gone keeps a finished mount's
+        # exit status: the recovery hint is best effort.
+        probe.refuse_mount_close = True
+        for command in commands:
+            before = len(closes())
+            with subprocess.Popen(
+                [*command, "mount", "--json", str(directory)],
+                env={**env, "REMEMBER_TEST_MOUNT_LINGER": "yes"},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                start_new_session=True,
+            ) as process:
+                try:
+                    assert process.stdout is not None
+                    assert process.stderr is not None
+                    assert select.select([process.stdout], [], [], 10)[0]
+                    line = process.stdout.readline()
+                    assert json.loads(line)["event"] == "mounted"
+                    process.stderr.close()
+                    process.stdout.read()
+                    assert process.wait(timeout=20) == 0
+                finally:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+            assert closes()[before:] == [session_path], closes()
+        probe.refuse_mount_close = False
         # Closed output readers: stdout ends the mount; stderr loses only
         # diagnostics. Either way the session is closed.
         for command in commands:

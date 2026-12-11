@@ -204,13 +204,10 @@ def _close_session(*, url: str, session_id: str, key: str, http: httpx.Client) -
     with suppress(Exception):
         if _within(_CLOSE_SECONDS, close):
             return
-    with suppress(OSError, ValueError):  # Even with stderr's reader gone.
-        print(
-            f"remember: could not close mount session {session_id}; "
-            f"run `remember mount-sessions close {session_id}`",
-            file=sys.stderr,
-            flush=True,
-        )
+    _to_stderr(
+        f"remember: could not close mount session {session_id}; "
+        f"run `remember mount-sessions close {session_id}`"
+    )
 
 
 def _safe_line(line: str, ticket: str) -> str:
@@ -223,13 +220,33 @@ def _safe_line(line: str, ticket: str) -> str:
     return line.replace(encoded_ticket, "[redacted]")
 
 
+def _to_stderr(line: str) -> None:
+    """Write one line to stderr at best effort, leaving nothing buffered.
+
+    With stderr's reader gone, a buffered line would fail again when the
+    interpreter flushes at exit and change the exit status, so the line goes
+    straight to the file descriptor when there is one.
+    """
+    with suppress(OSError, ValueError):
+        sys.stderr.flush()
+    try:
+        descriptor = sys.stderr.fileno()
+    except (OSError, ValueError):  # A replaced stream without a descriptor.
+        with suppress(OSError, ValueError):
+            print(line, file=sys.stderr, flush=True)
+        return
+    data = (line + "\n").encode(sys.stderr.encoding or "utf-8", "backslashreplace")
+    with suppress(OSError):
+        while data:
+            data = data[os.write(descriptor, data) :]
+
+
 def _stderr(stream: TextIO, ticket: str) -> None:
     with stream:
         for line in stream:
             # A closed diagnostics reader loses diagnostics, not the mount:
             # keep draining so that mountable never blocks on a full pipe.
-            with suppress(OSError, ValueError):
-                print(_safe_line(line, ticket), file=sys.stderr, flush=True)
+            _to_stderr(_safe_line(line, ticket))
 
 
 def _pump(stream: TextIO, lines: Queue[str | None]) -> None:

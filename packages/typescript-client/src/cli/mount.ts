@@ -199,6 +199,12 @@ interface Lifecycle { signal?: 'SIGINT' | 'SIGTERM'; outputClosed: boolean; stop
 
 let stopMountChild: (() => void) | undefined;
 
+/**
+ * A closed diagnostics reader loses diagnostics, never the mount or its exit
+ * status. The listener stays for the process: EPIPE can arrive after the mount.
+ */
+function ignoreClosedStderr(): void {}
+
 /** From the session request until its close, record Ctrl-C (and SIGTERM) and let mountable unmount first. */
 export function interruptMount(): boolean {
   if (!stopMountChild) return false;
@@ -227,10 +233,8 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
     life.outputClosed = true;
     life.stop('SIGINT');
   };
-  // A closed diagnostics reader loses diagnostics, not the mount.
-  const diagnosticError = (): void => undefined;
   process.stdout.on('error', outputError);
-  process.stderr.on('error', diagnosticError);
+  if (!process.stderr.listeners('error').includes(ignoreClosedStderr)) process.stderr.on('error', ignoreClosedStderr);
   try {
     const started = await session(a, http, life);
     try {
@@ -244,7 +248,6 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
     stopMountChild = undefined;
     process.off('SIGTERM', terminate);
     process.stdout.off('error', outputError);
-    process.stderr.off('error', diagnosticError);
     // A recorded signal decides the exit status, even after another failure.
     if (life.signal === 'SIGINT') throw interrupted();
     if (life.signal === 'SIGTERM') throw failure('terminated', 'Command terminated.', "Check the operation's outcome before rerunning it.", 143);
