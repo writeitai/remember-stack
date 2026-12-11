@@ -196,28 +196,31 @@ jobs:
           name: typescript-client-npm
           path: package-artifact
       # A release's SDK version can reach npm after a later SDK-only version
-      # that published first. It then publishes under the superseded dist-tag.
-      # Otherwise npm applies latest itself, and npm's own check refuses a
-      # version below one it has, so a stale read here can fail this job but
-      # never move latest backward.
+      # that merged during the release hour. latest belongs to the version on
+      # the main tip, read from Git here, inside the publish queue, because
+      # npm's registry metadata can be cached and stale. Every publish comes
+      # from a main push, and versions only rise on main, so a higher version
+      # that published first is always on the tip. A lower version publishes
+      # under the superseded dist-tag. Otherwise no tag is passed, npm applies
+      # latest itself, and its own check still refuses a lower version.
       - name: Publish with npm trusted publishing and provenance
         run: |
           set -euo pipefail
           tarballs=(./package-artifact/rememberdev-client-*.tgz)
           test "${#tarballs[@]}" -eq 1
           tarball="${tarballs[0]}"
-          version="$(tar -xOzf "$tarball" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")"
-          highest="$(npm view @rememberdev/client versions --json --prefer-online \
-            | node -p "[].concat(JSON.parse(require('fs').readFileSync(0, 'utf8'))).filter(v => !v.includes('-')).join('\\n')" \
-            | sort -V | tail -n 1)"
+          read_version() { node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version"; }
+          version="$(tar -xOzf "$tarball" package/package.json | read_version)"
+          git init -q "$RUNNER_TEMP/main"
+          git -C "$RUNNER_TEMP/main" fetch -q --depth=1 --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" main
+          main_version="$(git -C "$RUNNER_TEMP/main" show FETCH_HEAD:packages/typescript-client/package.json | read_version)"
           tag_args=()
-          if [ -n "$highest" ] && [ "$(printf '%s\n%s\n' "$highest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+          if [ "$(printf '%s\n%s\n' "$main_version" "$version" | sort -V | tail -n 1)" != "$version" ]; then
             tag_args=(--tag superseded)
-            echo "::notice::@rememberdev/client ${highest} is already on npm; ${version} publishes under the superseded dist-tag."
+            echo "::notice::main is at @rememberdev/client ${main_version}; ${version} publishes under the superseded dist-tag."
           fi
           npm publish "$tarball" --access public --ignore-scripts --provenance "${tag_args[@]}"
-          # Hold the publish queue until npm serves this version, so the next
-          # queued publish sees it.
+          # Hold the publish queue until npm serves this version.
           for _ in $(seq 1 40); do
             if [ "$(npm view "@rememberdev/client@${version}" version --prefer-online 2> /dev/null)" = "$version" ]; then
               echo "npm serves @rememberdev/client@${version}."

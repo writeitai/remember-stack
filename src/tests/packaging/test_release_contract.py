@@ -543,13 +543,16 @@ def test_typescript_client_publishes_each_new_version_without_a_person() -> None
     assert "group: typescript-client-npm-publish" in publish_job
     assert "queue: max" in publish_job
     # A release version that lands after a higher SDK-only version still
-    # publishes, under superseded. latest is never passed explicitly, so npm's
-    # own older-version check stays in force even if a read here is stale.
+    # publishes, under superseded. latest follows the SDK version on the main
+    # tip, read from Git inside the queue rather than from npm's cached
+    # metadata, and is never passed explicitly, so npm's own older-version
+    # check stays in force too.
+    assert "fetch -q --depth=1 --no-tags" in publish_job
+    assert "FETCH_HEAD:packages/typescript-client/package.json" in publish_job
     assert "tag_args=(--tag superseded)" in publish_job
     assert '--provenance "${tag_args[@]}"' in publish_job
     assert "--tag latest" not in publish
     assert "tag=latest" not in publish
-    assert "versions --json --prefer-online" in publish_job
     # The queue is held until npm serves the version it accepted.
     assert 'version --prefer-online 2> /dev/null)" = "$version" ]' in publish_job
     assert "types: [release-completed]" in publish
