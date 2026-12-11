@@ -315,7 +315,7 @@ the public engine repository. Options considered:
 |---|---|
 | The engine fetches UMC's statements | Rejected: the engine's pull-request CI also runs fork pull requests, which must work without private UMC credentials, and the engine would depend on UMC to test itself. |
 | A UMC check requires exact equality with the engine catalog | Breaks UMC `main` whenever the engine catalog changes first, which is the normal order (the engine must accept a pattern before the console ships it). |
-| **UMC exports its statements; the engine keeps a copy; a UMC check requires that every statement it can send is in the engine catalog** | **Chosen.** Subset by content: the UMC change fails until the engine catalog contains the new or changed statement and that engine change has passed the growth gate. Extra entries in the engine catalog (a statement UMC no longer sends) produce a warning and are removed in a later engine change. |
+| **UMC exports its supported statements; the engine keeps a copy; a UMC check requires that every entry of that export appears, with matching content, in the engine catalog** | **Chosen.** The export holds the supported shapes of design §7.1, not the best-effort filter combinations. Subset by content: the UMC change fails until the engine catalog contains the new or changed statement and that engine change has passed the growth gate. Extra entries in the engine catalog (a statement UMC no longer sends) produce a warning and are removed in a later engine change. |
 
 The export calls each case builder with placeholder IDs and replaces them
 with named roles (`heaviest_document`, `hub_entity`, …). The engine's

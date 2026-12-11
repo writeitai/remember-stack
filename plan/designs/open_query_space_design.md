@@ -1353,11 +1353,12 @@ the docs site and in `describe_query_space`'s worked examples together:
 evidence selection and ranking bounded before the final limit (one subject
 entity, a bounded slice of each fact's evidence, a page limit), not a limit
 applied after the whole set is ranked. Predicate discovery's bounded form
-lists one subject entity's predicates with their current counts; exact
-deployment-wide counts of current facts change when a validity interval
-starts or ends without a write, so they would need temporal inputs
-maintained and indexed at write time and evaluated at the statement clock
-(D180 §5.1), not a stored count. The WRONG query shows a wrong answer and is not a
+is a vocabulary lookup with a page limit, not a count over facts. Exact
+current counts per predicate, for the deployment or for one hub subject,
+grow with the facts they count and change when a validity interval starts
+or ends without a write; if they are wanted, they must come from temporal
+inputs maintained and indexed at write time, evaluated at the statement
+clock with bounded work ([read performance design §5.1](read_performance_design.md#51-what-is-stored)), not from a stored count. The WRONG query shows a wrong answer and is not a
 supported read.
 
 **Contrast pair.** This is the WRONG current-truth query because a claim's
