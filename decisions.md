@@ -1361,6 +1361,12 @@ infrastructure. D163 makes it a projection of the shared walk in
 `v_memory_entity_survivor`. The graph design owns the current graph contract.
 [D163](#d163-drive-fact-eligibility-from-its-own-evidence)
 
+> **Amended by [D180](#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (2026-12-11).** Resolving endpoints by a recursive walk of
+> the merge redirects on each read is historical execution: under D180 a
+> stored survivor mapping, maintained at write time, supplies the survivor.
+> Deployment-keyed, cycle-safe survivor resolution and the endpoint-retention
+> semantics below stay binding.
+
 **Decision.** The Postgres→LadybugDB (P2) projection is defined by a set of read-only **Postgres views**
 (`v_graph_entities`, `v_graph_documents`, `v_graph_relates`, `v_graph_mentioned_in`, `v_graph_crossref`,
 `v_graph_is_document`, + the shared `v_graph_survivor`) — `postgres_schema_design.md` §10.A. The LadybugDB
@@ -11278,9 +11284,10 @@ the re-run.
 
 **Date.** 2026-12-11. **Status.** Accepted on reviewed merge. **Authority.**
 Owner approval of the read-performance policy, 2026-12-11.
-**Amends.** D89 (clarified), D149 (scaling strategy), D153 (persisted
-flags, read-time counts), D159 (the hide's writes and locks) and D163 (the
-per-row survivor walk), marked in their entries; reconciles open query space §3.3 and §9 gate 4, P1 search
+**Amends.** D44 (recursive endpoint resolution), D89 (clarified), D149
+(scaling strategy), D153 (persisted flags, read-time counts), D159 (the
+hide's writes and locks) and D163 (the per-row survivor walk), marked in
+their entries; reconciles open query space §3.3 and §9 gate 4, P1 search
 §8.2, §8.6 and §8.7, shared retrieval eligibility §3, §4.1, §4.3 and §8, the
 P2 graph design's survivor closure, provenance and one-hop guard, the D140
 design's historical belief check and filter-only document walk, the open
