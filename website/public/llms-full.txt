@@ -7144,13 +7144,13 @@ current corrected windows. It does not reconstruct earlier fact-window values.
 SQL queries run over the query space, a set of prepared read-only views and
 functions; every statement is checked against it before it runs
 ([Explore memory with SQL](https://remember.dev/docs/guides/sql)). `facts_as_of` takes a world-time
-instant and a belief instant:
+instant, a belief instant and a row cap:
 
 **CLI**
 
 ```bash
-remember query sql 'SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz) WHERE fact_label ~~* $3 ORDER BY valid_from' \
-  --parameters '["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z", "%migration%"]'
+remember query sql 'SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz, 200) ORDER BY valid_from' \
+  --parameters '["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z"]'
 ```
 
 **Python SDK**
@@ -7158,10 +7158,9 @@ remember query sql 'SELECT fact_label, valid_from, valid_until, temporal_match F
 ```python
 believed = client.open_query(
     "SELECT fact_label, valid_from, valid_until, temporal_match"
-    " FROM facts_as_of($1::timestamptz, $2::timestamptz)"
-    " WHERE fact_label ~~* $3"
+    " FROM facts_as_of($1::timestamptz, $2::timestamptz, 200)"
     " ORDER BY valid_from",
-    parameters=["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z", "%migration%"],
+    parameters=["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z"],
 )
 for row in believed.rows:
     print(row)
@@ -7171,8 +7170,8 @@ for row in believed.rows:
 
 ```typescript
 const result = await client.openQuery({
-  sql: "SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz) WHERE fact_label ~~* $3 ORDER BY valid_from",
-  parameters: ["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z", "%migration%"],
+  sql: "SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz, 200) ORDER BY valid_from",
+  parameters: ["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z"],
 });
 console.log(result.rows);
 ```
@@ -7183,10 +7182,16 @@ console.log(result.rows);
 curl -fsS "$REMEMBER_API_URL/query/sql" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"sql": "SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz) WHERE fact_label ~~* $3 ORDER BY valid_from", "parameters": ["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z", "%migration%"]}'
+  -d '{"sql": "SELECT fact_label, valid_from, valid_until, temporal_match FROM facts_as_of($1::timestamptz, $2::timestamptz, 200) ORDER BY valid_from", "parameters": ["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z"]}'
 ```
 
-It returns at most 200 rows by default (its third argument, up to 1,000).
+The third argument caps the rows: 200 by default, at most 1,000. The function
+applies the cap itself, taking facts by kind, then by ID within each kind,
+before anything your query adds; the example's `ORDER BY valid_from` sorts
+only the rows it returns. A `WHERE` on its output therefore searches only those rows, and
+on a memory with more facts than the cap it can miss matches. Read the
+result as a sample of what was believed, not a search.
+
 Both filtering and the returned dates use the fact's window as it stands
 today. A later correction can make a fact appear or disappear from the same
 past-belief query. For example, a July start learned in August and corrected
@@ -20944,7 +20949,10 @@ facts_as_of(valid_at timestamptz, believed_at timestamptz [, max_rows integer])
 
 Facts recorded by `believed_at` and not invalidated by that instant,
 matching `valid_at` under their current corrected world windows. `max_rows`
-defaults to 200, hard cap 1,000. Category: bitemporal.
+defaults to 200, hard cap 1,000. The function takes its rows in
+`(fact_kind, fact_id)` order and applies `max_rows` before anything the
+calling query adds, so a filter on its output searches only those rows.
+Category: bitemporal.
 
 Belief time filters `ingested_at` and `invalidated_at`. Both the world-time
 filter and displayed dates use each fact's window as it stands now. A window

@@ -405,7 +405,10 @@ facts_as_of(valid_at timestamptz, believed_at timestamptz [, max_rows integer])
 
 Facts recorded by `believed_at` and not invalidated by that instant,
 matching `valid_at` under their current corrected world windows. `max_rows`
-defaults to 200, hard cap 1,000. Category: bitemporal.
+defaults to 200, hard cap 1,000. The function takes its rows in
+`(fact_kind, fact_id)` order and applies `max_rows` before anything the
+calling query adds, so a filter on its output searches only those rows.
+Category: bitemporal.
 
 Belief time filters `ingested_at` and `invalidated_at`. Both the world-time
 filter and displayed dates use each fact's window as it stands now. A window
