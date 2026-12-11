@@ -296,12 +296,22 @@ class IssuerProbe(WireProbe):
         self.rate_limit_identity = False
         self.redirect_device = False
         self.mount_reply: tuple[int, dict[str, Any]] | None = None
-        self.mount_requested = Event()
-        self.mount_delay = 0.0
+        # Hold "discovery" or "session" until the check releases it.
+        self.mount_hold: str | None = None
+        self.held = Event()
+        self.release = Event()
+        self.mount_posts = 0
+
+    def hold(self, stage: str) -> None:
+        """Pause this request until released, when the check holds its stage."""
+        if self.mount_hold == stage:
+            self.held.set()
+            self.release.wait(10)
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/.well-known/oauth-authorization-server":
+            self.hold("discovery")
             return httpx.Response(
                 200,
                 json={
@@ -370,8 +380,8 @@ class IssuerProbe(WireProbe):
             )
             body = json.loads(request.content)
             assert body["project_id"] == ID and body["idempotency_key"]
-            self.mount_requested.set()
-            time.sleep(self.mount_delay)
+            self.mount_posts += 1
+            self.hold("session")
             if self.mount_reply is not None:
                 status, refusal = self.mount_reply
                 return httpx.Response(status, json=refusal)
@@ -585,6 +595,12 @@ printf '%s\\n' '{"diagnostic":"fixture-private-\\u0074icket"}' >&2
 if [ "$REMEMBER_TEST_MOUNT_INTERRUPT" = yes ]; then
     while sleep 0.1; do :; done
 fi
+if [ "$REMEMBER_TEST_MOUNT_CHATTER" = yes ]; then
+    while sleep 0.1; do printf '{"event":"tick"}\n'; done
+fi
+if [ "$REMEMBER_TEST_MOUNT_ORPHAN" = yes ]; then
+    sleep 5 &
+fi
 """,
         encoding="utf-8",
     )
@@ -663,14 +679,53 @@ fi
             assert observed(invalid)[:2] == (1, None), invalid.stderr
             assert closes()[before:] == [session_path], closes()
         probe.mount_reply = None
-        # Ctrl-C while the session is requested closes it without mounting.
-        probe.mount_delay = 1.0
+        # Ctrl-C during discovery creates no session; during the session
+        # request, the issued session is closed without mounting.
+        for stage in ["discovery", "session"]:
+            probe.mount_hold = stage
+            for command in commands:
+                posts, before = probe.mount_posts, len(closes())
+                probe.held.clear()
+                probe.release.clear()
+                with subprocess.Popen(
+                    [*command, "mount", "--json", str(directory)],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    encoding="utf-8",
+                    start_new_session=True,
+                ) as process:
+                    try:
+                        assert probe.held.wait(10), f"no {stage} request"
+                        os.killpg(process.pid, signal.SIGINT)
+                        time.sleep(0.2)  # Let the CLI record the signal first.
+                        probe.release.set()
+                        stdout, stderr = process.communicate(timeout=20)
+                        assert process.returncode == 130 and not stdout, stderr
+                    finally:
+                        probe.release.set()
+                        with suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                issued = stage == "session"
+                assert probe.mount_posts - posts == (1 if issued else 0), stage
+                assert closes()[before:] == ([session_path] if issued else []), stage
+        probe.mount_hold = None
+        # A descendant holding mountable's pipes after it exits cannot hold
+        # the close, and a closed output reader still ends with a close.
         for command in commands:
             before = len(closes())
-            probe.mount_requested.clear()
+            orphaned = invoke(
+                command,
+                ["mount", "--json", str(directory)],
+                {**env, "REMEMBER_TEST_MOUNT_ORPHAN": "yes"},
+            )
+            assert orphaned.returncode == 0, orphaned.stderr
+            assert closes()[before:] == [session_path], closes()
+            before = len(closes())
             with subprocess.Popen(
                 [*command, "mount", "--json", str(directory)],
-                env=env,
+                env={**env, "REMEMBER_TEST_MOUNT_CHATTER": "yes"},
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -678,15 +733,15 @@ fi
                 start_new_session=True,
             ) as process:
                 try:
-                    assert probe.mount_requested.wait(10), "no session request"
-                    os.killpg(process.pid, signal.SIGINT)
-                    stdout, stderr = process.communicate(timeout=20)
-                    assert process.returncode == 130 and not stdout, stderr
+                    assert process.stdout is not None
+                    assert select.select([process.stdout], [], [], 10)[0]
+                    assert json.loads(process.stdout.readline())["event"] == "mounted"
+                    process.stdout.close()
+                    assert process.wait(timeout=20) != 0
                 finally:
                     with suppress(ProcessLookupError):
                         os.killpg(process.pid, signal.SIGKILL)
             assert closes()[before:] == [session_path], closes()
-        probe.mount_delay = 0.0
         # A terminal's Ctrl-C reaches the whole process group; Node also
         # forwards a Ctrl-C that reached only itself.
         env["REMEMBER_TEST_MOUNT_INTERRUPT"] = "yes"

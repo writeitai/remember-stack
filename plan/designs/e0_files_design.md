@@ -769,7 +769,7 @@ response yields a valid `session_id`, before it validates the other fields, so
 an invalid ticket or a failed start closes it too. When mountable exits for any reason,
 the wrapper sends `DELETE <API base>/v1/orgs/{org_id}/mount-sessions/{session_id}`
 to the same endpoint with the same key, without following redirects. Ten
-seconds bound the whole request, and its response body is not read. Without
+seconds bound the whole request, and only its status is used. Without
 this, a mount that fails before mounting (for example, a missing DIR) would
 leave an open session whose ID the user never saw. If closing fails, the
 wrapper prints the session ID and the `remember mount-sessions close` command;
@@ -778,19 +778,25 @@ the session still ends at its expiry.
 A terminal Ctrl-C reaches mountable as well as the wrapper. mountable unmounts
 on its own, and treats a different second signal during that shutdown as an
 abort; the same signal again within a second counts as the same request. From
-the session request until its close finishes, both wrappers record Ctrl-C
-instead of exiting at once. If it arrived while the session was being
-requested, they close the session without starting mountable. Otherwise they
-keep forwarding mountable's events and stop a mountable still running after
-ten seconds: Python terminates it and kills it ten seconds later if needed,
-Node kills it. Then they close the session and exit with status 130, even when
-another failure occurred. The Python wrapper sends mountable no signal of its
-own.
-The Node wrapper forwards SIGINT on Linux and macOS, for a Ctrl-C that reached
-only the wrapper; on Windows the console delivers Ctrl-C to mountable itself,
-and Node's `kill()` would end mountable at once, so it forwards nothing. This
-lifecycle
-follows [mountable's CLI source](https://github.com/writeitai/mountable/blob/d936589b1e200e347f03dfc32609c5d368668ae2/cmd/mountable/mount.go).
+before the session request until its close finishes, both wrappers record
+Ctrl-C instead of exiting at once. A Ctrl-C before the request is sent creates
+no session; one during the request closes the issued session without starting
+mountable. Otherwise the wrappers keep forwarding mountable's events and give
+it ten seconds to unmount. During that grace the Python wrapper sends no signal
+of its own. The Node wrapper forwards SIGINT on Linux and macOS, for a Ctrl-C
+that reached only the wrapper, and nothing on Windows, where the console
+delivers Ctrl-C to mountable itself and Node's `kill()` would end mountable at
+once. A mountable still running after the grace is stopped: Python terminates
+it and kills it ten seconds later if needed, and Node kills it. The wrappers
+then close the session and exit with status 130, even when another failure
+occurred.
+
+After mountable exits, the wrappers read its remaining output for at most two
+seconds, because a descendant that outlived it, such as the binary behind a
+killed npm launcher, can keep the pipes open. If the reader of the wrapper's
+stdout goes away, the wrapper stops mountable, closes the session and fails.
+Python bounds the whole session request to 30 seconds, as Node does. This
+lifecycle follows [mountable's CLI source](https://github.com/writeitai/mountable/blob/d936589b1e200e347f03dfc32609c5d368668ae2/cmd/mountable/mount.go).
 
 **Self-host.** Mount the configured corpus bucket using any S3 FUSE tool with
 read-only credentials/options and bounded stat/list/data caching. A local

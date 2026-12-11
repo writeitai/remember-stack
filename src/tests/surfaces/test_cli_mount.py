@@ -44,10 +44,12 @@ class _Cloud:
         self.close_status = 200
         self.on_close: Callable[[], None] = lambda: None
         self.on_session: Callable[[], None] = lambda: None
+        self.on_discovery: Callable[[], None] = lambda: None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if request.url.path == "/.well-known/oauth-authorization-server":
+            self.on_discovery()
             return httpx.Response(
                 200,
                 json={
@@ -713,6 +715,58 @@ def test_interrupt_kills_mountable_that_ignores_termination(
     )
     assert cli.main(["mount", str(tmp_path)]) == 130
     assert len(cloud.closes()) == 1
+
+
+def test_drain_is_bounded_when_a_descendant_holds_the_pipes(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Like the npm launcher: killing it leaves the binary holding stdout.
+    monkeypatch.setattr(mount_module, "_INTERRUPT_GRACE_SECONDS", 0.2)
+    monkeypatch.setattr(mount_module, "_DRAIN_SECONDS", 0.2)
+    mountable(
+        "import signal, subprocess, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "emit(event='mounted', path=directory)\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])\n"
+        "os.kill(os.getppid(), signal.SIGINT)\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n"
+    )
+    started = time.monotonic()
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert time.monotonic() - started < 3
+    assert len(cloud.closes()) == 1
+
+
+def test_interrupt_before_the_request_creates_no_session(
+    cloud: _Cloud, mountable: Callable[[str], Path], tmp_path: Path
+) -> None:
+    evidence = mountable("")
+    cloud.on_discovery = lambda: os.kill(os.getpid(), signal.SIGINT)
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert not evidence.exists()
+    assert cloud.sessions() == []
+    assert cloud.closes() == []
+
+
+def test_slow_session_request_is_abandoned_at_the_deadline(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(mount_module, "_REQUEST_SECONDS", 0.2)
+    evidence = mountable("")
+    cloud.on_session = lambda: time.sleep(2)
+    started = time.monotonic()
+    assert cli.main(["mount", str(tmp_path), "--json"]) == 1
+    assert time.monotonic() - started < 1.5
+    assert not evidence.exists()
+    assert json.loads(capfd.readouterr().err)["error"]["retryable"] is True
 
 
 def test_interrupt_while_requesting_closes_without_mounting(

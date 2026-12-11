@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import replace
 import json
 import os
 from pathlib import Path
+from queue import Empty
+from queue import Queue
 import re
 import shutil
 import signal
@@ -15,6 +18,7 @@ import subprocess
 import sys
 from threading import Thread
 from threading import Timer
+import time
 from types import FrameType
 from typing import TextIO
 from urllib.parse import quote
@@ -48,8 +52,13 @@ _SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _INVALID_SESSION = "remember.dev returned an invalid mount session"
 # How long Ctrl-C waits for mountable's own unmount before terminating it.
 _INTERRUPT_GRACE_SECONDS = 10.0
-# The whole close request, however slowly the server answers.
+# The whole session request and the whole close, however slowly the server answers.
+_REQUEST_SECONDS = 30.0
 _CLOSE_SECONDS = 10.0
+# How long mountable's remaining output is read after it exits; a descendant
+# that outlived it, such as the binary behind a killed npm launcher, can hold
+# the pipes open.
+_DRAIN_SECONDS = 2.0
 
 
 class _NewSession(BaseModel):
@@ -97,8 +106,31 @@ def _session_error(response: httpx.Response) -> CommandFailure:
     return CommandFailure(error=error)
 
 
+def _within[T](seconds: float, work: Callable[[], T]) -> T:
+    """Run work on a daemon thread, so that no slow answer holds the CLI longer."""
+    outcome: list[T] = []
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            outcome.append(work())
+        except BaseException as error:  # Raised again on the calling thread.
+            errors.append(error)
+
+    worker = Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if errors:
+        raise errors[0]
+    if not outcome:
+        raise httpx.TimeoutException(
+            f"remember.dev did not answer within {seconds:g} seconds"
+        )
+    return outcome[0]
+
+
 def _create_session(
-    *, connection: Connection, http: httpx.Client
+    *, connection: Connection, http: httpx.Client, cancelled: Callable[[], bool]
 ) -> tuple[str, str, object]:
     """Return the new session's ID, the URL that closes it, and its body."""
     claims = connection.claims
@@ -119,11 +151,16 @@ def _create_session(
         project_id = UUID(resolved.project)
     base = metadata.endpoint("remember_account_endpoint").rstrip("/")
     sessions = f"{base}/v1/orgs/{quote(claims.org, safe='')}/mount-sessions"
-    response = http.post(
-        sessions,
-        headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
-        json={"project_id": str(project_id), "idempotency_key": str(uuid4())},
-        follow_redirects=False,
+    if cancelled():
+        raise KeyboardInterrupt  # Interrupted before any session exists.
+    response = _within(
+        _REQUEST_SECONDS,
+        lambda: http.post(
+            sessions,
+            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+            json={"project_id": str(project_id), "idempotency_key": str(uuid4())},
+            follow_redirects=False,
+        ),
     )
     if response.status_code not in (200, 201):
         raise _session_error(response)
@@ -149,36 +186,21 @@ def _ticket(body: object) -> str:
 
 
 def _close_session(*, url: str, session_id: str, key: str, http: httpx.Client) -> None:
-    """End the remote session with its mount; it still expires if this fails.
+    """End the remote session with its mount; it still expires if this fails."""
 
-    The request runs on a daemon thread so that a slow answer cannot hold the
-    CLI past the deadline; its body is never read.
-    """
-    closed: list[bool] = []
+    def close() -> bool:
+        with http.stream(
+            "DELETE",
+            url,
+            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+            follow_redirects=False,
+            timeout=_CLOSE_SECONDS,
+        ) as response:
+            return response.is_success
 
-    def close() -> None:
-        # Best effort: any failure, including the client closing after the
-        # deadline, is reported below as a session left open.
-        with (
-            suppress(Exception),
-            http.stream(
-                "DELETE",
-                url,
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "Accept": "application/json",
-                },
-                follow_redirects=False,
-                timeout=_CLOSE_SECONDS,
-            ) as response,
-        ):
-            closed.append(response.is_success)
-
-    worker = Thread(target=close, daemon=True)
-    worker.start()
-    worker.join(_CLOSE_SECONDS)
-    if closed == [True]:
-        return
+    with suppress(Exception):
+        if _within(_CLOSE_SECONDS, close):
+            return
     print(
         f"remember: could not close mount session {session_id}; "
         f"run `remember mount-sessions close {session_id}`",
@@ -198,8 +220,34 @@ def _safe_line(line: str, ticket: str) -> str:
 
 
 def _stderr(stream: TextIO, ticket: str) -> None:
-    for line in stream:
-        print(_safe_line(line, ticket), file=sys.stderr, flush=True)
+    with stream:
+        for line in stream:
+            print(_safe_line(line, ticket), file=sys.stderr, flush=True)
+
+
+def _pump(stream: TextIO, lines: Queue[str | None]) -> None:
+    """Hand each stdout line to the main thread; ``None`` marks the end."""
+    with stream:
+        for line in stream:
+            lines.put(line)
+    lines.put(None)
+
+
+def _lines(process: subprocess.Popen[str], lines: Queue[str | None]) -> Iterator[str]:
+    """mountable's stdout lines, read for at most the drain period after it exits."""
+    exited_at: float | None = None
+    while True:
+        try:
+            line = lines.get(timeout=0.1)
+        except Empty:
+            if process.poll() is not None:
+                exited_at = exited_at or time.monotonic()
+                if time.monotonic() - exited_at > _DRAIN_SECONDS:
+                    return
+            continue
+        if line is None:
+            return
+        yield line
 
 
 def _exit_code(code: int) -> int:
@@ -286,7 +334,9 @@ def mount(directory: str, *, connection: Connection, http: httpx.Client) -> int:
     executable = _mountable()  # Do not mint a ticket without an installed client.
     directory = str(Path(directory).resolve())
     with _Interrupts() as interrupts:
-        session_id, url, body = _create_session(connection=connection, http=http)
+        session_id, url, body = _create_session(
+            connection=connection, http=http, cancelled=lambda: interrupts.received
+        )
         assert connection.key is not None  # _create_session requires the key.
         key = connection.key.get_secret_value()
         try:
@@ -322,7 +372,7 @@ def _run(
 ) -> tuple[int, bool]:
     """Run mountable until it exits; return its exit code and whether it mounted."""
     mounted = False
-    with subprocess.Popen(
+    process = subprocess.Popen(
         [executable, "mount", "--ticket-stdin", "--json", directory],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -331,48 +381,54 @@ def _run(
         text=True,
         encoding="utf-8",
         errors="replace",
-    ) as process:
-        assert process.stdin is not None
-        assert process.stdout is not None
-        assert process.stderr is not None
-        interrupts.watch(process)
-        diagnostics = Thread(target=_stderr, args=(process.stderr, ticket), daemon=True)
-        diagnostics.start()
+    )
+    assert process.stdin is not None
+    assert process.stdout is not None
+    assert process.stderr is not None
+    interrupts.watch(process)
+    # The reader threads own and close the output pipes. Closing one here
+    # would wait for a read that a descendant holding the pipe can block.
+    diagnostics = Thread(target=_stderr, args=(process.stderr, ticket), daemon=True)
+    diagnostics.start()
+    lines: Queue[str | None] = Queue()
+    Thread(target=_pump, args=(process.stdout, lines), daemon=True).start()
+    try:
         try:
-            try:
-                process.stdin.write(ticket + "\n")
-                process.stdin.close()
-            except BrokenPipeError:
-                pass  # Read the child's own failure below.
-            for line in process.stdout:
-                if not line.strip():
-                    continue
-                try:
-                    event = json.loads(line)
-                except ValueError as error:
-                    raise failure(
-                        code="mount_failed",
-                        detail="mountable returned invalid JSON.",
-                        action="Check the installed mountable version and local mountpoint.",
-                    ) from error
-                if not isinstance(event, dict):
-                    raise failure(
-                        code="mount_failed",
-                        detail="mountable returned a non-object JSON event.",
-                        action="Check the installed mountable version and local mountpoint.",
-                    )
-                if event.get("event") == "mounted":
-                    if event.get("path") != directory:
-                        continue
-                    mounted = True
-                    event["session_id"] = session_id
-                print(_safe_line(json.dumps(event), ticket), flush=True)
-            code = _exit_code(process.wait())
+            process.stdin.write(ticket + "\n")
+        except BrokenPipeError:
+            pass  # Read the child's own failure below.
         finally:
-            if process.poll() is None:
-                _stop(process)
-                process.wait()
-            diagnostics.join()
+            with suppress(BrokenPipeError):
+                process.stdin.close()
+        for line in _lines(process, lines):
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError as error:
+                raise failure(
+                    code="mount_failed",
+                    detail="mountable returned invalid JSON.",
+                    action="Check the installed mountable version and local mountpoint.",
+                ) from error
+            if not isinstance(event, dict):
+                raise failure(
+                    code="mount_failed",
+                    detail="mountable returned a non-object JSON event.",
+                    action="Check the installed mountable version and local mountpoint.",
+                )
+            if event.get("event") == "mounted":
+                if event.get("path") != directory:
+                    continue
+                mounted = True
+                event["session_id"] = session_id
+            print(_safe_line(json.dumps(event), ticket), flush=True)
+        code = _exit_code(process.wait())
+    finally:
+        if process.poll() is None:
+            _stop(process)
+            process.wait()
+        diagnostics.join(_DRAIN_SECONDS)
     return code, mounted
 
 

@@ -106,7 +106,7 @@ async function sessionError(response: Response): Promise<CommandFailure> {
   return new CommandFailure(typeof code === 'string' && /^[a-z][a-z0-9_.]{0,63}$/.test(code) ? new ToolError({ ...mapped, code }) : mapped);
 }
 
-async function session(a: Arguments, http: HttpTransport): Promise<Session> {
+async function session(a: Arguments, http: HttpTransport, life: Lifecycle): Promise<Session> {
   const { claims, key, project } = resolveConnection({ apiKey: a.get('api_key'), project: a.get('project') });
   if (!claims?.org || !key) return invalid('remember mount needs a remember.dev signed key with an organisation; run `remember login` (self-host: use any read-only S3 FUSE tool)');
   const metadata = await fetchIssuerMetadata({ issuer: claims.iss, http });
@@ -118,6 +118,7 @@ async function session(a: Arguments, http: HttpTransport): Promise<Session> {
   const sessions = `${base}/v1/orgs/${encodeURIComponent(claims.org)}/mount-sessions`;
   const projectId = project && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(project) ? project.toLowerCase()
     : (await resolveProject({ key: secret, claims, project, http })).project;
+  if (life.interrupted) throw interrupted(); // Interrupted before any session exists.
   return bounded({ timeoutMs: 30000, work: async signal => {
     const response = await http.request({
       method: 'POST', url: sessions, signal,
@@ -193,7 +194,8 @@ function childEnvironment(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'REMEMBER_API_KEY'));
 }
 
-interface Interrupt { requested: boolean; stop: () => void }
+/** What ends a mount early; run() sets stop() while mountable runs. */
+interface Lifecycle { interrupted: boolean; outputClosed: boolean; stop: (signal?: NodeJS.Signals) => void }
 
 let stopMountChild: (() => void) | undefined;
 
@@ -208,37 +210,44 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
   warnIfExpiring();
   const launcher = await mountable();
   const directory = await localPath(a.get('directory'));
-  const interrupt: Interrupt = { requested: false, stop: () => undefined };
+  const life: Lifecycle = { interrupted: false, outputClosed: false, stop: () => undefined };
   stopMountChild = () => {
-    interrupt.requested = true;
-    interrupt.stop();
+    life.interrupted = true;
+    // mountable takes this copy of a terminal's Ctrl-C as the same request. On
+    // Windows the console delivers Ctrl-C itself, and kill() would end mountable at once.
+    life.stop(process.platform === 'win32' ? undefined : 'SIGINT');
   };
+  // A closed output reader (EPIPE) ends the mount instead of the process.
+  const outputError = (): void => {
+    life.outputClosed = true;
+    life.stop('SIGINT');
+  };
+  process.stdout.on('error', outputError);
   try {
-    const started = await session(a, http);
+    const started = await session(a, http, life);
     try {
       // Interrupted while requesting: close the session without mounting.
-      if (!interrupt.requested) await run(launcher, directory, started, interrupt);
+      if (!life.interrupted) await run(launcher, directory, started, life);
     } finally {
       // The remote session ends with the mount, so a failed mount leaves none open.
       await closeSession(started, http);
     }
   } finally {
     stopMountChild = undefined;
+    process.stdout.off('error', outputError);
     // A recorded Ctrl-C decides the exit status, even after another failure.
-    if (interrupt.requested) throw interrupted();
+    if (life.interrupted) throw interrupted();
   }
 }
 
-async function run({ executable, prefix }: Launcher, directory: string, started: Session, interrupt: Interrupt): Promise<void> {
+async function run({ executable, prefix }: Launcher, directory: string, started: Session, life: Lifecycle): Promise<void> {
   const ticket = ticketOf(started.body);
   const child = spawn(executable, [...prefix, 'mount', '--ticket-stdin', '--json', directory],
     { stdio: 'pipe', env: childEnvironment() });
   let forcedExit: ReturnType<typeof setTimeout> | undefined;
-  interrupt.stop = () => {
+  life.stop = signal => {
     if (forcedExit) return;
-    // mountable takes this copy of a terminal's Ctrl-C as the same request. On
-    // Windows the console delivers Ctrl-C itself, and kill() would end mountable at once.
-    if (process.platform !== 'win32') child.kill('SIGINT');
+    if (signal) child.kill(signal);
     forcedExit = setTimeout(() => child.kill('SIGKILL'), 10000);
   };
   const exited = childExit(child);
@@ -249,6 +258,16 @@ async function run({ executable, prefix }: Launcher, directory: string, started:
   child.stdin.on('error', () => { /* The child's status and stderr report an early exit. */ });
   child.stdin.end(ticket + '\n');
   const output = createInterface({ input: child.stdout });
+  // A descendant that outlived mountable, such as the binary behind a killed
+  // npm launcher, can hold the pipes open: read them for two seconds at most.
+  let drain: ReturnType<typeof setTimeout> | undefined;
+  child.once('exit', () => {
+    drain = setTimeout(() => {
+      output.close();
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, 2000);
+  });
   let mounted = false;
   try {
     for await (const line of output) {
@@ -265,25 +284,24 @@ async function run({ executable, prefix }: Launcher, directory: string, started:
         mounted = true;
         event.session_id = started.session_id;
       }
-      process.stdout.write(safeLine(JSON.stringify(event), ticket) + '\n');
+      if (!life.outputClosed) process.stdout.write(safeLine(JSON.stringify(event), ticket) + '\n');
     }
     const code = await exited;
-    if (interrupt.requested) return;
+    if (life.interrupted) return;
+    if (life.outputClosed) throw failure('mount_failed', 'The output reader closed, so the mount was stopped.', 'Keep reading the command output until the mount ends.');
     if (code) throw failure('mount_failed', `mountable exited with status ${code}.`, 'Check the mount diagnostics and local mountpoint before retrying.', code);
     if (!mounted) throw failure('mount_failed', `mountable exited without a mounted event for ${directory}.`, 'Check the local mountpoint and mount diagnostics before retrying.');
   } finally {
     output.close();
     try {
       if (child.exitCode === null && child.signalCode === null) {
-        if (!forcedExit) {
-          child.kill();
-          forcedExit = setTimeout(() => child.kill('SIGKILL'), 10000);
-        }
+        life.stop('SIGTERM');
         await exited.catch(() => undefined);
       }
     } finally {
       clearTimeout(forcedExit);
-      interrupt.stop = () => undefined;
+      clearTimeout(drain);
+      life.stop = () => undefined;
       diagnostics.close();
     }
   }
