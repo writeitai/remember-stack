@@ -49,33 +49,44 @@ Three costs follow:
 
 **Does any database or schema hold two deployments?**
 
-- *Production and self-host.* No. Bootstrap refuses a second deployment.
-  Self-host has no schema-per-deployment mode either: the query space lives in
+- *Production and self-host.* No. Self-host setup calls bootstrap with
+  `sole_deployment=True`, which refuses a second deployment. The bootstrap API
+  without that flag accepts one, and the P1 adapter tests
+  (`test_postgres_p1.py`) use it; no production path does. After D182 the
+  `deployments_one_row` index refuses a second row for every caller and the
+  flag goes. Self-host has no schema-per-deployment mode either: the query space lives in
   fixed schemas (`memory_v1`, `rememberstack_graph_internal`) and the query
   roles are named after the database (`rememberstack_query_<database>`), so
   two deployments cannot share a database even in different schemas. "Instance
   or schema" in D68 is in practice "database".
 - *Hosts with several deployments in one process* (D147) keep each deployment
   in its own database; `test_two_deployment_contexts_pg.py` proves it with two
-  databases. That routing keeps its deployment identity.
+  databases. That routing keeps its deployment identity. Today `run_task`
+  also compares each processing row's `deployment_id` with the context's; with
+  the column gone, each context instead checks its database's `deployments`
+  row once before it serves or claims work, so a host that hands a context the
+  wrong database gets an error rather than another deployment's data.
 - *Tests.* A few tests insert a second `deployments` row by hand to prove that
   one deployment cannot see the other's rows (for example
   `test_another_deployments_documents_are_not_visible`,
-  `test_d153_eligibility_pg.py`, `test_perimeter_state.py`). They test a
+  `test_d153_eligibility_pg.py`, `test_perimeter_state.py`,
+  `test_postgres_p1.py`). They test a
   topology that cannot exist after D182 and are removed or rewritten.
 - *Benchmarks.* LoCoMo, D140 and P1 benchmarks bootstrap one deployment per
-  database. They read the deployment identity from API responses, which keep
-  it.
+  database. Their direct SQL names the column (the LoCoMo identity snapshot,
+  the D140 and P1 seeders) and changes in the implementation pull request.
 
 **Partition keys.** None uses it. The seven monthly RANGE tables partition on
 `created_at`, `decided_at` or `occurred_at`; the three HASH tables on `doc_id`,
 `observation_id` or `relation_id`. Their primary keys still contain the
-partition key after `deployment_id` leaves. The six pg_partman template tables
-carry the column and drop it too.
+partition key after `deployment_id` leaves. The seven pg_partman template
+tables, one per monthly table, carry the column and drop it too.
 
-**Object-store paths.** Keys are built from document, content and lane
-identifiers, never from `deployment_id`. Buckets are per deployment and named
-in the `deployments` row, which keeps its identity.
+**Object-store paths.** Most keys are built from document, content and lane
+identifiers. The knowledge planner and writer transcript keys include the
+deployment ID (`<prefix>/<deployment_id>/…`) and are stored as locators; they
+keep that format, with the ID from the deployment context. Buckets are per
+deployment and named in the `deployments` row, which keeps its identity.
 
 **Persisted identities derived from it.** Some stored values are computed
 from the deployment ID: the forget `source_identity_hash`, the deterministic
@@ -87,13 +98,24 @@ the deployment's settings.
 
 **Advisory locks.** Lock keys such as `f"{deployment_id}:identity-epoch"`
 include the deployment ID. PostgreSQL scopes advisory locks to the database,
-so the prefix adds nothing; all holders change together in one release.
+so the prefix adds nothing to a transaction-scoped lock, which cannot outlive
+the switch: the migration waits for open transactions, and afterwards a
+previous-release statement fails. A session-held lock can outlive it: corpus
+publication, the knowledge commit lease, the fact-label locks and the D140
+belief watermark hold one across object-store, git or provider calls. Those
+keys keep their text with the ID, and so does the transaction lock that shares
+the belief key, so a previous-release holder still excludes the new release.
 
 **UMC native capture.** `infra/capture/native/*` in UMC holds the released
 schema definition: the relation list and a digest of the engine's
 `catalog_contract.py`. No file names `deployment_id`, but the digest changes
 with the catalog contract, and the pin-update workflow regenerates these
-files. UMC also binds `deployment_id` in console SQL
+files. In the engine, `storage_capture_guard.py` and `storage_capture_catalog.py`
+pin the Alembic head and the catalog reader selects the column; the
+implementation moves the pins, rewrites the reader and regenerates the capture
+fixtures and profile. As after every migration (D152), capture pauses while
+Alembic runs and resumes once the new guard, reader and profile are installed.
+UMC also binds `deployment_id` in console SQL
 (`web/src/lib/memory/memoryQueries.ts`) and a provisioning check; both change
 in the same pin update.
 
@@ -104,13 +126,19 @@ has no customers; the shipped examples are re-authored.
 **Rollout.** UMC migrates every Project database before it replaces the
 serving code. In that window the previous release's statements name a column
 that no longer exists and fail; their transactions roll back and the work is
-retried by the new release. D160 forbids this for an ordinary release; D182
+retried by the new release. A previous-release process in the middle of
+object-store or provider I/O keeps its session-held lock until its next
+statement fails, so the new release cannot run the same exclusive work
+beside it; an object it wrote is left unreferenced, as after any failed
+attempt. No stop step is needed. D160 forbids this for an ordinary release; D182
 takes the same exception D167 took, for the same reason (no production
 customer).
 
 **Verdict: go.** Nothing physical depends on the column, and every real use
 of the deployment's identity can read it from settings or the `deployments`
-row.
+row. The one guarantee the column gave for free, that a context pointed at the
+wrong database finds nothing of its own, becomes an explicit per-context
+check.
 
 ## 3. Alternatives considered
 
@@ -132,8 +160,13 @@ One Alembic revision on top of the head at merge time, in one transaction:
 
 1. Refuse when `deployments` has more than one row; then add
    `CREATE UNIQUE INDEX deployments_one_row ON deployments ((true))`.
-2. Record the owner and grants of every view and function that will be
-   dropped, then drop them (views dependents first).
+2. Record the owner and grants of every view and of every function that will
+   be rewritten, then drop the views (dependents first) and the functions
+   whose signature or result changes. No trigger depends on those: PostgreSQL
+   does not track calls inside a function body. The trigger functions keep
+   their signatures and are replaced in place in step 9 with
+   `CREATE OR REPLACE`, so their triggers (the deferred D140 scope triggers,
+   the document-binding trigger, the saved-query immutability trigger) stay.
 3. Drop every foreign key that includes `deployment_id`.
 4. `ALTER TABLE … DROP COLUMN deployment_id` on every table and partition
    template. PostgreSQL drops the primary keys, unique keys and indexes that
@@ -151,8 +184,9 @@ One Alembic revision on top of the head at merge time, in one transaction:
    `ix_documents_live ON documents (deployment_id) WHERE deleted_at IS NULL`)
    indexes the table's primary key under the same predicate. An index that
    becomes identical to a key or to another index is not recreated.
-9. Recreate the functions and views from their new authored DDL and restore
-   the recorded owners and grants. View definitions are collected into this
+9. Recreate the views and then the functions from their new authored DDL and
+   restore the recorded owners and grants, including the revocation of
+   `EXECUTE` from `PUBLIC` where the old function had it. View definitions are collected into this
    one migration, which becomes the authored source the query-space manifest
    reads.
 

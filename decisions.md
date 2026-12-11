@@ -11525,17 +11525,20 @@ each is marked in its entry.
 **Analysis.** [Dropping the constant deployment_id](plan/analysis/drop_deployment_id_20261211.md).
 **Plan.** [Delivery plan](plan/plans/drop_deployment_id.md).
 
-**Context.** Under D68 one PostgreSQL database holds exactly one deployment,
-and D69's bootstrap already refuses a second one. D68 still kept
+**Context.** Under D68 one PostgreSQL database holds exactly one deployment.
+Self-host setup refuses a second one, although the bootstrap API still
+accepted one when not asked to refuse, and a few tests used that to put two
+deployments in one database. D68 still kept
 `deployment_id` on 98 tables as a "stable identity and defense in depth": every
 row repeats the same 16-byte value, 34 primary keys and 37 unique keys start
 with it, 140 foreign keys are composite only because of it, and 175 indexes
 lead with it. It guards nothing, because no other deployment's rows can be in
 the same database. It does cost:
 
-- **Reads.** An index that leads with `deployment_id` only serves a query that
-  binds it. A query written without it, for example by a customer's agent
-  writing its own SQL against `memory_v1`, loses the index order and scans.
+- **Reads.** A query that does not bind the column, for example a customer's
+  agent writing its own SQL against `memory_v1`, cannot use an index that
+  leads with it for ordering or pagination, and its filters on the following
+  columns fall back to a skip scan or a full scan.
   UMC #1648 had to add `deployment_id = $1` to the console's document list to
   keep it bounded.
 - **Storage.** An extra 16-byte key in every row and every index entry.
@@ -11557,24 +11560,38 @@ attributes), so this is the cheapest moment to remove it.
    `perimeter_state`, `saved_query_registry_state`,
    `surface_cost_meter_state`, `identity_convergence_generations`) are keyed by
    a `singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton)` column
-   instead.
+   instead. Bootstrap refuses a deployment ID other than the stored one in
+   every call; its `sole_deployment` switch goes.
 2. **Where the deployment's identity is still real**, it comes from the
    deployment's settings or its `deployments` row, never from a data row:
    - routing in a host that serves several deployments from one process (D147:
      `EngineSettings`, `deployment_context`, `run_task`, `TaskQueuePort`
      announcements);
-   - the startup check that the engine is connected to its own database;
+   - the check that a deployment context is connected to its own database.
+     Each context (D147's `SelfHostProfile`) reads the `deployments` row once,
+     before it serves its first request or claims its first task, and refuses
+     to serve when the row carries a different ID. This replaces the per-row
+     comparison `run_task` makes today, so a host that hands a context the
+     wrong database gets an error, not another deployment's data;
    - telemetry, metering and cost export, which report which deployment they
      describe;
-   - object-store buckets, which the `deployments` row names;
+   - object-store buckets, which the `deployments` row names, and the object
+     keys that include the ID today (the knowledge planner and writer
+     transcript keys). Their format and stored locators stay;
    - persisted identifiers derived from it, such as the forget source identity
      hash and the deterministic discard, canary and identity-slot IDs. Their
      inputs stay the same, so stored values keep matching;
    - UMC's control plane, which keeps `deployment_id` as its own key.
 3. **Everything else stops carrying it.** Engine SQL no longer binds or joins
    on it, and Python functions that only passed it to the database lose the
-   parameter. Advisory-lock keys drop the deployment prefix, because
-   PostgreSQL advisory locks are already scoped to one database.
+   parameter. Transaction-scoped advisory-lock keys drop the deployment
+   prefix, because PostgreSQL advisory locks are already scoped to one
+   database. Session-held locks, which span object-store, git or model-provider
+   calls (corpus publication, the knowledge commit lease, the fact-label locks
+   and the D140 belief watermark), keep their key text with the ID, and so
+   does any transaction lock that shares a key with one. A previous-release
+   process that still holds such a lock during the switch therefore still
+   excludes this release (item 6).
 4. **Public contract.** Every `memory_v1` view loses its `deployment_id`
    column; their row and join keys lose it too. The `memory_v1` functions
    (`effective_intervals`, `versions_in_scope`, `fact_in_scope_support`,
@@ -11600,9 +11617,14 @@ attributes), so this is the cheapest moment to remove it.
 6. **Rollout is a direct switch (D160 exception).** As with D167, the
    previous release does not work against the new schema: between the
    migration and the new serving code, its reads and writes fail and its work
-   is retried by the new release. This is acceptable only because the engine
-   has no production customer. The release is 0.23.0 and its changelog opens
-   with a breaking-change warning.
+   is retried by the new release. The migration waits for the previous
+   release's open transactions. A previous-release process in the middle of
+   object-store or provider I/O fails at its next statement; until then its
+   session-held lock (item 3) keeps this release from the same work, and an
+   object it wrote is left unreferenced, as after any failed attempt. No stop
+   step is needed. This is acceptable only because the engine has no
+   production customer. The release is 0.23.0 and its changelog opens with a
+   breaking-change warning.
 
 **Alternatives.**
 
@@ -11620,5 +11642,6 @@ one deployment by construction instead of by convention. Tests that put two
 deployments into one database to prove they cannot see each other are
 removed: that topology no longer exists, and D147's two-database test still
 proves separation. Saved queries that name the removed column fail
-revalidation and must be saved again. The binding designs drop the column from
-their DDL and examples in the implementation pull request.
+revalidation and must be saved again. The query-space design changes with this
+decision. The schema design's DDL listings are regenerated from the migrated
+catalog in the implementation pull request, so they match what ships.

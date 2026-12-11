@@ -87,8 +87,8 @@ D54, D80, and D87 remain controlling.*
    `supports` or `contradicts` stance. `support_state` is exactly `current` or
    `withdrawn`; `withdrawn` comes only from the open processing-driven
    `support_withdrawn` review state. A zero count MUST NOT manufacture it.
-7. **The graph is first-class and live.** Deployment-keyed invariant node and
-   edge views are the graph. A server-owned relational join over the edge views
+7. **The graph is first-class and live.** Invariant node and edge views are
+   the graph. A server-owned relational join over the edge views
    implements the one-hop neighborhood. Public bounded
    `graph_path` and `graph_neighborhood` functions, plus typed graph operations,
    use work-bounded recursive SQL from depth two and for shortest traversal.
@@ -471,7 +471,8 @@ silently added to an assured response.
 
 `memory_v1` is the only schema on the query role's `search_path` besides
 `pg_catalog`. The relation set below is exhaustive for v1. Every row has a
-non-null `deployment_id`; every identifier join uses `(deployment_id, id)`;
+non-null key; every identifier join uses the identifier alone (D182: a
+database holds one deployment, so no row repeats its ID);
 UUIDs use `uuid`, instants use `timestamptz`, counts use non-negative `bigint`,
 structured open fields use `jsonb`, and finite vocabularies use manifest-bound
 text enums. Summaries, profiles, location headers, and page summaries are
@@ -479,34 +480,34 @@ labeled orientation text, never evidence.
 
 | View | Row grain and key | Required semantics |
 |---|---|---|
-| `documents_live` | one live document lineage; `(deployment_id, doc_id)` | Current version/representation coordinates, source identity, D55 mode, origin and source clocks; deleted lineages absent |
-| `document_versions_visible` | one visible version of a live lineage; `(deployment_id, version_id)` | Stable `doc_id`, version number/hash, representation, status, ingest/supersession clocks, `is_current_version`; tombstoned versions absent |
-| `sections_live` | one section in a current ready representation; `(deployment_id, section_id)` | Parent/path, block/character/page ranges, title/role/ordinal, orientation summary, D140 `section_key`, `own_content_hash`, `subtree_content_hash` (NULL until backfilled) |
-| `chunks_live` | one chunk coordinate in a current ready representation; `(deployment_id, chunk_id)` | Metadata only: document/version/representation/section, ordinals/ranges, content and embedding-text hashes, D80 location facts/header/policy/embedder generations, D140 `text_origin_at`; no authoritative body column |
-| `chunks_all_versions_live` | one chunk coordinate in the current ready representation of any non-deleted ready version of a live lineage (D140); `(deployment_id, chunk_id)` | Same columns as `chunks_live`; the relation time-scoped reads select from through `versions_in_scope` |
-| `document_effective_periods_live` | one currently known declared effective period (D140); `(deployment_id, period_id)` | The current-belief projection's periodised rows: lineage, version, `effective_from`, derived `effective_until` (declared end, else the next declared start in the lineage), `until_declared`; live lineages and non-deleted versions of any processing status |
-| `claims_live` | one current-testimony claim; `(deployment_id, claim_id)` | Claim/source text and anchors, attribution, asserted clock, immutable D41 claim-validity fields, audit state, source handle |
-| `claims_visible_history` | one historically visible claim with surviving lineage; `(deployment_id, claim_id)` | Same claim fields plus `is_current_testimony`; name and comment forbid current-fact interpretation |
-| `claim_occurrences_live` | one current claim occurrence; `(deployment_id, claim_id, chunk_id, derivation_kind)` | Explicit claim-to-chunk/version/representation/section association and source locators |
-| `testimony_currency_events_visible` | one visible D54 transition; `(deployment_id, event_id)` | Claim/lineage/basis/reconciliation coordinates, transition direction/reason and occurrence time; forgotten lineages absent |
-| `entities_current` | one externally visible survivor entity; `(deployment_id, entity_id)` | Type/name/profile orientation and live mention summary; degree is computed on demand from live relation adjacency and is not a column; derived entities without surviving provenance absent |
-| `entity_aliases_current` | one current alias-to-survivor mapping; `(deployment_id, alias_id)` | Source and survivor IDs, normalized alias, provenance/confidence and clocks |
-| `mentions_live` | one mention in current content; `(deployment_id, mention_id)` | Exact document/chunk/claim anchors, nullable resolution, survivor identity, method/confidence; unresolved mentions remain visible |
-| `identity_events_visible` | one visible resolution/merge/split event; `(deployment_id, object_kind, event_id)` | Participants, outcome/method/confidence, supersession state and decision clock; source-only forgotten events absent |
-| `entity_document_mentions` | one survivor entity × live document; `(deployment_id, entity_id, doc_id)` | Exact live mention count and first/last mention clocks |
-| `tags_current` | one registered tag (D156); `(deployment_id, tag_id)` | Name as declared, description and clocks; [document tags design §5](document_tags_design.md#5-storage) |
-| `document_tags_live` | one tag assignment on a live lineage (D156); `(deployment_id, doc_id, tag_id)` | Current tag name and `assigned_at`; deleted lineages absent |
-| `facts_visible_history` | one historically visible relation or observation; `(deployment_id, fact_kind, fact_id)` | Raw valid/transaction clocks, subject/predicate/object or statement/label, contradiction group, `evidence_count_current`, `contradict_count_current`, and `support_state_current`; manifest comments state these are live current-testimony values, not historical reconstructions; at least one surviving historical provenance lineage |
-| `facts_current` | one currently valid relation or observation; `(deployment_id, fact_kind, fact_id)` | §3.3 D41 predicate, one shared `evaluated_at`, D54 counts/support state; does **not** apply the D140 evidence gate (combine with `fact_in_scope_support` to exclude facts supported only by text not in force) |
-| `fact_claim_evidence_live` | one current claim-to-fact association; `(deployment_id, fact_kind, fact_id, claim_id, stance)` | Stance is exactly `supports` or `contradicts`, matching shipped `evidence_stance`/`FactEvidence.stance`; claim-validity fields and source handle; current testimony and live lineage only |
-| `evidence_lineage` | one fact × current-testimony document lineage × stance; `(deployment_id, fact_kind, fact_id, doc_id, stance)` | Stance is exactly `supports` or `contradicts`; claim count is descriptive only; representative claim and assertion range; this view is the sole public input for D54 counts |
-| `contradiction_members_current` | one current contradiction-group member; `(deployment_id, contradiction_group, fact_kind, fact_id)` | Member clocks/counts/support state and shared evaluation instant; SQL callers can still select one side, so QueryResult disclaims completeness |
-| `graph_edges_current` | one current relation edge; `(deployment_id, relation_id)` | Survivor endpoints, predicate/label, D41 clocks, contradiction group, D54 counts/state, shared evaluation instant |
-| `graph_edges_visible_history` | one historically visible relation edge; `(deployment_id, relation_id)` | Survivor endpoints, raw valid/transaction clocks, `evidence_count_current`, `contradict_count_current`, and `support_state_current`; manifest comments state these are live current-testimony values, not historical reconstructions; surviving historical provenance required |
-| `document_crossrefs_live` | one live, resolved reference made by a live source version; `(deployment_id, crossref_id)` | Both endpoint lineages live; source version and section key, target lineage and section key, kind, binding, origin, opaque `source_label`, `change_effective_from` (amends), bounded context, creation clock (D140); rows of non-active generations and unresolved rows are absent; target identity text and raw citation are never exposed |
-| `changes_visible` | one externally visible change event; `(deployment_id, object_kind, event_id)` | Referenced object remains visible; deletion events and labels cannot become a tombstone side channel |
-| `pages_live` | one visible K artifact; `(deployment_id, artifact_id)` | Kind/path, orientation summary, compilation clock, stale/status/open-flag/redaction state; compiled grain only |
-| `page_evidence_visible` | one visible K artifact-to-target association; `(deployment_id, artifact_id, role, target_kind, target_id)` | Target passes its own visibility gate; chunk hash is a locator, not an authorization bypass |
+| `documents_live` | one live document lineage; `doc_id` | Current version/representation coordinates, source identity, D55 mode, origin and source clocks; deleted lineages absent |
+| `document_versions_visible` | one visible version of a live lineage; `version_id` | Stable `doc_id`, version number/hash, representation, status, ingest/supersession clocks, `is_current_version`; tombstoned versions absent |
+| `sections_live` | one section in a current ready representation; `section_id` | Parent/path, block/character/page ranges, title/role/ordinal, orientation summary, D140 `section_key`, `own_content_hash`, `subtree_content_hash` (NULL until backfilled) |
+| `chunks_live` | one chunk coordinate in a current ready representation; `chunk_id` | Metadata only: document/version/representation/section, ordinals/ranges, content and embedding-text hashes, D80 location facts/header/policy/embedder generations, D140 `text_origin_at`; no authoritative body column |
+| `chunks_all_versions_live` | one chunk coordinate in the current ready representation of any non-deleted ready version of a live lineage (D140); `chunk_id` | Same columns as `chunks_live`; the relation time-scoped reads select from through `versions_in_scope` |
+| `document_effective_periods_live` | one currently known declared effective period (D140); `period_id` | The current-belief projection's periodised rows: lineage, version, `effective_from`, derived `effective_until` (declared end, else the next declared start in the lineage), `until_declared`; live lineages and non-deleted versions of any processing status |
+| `claims_live` | one current-testimony claim; `claim_id` | Claim/source text and anchors, attribution, asserted clock, immutable D41 claim-validity fields, audit state, source handle |
+| `claims_visible_history` | one historically visible claim with surviving lineage; `claim_id` | Same claim fields plus `is_current_testimony`; name and comment forbid current-fact interpretation |
+| `claim_occurrences_live` | one current claim occurrence; `(claim_id, chunk_id, derivation_kind)` | Explicit claim-to-chunk/version/representation/section association and source locators |
+| `testimony_currency_events_visible` | one visible D54 transition; `event_id` | Claim/lineage/basis/reconciliation coordinates, transition direction/reason and occurrence time; forgotten lineages absent |
+| `entities_current` | one externally visible survivor entity; `entity_id` | Type/name/profile orientation and live mention summary; degree is computed on demand from live relation adjacency and is not a column; derived entities without surviving provenance absent |
+| `entity_aliases_current` | one current alias-to-survivor mapping; `alias_id` | Source and survivor IDs, normalized alias, provenance/confidence and clocks |
+| `mentions_live` | one mention in current content; `mention_id` | Exact document/chunk/claim anchors, nullable resolution, survivor identity, method/confidence; unresolved mentions remain visible |
+| `identity_events_visible` | one visible resolution/merge/split event; `(object_kind, event_id)` | Participants, outcome/method/confidence, supersession state and decision clock; source-only forgotten events absent |
+| `entity_document_mentions` | one survivor entity × live document; `(entity_id, doc_id)` | Exact live mention count and first/last mention clocks |
+| `tags_current` | one registered tag (D156); `tag_id` | Name as declared, description and clocks; [document tags design §5](document_tags_design.md#5-storage) |
+| `document_tags_live` | one tag assignment on a live lineage (D156); `(doc_id, tag_id)` | Current tag name and `assigned_at`; deleted lineages absent |
+| `facts_visible_history` | one historically visible relation or observation; `(fact_kind, fact_id)` | Raw valid/transaction clocks, subject/predicate/object or statement/label, contradiction group, `evidence_count_current`, `contradict_count_current`, and `support_state_current`; manifest comments state these are live current-testimony values, not historical reconstructions; at least one surviving historical provenance lineage |
+| `facts_current` | one currently valid relation or observation; `(fact_kind, fact_id)` | §3.3 D41 predicate, one shared `evaluated_at`, D54 counts/support state; does **not** apply the D140 evidence gate (combine with `fact_in_scope_support` to exclude facts supported only by text not in force) |
+| `fact_claim_evidence_live` | one current claim-to-fact association; `(fact_kind, fact_id, claim_id, stance)` | Stance is exactly `supports` or `contradicts`, matching shipped `evidence_stance`/`FactEvidence.stance`; claim-validity fields and source handle; current testimony and live lineage only |
+| `evidence_lineage` | one fact × current-testimony document lineage × stance; `(fact_kind, fact_id, doc_id, stance)` | Stance is exactly `supports` or `contradicts`; claim count is descriptive only; representative claim and assertion range; this view is the sole public input for D54 counts |
+| `contradiction_members_current` | one current contradiction-group member; `(contradiction_group, fact_kind, fact_id)` | Member clocks/counts/support state and shared evaluation instant; SQL callers can still select one side, so QueryResult disclaims completeness |
+| `graph_edges_current` | one current relation edge; `relation_id` | Survivor endpoints, predicate/label, D41 clocks, contradiction group, D54 counts/state, shared evaluation instant |
+| `graph_edges_visible_history` | one historically visible relation edge; `relation_id` | Survivor endpoints, raw valid/transaction clocks, `evidence_count_current`, `contradict_count_current`, and `support_state_current`; manifest comments state these are live current-testimony values, not historical reconstructions; surviving historical provenance required |
+| `document_crossrefs_live` | one live, resolved reference made by a live source version; `crossref_id` | Both endpoint lineages live; source version and section key, target lineage and section key, kind, binding, origin, opaque `source_label`, `change_effective_from` (amends), bounded context, creation clock (D140); rows of non-active generations and unresolved rows are absent; target identity text and raw citation are never exposed |
+| `changes_visible` | one externally visible change event; `(object_kind, event_id)` | Referenced object remains visible; deletion events and labels cannot become a tombstone side channel |
+| `pages_live` | one visible K artifact; `artifact_id` | Kind/path, orientation summary, compilation clock, stale/status/open-flag/redaction state; compiled grain only |
+| `page_evidence_visible` | one visible K artifact-to-target association; `(artifact_id, role, target_kind, target_id)` | Target passes its own visibility gate; chunk hash is a locator, not an authorization bypass |
 
 The fact relations share three private PostgreSQL authorities which are not
 caller-reachable and are not additions to the 24-relation public surface.
@@ -589,8 +590,7 @@ this form, specialized to its coordinates:
 
 ```sql
 JOIN spine.documents AS d
-  ON d.deployment_id = x.deployment_id
- AND d.doc_id = x.doc_id
+  ON d.doc_id = x.doc_id
  AND d.deleted_at IS NULL
 ```
 
@@ -607,7 +607,7 @@ and MUST NOT reintroduce the legacy LEFT JOIN orphan branch.
 | Public views | Apply the full live lineage/version/representation chain before projection or aggregation |
 | SQL helpers | Read only invariant-bearing public views or equivalent private subqueries covered by the same tests |
 | PostgreSQL P1 SRFs | Nominate from the `chunk_search` or in-row embedding index and confirm with target-specific authority joins/predicates in one transaction snapshot, continuing until `k` eligible rows or a disclosed stop (D142), before exposing rows |
-| Fixed one-hop read | Join only invariant-bearing deployment-keyed graph edge views at the caller's statement clock; exclude the anchor as its own neighbor |
+| Fixed one-hop read | Join only invariant-bearing graph edge views at the caller's statement clock; exclude the anchor as its own neighbor |
 | Recursive graph helpers | Apply authority predicates during expansion and drop a path as one unit when any member fails |
 | Saved queries and assured operations | Execute through the same role/views/helpers; no cached result rows bypass confirmation |
 | Counts | Equal the distinct lineages in `evidence_lineage` after liveness/current-testimony filtering; a view may read a stored count only under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)'s maintenance contract, never an unmaintained cached count |
@@ -720,12 +720,12 @@ optimization.
 | `fetch_chunk_bodies` | `(chunk_ids uuid[])` → `input_ordinal`, confirmed `chunk_id`, current document/version/representation/section coordinate, source/embedding hashes, separately labeled `source_text` and D80 `location_header`, policy/embedder generations, and freshness columns; no nomination or ranking columns |
 | `semantic_facts` | `(query text, k int, filters jsonb DEFAULT '{}')` → confirmed `(fact_kind, fact_id)`, rank, score, channel and current embedding/freshness columns; confirmation is against the requested current/history fact authority |
 | `semantic_entities` | `(query text, k int, filters jsonb DEFAULT '{}')` → description/profile-vector search over the existing canonical entity/profile row, returning authority-confirmed survivor `entity_id`, entity type/name/profile orientation fields, rank, score, channel and current embedding/freshness columns; confirmation is against `entities_current` in the request's snapshot (D142). The scored entity-nomination method does not exist on the shared P1 port today and is ADDED by this change (the port exposes only id-addressed `entity_vectors`), parallel to the lexical score extension |
-| `graph_neighborhood` | `(deployment_id uuid, start_entity_id uuid, max_depth int DEFAULT 2, predicates text[] DEFAULT NULL, valid_at timestamptz DEFAULT NULL, believed_at timestamptz DEFAULT NULL, max_results int DEFAULT 100, expansion_budget int DEFAULT 2000, frontier_budget int DEFAULT 1000, time_budget_ms int DEFAULT 1000)` → deterministic complete path rows plus exactly one terminal status row. Every row has `row_kind`; the status carries `truncated`, `truncation_reason`, `examined_edges`, `returned_paths`, and every effective depth/work/result/time budget |
-| `graph_path` | `(deployment_id uuid, from_entity_id uuid, to_entity_id uuid, max_depth int DEFAULT 4, predicates text[] DEFAULT NULL, valid_at timestamptz DEFAULT NULL, believed_at timestamptz DEFAULT NULL, max_paths int DEFAULT 3, expansion_budget int DEFAULT 2000, frontier_budget int DEFAULT 1000, time_budget_ms int DEFAULT 1000)` → zero or more deterministic complete **equal-length shortest-tier** path rows plus the same terminal status; it never returns longer paths after a target-bearing level |
-| `versions_in_scope` | `(deployment_id uuid, mode text, at timestamptz DEFAULT NULL, range_start timestamptz DEFAULT NULL, range_end timestamptz DEFAULT NULL, evaluated_at timestamptz DEFAULT now(), believed_at timestamptz DEFAULT NULL, doc_ids uuid[] DEFAULT NULL)` → `(doc_id, version_id, representation_id, effective_from, effective_until)`: the non-deleted ready versions a D140 time scope selects — versions in force under `current`/`at`/`overlap`/`history` for periodised lineages, the served version for every other live lineage. Without `believed_at` it reads the current-belief projection (optionally restricted to `doc_ids`); with `believed_at`, `doc_ids` is required and the declaration and mode ledgers are evaluated as known then for those lineages only |
-| `effective_intervals` | `(deployment_id uuid, doc_ids uuid[], believed_at timestamptz DEFAULT now())` → `(doc_id, version_id, period_id, effective_from, effective_until, until_declared)`: D140 derived in-force intervals, as known at `believed_at`, of every non-deleted version of the given lineages, whatever its processing status (bounded by the caller's lineage list) |
-| `fact_in_scope_support` | `(deployment_id uuid, fact_kind text, fact_id uuid, mode text, at timestamptz DEFAULT NULL, range_start timestamptz DEFAULT NULL, range_end timestamptz DEFAULT NULL, evaluated_at timestamptz DEFAULT now(), believed_at timestamptz DEFAULT NULL)` → boolean: the D140 evidence gate — at least one supporting claim occurs in a version the scope selects or in an undeclared lineage |
-| `graph_citation_path` | `(deployment_id uuid, from_doc_id uuid, to_doc_id uuid, max_depth int DEFAULT 6, max_paths int DEFAULT 3, expansion_budget int DEFAULT 2000, frontier_budget int DEFAULT 1000, time_budget_ms int DEFAULT 1000)` → zero or more deterministic complete equal-length shortest-tier directed citation paths plus the same terminal status; citation follows only `from_doc_id → to_doc_id` and has current structural semantics |
+| `graph_neighborhood` | `(start_entity_id uuid, max_depth int DEFAULT 2, predicates text[] DEFAULT NULL, valid_at timestamptz DEFAULT NULL, believed_at timestamptz DEFAULT NULL, max_results int DEFAULT 100, expansion_budget int DEFAULT 2000, frontier_budget int DEFAULT 1000, time_budget_ms int DEFAULT 1000)` → deterministic complete path rows plus exactly one terminal status row. Every row has `row_kind`; the status carries `truncated`, `truncation_reason`, `examined_edges`, `returned_paths`, and every effective depth/work/result/time budget |
+| `graph_path` | `(from_entity_id uuid, to_entity_id uuid, max_depth int DEFAULT 4, predicates text[] DEFAULT NULL, valid_at timestamptz DEFAULT NULL, believed_at timestamptz DEFAULT NULL, max_paths int DEFAULT 3, expansion_budget int DEFAULT 2000, frontier_budget int DEFAULT 1000, time_budget_ms int DEFAULT 1000)` → zero or more deterministic complete **equal-length shortest-tier** path rows plus the same terminal status; it never returns longer paths after a target-bearing level |
+| `versions_in_scope` | `(mode text, at timestamptz DEFAULT NULL, range_start timestamptz DEFAULT NULL, range_end timestamptz DEFAULT NULL, evaluated_at timestamptz DEFAULT now(), believed_at timestamptz DEFAULT NULL, doc_ids uuid[] DEFAULT NULL)` → `(doc_id, version_id, representation_id, effective_from, effective_until)`: the non-deleted ready versions a D140 time scope selects — versions in force under `current`/`at`/`overlap`/`history` for periodised lineages, the served version for every other live lineage. Without `believed_at` it reads the current-belief projection (optionally restricted to `doc_ids`); with `believed_at`, `doc_ids` is required and the declaration and mode ledgers are evaluated as known then for those lineages only |
+| `effective_intervals` | `(doc_ids uuid[], believed_at timestamptz DEFAULT now())` → `(doc_id, version_id, period_id, effective_from, effective_until, until_declared)`: D140 derived in-force intervals, as known at `believed_at`, of every non-deleted version of the given lineages, whatever its processing status (bounded by the caller's lineage list) |
+| `fact_in_scope_support` | `(fact_kind text, fact_id uuid, mode text, at timestamptz DEFAULT NULL, range_start timestamptz DEFAULT NULL, range_end timestamptz DEFAULT NULL, evaluated_at timestamptz DEFAULT now(), believed_at timestamptz DEFAULT NULL)` → boolean: the D140 evidence gate — at least one supporting claim occurs in a version the scope selects or in an undeclared lineage |
+| `graph_citation_path` | `(from_doc_id uuid, to_doc_id uuid, max_depth int DEFAULT 6, max_paths int DEFAULT 3, expansion_budget int DEFAULT 2000, frontier_budget int DEFAULT 1000, time_budget_ms int DEFAULT 1000)` → zero or more deterministic complete equal-length shortest-tier directed citation paths plus the same terminal status; citation follows only `from_doc_id → to_doc_id` and has current structural semantics |
 
 Graph data rows repeat the invocation's final `truncated`,
 `truncation_reason`, `examined_edges`, and `returned_paths` values so a raw
@@ -1011,23 +1011,16 @@ behavior cross-reference the §7 failure matrix.
 
 ### 4.2 Ownership, tenancy, and trust boundaries
 
-D68 physical database-/schema-per-deployment routing is the PRIMARY tenancy
+D68 physical database-per-deployment routing is the PRIMARY tenancy
 boundary. The gateway authenticates a principal, resolves exactly one
 deployment, and pool checkout selects that deployment's database and a
 deployment-bound login role. SQL text and parameters never choose deployment.
 
 The typed graph surface uses the same deployment-bound PostgreSQL connection.
-Every traversal takes `deployment_id` as its required first argument and every
-graph view key/reference includes it, but caller SQL cannot choose another
-deployment or read the private graph views. There is no graph file, reader cache,
-snapshot path, attachment, or URI to select.
-
-The AST binder requires that first argument to be the reserved authenticated
-deployment parameter; a literal, caller-owned parameter, missing binding, or
-value unequal to the authenticated deployment fails with the public
-`invalid_parameter` code before function execution and performs no graph
-access. It never becomes a successful empty result that could be mistaken for
-“no neighbors.”
+Under D182 no traversal takes a deployment argument and no graph view key or
+reference carries one: the connection's database is the deployment, and caller
+SQL cannot reach another database or read the private graph views. There is no
+graph file, reader cache, snapshot path, attachment, or URI to select.
 
 The role split is fixed:
 
@@ -1088,7 +1081,7 @@ at the start of the request and the P1 adapter's ranked-read context imports it
 statement.
 
 The adversarial CI suite runs under the real query and graph roles. It MUST
-cover two deployments with distinguishable sentinels; direct qualification,
+cover two deployments, each in its own database, with distinguishable sentinels; direct qualification,
 CTEs, subqueries, unions, lateral joins, casts, error messages, global lookup
 joins, function indirection, recursive queries, saved queries, malicious P1
 IDs, malicious graph UUIDs, tombstoned bodies, and A→B→A pool reuse. It also fuzzes at
@@ -1229,11 +1222,11 @@ The registry has a stable identity row and immutable versions:
 
 ```text
 saved_queries(
-  deployment_id, query_id, namespace, name, description, owner_principal,
+  query_id, namespace, name, description, owner_principal,
   origin, created_at, disabled_at, latest_version
 )
 saved_query_versions(
-  deployment_id, query_id, version, sql, query_hash,
+  query_id, version, sql, query_hash,
   parameter_schema, declared_result_schema, declared_interpretation,
   query_space_major, validated_surface_manifest_hash, default_limits,
   status, assurance, author_principal, approver_principal,
@@ -1241,7 +1234,7 @@ saved_query_versions(
 )
 ```
 
-`(deployment_id, namespace, name)` and `(deployment_id, query_id, version)` are
+`(namespace, name)` and `(query_id, version)` are
 unique. Versions are append-only; edits create a version. Status is `draft`,
 `pending_revalidation`, `active`, `deprecated`, `disabled`, or `broken`. Origin
 is `human`, `agent`, `import`, or `shipped_example`. Assurance is
@@ -1383,7 +1376,7 @@ to the current testimony that supports or contradicts it.
 SELECT f.*, e.claim_id, e.stance, e.source_handle
 FROM facts_current AS f
 JOIN fact_claim_evidence_live AS e
-  USING (deployment_id, fact_kind, fact_id)
+  USING (fact_kind, fact_id)
 ORDER BY f.fact_kind, f.fact_id, e.stance, e.claim_id;
 ```
 
@@ -1404,12 +1397,11 @@ SELECT f.fact_kind, f.fact_id, f.predicate,
        d.doc_id
 FROM facts_current AS f
 JOIN fact_claim_evidence_live AS e
-  USING (deployment_id, fact_kind, fact_id)
+  USING (fact_kind, fact_id)
 JOIN claims_live AS c
-  USING (deployment_id, claim_id)
+  USING (claim_id)
 JOIN documents_live AS d
-  ON d.deployment_id = c.deployment_id
- AND d.doc_id = c.doc_id
+  ON d.doc_id = c.doc_id
 WHERE f.fact_id = $1::uuid
 ORDER BY e.stance, c.asserted_at DESC, d.doc_id, c.claim_id;
 ```
@@ -1420,20 +1412,20 @@ and does not silently rewrite adjudication:
 
 ```sql
 WITH ranked_testimony AS (
-  SELECT e.deployment_id, e.fact_kind, e.fact_id,
+  SELECT e.fact_kind, e.fact_id,
          e.claim_id, e.stance, c.claim_text, c.asserted_at,
          row_number() OVER (
-           PARTITION BY e.deployment_id, e.fact_kind, e.fact_id
+           PARTITION BY e.fact_kind, e.fact_id
            ORDER BY c.asserted_at DESC NULLS LAST, c.claim_id
          ) AS testimony_rank
   FROM fact_claim_evidence_live AS e
   JOIN claims_live AS c
-    USING (deployment_id, claim_id)
+    USING (claim_id)
 )
 SELECT f.*, r.claim_id, r.claim_text, r.asserted_at, r.stance
 FROM facts_current AS f
 JOIN ranked_testimony AS r
-  USING (deployment_id, fact_kind, fact_id)
+  USING (fact_kind, fact_id)
 WHERE r.testimony_rank = 1
   AND r.stance = 'contradicts';
 ```

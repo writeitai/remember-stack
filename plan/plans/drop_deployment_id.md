@@ -9,8 +9,9 @@ Board ticket `fd73567a-d89b-46ba-bb1a-9705e0a6228f`.
 1. **Design pull request.** D182, its markers in D41, D67, D68, D69, D90, D93,
    D102 and D160, the analysis, this plan, and the tenancy contract in
    [postgres_schema_design.md §0](../designs/postgres_schema_design.md#0-conventions)
-   and the clean-cut note in
-   [open_query_space_design.md §3.2](../designs/open_query_space_design.md).
+   and the query-space contract in
+   [open_query_space_design.md](../designs/open_query_space_design.md)
+   (view keys, function signatures, the graph-argument rule, examples).
 2. **Implementation pull request**, rebased on `main` immediately before it
    opens and again before it merges, so that every table and index that
    landed meanwhile is covered:
@@ -19,13 +20,19 @@ Board ticket `fd73567a-d89b-46ba-bb1a-9705e0a6228f`.
    - engine SQL and Python: no data-table statement binds or joins on
      `deployment_id`; functions that only passed it to the database lose the
      parameter; the deployment identity uses (D182 item 2) read settings or
-     the `deployments` row;
+     the `deployments` row; session-held advisory-lock keys and the
+     transcript object keys keep their text;
+   - each deployment context checks its database's `deployments` row once
+     before serving or claiming work; bootstrap loses `sole_deployment`;
    - `memory_v1` views and functions re-authored without the column, the
      query-space catalog and the checked-in manifest regenerated, shipped
      saved-query examples re-authored;
+   - the storage-capture head pins and catalog reader, their fixtures and
+     profile; the benchmark SQL (LoCoMo identity snapshot, D140 and P1
+     seeders);
    - `openapi.json`, the Python `remember` client, the TypeScript
-     `@rememberdev/client`, the docs site and the binding designs' DDL and
-     examples;
+     `@rememberdev/client`, the docs site and the schema design's DDL
+     listings;
    - tests: removed where they proved isolation between two deployments in one
      database; a schema test asserts that only `deployments` has the column.
    - Gates: `ruff format --check`, `ruff check`, `pyright`, the full PostgreSQL
