@@ -453,8 +453,11 @@ shapes and are listed for completeness.
 
 No shipped `examples.*` saved query is bounded in every case:
 
-- `chunks_hybrid_rrf` is bounded unless its semantic call drains the
-  vector cursor (`ef32fd87`).
+- `chunks_hybrid_rrf` grows before either channel searches: the bridge
+  finds the embedding generation in force by sorting live chunks on
+  `created_at` (`surfaces/query_sandbox/nomination.py:721`), an order no
+  chunk index supplies (`c7ecf141`). Every `semantic_chunks` call pays the
+  same. Its semantic call can also drain the vector cursor (`ef32fd87`).
 - `claims_hybrid_rrf` has the same exhaustion path. Under the sandbox's
   current settings, it also grows when the cursor fills normally: both of
   its channels confirm nominations against `claims_live` with
