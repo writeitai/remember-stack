@@ -518,6 +518,43 @@ def test_typescript_client_publishes_each_new_version_without_a_person() -> None
     )
     assert "paths: [packages/typescript-client/package.json]" in publish
     assert "workflows/typescript-client.yml/runs" in publish
+    # D179: only the push run that changed the version publishes. The release
+    # retry re-runs the released commit's push run, so the tarball and its
+    # provenance never come from a later main tip.
+    release = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert (
+        '-f "client_payload[source_sha]=${{ needs.prepare.outputs.source_sha }}"'
+        in release
+    )
+    assert "workflow_dispatch" not in publish
+    assert "github.event_name == 'push'" in publish
+    assert "github.event_name == 'repository_dispatch'" in publish
+    assert "SOURCE_SHA: ${{ github.event.client_payload.source_sha }}" in publish
+    assert '[[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]' in publish
+    assert '-f event=push -f head_sha="$SOURCE_SHA"' in publish
+    assert 'gh run rerun "$run_id"' in publish
+    assert "BEFORE_SHA: ${{ github.event.before }}" in publish
+    assert 'if [ "$version" = "$previous" ]; then' in publish
+    assert '-f head_sha="$GITHUB_SHA"' in publish
+    # Only the publishing job holds the concurrency group: a retry run or a
+    # push that publishes nothing never queues the re-run behind it.
+    _, publish_job = publish.split("\n  publish:\n", 1)
+    assert publish.count("group: typescript-client-npm-publish") == 1
+    assert "group: typescript-client-npm-publish" in publish_job
+    assert "queue: max" in publish_job
+    # A release version that lands after a higher SDK-only version still
+    # publishes, under superseded. latest follows the SDK version on the main
+    # tip, read from Git inside the queue rather than from npm's cached
+    # metadata, and is never passed explicitly, so npm's own older-version
+    # check stays in force too.
+    assert "fetch -q --depth=1 --no-tags" in publish_job
+    assert "FETCH_HEAD:packages/typescript-client/package.json" in publish_job
+    assert "tag_args=(--tag superseded)" in publish_job
+    assert '--provenance "${tag_args[@]}"' in publish_job
+    assert "--tag latest" not in publish
+    assert "tag=latest" not in publish
+    # The queue is held until npm serves the version it accepted.
+    assert 'version --prefer-online 2> /dev/null)" = "$version" ]' in publish_job
     assert "types: [release-completed]" in publish
     assert "https://pypi.org/pypi/remember/${python_version}/json" in publish
     assert "environment: npm-publish" in publish

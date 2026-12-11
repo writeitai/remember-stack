@@ -621,12 +621,14 @@ jobs:
             .env.example
             openapi.json
           fail_on_unmatched_files: true
+      # The npm publish retry re-runs the push run of exactly this source (D179).
       - name: Revisit main changes that arrived during publication
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
           gh api --method POST repos/${{ github.repository }}/dispatches
           -f event_type=release-completed
+          -f "client_payload[source_sha]=${{ needs.prepare.outputs.source_sha }}"
 
   notify-umc:
     name: Notify UMC dependency automation

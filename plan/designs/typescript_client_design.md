@@ -537,12 +537,26 @@ merging the reviewed release pull request is the only approval: no person
 starts a publish or approves it on npm. Each prepared engine release pull
 request also takes the next SDK patch version, because it changes the engine
 version that the CLI's `setup`, `doctor` and `mcp` commands run through
-`uvx remember==VERSION`. A push to `main` that changes the package version
-starts the workflow, and so do the release workflow's `release-completed`
-event and a manual run from `main`. The workflow skips a version npm already
-has, and waits while PyPI lacks the engine version the CLI runs, so npm never
-offers a CLI whose Python commands cannot install. It waits for the TypeScript
-client workflow to pass on the exact main commit before packing the artifact,
+`uvx remember==VERSION`. Under
+[D179](../../decisions.md#d179-only-the-push-run-that-changed-the-sdk-version-publishes-it),
+only the push run of the commit that changed the package version publishes it.
+The workflow skips a version npm already has, and waits while PyPI lacks the
+engine version the CLI runs, so npm never offers a CLI whose Python commands
+cannot install. At a release merge PyPI does not have the engine yet, so that
+run publishes nothing. The release workflow's `release-completed` event then
+names the released commit, and the publish workflow re-runs that commit's push
+run; a person retries a failed publish the same way. A re-run keeps its
+original commit, so a pull request merged during the release cannot put its
+changes into the released version number or into its provenance. A push that
+edits the manifest without changing the version publishes nothing. Publishes
+queue one at a time, none replaces another, and each holds the queue until npm
+serves its version. `latest` follows the SDK version on the `main` tip, read
+from Git inside the queue rather than from npm's cached metadata. A version
+below the tip still publishes, under the `superseded` dist-tag. Otherwise no tag
+is passed, so npm's own refusal to tag an older version `latest` also guards
+against moving `latest` back. The run
+waits for the TypeScript client workflow to pass on its exact main commit
+before packing the artifact,
 then publishes that artifact with provenance through npm trusted publishing.
 Build and pack run without access to the publish identity.
 The [delivery plan](../plans/typescript_client.md) gives the release order and

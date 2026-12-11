@@ -1,31 +1,66 @@
 name: Publish TypeScript client to npm
 
 # A new @rememberdev/client version on main reaches npm with no human step
-# (D178). It waits for PyPI to have the engine release its CLI runs, so the
-# release-completed event from release.yml retries it. Dispatch it to retry by
-# hand. npm trusted publishing binds this file name and the npm-publish
-# environment: rename neither without updating the npm package.
+# (D178, D179). Only the push run of the commit that changed the SDK version
+# publishes, so the checked commit, the tarball and its npm provenance are the
+# same commit. That run waits for PyPI to have the engine release its CLI runs:
+# release.yml's release-completed event names the released commit, and this
+# workflow re-runs that commit's push run. Retry by hand the same way, with
+# `gh run rerun`. npm trusted publishing binds this file name and the
+# npm-publish environment: rename neither without updating the npm package.
 on:
   push:
     branches: [main]
     paths: [packages/typescript-client/package.json]
   repository_dispatch:
     types: [release-completed]
-  workflow_dispatch:
 
 permissions: {}
-
-concurrency:
-  group: typescript-client-npm-publish
-  cancel-in-progress: false
 
 env:
   NODE_VERSION: '24.22.3'
 
 jobs:
+  retry:
+    name: Re-run the released commit's publish
+    if: >-
+      github.event_name == 'repository_dispatch'
+      && github.repository == 'writeitai/remember-stack' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Re-run the push run of the released commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.client_payload.source_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::release-completed must carry the released commit as client_payload.source_sha.'
+            exit 1
+          fi
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/typescript-client-publish.yml/runs"
+          run="$(gh api --method GET "$runs" -f branch=main -f event=push -f head_sha="$SOURCE_SHA" -F per_page=1 \
+            --jq '.workflow_runs[0] // empty | "\(.id) \(.status)"')"
+          if [ -z "$run" ]; then
+            echo "${SOURCE_SHA} changed no SDK manifest, so there is nothing to publish."
+            exit 0
+          fi
+          read -r run_id run_state <<< "$run"
+          if [ "$run_state" != completed ]; then
+            echo "::error::Run ${run_id} for ${SOURCE_SHA} is still ${run_state}; re-run it once it finishes."
+            exit 1
+          fi
+          gh run rerun "$run_id" --repo "$GITHUB_REPOSITORY"
+          echo "Re-ran https://github.com/${GITHUB_REPOSITORY}/actions/runs/${run_id} for ${SOURCE_SHA}."
+
   version:
     name: Find an unpublished version
-    if: github.repository == 'writeitai/remember-stack' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'push'
+      && github.repository == 'writeitai/remember-stack' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -36,13 +71,25 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: version
-        name: Publish only a version npm lacks, once PyPI has its engine release
+        name: Publish only a changed version npm lacks, once PyPI has its engine release
         working-directory: packages/typescript-client
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           test "$(node -p "require('./package.json').name")" = @rememberdev/client
           version="$(node -p "require('./package.json').version")"
+          # An edit that keeps the version must not publish that version from
+          # its own commit: the version belongs to the commit that set it.
+          previous="$(git show "${BEFORE_SHA}:packages/typescript-client/package.json" \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version))")"
+          if [ "$version" = "$previous" ]; then
+            echo "This push kept @rememberdev/client at ${version}; nothing to publish."
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if npm view "@rememberdev/client@${version}" version --json > "$RUNNER_TEMP/npm-view.json" 2> /dev/null; then
             echo "@rememberdev/client@${version} is already on npm."
             echo 'publish=false' >> "$GITHUB_OUTPUT"
@@ -59,7 +106,7 @@ jobs:
           case "$status" in
             200) echo 'publish=true' >> "$GITHUB_OUTPUT" ;;
             404)
-              echo "remember==${python_version} is not on PyPI yet; release-completed retries this workflow."
+              echo "remember==${python_version} is not on PyPI yet; release-completed re-runs this run."
               echo 'publish=false' >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::PyPI answered ${status} for remember==${python_version}."; exit 1 ;;
           esac
@@ -126,8 +173,15 @@ jobs:
 
   publish:
     needs: pack
+    # Only a run that is publishing enters the group, so a retry or a push that
+    # publishes nothing never holds it. Waiting publishes queue in order; none
+    # replaces another.
+    concurrency:
+      group: typescript-client-npm-publish
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment: npm-publish
     permissions:
       id-token: write
@@ -141,5 +195,38 @@ jobs:
         with:
           name: typescript-client-npm
           path: package-artifact
+      # A release's SDK version can reach npm after a later SDK-only version
+      # that merged during the release hour. latest belongs to the version on
+      # the main tip, read from Git here, inside the publish queue, because
+      # npm's registry metadata can be cached and stale. Every publish comes
+      # from a main push, and versions only rise on main, so a higher version
+      # that published first is always on the tip. A lower version publishes
+      # under the superseded dist-tag. Otherwise no tag is passed, npm applies
+      # latest itself, and its own check still refuses a lower version.
       - name: Publish with npm trusted publishing and provenance
-        run: npm publish ./package-artifact/rememberdev-client-*.tgz --access public --ignore-scripts --provenance
+        run: |
+          set -euo pipefail
+          tarballs=(./package-artifact/rememberdev-client-*.tgz)
+          test "${#tarballs[@]}" -eq 1
+          tarball="${tarballs[0]}"
+          read_version() { node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version"; }
+          version="$(tar -xOzf "$tarball" package/package.json | read_version)"
+          git init -q "$RUNNER_TEMP/main"
+          git -C "$RUNNER_TEMP/main" fetch -q --depth=1 --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" main
+          main_version="$(git -C "$RUNNER_TEMP/main" show FETCH_HEAD:packages/typescript-client/package.json | read_version)"
+          tag_args=()
+          if [ "$(printf '%s\n%s\n' "$main_version" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+            tag_args=(--tag superseded)
+            echo "::notice::main is at @rememberdev/client ${main_version}; ${version} publishes under the superseded dist-tag."
+          fi
+          npm publish "$tarball" --access public --ignore-scripts --provenance "${tag_args[@]}"
+          # Hold the publish queue until npm serves this version.
+          for _ in $(seq 1 40); do
+            if [ "$(npm view "@rememberdev/client@${version}" version --prefer-online 2> /dev/null)" = "$version" ]; then
+              echo "npm serves @rememberdev/client@${version}."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::npm accepted @rememberdev/client@${version} but did not serve it within 10 minutes."
+          exit 1

@@ -11128,6 +11128,13 @@ on their existing contracts.
 
 ## D178. A new TypeScript client version on main publishes itself to npm
 
+> **Retry amended by [D179](#d179-only-the-push-run-that-changed-the-sdk-version-publishes-it) (2026-12-11).**
+> Only the push run of the commit that changed the SDK version publishes it.
+> `release-completed` re-runs that run for the released commit instead of
+> starting a run at the `main` tip, and a failed publish is retried by
+> re-running it, not by running the workflow from `main`. The rest of D178
+> remains binding.
+
 **Date.** 2026-12-10. **Status.** Accepted on reviewed merge. **Authority.**
 Owner instruction, 2026-12-10: releases are automatic, not human-approved.
 **Amends.** D141 (publication), marked in its entry.
@@ -11170,3 +11177,61 @@ version, so npm keeps the previous SDK and its earlier, installable engine pin.
 Changing npm's trust settings still needs the account holder's 2FA. A version
 npm already has is never published again; a failed publish is retried by
 running the workflow from `main`.
+
+## D179. Only the push run that changed the SDK version publishes it
+
+**Date.** 2026-12-11. **Status.** Accepted on reviewed merge. **Amends.** D178
+(how a deferred or failed npm publish is retried), marked in its entry.
+**Design.** [TypeScript client design](plan/designs/typescript_client_design.md),
+[RELEASING.md](RELEASING.md#typescript-client-on-npm).
+
+**Context.** Under D178, the push run for a release merge commit finds that
+PyPI does not have the engine release yet and publishes nothing. The release
+workflow's `release-completed` event then started a new publish run. GitHub
+runs a repository dispatch at the current `main` tip, not at the released
+commit. If another pull request merged during the hour the engine release
+takes, that run would check, pack and publish the later commit under the
+released SDK version. For example, SDK changes merged without a version bump
+would have shipped as `0.1.2`. Its npm provenance would also name the later
+commit, because npm records the run's own commit (`GITHUB_SHA`) as the source.
+And a later push that edited `package.json` without changing the version could
+publish the still-unpublished version from its own commit.
+
+**Decision.** Only a push run publishes, and only when that push changed the
+SDK `version` in `packages/typescript-client/package.json`. The release
+workflow's `release-completed` event carries the released commit as
+`source_sha`. The publish workflow looks up the push run for that commit and
+re-runs it instead of publishing from its own run. A missing or malformed
+`source_sha` fails the retry. A release merge commit that changed no SDK
+manifest has no push run, so the retry does nothing. A person retries a failed
+publish the same way, with `gh run rerun`. The manual `workflow_dispatch`
+trigger is removed. Only the publishing job holds the workflow's concurrency
+group, so the retry run and a push that publishes nothing never hold it.
+Waiting publishes queue in order (`queue: max`), and none replaces another.
+A publish holds the queue until npm serves the version it accepted. npm's
+`latest` follows the SDK version on the `main` tip. Inside the queue, the
+publish job reads that version from Git, which is always current, rather than
+from npm's registry metadata, which can be cached for minutes. Every publish
+comes from a `main` push and versions only rise on `main`, so a higher version
+that published first is always on the tip. A version below the tip, such as
+the release's `0.1.2` after an SDK-only `0.1.3` merged during the release
+hour, still publishes, under the `superseded` dist-tag, and `latest` stays on
+`0.1.3`. Otherwise the workflow passes no tag and npm applies `latest` itself;
+the workflow never passes `latest` explicitly, so npm's own refusal to tag a
+lower version `latest` also stays in force.
+
+**Why a re-run.** A re-run keeps its original commit and event. The CI gate,
+the packed tarball and the npm provenance therefore all name the released
+commit, whatever has merged since. Example: release commit A merges, then
+pull request B merges ten minutes later. When the engine release finishes,
+the re-run of A's push run publishes A, and B never enters that version.
+
+**Alternatives.** Packing the released commit from the dispatch run gives the
+right tarball, but its provenance names the `main` tip. Letting the push run
+wait for PyPI would hold a runner for the hour the release takes.
+
+**Consequences.** No human step is added. If the push run for the released
+commit is still running when the release finishes, the retry fails and names
+that run; re-run it once it finishes. The release workflow needs no new
+permission; the publish workflow's retry job needs `actions: write` to start
+the re-run.

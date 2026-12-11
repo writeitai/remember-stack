@@ -24,6 +24,53 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.31 (December 2026)
+
+<Cloud>
+
+**`remember mount` shows why a mount session was refused.** The Python and
+TypeScript CLIs used to report most refusals only as "could not create a
+mount session", never as retryable. A refused session now shows the HTTP
+status and the control plane's error code, for example `project.offboarding`
+for an archived project or `mount_session.key_expiring` for a key that
+expires too soon. A `503` is retryable. No other server text is shown.
+
+**A failed mount tries to close its session.** A mount that failed
+before mounting, for example because `DIR` did not exist, used to leave its
+session open for up to 12 hours without showing its ID. Now, when mountable
+exits for any reason, `remember mount` tries to close the session within ten
+seconds. If it cannot, it prints the session ID and the
+`remember mount-sessions close` command to run.
+
+**Ctrl-C unmounts cleanly.** After a Ctrl-C, the Python CLI used to stop
+mountable while mountable was still unmounting, and mountable aborted. Both
+CLIs now wait up to ten seconds for mountable to unmount, then stop it if it is
+still running, try to close the session and exit with status 130. SIGTERM to the
+process group ends the mount the same way and exits with status 143.
+
+**Your key stays with its issuer.** mountable no longer inherits
+`REMEMBER_API_KEY`; the one-time ticket is its only credential. The Python CLI
+and SDK refuse an account or project endpoint outside the key issuer's origin,
+as the TypeScript client already did.
+
+The [CLI reference](/docs/reference/cli#remember-mount) now documents
+`remember mount` and `remember unmount`, and
+[Files and mounts](/docs/cloud/files-and-mounts) says which projects can be
+mounted and how long a mount session lasts.
+
+</Cloud>
+
+**The TypeScript client publishes to npm with each release.**
+`@rememberdev/client` 0.1.2 accompanies this release and runs
+`remember==0.22.31` for `setup`, `doctor` and `mcp`. From now on, each release
+publishes the next `@rememberdev/client` version to npm once PyPI has the
+matching `remember` version. Install it with `npm install @rememberdev/client`;
+see the [TypeScript SDK](/docs/reference/typescript-sdk).
+
+This release has no API change and no database migration. Native capture
+operators should install the matching helpers and register a capture profile
+regenerated from this release before resuming captures.
+
 ## 0.22.30 (December 2026)
 
 **Storage capture after the claim lookup upgrade.** The native capture helpers
