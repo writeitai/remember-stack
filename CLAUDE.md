@@ -13,8 +13,8 @@ read it first:
 For owner-delegated operating tasks, follow
 [Standing approvals](AGENTS.md#standing-approvals).
 
-When editing any of these, four rules are **non-negotiable** (Rule 4 also governs code,
-tests and reviews).
+When editing any of these, five rules are **non-negotiable** (Rules 4 and 5 also govern
+code, tests and reviews).
 Read [the design-corpus skill](.agents/skills/design-corpus/SKILL.md) before
 creating or editing planning and decision documents. Its current-state rule
 means `plan/designs/` must be reconciled when a design changes, and superseded
@@ -177,6 +177,35 @@ the owner's decision — do not describe them as solved):
   remapping see their output.
 - **Reviewers check this rule explicitly** on every PR that touches ingestion, chunking,
   E0/E1/E2, header facts, converters, connectors or version handling.
+
+## Rule 5 — Reads do work proportional to the page (D180)
+
+**The requirement (owner, binding).** A supported read costs about the same on a
+deployment with 40 documents as on one with millions. Supported reads are the
+[workload catalog](plan/designs/read_performance_design.md#7-rule-4--a-declared-workload-catalog-owned-by-the-engine):
+the console's statements as design §7.1 defines them (no filter or one filter), the four
+assured operations and the documented examples.
+The `memory_v1` views are also what customers' agents query, so a slow view is slow for
+every customer.
+
+- **Growth reasoning is enough to act.** A read that by construction examines a share of
+  the deployment that grows with it is a defect now, whatever today's timings say; an
+  ordinary index descent, whose page count grows only logarithmically, is fine. Signs: a per-row
+  aggregate over an unbounded set feeding a sort or filter; a per-row recursive walk; a
+  join or filter with no usable index; offset pagination.
+- **Store what reads filter, sort or join on.** Counts, liveness, survivor IDs and
+  current-version pointers are stored at write time and indexed, updated in the same
+  transaction as every change that affects them, parity-tested against the view
+  definition and reconciled on a schedule
+  ([design §5](plan/designs/read_performance_design.md#5-rule-2--store-at-write-time-what-reads-filter-sort-or-join-on)).
+  Never a materialized view or an unmaintained cache. A stored value never depends on
+  the reading instant; currency at the statement clock (D41) stays a read-time
+  comparison over stored, indexed inputs.
+- **Prove it with the growth gate.** A new or changed read pattern of a shape the catalog
+  covers (design §7.1; console statements combining several filters are best effort) is in
+  the catalog and passes the growth test: work at 100,000 documents at most twice the work at 10,000.
+- **Reviewers check this rule explicitly** on every PR that adds or changes a read, a
+  view, a migration or a stored value.
 
 ## Publish work in progress
 

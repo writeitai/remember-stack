@@ -422,7 +422,11 @@ cannot remove a candidate from the walk:
   times are immutable) — takes candidates in batches, evaluates scope and filters at the pinned
   belief instant, and fills the page. A page may scan several batches; the scan is capped (10 ×
   `limit` candidates as a starting point) and returns a cursor with a short page rather than
-  exceeding the cap;
+  exceeding the cap. This walk is the shipped execution: for a filter whose matches are rare,
+  the cap bounds one request but the pages needed to reach the matches grow with the
+  deployment. Under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) a supported filter reaches its matches through an access path that
+  finds them directly; the pinned belief instant, the immutable candidate order and the cursor
+  semantics stay binding;
 - `document_references` walks reference rows by the index order of §6.2 and `section_history`
   walks one lineage's versions, both immutable orders.
 At a reference scan cap, check one candidate in each remaining direction before
@@ -929,6 +933,9 @@ excludes that edition. The gate closes this without touching fact windows:
   undeclared at that belief instant. When all surviving lineages were
   periodised, it calls `versions_in_scope` with that belief instant and their
   document IDs and checks for a selected version carrying an occurrence.
+  These eligibility and clock semantics are binding; where a fact's surviving
+  evidence lineages grow with the deployment, how the check executes falls
+  under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment).
   `ContextRetrievalBudget.candidate_depth` uses the supplied `candidate_k` or
   defaults to `max(4 × k, 60)`. Evidence is hydrated after confirmation and only
   from in-scope claims.

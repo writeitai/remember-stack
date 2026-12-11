@@ -14,6 +14,13 @@
 > discovery, result-cap, audit, and assured-operation rules below remain binding.
 > The current graph contract is [`p2_graph_design.md`](p2_graph_design.md).
 
+> **[D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) amendment (2026-12-11).** A view may read a stored count, liveness
+> value, survivor ID or support state instead of computing it per row, but
+> only under D180's maintenance contract ([read performance §5.2](read_performance_design.md#52-the-maintenance-contract)): same-transaction updates,
+> parity tests against the definitions below, and scheduled reconciliation.
+> The meaning of every view and column is unchanged; §3.3 and gate 4 are
+> reconciled accordingly.
+
 *2026-08-04; context-operation amendment 2026-08-10; PostgreSQL-native P1
 amendment 2026-08-14 (D94, implementation pending). Binding once accepted.
 Replaces the growing default recipe catalog with a versioned,
@@ -600,7 +607,7 @@ and MUST NOT reintroduce the legacy LEFT JOIN orphan branch.
 | Fixed one-hop read | Join only invariant-bearing deployment-keyed graph edge views at the caller's statement clock; exclude the anchor as its own neighbor |
 | Recursive graph helpers | Apply authority predicates during expansion and drop a path as one unit when any member fails |
 | Saved queries and assured operations | Execute through the same role/views/helpers; no cached result rows bypass confirmation |
-| Counts | Aggregate from `evidence_lineage` after liveness/current-testimony filtering, never from cached claim counts |
+| Counts | Equal the distinct lineages in `evidence_lineage` after liveness/current-testimony filtering; a view may read a stored count only under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)'s maintenance contract, never an unmaintained cached count |
 | K artifacts | Expose links only when each target is visible; K prose stays compiled and cannot be promoted to live fact |
 | Corpusfs/P1 bodies | Confirm the current coordinate, reproducible embedding-text hash, generated-prefix separation, and policy generation before body return; the source-content hash remains a coordinate until its ordered-block inputs are available |
 | Legacy/orphan data | Record in an operator-only quarantine report; omit from every public path until repaired |
@@ -661,11 +668,18 @@ historical provenance, not current support. A processing-withdrawn fact can
 therefore remain visible with zero current support. Count columns equal counts
 of distinct `doc_id` rows in `evidence_lineage` for the `supports` and
 `contradicts` stances. `support_state` and `support_state_current` take exactly
-`current` or `withdrawn`. They are derived at read time exactly as the shipped
-query engine does: `withdrawn` iff an open `review_queue` row has
-`item_kind = 'support_withdrawn'`, the fact ID in its candidate, and status
-`pending` or `deferred`; otherwise `current`. A stored support-state column that
-can drift from that queue is forbidden. Deletion and zero counts MUST NOT infer
+`current` or `withdrawn`. Their value is exactly the deployed definition
+(`p9_48_0069`, amended by `p9_55_0076` for D159): `withdrawn` iff a
+`review_queue` row in the fact's deployment has `item_kind =
+'support_withdrawn'`, status `pending` or `deferred`, and the fact's kind
+and ID in its candidate, unless the candidate's claim ID resolves to a claim
+whose document is archived (a review on an archived document's claim is moot
+while archived; a review whose claim or document cannot be found still
+counts); otherwise `current`. A view may read it from a stored column only when that column is
+maintained in the same transaction as every change to those queue rows and
+every archive or unarchive of such a claim's document, parity-tested against
+this definition and reconciled ([D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)); a stored support-state column that can
+drift from that definition is forbidden. Deletion and zero counts MUST NOT infer
 the state. Source-driven loss follows D54 retraction/closure and does not open
 the flag.
 
@@ -1314,7 +1328,22 @@ traversal, and semantic-to-relational composition. It states that empty SQL is
 untyped, a truncated graph result proves no absence beyond the reported search
 boundary, and claims do not answer current truth.
 
-The bound two-layer example set includes all four examples below verbatim.
+The bound two-layer example set teaches the four lessons below. Under
+[D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) every example does work proportional to its page. As written, the
+RIGHT query, predicate discovery and two-layer divergence read the whole
+deployment, and the full audit trail reads every piece of evidence of one
+fact, whose evidence set grows with the deployment. All four are known
+growth defects until their fix replaces them with bounded forms here, on
+the docs site and in `describe_query_space`'s worked examples together:
+evidence selection and ranking bounded before the final limit (one subject
+entity, a bounded slice of each fact's evidence, a page limit), not a limit
+applied after the whole set is ranked. Predicate discovery's bounded form
+lists one subject entity's predicates with their current counts; exact
+deployment-wide counts of current facts change when a validity interval
+starts or ends without a write, so they would need temporal inputs
+maintained and indexed at write time and evaluated at the statement clock
+(D180 §5.1), not a stored count. The WRONG query shows a wrong answer and is not a
+supported read.
 
 **Contrast pair.** This is the WRONG current-truth query because a claim's
 immutable validity window says when a source's testimony applies, not what the
@@ -1594,7 +1623,9 @@ for the shipping surface pass before release.
    count by one; `supports` and `contradicts` remain distinct; processing loss
    alone opens `support_withdrawn` and yields `support_state = 'withdrawn'`;
    source deletion never does. Closing the queue row restores
-   `support_state = 'current'` without updating a stored fact-state column.
+   `support_state = 'current'` at its commit (a stored support state, if
+   any, changes in that same transaction under D180, as it does on archive
+   and unarchive).
    Acceptance is exact counts/state on every relation and observation fixture.
 5. **Sandbox/tenancy.** The §4.2 adversarial suite and 10,000-AST fuzz run produce
    zero cross-deployment/operator/base-object disclosures, zero state changes,

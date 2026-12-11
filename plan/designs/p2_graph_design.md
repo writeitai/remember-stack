@@ -223,20 +223,38 @@ enters a deployment-correlated lateral subquery. Inside that bound it computes
 the recursive survivor closure and materializes the
 `(entity_id, survivor_entity_id)` map and survivor provenance once per view
 expansion, then semi-joins active registry entities to that keyset. Every
-entity, resolution-event, mention, chunk, and document branch must filter the
-outer deployment **before** either materialization fence. This is a
-planner-shape requirement, not a projection: the CTE copies no durable rows and
-the view retains exactly the D48 surviving-provenance membership rule. Both a
-correlated provenance `EXISTS` at each entity row and a corpus-wide
-`(deployment_id, survivor_entity_id)` materialization are forbidden. The first
-repeats the provenance check for every candidate edge endpoint; the second
-makes one customer's query pay for every other deployment before its tenant
-filter applies.
+entity, resolution-event, mention, chunk, and document branch filters the
+outer deployment before either materialization fence; the CTE copies no
+durable rows. That shape was chosen over two rejected ones: a correlated
+provenance `EXISTS` at each entity row, which repeats the provenance check
+for every candidate edge endpoint, and a corpus-wide
+`(deployment_id, survivor_entity_id)` materialization, which makes one
+customer's query pay for every other deployment before its tenant filter
+applies.
+
+That is the shipped execution, not the contract. Both fences, the survivor
+closure and the survivor provenance built from the deployment's mentions and
+documents, are computed over the whole deployment on each read, which is a
+growth defect under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment). The contract is:
+
+- membership is keyed by the deployment: no read touches another
+  deployment's rows;
+- the work is bounded by the candidates the read admits, not by the
+  deployment: each candidate's survivor comes from a stored survivor mapping
+  maintained under D180's contract, and provenance is checked once per
+  candidate entity, not once per edge endpoint, with work per candidate
+  bounded however large its merge cluster is (shared retrieval eligibility
+  §4.1);
+- membership is exactly the D48 surviving-provenance rule, unchanged.
 
 The one-hop read cannot stop itself after a work budget, so it begins with a
 separate static, indexed, tenant-and-anchor-first relational guard in
 the same read-only repeatable-read transaction. The guard expands the anchor's
-merge membership, probes both raw relation endpoint indexes, counts temporal-
+merge membership (read-time redirect expansion in the shipped execution;
+under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), where a merge cluster grows with the deployment, finding the
+members and probing their endpoints must do work proportional to the guard's
+`budget + 1` limit, not to the cluster, with the same membership, eligibility
+and truncation semantics), probes both raw relation endpoint indexes, counts temporal-
 and-predicate-eligible candidate rows, and uses a `budget + 1` limit. Counting
 before the graph views remove missing provenance is deliberately conservative:
 those rows are still possible rewrite work. The graph role receives only the

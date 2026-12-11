@@ -160,8 +160,10 @@ resolver_versions(resolver_version, tier_config jsonb, thresholds jsonb, configu
 
 Invariants: `entity_id` is **never reused**; a merge is a **redirect** (`merged_into`), never a
 rewrite (Wikidata model) — everything downstream that stored the old ID still resolves. Live
-graph views resolve redirects at read time, so a merge/un-merge does not rewrite or rebuild a
-copied graph. At application time the proposed survivor resolves through the complete live
+graph views resolve redirects through the live redirect closure, so a merge/un-merge does not
+rewrite or rebuild a copied graph. The closure may be read from a stored survivor mapping
+maintained in the merge's and un-merge's own transaction under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment); stored IDs are never
+rewritten. At application time the proposed survivor resolves through the complete live
 redirect closure. The absorbed target must still be active (or already resolve to that same
 survivor); otherwise the stale decision is refused for re-evaluation. This prevents a delayed
 merge from creating a redirect cycle or silently absorbing a newer cluster under an obsolete

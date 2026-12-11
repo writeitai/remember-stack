@@ -10,6 +10,17 @@ record why the existing document index must change. This amends D142/D149's
 physical execution and D23's unsupported UUID-derived pruning assumption;
 eligibility, ranking, finite budgets and D56 reuse semantics remain intact.
 
+> **[D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) amendment (2026-12-11).** This design describes D153's shipped
+> execution. Where it forbids persistent visibility state (§3, §8), keeps
+> counts as demand-prunable read-time aggregates (§4.1, §4.3) or resolves
+> endpoints by a per-row recursive walk (§4.3), D180 now governs: a value
+> whose read-time computation would make a supported read grow with the
+> deployment is stored at write time under [read performance §5.2](read_performance_design.md#52-the-maintenance-contract), and those clauses say so in
+> place. Shared eligibility, the provenance order, endpoint semantics, the
+> accepted partition-probe overhead (which grows with a deployment's age, not
+> its size), the ban on guessed time bounds and every correctness boundary
+> stay binding.
+
 > **D163 amendment (2026-11-27).** §§4.3, 6.1 and 9.1 specify
 > evidence-first fact eligibility and stored-endpoint survivor lookups.
 > [D163](../../decisions.md#d163-drive-fact-eligibility-from-its-own-evidence) ·
@@ -82,8 +93,11 @@ not promise a persistent temporary table or exactly one lookup across every
 statement in a multi-batch operation. The underlying lookup must therefore
 also be candidate-driven.
 
-There is no process-wide cache, TTL, cross-request memoization, temporary
-write table or new persistent visibility projection. No cached proof is
+D153 adds no process-wide cache, TTL, cross-request memoization, temporary
+write table or new persistent visibility projection, and none of those is
+allowed as an unmaintained cache. A persistent stored value maintained under
+[D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)'s contract is not such a cache; it is the expected remedy where
+read-time computation would grow with the deployment. No cached proof is
 passed into an unrelated standalone operation. Shared source eligibility is
 a SQL relation of IDs, not an untyped application-side boolean that lets a
 caller skip checks.
@@ -104,7 +118,14 @@ bounded work. The failed document-bridge hypothesis returned to design review
 and produced the ordered replacement below.
 
 For one terminal entity, retain reverse merge enumeration but enforce the
-following correlated chain. Each stage projects only the coordinates needed
+following correlated chain. (The reverse enumeration and the per-member
+probe chain below are the shipped execution and define the authority check's
+semantics. Under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) the check is keyed by the deployment and its work for
+one candidate stays bounded however large the merge cluster is, including a
+large cluster with no surviving source; enumerating the members or probing
+each one on every read is a growth defect. A stored per-survivor provenance
+value, maintained under D180's contract with exactly these D48 semantics, is
+the expected remedy.) Each stage projects only the coordinates needed
 by the next, and uses a lookup boundary where needed to prevent reordering:
 
 | Probe | Key and existing access path |
@@ -127,8 +148,11 @@ is chosen across all unsuperseded decisions of the mention, including a later
 decision that moved it to a non-member. A document bridge still qualifies
 independently without inventing a ready-version requirement for that bridge.
 
-Current mention/document counts remain separate, demand-prunable current-content
-aggregates. Visibility with zero current counts remains valid. Missing,
+Current mention/document counts remain separate from visibility. D153 kept
+them as demand-prunable current-content aggregates; under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), a count a
+supported read sorts or filters on, or shows on a row whose input grows with
+the deployment, is stored at write time. Visibility with zero current counts
+remains valid. Missing,
 inactive, merged-away and provenance-free requested entities remain absent;
 merge cycles/dangling redirects and deployment boundaries keep their existing
 meaning, without an invented recursion-depth cap.
@@ -369,9 +393,11 @@ valid_precision
 Its per-kind `UNION ALL` arms expose the stored relation and observation
 fields with resolved survivor IDs. Source membership requires raw evidence
 of either stance whose deployment, claim and document match a historical or
-carried claim. Keep the D54 demand-prunable lineage counts through
-`v_memory_evidence_lineage_live` and the D159 archive-aware support state.
-Use the deployed `p9_55_0076` definition for these expressions. Source
+carried claim. The D54 lineage counts through
+`v_memory_evidence_lineage_live` and the D159 archive-aware support state
+keep the deployed `p9_55_0076` definition as their meaning; D153 computes
+them at read time, and under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) a view may instead read them as stored
+values maintained and parity-tested against that definition. Source
 membership is independent of the displayed counts and support state.
 
 `v_memory_fact_visible` also requires the subject survivor to match
@@ -434,7 +460,9 @@ produce at most one row for the next iteration. Making that bound explicit
 keeps the planner from costing each iteration as multiple point lookups.
 Missing seeds, dangling targets, cycles and foreign hops yield no survivor.
 `v_graph_survivor` projects this same walk in its
-existing two-column shape. Apply the shared `entities_current` check to the
+existing two-column shape. This per-row recursive walk is the shipped
+execution; under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (amending D163) a stored survivor mapping, maintained
+under D180's contract with these same semantics, replaces it. Apply the shared `entities_current` check to the
 resolved endpoints as above.
 
 #### Evidence-driven D140 time gate
@@ -673,8 +701,11 @@ Rejected alternatives:
 - Adding `WHERE` text alone leaves view expansion/join ordering unbounded.
 - Per-ID fences alone did not fix the measured repeated-entity cases.
 - Materializing every eligible project row recreates full-corpus work.
-- Persistent activity flags would require a new atomic propagation contract
-  for deletion, versions and merges; this evidence does not justify that state.
+- Persistent activity flags need an atomic propagation contract for
+  deletion, versions and merges. D153's physical changes did not add one.
+  [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (2026-12-11) supplies that contract ([read performance §5.2](read_performance_design.md#52-the-maintenance-contract)) and makes stored liveness
+  the expected remedy wherever a supported read's per-row work would
+  otherwise grow with the deployment.
 - A larger deadline masks repeated work, and another model/reranker does not
   repair SQL eligibility execution.
 

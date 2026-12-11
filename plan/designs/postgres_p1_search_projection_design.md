@@ -394,14 +394,19 @@ mention/document or evidence statistics. `entities_current` and
 aggregate with `LEFT JOIN LATERAL ... ON true`, allowing the planner to remove
 them when neither count column is selected. Each aggregate has no grouping or
 HAVING and always produces one row, so this preserves count values and all
-provenance/merge/forgetting membership checks. No counts are cached and no
-stored ingestion products are rewritten. This SQL AST change is included in
+provenance/merge/forgetting membership checks. This change caches no counts
+and rewrites no stored ingestion products. Counts that a supported read
+sorts, filters or joins on, or shows on a row whose input grows with the
+deployment, are stored at write time under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) ([read performance §5.2](read_performance_design.md#52-the-maintenance-contract)); pruning remains the
+optimization for the rest. This SQL AST change is included in
 the query-space manifest identity, so ordinary setup atomically suspends active
 saved queries for revalidation before publishing the new hash. It also rolls
 the current benchmark surface pin; recorded run identities remain unchanged.
 
 Entity membership checks start at the candidate terminal ID and walk its
-absorbed members through the indexed `merged_into` links. Each member's
+absorbed members through the indexed `merged_into` links (D153's execution;
+under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) a stored survivor mapping maintained under D180's contract may
+replace the walk with the same membership). Each member's
 unsuperseded decisions are selected by the entity index inside a lateral
 `OFFSET 0` fence before joining mentions and visible source coordinates.
 The latest unsuperseded decision still wins by `(decided_at, decision_id)`;
@@ -410,6 +415,11 @@ starts its recursive walk at the requested source row. Reverse scoped
 retrieval starts at requested terminal IDs and follows indexed redirects,
 rather than building an all-entity closure and filtering afterwards. Cycles
 and dangling chains emit no terminal, and no arbitrary depth cap is added.
+These forward and reverse walks are D153's execution. Under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), where a
+merge cluster grows with the deployment, the expansion must still do work
+proportional to the page, for example from a stored survivor mapping
+maintained under [read performance §5.2](read_performance_design.md#52-the-maintenance-contract) and indexed in both directions,
+with the same membership, cycle and dangling-chain semantics.
 
 Final fact hydration must also keep its authority lookup inside a per-ID
 lateral `OFFSET 0` fence. A materialized requested-ID list followed by an
@@ -681,6 +691,10 @@ nominations:
   predicates, non-null vector) is no greater than the number of distinct rows
   the cursor produced; that count runs only when a stream ends short, inside
   the work budget and deadline. Otherwise the termination is `ann_scan_bound`.
+  The shipped check counts every searchable row; under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) it must keep these
+  exhaustion semantics with bounded work, by proving only whether the
+  searchable rows outnumber the rows produced (a count that stops one row
+  past that number).
   Writers reject zero-norm and non-finite vectors, so every searchable row is
   reachable by the index.
 
@@ -714,8 +728,10 @@ an explicit boundary, never proof of absence.
 Entity provenance follows actual recorded decision/mention/chunk/version/
 ready-reading coordinates; any ready historical reading may establish entity
 visibility even with zero current mention counts. UUID-only monthly-partition
-probes retain explicit linear partition fanout. No guessed time bound, global
-visibility cache, persisted activity flag or unbounded exact fallback is used.
+probes retain explicit linear partition fanout. D153 adds no guessed time
+bound, global visibility cache, persisted activity flag or unbounded exact
+fallback. A stored liveness value is allowed under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)'s maintenance
+contract ([read performance §5.2](read_performance_design.md#52-the-maintenance-contract)), never as an unmaintained cache.
 Private facts retain the actual D140 carried-claim evidence and D54 lineage
 counts. Source/presentation authority is authored once; the runtime endpoint
 conjunction is pinned against the migrated independent reference.

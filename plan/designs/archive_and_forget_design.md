@@ -146,7 +146,11 @@ in one transaction:
    hashes and its source-identity hash, which also arms the re-ingest guard (§3.6);
 4. enqueues the forget job, whose work item targets the forget record.
 
-The hide touches only the lineage, its versions and the new record. The document's work items
+The hide touches only the lineage, its versions and the new record, plus, under
+[D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), the stored values that depend on the document (for example the live
+mention count of each entity it mentions), updated in the same transaction
+with the row locks those updates take, so the document disappears from every
+read and every count at once. The document's work items
 are dealt with by the tombstone itself: claiming or renewing work checks it (D145 leases), so
 queued work is never claimed and running work cannot renew its lease and stops; the sweep then
 marks those work items `skipped`. Nothing waits for them.
@@ -306,7 +310,12 @@ CREATE INDEX ix_forgets_content ON forgets USING gin (content_hashes);
 Sweep locators retain only IDs, content hashes and opaque keys. The record also holds sweep
 progress and paths for the authored-redaction wait. It is the only forget state.
 `GET /forgets` and `GET /forgets/{forget_id}` return records, and
-`remember forget list|status` shows them.
+`remember forget list|status` shows them. `GET /forgets` returns every
+record of the deployment, so its work grows with the deployment's history;
+under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) it gains a D154 keyset page over its existing order,
+`(requested_at, forget_id)` ascending (oldest first, as the public API
+promises), with a `limit` and an opaque `next_cursor`; the unpaged list is
+a rule 0 defect with a ticket until then.
 
 ### 3.6 Re-ingest guard and adding a document back
 

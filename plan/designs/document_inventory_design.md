@@ -101,9 +101,13 @@ ROW(…)` — so a later page is a seek rather than a scan that discards a prefi
 Filtering by `status` is the one shape that is not bounded by the page. The
 status belongs to the newest version, which is resolved per lineage after the
 index has chosen a candidate, so a rare status walks further before it fills a
-page. That is inherent to filtering on a joined value; the alternative is a
-second derived key on the lineage, which §3 rules out for the same reason it
-rules out an activity order. The alternative
+page. Under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) that is a growth defect, not an accepted cost: a rare filter
+value must be found through an index, for example a stored newest-surviving
+status on the lineage, maintained under D180's contract and indexed with the
+order key. Such a value is a filter, not an order key, so §3's objection does
+not apply: a document whose status changes may enter or leave a filtered
+listing between pages, which D154 already accepts, while the order itself
+stays immutable. The alternative
 — ordering on the newest version's ingest time — cannot be indexed at all:
 "each document's newest version, ordered by that version's time" is a
 group-wise maximum followed by a sort, and no index over `document_versions`
