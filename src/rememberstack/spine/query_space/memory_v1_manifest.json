@@ -10818,7 +10818,8 @@
           "TypeName",
           "WindowDef",
           "WithClause"
-        ]
+        ],
+        "view_references_max": 16
       }
     },
     "views_schema": {
@@ -50950,5 +50951,5 @@
     }
   },
   "manifest_contract": "memory_v1.manifest/2",
-  "surface_manifest_hash": "cf3201cf26b185338c4b23d1a78c5688908ec00e084da73af9fc20f16167806e"
+  "surface_manifest_hash": "bd017d360e416821eaf68e330a2bbae392dcd3314804ae5c3eb897a9a6867d3e"
 }

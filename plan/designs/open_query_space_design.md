@@ -1141,6 +1141,7 @@ the applicable default/hard class and cites this table.
 | `work_mem` | 16 MiB | 32 MiB | 64 MiB |
 | SQL/graph temporary files | 64 MiB | 64 MiB | 64 MiB |
 | Recursive CTEs / maximum depth | 1 / 4 | 1 / 6 | 1 / 6 |
+| `memory_v1` view references / statement, a CTE's views counted at each reference | 16 | 16 | 16 |
 | `facts_as_of` returned rows | 200 | 1,000 | 1,000 |
 | Semantic or lexical nomination SRF calls / `k` each / total nominations | 1 / 20 / 100 | 3 / 100 / 200 | 3 / 100 / 200 |
 | `fetch_chunk_bodies` calls / chunk IDs each | 1 / 50 | 3 / 50 | 3 / 50 |
@@ -1154,6 +1155,34 @@ the applicable default/hard class and cites this table.
 | Concurrent SQL statements per deployment | 8 | 16 | 4 |
 | Principal SQL statement-seconds / rolling 60 s | 30 | 60 | 60 |
 | Deployment SQL statement-seconds / rolling 60 s | 120 | 240 | 240 |
+
+The view-reference cap bounds planning memory. Each `memory_v1` view expands
+into a deep view tree, and PostgreSQL's planner memory grows with the number of
+views a statement joins: about 0.5 GB for 16 on PostgreSQL 18, which the
+statement timeout does not bound. The widest statement in the engine examples,
+the docs and the managed console's catalog references 9 views (the console's
+document detail) and plans in about 200 MB. The gate refuses a statement above
+16 with `quota_exceeded` before PostgreSQL plans it (D180).
+
+The count is an upper bound on the view trees PostgreSQL rewrites and plans.
+The main statement is planned once. Every CTE body is rewritten, and a CTE is
+planned once per planning of the query that defines it when materialized, or
+once per reference when inlined (which copies the rewritten body, unreferenced
+nested CTEs included). Each CTE counts the larger, referenced or not. Within a
+query, a view counts once per copy PostgreSQL may plan:
+- a correlated `EXISTS` is planned twice, as itself and as a hashed `IN`;
+- `BETWEEN` copies its left operand twice, and `IN` with a list copies its left
+  operand per element.
+
+Two shapes that PostgreSQL copies an unbounded number of times are refused over
+a view or CTE (`statement_not_allowed`):
+- `(subquery).*`, copied per column of a row type the gate cannot see;
+- a subquery in the select list of a `FROM` subquery or CTE body, which pull-up
+  copies to every use of the column. `LEFT JOIN LATERAL` reads it once.
+
+CTE names are unique within a statement (`relation_not_allowed`), so every
+reference resolves to one CTE. The bound is evaluated iteratively, so long CTE
+chains cannot exhaust the gate's stack.
 
 Parallel query is disabled for interactive roles. SQL consumes the
 per-principal/deployment concurrency slots and rolling statement-second

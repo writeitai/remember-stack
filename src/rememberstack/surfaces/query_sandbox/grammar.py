@@ -15,6 +15,8 @@ from typing import Final
 from pglast import parse_sql
 from pglast import prettify  # noqa: F401  (re-exported for tests' readability)
 from pglast.ast import A_Expr
+from pglast.ast import A_Indirection
+from pglast.ast import A_Star
 from pglast.ast import ColumnRef
 from pglast.ast import CommonTableExpr
 from pglast.ast import FuncCall
@@ -29,8 +31,10 @@ from pglast.ast import SortBy
 from pglast.ast import String
 from pglast.ast import SubLink
 from pglast.ast import TypeCast
+from pglast.enums import A_Expr_Kind
 from pglast.enums import CTEMaterialize
 from pglast.enums import SetOperation
+from pglast.enums import SubLinkType
 from pglast.parser import ParseError
 from pglast.stream import RawStream
 from pglast.visitors import Ancestor
@@ -67,6 +71,14 @@ PUBLIC_SRF_NAMES: Final = frozenset(
     }
 )
 SRF_INVOCATIONS_MAX: Final = 3
+
+#: §4.3: each memory_v1 view expands into a deep view tree, and PostgreSQL's
+#: planner memory grows with the number of views a statement joins (about
+#: 30 MB per view on PostgreSQL 18; 16 views take about 0.5 GB). The statement
+#: timeout bounds planning time but not this memory, and project databases
+#: share a server, so the gate caps the count. A CTE's views count again at
+#: each reference, because the planner may inline it at each one.
+VIEW_REFERENCES_MAX: Final = 16
 
 #: §4.3 caps the nomination calls and the body-fetch calls SEPARATELY, at three
 #: each. Counting them together would reject a statement that is inside both
@@ -579,6 +591,14 @@ def _collect_ctes(statement: SelectStmt) -> tuple[frozenset[str], bool]:
                     raise _reject(
                         QueryErrorCode.RELATION_NOT_ALLOWED,
                         f"CTE name {nested_name} shadows a {_PUBLIC_SCHEMA} relation",
+                    )
+                if nested_name in names:
+                    # One name, one CTE: the view cap resolves references by
+                    # name, and a reader should not have to work out scopes.
+                    raise _reject(
+                        QueryErrorCode.RELATION_NOT_ALLOWED,
+                        f"CTE name {nested_name} is defined twice; give each CTE"
+                        " its own name",
                     )
                 names.add(nested_name)
 
@@ -1383,6 +1403,177 @@ def _star_target():  # noqa: ANN202
     return ResTarget(val=ColumnRef(fields=(A_Star(),)))
 
 
+_COPIED_OPERANDS: Final[dict[A_Expr_Kind, tuple[int, int]]] = {
+    # How many copies of (left operand, each right operand) parse analysis
+    # makes: `a BETWEEN b AND c` becomes `a >= b AND a <= c`, and the
+    # SYMMETRIC form ORs both orders.
+    A_Expr_Kind.AEXPR_BETWEEN: (2, 1),
+    A_Expr_Kind.AEXPR_NOT_BETWEEN: (2, 1),
+    A_Expr_Kind.AEXPR_BETWEEN_SYM: (4, 2),
+    A_Expr_Kind.AEXPR_NOT_BETWEEN_SYM: (4, 2),
+}
+
+
+def _pulled_up(step: Ancestor, *, in_cte_body: bool) -> bool:
+    """True when the SelectStmt at ``step`` may be pulled up into its parent.
+
+    That is a FROM subquery or a CTE body (or a set-operation arm of one).
+    PostgreSQL then substitutes each of its output expressions at every use.
+    """
+    up = step.parent
+    while (
+        up is not None
+        and isinstance(up.node, SelectStmt)
+        and up.member in ("larg", "rarg")
+    ):
+        up = up.parent
+    if up is None or up.node is None:
+        return in_cte_body
+    return isinstance(up.node, RangeSubselect) and up.member == "subquery"
+
+
+def _copies(ancestors: Ancestor, *, in_cte_body: bool) -> int:
+    """How many copies of this view or CTE reference PostgreSQL may plan.
+
+    - `BETWEEN` copies its operands (see `_COPIED_OPERANDS`), and `IN` with a
+      list compares a copy of its left operand with each element.
+    - A correlated `EXISTS` is planned twice: as itself and as a hashed `IN`.
+    - `(subquery).*` copies the expression once per column of a row type the
+      gate cannot see, so a view inside one is refused.
+    - A subquery in the select list of a FROM subquery or CTE body is copied to
+      every use of that column when PostgreSQL pulls the query up, so a view
+      inside one is refused; a LATERAL join reads it once.
+    """
+    copies = 1
+    inside_subquery = False
+    step: Ancestor | None = ancestors
+    while step is not None and step.node is not None:
+        node, member = step.node, step.member
+        if isinstance(node, A_Expr) and node.kind is not None:
+            left, right = _COPIED_OPERANDS.get(node.kind, (1, 1))
+            if node.kind == A_Expr_Kind.AEXPR_IN and isinstance(node.rexpr, tuple):
+                left = len(node.rexpr)
+            copies *= left if member == "lexpr" else right
+        elif isinstance(node, SubLink) and member == "subselect":
+            inside_subquery = True
+            if node.subLinkType == SubLinkType.EXISTS_SUBLINK:
+                copies *= 2
+        elif isinstance(node, A_Indirection) and any(
+            isinstance(item, A_Star) for item in node.indirection or ()
+        ):
+            raise _reject(
+                QueryErrorCode.STATEMENT_NOT_ALLOWED,
+                "(subquery).* over a view or CTE is not allowed; select the"
+                " columns in FROM instead",
+            )
+        elif (
+            inside_subquery
+            and isinstance(node, SelectStmt)
+            and member == "targetList"
+            and _pulled_up(step, in_cte_body=in_cte_body)
+        ):
+            raise _reject(
+                QueryErrorCode.STATEMENT_NOT_ALLOWED,
+                "a subquery that reads a view or CTE may not be a column of a"
+                " FROM subquery or CTE; join it with LEFT JOIN LATERAL instead",
+            )
+        step = step.parent
+    return copies
+
+
+class _Unit:
+    """One planned query: the main statement or one CTE body, without the CTE
+    bodies nested in it."""
+
+    def __init__(self) -> None:
+        self.views = 0
+        self.references: list[tuple[str, int]] = []
+        self.definitions: list[tuple[str, int]] = []
+
+
+def view_reference_count(statement: SelectStmt) -> int:
+    """Bound how many memory_v1 view trees PostgreSQL may plan for a statement.
+
+    The main statement is planned once. PostgreSQL rewrites every CTE body,
+    and plans a CTE either once per planning of the query that defines it
+    (materialized) or once at each reference (inlined, which copies the
+    rewritten body), so each CTE counts the larger of the two, referenced or
+    not. The count is the sum, over the main statement and every CTE body, of
+    how often it is planned times the views it references, each counted once
+    per copy (`_copies`). `_collect_ctes` makes CTE names unique, so a name
+    resolves to one CTE. Evaluation is iterative, so a long chain of CTEs
+    cannot exhaust the Python stack.
+    """
+    bodies: dict[str, Node] = {}
+
+    class _Definitions(Visitor):
+        def visit_CommonTableExpr(self, ancestors, node: CommonTableExpr):  # noqa: ANN001, ANN201
+            if node.ctequery is not None:
+                bodies[str(node.ctename or "").lower()] = node.ctequery
+            return None
+
+    _Definitions()(statement)
+
+    def scan(root: Node, own: str | None) -> _Unit:
+        unit = _Unit()
+
+        class _Scan(Visitor):
+            def visit_CommonTableExpr(self, ancestors, node: CommonTableExpr):  # noqa: ANN001, ANN201
+                copies = _copies(ancestors, in_cte_body=own is not None)
+                unit.definitions.append((str(node.ctename or "").lower(), copies))
+                return Skip  # its body is a unit of its own
+
+            def visit_RangeVar(self, ancestors, node: RangeVar):  # noqa: ANN001, ANN201
+                name = (node.relname or "").lower()
+                in_cte_body = own is not None
+                if node.schemaname is None and name in bodies:
+                    if name != own:  # a recursive self-reference reads its work table
+                        unit.references.append(
+                            (name, _copies(ancestors, in_cte_body=in_cte_body))
+                        )
+                elif name in MEMORY_V1_VIEW_NAMES:
+                    unit.views += _copies(ancestors, in_cte_body=in_cte_body)
+                return None
+
+        _Scan()(root)
+        return unit
+
+    units: dict[str | None, _Unit] = {None: scan(statement, None)}
+    for name, body in bodies.items():
+        units[name] = scan(body, name)
+
+    # Each CTE's planning count depends on the units that define and reference
+    # it; resolve them in dependency order.
+    feeds: dict[str | None, list[str]] = {key: [] for key in units}
+    waiting: dict[str, int] = dict.fromkeys(bodies, 0)
+    for key, unit in units.items():
+        for name, _ in [*unit.definitions, *unit.references]:
+            feeds[key].append(name)
+            waiting[name] += 1
+    planned: dict[str | None, int] = {None: 1}
+    by_definition: dict[str, int] = dict.fromkeys(bodies, 0)
+    by_reference: dict[str, int] = dict.fromkeys(bodies, 0)
+    ready: list[str | None] = [None]
+    while ready:
+        key = ready.pop()
+        unit = units[key]
+        for name, copies in unit.definitions:
+            by_definition[name] += planned[key] * copies
+        for name, copies in unit.references:
+            by_reference[name] += planned[key] * copies
+        for name in feeds[key]:
+            waiting[name] -= 1
+            if waiting[name] == 0:
+                planned[name] = max(by_definition[name], by_reference[name])
+                ready.append(name)
+    if len(planned) != len(units):
+        raise _reject(
+            QueryErrorCode.STATEMENT_NOT_ALLOWED,
+            "CTEs may not reference one another in a cycle",
+        )
+    return sum(planned[key] * unit.views for key, unit in units.items())
+
+
 def validate_sql(
     sql: str, *, expected_schema_hash: str | None = None
 ) -> ValidatedQuery:
@@ -1411,6 +1602,12 @@ def validate_sql(
 
     gate = _AllowlistVisitor(cte_names=cte_names)
     gate(statement)
+    if view_reference_count(statement) > VIEW_REFERENCES_MAX:
+        raise _reject(
+            QueryErrorCode.QUOTA_EXCEEDED,
+            f"at most {VIEW_REFERENCES_MAX} view references per statement"
+            " (a CTE's views count at each reference)",
+        )
 
     placement = _SrfPlacementVisitor()
     placement(statement)
