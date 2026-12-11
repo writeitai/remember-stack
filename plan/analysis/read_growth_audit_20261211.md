@@ -3,291 +3,446 @@
 *Analysis, 2026-12-11. Non-binding. It applies the rules of
 [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment)
 and the [read performance design](../designs/read_performance_design.md) to
-every supported read pattern that existed on `main` at 6005be47d (v0.22.31).
-The Board tickets named here, all tagged `read-performance` in project
-`remember`, track the fixes; this note records why each pattern is or is not
-bounded so that a reader can check the reasoning.*
+the supported read patterns on `main` at 6005be47d (v0.22.31). The Board
+tickets named here (all tagged `read-performance` in project `remember`)
+track the fixes. This note records why each pattern is or is not bounded,
+so that a reader can check the reasoning. Its fix suggestions are not
+designs: a fix that stores a value gets its own short design under D180 §5.2.*
 
-## 1. What was audited and how
+## 1. Terms, scope and method
+
+Terms used below:
+
+- **UMC** is `writeitai/ultimate-memory-cloud`, the managed-cloud repository
+  that holds the remember.dev console.
+- **The Brain** is WriteIt's own production deployment (40 documents). A
+  read-only key kept for production checks can `EXPLAIN` statements on it.
+- **T2, T3 and T4** are the Board tickets for three slow console screens:
+  - T2: the observation list sorted by mentions or last update;
+  - T3: an entity's detail page;
+  - T4: the detail page of the document with the most claims.
+- **`LATERAL`** marks a subquery that is evaluated once per row of the
+  table before it, and may use that row's values, like a lookup.
+- **Keyed** means PostgreSQL finds the needed rows through an index, using
+  a value it already has, instead of computing the whole table or view and
+  then matching.
+- **Bounded** means the work is proportional to the page, or to one
+  document, rather than to the deployment (D180 rule 1). **Grows** means the
+  work grows with the deployment by construction. **Grows with a hub** means
+  it grows with the size of one entity, fact or document whose share of the
+  deployment can grow: D180 rule 1.3 treats that as growth too.
 
 D180 rule 0 says a supported read whose work grows, by construction, with
 the size of the whole deployment is a defect now. This audit asked that
-question of every supported read pattern (design §7.1):
+question of the supported read patterns of design §7.1:
 
-- the 88 SQL statements the remember.dev console can send
-  (`web/src/lib/memory/memoryQueries.ts` and `memoryChoices.ts` in
-  `writeitai/ultimate-memory-cloud`, enumerated by the Brain-checks suite A
-  registry `web/prod-checks/consoleStatements.ts`, next pages included);
-- the four assured operations: `resolve_entity`,
-  `claims_and_sources_context`, `facts_context` and `combined_context`;
-- the shipped `examples.*` saved queries and the SQL statements on the docs
-  site.
+1. the console's statements: the 88 cases of the Brain-checks suite A
+   registry in UMC (`web/prod-checks/consoleStatements.ts`, built from
+   `web/src/lib/memory/memoryQueries.ts` and `memoryChoices.ts`), next
+   pages included;
+2. the four assured operations (`resolve_entity`,
+   `claims_and_sources_context`, `facts_context`, `combined_context`) and
+   the engine's other documented HTTP reads;
+3. the shipped `examples.*` saved queries and the runnable reads on the
+   docs site.
 
-The method was growth reasoning from the SQL and the schema, checked three
-ways. Measurement here confirms the reasoning; it is not what decides a
-defect (D180 §3).
+The method was growth reasoning from the SQL and the schema, checked in
+three ways. Measurement here confirms the reasoning; it does not decide
+whether something is a defect (D180 §3).
 
-1. **Plans on real data.** `EXPLAIN` (estimates only, no `ANALYZE`) of all 88
-   console statements on the WriteIt Brain (40 documents) through the
-   read-only Brain-checks key, one statement at a time. Plans hold no row
-   data. On a deployment this small the planner prefers sequential scans,
-   so the plans show *what* is computed (which relations are scanned without
-   a key) rather than which index would be chosen at scale. Three count-only
-   statements were also timed on the Brain.
-2. **Plan-shape tests.** PostgreSQL 18.7 with every migration applied and no
-   data: plans with hash and merge joins disabled show whether a keyed
-   (parameterized) path exists at all, independent of statistics. Small
-   temporary tables with 100,000–400,000 synthetic rows reproduced the two
-   planner limits in §2.1 and §2.2 with `EXPLAIN ANALYZE`.
-3. **Code reading** of the views' latest authored definitions
-   (`spine/query_space/source_definitions.py` collects them), the real index
-   catalog of the migrated schema, and the operation code paths.
+1. **Plans on real data.** `EXPLAIN` (estimates only, no `ANALYZE`) of all
+   88 console statements on the Brain, one at a time, through the
+   read-only key. Plans hold no row data. The registry's seed probe, which
+   finds the document with the most claims for T4, ran the same way. On 40
+   documents the planner prefers sequential scans, so these plans show
+   *which* relations a statement computes without a key. They do not show
+   which index the planner would choose at scale. Two T4 variants were also
+   timed on the Brain with count-only statements.
+2. **Plan-shape tests.** These ran on a local PostgreSQL 18.7 with every
+   migration applied, using small synthetic temporary tables (100,000–400,000
+   rows) and `EXPLAIN ANALYZE`. Running a test again with hash and merge
+   joins disabled shows whether a keyed path exists at all, independent of
+   costs.
+3. **Code reading** of:
+   - the latest view definitions (`spine/query_space/source_definitions.py`
+     collects them from the migrations);
+   - the index catalog of the migrated schema;
+   - the code paths of the operations and HTTP routes.
 
-The synthetic 10,000/100,000-document growth harness of D180 §8 did not exist
-yet. Each fix measures before and after with it, or with the smallest local
-synthetic setup that shows the growth.
+   Rows marked *to verify* come from code reading by delegated readers that
+   was not re-checked.
 
-## 2. The causes, in plain language
+The synthetic 10,000/100,000-document growth harness of D180 §8 did not
+exist yet. Each fix measures before and after with it, or with the smallest
+local synthetic setup that shows the growth, as UMC #1648 did (§3).
+
+## 2. The causes
 
 Most unbounded patterns trace back to a few causes. Each subsection explains
-one with a small example.
+one with an example.
 
-### 2.1 The sandbox makes PostgreSQL join views in the written order
+### 2.1 The sandbox's forced join order cuts keys off from inner-joined views
 
 Every `/query/sql` statement runs with `join_collapse_limit = 1` and
-`from_collapse_limit = 1` (`surfaces/query_sandbox/executor.py:1156`). These
-settings were added in #211 because, at the time, PostgreSQL ran out of
-resources while searching join orders over the deeply stacked graph-edge
-views.
+`from_collapse_limit = 1` (`surfaces/query_sandbox/executor.py:1156`).
+These settings were added in #211 because, at the time, planning the deeply
+stacked graph-edge views exhausted resources. They make PostgreSQL join
+tables in the order and nesting the SQL is written, and plan each view's own
+joins as a separate unit.
 
-What the settings do: PostgreSQL normally treats a view as if its tables
-were written into the outer query, so it can choose to look up a view's rows
-by a key it already has. With both limits at 1, every view whose `FROM` has
-more than one table is planned as a closed unit, and no outer key can be
-passed into it. A one-row lookup that joins such a view therefore first
-builds the whole view.
+What still works under these settings:
 
-Example: `claims_live` is built from `claims`, `chunks`,
-`document_versions_visible` (two tables) and `documents_live` (three
-tables). Looking up one claim by its ID still builds every live document
-and every visible version, because the key reaches only `claims`. In a
-reproduction with a three-table view of 200,000 rows, joining two keys built
-all 200,000 rows under the sandbox settings and used index lookups under the
-defaults.
+- A **constant** filter on a view's column reaches the view's tables. For
+  example, `documents_live WHERE doc_id = $1` reads `documents` by its key.
+- PostgreSQL also passes constants along chains of equalities. If a
+  statement fixes `c.doc_id`, the joins `ch.doc_id = c.doc_id` and
+  `vv.doc_id = ch.doc_id` carry that value into the joined views.
+- A key from another table reaches a view written as the right side of a
+  `LEFT JOIN`, or one referenced through `LATERAL`.
 
-Restoring the default limits did not blow up planning time for the console's
-statements: the slowest planned in 199 ms with the sandbox settings and in
-203 ms with the defaults. Retrieval already dropped the same overrides for
+What stops working: a **join key** from another table cannot reach the
+tables of a view that is **inner-joined** and has more than one table. PostgreSQL
+builds a keyed path into a join of several tables only when an outer join or
+a `LATERAL` reference forces the join order (`add_paths_to_joinrel` in
+`optimizer/path/joinpath.c`, which collects these as `param_source_rels`).
+Under the default settings it does not need such a path: it joins the
+outside table directly to the right table inside the view. The collapse
+limits forbid that order but add no constraint that would allow the keyed
+path. So the view is computed whole, then matched.
+
+A reproduction used a three-table view of 200,000 rows, inner-joined on two
+key values:
+
+- under the default limits, PostgreSQL made two index lookups per table;
+- under the sandbox limits, it built all 200,000 rows;
+- with hash and merge joins disabled, it still built all 200,000 rows,
+  using a nested loop: no keyed path existed.
+
+A constant filter on the same view used index lookups under both settings.
+
+Where this hits: `claims_visible_history`, and `claims_live` built on it,
+inner-join the views `document_versions_visible` (two tables) and
+`documents_live` (three tables) on keys from `chunks`. A lookup by claim ID
+gives no constant document or version ID. So reading one claim computes
+every visible version and every live document. A statement scoped to one
+document by a constant `doc_id` does not have this problem, because the
+constant travels along the equalities.
+
+Restoring the default limits did not raise planning time for the console's
+statements: the slowest planned in 199 ms under the sandbox settings and in
+203 ms under the defaults. Retrieval already dropped the same overrides for
 the same reason
 ([retrieval work amplification](retrieval_work_amplification_20261106.md)).
-Ticket `0487689d`.
+Planning time for the examples, the docs statements and the
+Cypher-compiled statements is checked under ticket `0487689d`.
 
-### 2.2 A key cannot enter a UNION ALL arm that is itself a join
+### 2.2 A join key cannot enter a UNION ALL arm that is itself a join
 
-PostgreSQL passes a join key into the branches ("arms") of a `UNION ALL` only
-when each arm is a plain one-table `SELECT`. A constant filter still reaches
-every arm. This holds under the default settings too. Two private helpers
-join on such unions:
+PostgreSQL turns a `UNION ALL` whose arms are each one plain table into an
+"append" of those tables, and can then use a join key in every arm.
+An arm whose `FROM` joins two or more tables cannot be turned into an append
+member (`is_safe_append_member` in `optimizer/prep/prepjointree.c`). It
+stays a subquery, and an ordinary join condition cannot be passed into it.
+A constant filter still reaches it, and so does a key that the SQL writes
+into the arm through `LATERAL` or a correlated subquery.
 
-- Every fact's visibility check (`v_memory_fact_source_qualified`) asks
-  whether some evidence claim is visible, by joining evidence to
-  `claims_visible_history UNION ALL v_memory_claim_carried_periodised`. Both
-  arms are joins, so the statement builds **every visible and carried claim
-  in the deployment** once, then matches. `v_memory_fact_claim_live`, behind
-  `fact_claim_evidence_live` and `evidence_lineage`, has the same shape.
-- The relation and observation arms of the fact view are joins too. So
-  `evidence_lineage`, which joins the fact view by `(fact_kind, fact_id)`,
-  computes the visibility of **every fact in the deployment** before it
-  keeps the ones it needs.
+This holds under the default settings too. In a reproduction, a 4-row key
+join into a union of a joined arm and a plain arm built all 400,000 rows of
+both arms, also with hash and merge joins disabled. The same union
+referenced through `LATERAL`, with the key in each arm, made four one-row
+lookups per arm.
 
-On the Brain, the heaviest document's detail (T4) computes survivor walks
-for all 1,981 entities, all 3,055 observations and all current claims to
-list one document's facts. Checking visibility per evidence row instead, as
-`fact_claim_evidence_live` does since #816, is not a way out: that variant
-timed out at 5.1 s on the same document, against 1.4 s, because each
-per-row check builds the claim union again. Ticket `aa12eb1e`.
+Three engine views join on such unions by key (latest definitions in
+`p9_48_0069_shared_eligibility.py` and `p9_09_0030_fact_authority_performance.py`):
 
-### 2.3 Entity IDs in the views are computed per row, so filters on them cannot use an index
+- `v_memory_fact_source_qualified`, behind every fact view, decides whether
+  a fact has visible evidence. It joins evidence to
+  `claims_visible_history UNION ALL v_memory_claim_carried_periodised`, and
+  both arms are joins.
+- `v_memory_fact_claim_live`, behind `fact_claim_evidence_live` and
+  `evidence_lineage`, joins on a union of current and carried claims of the
+  same kind.
+- `evidence_lineage` joins the fact view by `(fact_kind, fact_id)`, and the
+  fact view's relation and observation arms are joins too.
+
+These shapes allow deployment-wide work. Whether a given statement does it
+depends on its plan. In the Brain plan (estimates) for T4's list of one
+document's facts, the statement computes the visibility of every fact:
+- it scans all 1,981 entities to resolve the fact endpoints' survivors;
+- it scans all 3,055 observations;
+- it scans all claims.
+
+On the Brain, a console variant of T4 that checks visibility per evidence
+row through `fact_claim_evidence_live` (as #816 does) hit the 5 s timeout
+(5.1 s), against 1.4 s for the current statement. Why it is slower was not
+established. Ticket `aa12eb1e` rewrites the checks so the key reaches each
+arm. Whether T4 is then bounded by the document is a hypothesis: the fact
+endpoints' survivor checks (§2.3) and evidence counts (§2.4) remain.
+
+### 2.3 Entity IDs in the views are computed per row
 
 When two entities are merged, readers must see the surviving one.
-`v_memory_entity_survivor` finds it for each row with a recursive walk along
-the merge chain. Every entity column the views publish (`subject_entity_id`,
-`object_entity_id`, `resolved_entity_id`, `entity_document_mentions.entity_id`
-and others) is the output of that walk. An index can find stored values, not
-computed ones. A filter such as "facts about entity X" therefore walks the
-chain for every fact in the deployment and only then keeps X's. The Brain
-plan for an entity's detail sorts 4,132 aliases, every alias in the
-deployment, to show one entity's names.
+`v_memory_entity_survivor` finds it by walking the merge chain recursively.
+Every entity column the views publish is the output of that walk, for
+example:
 
-The remedy is a stored survivor mapping (D180 §5), the work of draft #820
-and design ticket `57e00b9c`. Ticket `853e1e5b` lists the read patterns it
-must make keyed.
+- `subject_entity_id` and `object_entity_id`;
+- `resolved_entity_id`;
+- `entity_document_mentions.entity_id`.
 
-### 2.4 Sorting or showing values that aggregate across documents
+An index finds stored values. It can find a merge seed or a stored entity
+ID, and since migration p9_56_0077 a walk can start from a known seed. It
+cannot find the rows whose *walked* value is X. A filter such as "facts about
+entity X" therefore walks every candidate row's chain unless another
+restriction narrows the rows first.
 
-Some values only exist after counting rows across the deployment:
+Example: in the Brain plan for an entity's detail (T3), listing one
+entity's names sorts all 4,132 aliases in the deployment.
+
+The remedy is a stored survivor mapping, kept in the same transaction as
+every merge, unmerge and forget, plus scheduled reconciliation (D180 §5.2).
+That is the work of draft #820 and design ticket `57e00b9c`. Ticket
+`853e1e5b` lists the read patterns the mapping must make keyed.
+
+Listing a hub's facts or mentions in time order still grows with the hub
+unless the sort key is indexed per member or the survivor is stored on the
+rows. That choice is left to the mapping's design.
+
+### 2.4 Values that only exist after counting
+
+Some values that reads sort on or show come from counting rows across the
+deployment:
 
 - an entity's live mention and document counts;
-- a fact's evidence counts and its newest evidence;
+- a fact's evidence counts and its newest evidence time;
 - the set of predicates in use.
 
-No index can serve a sort on them, because they do not exist until counted.
-The console's entity list counts every mention in the deployment on every
-page, for every sort, to show counts. The observation list's "mentions" and
-"last updated" sorts (T2) count all live evidence before showing 50 rows.
+No index can serve a sort on them. The console's entity list counts every
+mention in the deployment on every page. The observation list's "mentions"
+and "last updated" sorts (T2) count all live evidence before showing 50
+rows. Counting for one row is not bounded either when the row is a hub:
+an entity mentioned in a quarter of all documents (D180 rule 1.3).
 
-Counting for a single row is not bounded either when that row is a hub. An
-entity mentioned in a quarter of all documents has a mention count that
-grows with the deployment (D180 §4, rule 1.3). These values are stored at
-write time under D180 §5.2:
+Stored counts (tickets `b1f733ee` for entities, `2e7b8248` for facts) must
+keep today's meaning exactly. The design for each must cover:
 
-- entity counts: ticket `b1f733ee`;
-- fact evidence statistics: ticket `2e7b8248`.
+- **Visibility.** Forget, archive and unarchive change the stored value in
+  the same transaction, so a forgotten document stops counting immediately
+  (D48).
+- **Counting rule.** D54 counts distinct lineages per stance, not rows.
+- **Time.** Stored values describe the present. `evidence_total` in the
+  context operations (`surfaces/query_engine.py:6424`) is counted after the
+  request's time-scope filter. So a stored current total replaces it only
+  for current-time requests. Time-scoped requests still count one fact's
+  evidence, which is bounded by that fact and grows with a hub fact.
 
-The predicate vocabulary is small, so a bounded query shape suffices
-(ticket `cf6e635e`).
+The predicate vocabulary is a stored registry, and a vocabulary-sized read
+replaces the grouping over every relation (`cf6e635e`). The registry can
+grow, because extraction registers free-text `other:` predicates
+(`spine/fact_catalog.py:304`). So the picker pages through the registry by
+label; it does not assume the registry is small.
 
-### 2.5 Orders and filters with no usable index
+### 2.5 Orders and filters without a usable index
 
-These need an index or a query rewrite, not stored data:
+These need an index or a query rewrite, not stored data. "Fixes" here are
+directions, each confirmed by measurement:
 
 | Pattern | Missing piece | Ticket |
 |---|---|---|
 | Lists ordered by `ingested_at` (facts, claims), entity name or `updated_at`, picker labels | an index on the sort key | `dbc2abc5` |
-| `ILIKE '%term%'` on names, labels, titles | a trigram index on the searched column (existing ones cover `normalized_name`/`normalized_lemma`, which the console does not search) | `4332fb24` |
-| `support_state`: an EXISTS on `review_queue` by `candidate->>'fact_id'` | any index with the fact key | `4eb3ef75` |
-| `documentSearch` and the pickers bind no `deployment_id`, so no `(deployment_id, …)` index can supply their order | the equality in the console SQL | `3af5383a` |
+| `support_state`: an `EXISTS` on `review_queue` by `candidate->>'fact_id'` | any index on the fact key | `4eb3ef75` |
 | Document filters on latest-version status, archive state, file type, tags, version dates | stored or indexed filter values | `3a07bca8` |
 | Operation document filters on `document_metadata` by `doc_id`, date, language | indexes | `4f2fc99b` |
+| `ILIKE '%term%'` on names, labels, titles | a trigram index on the searched column; the existing ones cover `normalized_name`/`normalized_lemma`, which the console does not search | `4332fb24` |
+
+A trigram index finds the rows that contain a term of three or more
+characters. It does not bound every search:
+
+- shorter terms cannot use it;
+- a common term matches a large share of rows;
+- when the list is ordered by something else, all matches are sorted
+  before the page is cut.
+
+The trigram ticket therefore also defines the bounded shape: a minimum term
+length, plus a match cap with an honest "more than N" signal, or a
+relevance order the index can supply.
 
 ### 2.6 Other causes
 
-- **Partitions probed by key.** `chunks`, `mentions`,
-  `resolution_decisions`, `chunk_claims` and two more tables are partitioned
-  by month. Lookups by ID carry no month, so each lookup probes every
-  partition. Work per lookup grows with the deployment's age (`0707a966`,
-  research and design).
 - **LIMIT applied last.** Some operation statements build and sort a set
-  that grows with the deployment or with a hub, and cut it to k only at the
-  end (`c930993e`).
-- **Whole-deployment views.** `changes_visible` and `page_evidence_visible`
-  begin with a `MATERIALIZED` CTE over the deployment (`10003149`).
+  that grows with the deployment or a hub, and only then cut it to k
+  (`c930993e`).
+- **Whole-deployment views.** `changes_visible` and
+  `page_evidence_visible` begin with a `MATERIALIZED` CTE over the
+  deployment. `entities_live`, read by every graph hop, has materialized CTEs
+  over every entity's provenance (`10003149`).
 - **Entity-scoped ranking over a hub.** Context operations scoped to
-  entities enumerate the whole scope and refuse past 50,000 rows with
-  `entity_scope_too_broad`. An unanchored `facts_context` scopes a second
-  channel to its top 20 profile entities. One hub among them makes a plain
-  question refuse (`4f11e959`).
-- **ANN exhaustion proof.** A drained vector cursor counts the whole
-  searchable table (`ef32fd87`).
-- **Time-scoped claim browsing.** It builds the in-scope version set of
-  every document (`74d8c51e`).
-- **Documented examples** that count or group whole views (`8dc6ef52`).
-  One example is also wrong: it filters `facts_as_of` output after the
+  entities first count the scope's rows, up to a 50,000-row budget plus one
+  (`adapters/postgres_p1.py:1619`):
+  - under the budget, they enumerate and rank the whole scope, so the work
+    grows with the hub;
+  - over it, they refuse with `entity_scope_too_broad` before ranking.
+
+  An unanchored `facts_context` scopes a second channel to its top 20
+  profile entities. One hub among them makes a plain question refuse
+  (`4f11e959`).
+- **ANN exhaustion proof.** When a vector cursor runs out, the engine counts
+  the whole searchable table (`ef32fd87`).
+- **Time-scoped claim browsing** computes the in-scope version set of every
+  document (`74d8c51e`).
+- **Document search** sorts on per-document computed keys and groups every
+  match before its limit (`ac8fa40a`).
+- **Search indexes over every version.** Claim and chunk search indexes keep
+  every version. The served-version filter runs per candidate, so the
+  share of wasted candidates grows with the number of versions until the
+  fixed work budget cuts the result short (`10c4c282`).
+- **An unindexed `OR`.** Relation transcripts match an unindexed column and
+  scan the whole adjudication log (`8de65b38`).
+- **An aggregate where an `EXISTS` would do.** `fact_in_scope_support`
+  aggregates all of a fact's evidence before deciding (`08dc74e2`).
+- **Unpaged lists.** Lists without a cursor or a usable index order: fact
+  hydration, section history, incoming references, `GET /forgets`
+  (`9d3534d6`).
+- **Documented examples** that count or group whole views (`8dc6ef52`). One
+  example is also wrong: it filters `facts_as_of` output after the
   function's built-in `LIMIT 200` (`c696af9d`).
+
+Outside D180: lookups by ID in monthly-partitioned tables (`chunks`,
+`mentions`, `resolution_decisions`, `chunk_claims` and two more) probe
+every partition. That cost grows with how many months a deployment keeps,
+not with how much it holds. D180 §14 leaves it to D153.
 
 ## 3. Console statements
 
-"Bounded" means the work is proportional to the page or to one document
-once the listed fixes land. Every row also pays §2.1 today whenever it joins
-or nests a multi-table view; the table names `0487689d` only where that is
-the main cost. Case names are the suite A registry's. A family row covers
-its `:page2` variants.
+"Today" is the state on `main` at 6005be47d, plus UMC #1648 where noted.
+"After" is the expected bound once the listed tickets land. It is
+confirmed by measurement in each fix. Case names follow the suite A
+registry; a family row covers its `:page2` variants. Rows marked *best
+effort* combine two filters: under D180 §7.1 they are outside the supported
+shapes and are listed for completeness.
 
-| Case family | Verdict today | Why | Tickets | Fix rung |
-|---|---|---|---|---|
-| `seed:heaviest-document` | grows (registry-only probe, not a console pattern) | groups all live claims by document | — | — |
-| `documentSearch:default`, `sort=oldest`, `sort=name`, `date=uploaded*` | grows | no `deployment_id` equality, so all documents are sorted after the latest-version LATERAL of each. Per-row summary subqueries rebuild `documents_live` (§2.1) | `3af5383a`, `0487689d` | query shape (UMC), config |
-| `documentSearch:term=*` | grows | no trigram index on title or URI; a no-match term walks everything | `4332fb24`, `3af5383a` | index, query shape |
-| `documentSearch:status=*`, `date=published*`, `date=modified*`, `type=markdown`, `tags=*` | grows for rare matches | filters on derived or unindexed values while walking the upload order | `3a07bca8`, `3af5383a` | index, stored value |
-| `claimBrowse:time=current` | grows | no claim `ingested_at` index; `documents_live` join built whole | `dbc2abc5`, `0487689d` | index, config |
-| `claimBrowse:time=at\|overlap\|history` | grows | `versions_in_scope` without `doc_ids` builds every document's scope set | `74d8c51e`, `dbc2abc5` | query shape, index |
-| `claimBrowse:time=*+document` | bounded by the document after `0487689d` | keyed by `doc_id` | `0487689d` | config |
-| `entitySearch:sort=name\|updated` | grows | the counts CTE covers the whole deployment on every page; no name or `updated_at` index | `b1f733ee`, `dbc2abc5` | stored value, index |
-| `entitySearch:sort=mentions` | grows | sort on a mention aggregate | `b1f733ee` | stored value |
-| `entitySearch:term=*` | grows | no trigram index on `canonical_name`/`alias_text`; alias branch filters on a survivor | `4332fb24`, `853e1e5b`, `b1f733ee` | index, stored value |
-| `factSearch:observation:sort=recorded` | grows (1.1–1.7 s on 40 documents) | no `ingested_at` index; claim union per statement; `support_state` scan | `dbc2abc5`, `aa12eb1e`, `4eb3ef75` | index, view shape |
-| `factSearch:observation:sort=mentions\|updated` (T2) | grows (timeout) | sort on an evidence aggregate over the deployment | `2e7b8248` + the above | stored value |
-| `factSearch:*:term=*` | grows | no trigram index on statement, label or predicate; subject and object name match filters on survivors | `4332fb24`, `853e1e5b` + the above | index, stored value |
-| `factSearch:relation:time=*` | grows | as `sort=recorded` | `dbc2abc5`, `aa12eb1e`, `4eb3ef75` | index, view shape |
-| `factSearch:relation:predicate` | grows | a hub predicate's relations sorted without `(predicate, ingested_at)` | `dbc2abc5`, `aa12eb1e` | index |
-| `factSearch:relation:entity`, `predicate+entity` | grows | survivor filter on subject or object | `853e1e5b` + the above | stored value |
-| `memoryChoiceSearch:tag*` | bounded | the tag registry does not grow with documents | — | — |
-| `memoryChoiceSearch:document*`, `entity*` | grows | no label order index, no `deployment_id`, `ILIKE` | `dbc2abc5`, `3af5383a`, `4332fb24` | index, query shape |
-| `memoryChoiceSearch:predicate*` | grows | `GROUP BY predicate` over every visible relation | `cf6e635e` | query shape |
-| `selectedMemoryChoices:documents`, `claims` | bounded | keyed by IDs | — | — |
-| `selectedMemoryChoices:relations:*` | bounded after `aa12eb1e` | keyed by fact ID; today each fact builds the claim union | `aa12eb1e` | view shape |
-| `itemDetail:document` (T4) | grows | `evidence_lineage` computes every fact's visibility (§2.2); nested views built whole | `aa12eb1e`, `0487689d` | view shape, config |
-| `itemDetail:claim` | bounded after `0487689d`, `aa12eb1e` | keyed by claim; joins rebuild views; claim facts pay the union | `0487689d`, `aa12eb1e` | config, view shape |
-| `itemDetail:entity` (T3) | grows | every part filters on a survivor; counts and documents are hub aggregates; the claims join rebuilds `claims_live` | `853e1e5b`, `b1f733ee`, `0487689d`, `aa12eb1e` | stored values, config, view shape |
-| `itemDetail:observation\|relation` | grows for hub facts | keyed fact, but its evidence lists and counts read all of a hub fact's evidence; claim union per check | `2e7b8248`, `aa12eb1e`, `4eb3ef75` | stored value, index, view shape |
-| `passageText:claim-chunk` | bounded | keyed chunk body fetch | — | — |
+| Case family | Today | Why | After | Tickets | Rung |
+|---|---|---|---|---|---|
+| `documentSearch:default`, `sort=oldest`, `date=uploaded*` | bounded since UMC #1648 | the deployment equality lets `ix_documents_inventory_order` supply the order; at 100,000 synthetic documents the first page went from 2,263 ms to 1.3 ms, and work from 10k to 100k documents grows 1.24× | bounded | — | done |
+| `documentSearch:sort=name` | grows | no index on the name order | bounded | `dbc2abc5` | index |
+| `documentSearch:term=*` | grows | no trigram index on title or URI | bounded for the shape §2.5 defines | `4332fb24` | index, query shape |
+| `documentSearch:status=*`, `date=published*`, `date=modified*`, `type=markdown`, `tags=*` | grows when matches are rare | filters on derived or unindexed values while walking the upload order | bounded | `3a07bca8` | stored value, index |
+| `documentSearch:date=*+status=*` | best effort | two filters | — | — | — |
+| `claimBrowse:time=current` | grows | no claim `ingested_at` index; every visible version and live document computed (§2.1) | bounded | `dbc2abc5`, `0487689d` | index, config |
+| `claimBrowse:time=at\|overlap\|history` | grows | `versions_in_scope` without `doc_ids` computes every document's scope set | bounded | `74d8c51e`, `dbc2abc5` | query shape, index |
+| `claimBrowse:time=*+document` | best effort; grows with the document | a constant `doc_id` reaches every view (§2.1) | grows with the document | — | — |
+| `entitySearch:sort=name\|updated` | grows | the counts CTE covers the deployment on every page; no name or `updated_at` index | bounded | `b1f733ee`, `dbc2abc5` | stored value, index |
+| `entitySearch:sort=mentions` | grows | sort on a mention aggregate | bounded | `b1f733ee` | stored value |
+| `entitySearch:term=*` | grows | no trigram index on `canonical_name`/`alias_text`; the alias branch filters on a survivor | bounded for the §2.5 shape | `4332fb24`, `853e1e5b`, `b1f733ee` | index, stored value |
+| `factSearch:observation:sort=recorded` | grows (1.1–1.7 s on 40 documents) | no `ingested_at` index; the claim union is built (§2.2); the `support_state` probe scans | bounded | `dbc2abc5`, `aa12eb1e`, `4eb3ef75` | index, view shape |
+| `factSearch:observation:sort=mentions\|updated` (T2) | grows (timeout) | sorts on an evidence aggregate over the deployment, plus the above | bounded | `2e7b8248` + the above | stored value |
+| `factSearch:*:term=*` | grows | no trigram index on statement, label or predicate; subject and object names filter on survivors | bounded for the §2.5 shape | `4332fb24`, `853e1e5b` + the above | index, stored value |
+| `factSearch:relation:time=*` | grows | as `sort=recorded` | bounded | `dbc2abc5`, `aa12eb1e`, `4eb3ef75` | index, view shape |
+| `factSearch:relation:predicate` | grows | a common predicate's relations sorted without `(predicate, ingested_at)` | bounded | `dbc2abc5`, `aa12eb1e` | index |
+| `factSearch:relation:entity` | grows | survivor filter on subject or object | grows with a hub, unless the mapping design indexes per member (§2.3) | `853e1e5b` + the above | stored value |
+| `factSearch:relation:predicate+entity` | best effort | two filters | — | — | — |
+| `memoryChoiceSearch:tag*` | bounded | the tag registry does not grow with documents | bounded | — | — |
+| `memoryChoiceSearch:document*`, `entity*` | grows | deployment bound since #1648, but there is no index on the label order; the term uses `ILIKE` | bounded | `dbc2abc5`, `4332fb24` | index |
+| `memoryChoiceSearch:predicate*` | grows | `GROUP BY predicate` over every visible relation | bounded by the registry page | `cf6e635e` | query shape |
+| `selectedMemoryChoices:documents`, `claims` | bounded | a constant ID array reaches the tag registry and `documents` by key (§2.1) | bounded | — | — |
+| `selectedMemoryChoices:relations:*` | grows | constant fact IDs reach the fact arms, but each fact's evidence check builds the claim union (§2.2) | bounded | `aa12eb1e` | view shape |
+| `itemDetail:document` (T4) | grows | `evidence_lineage` computes every fact's visibility (§2.2), plus survivor and view work | expected to grow with the document only; confirmed by measurement | `aa12eb1e`, `0487689d`, `853e1e5b` | view shape, config |
+| `itemDetail:claim` | grows | the claim's views are computed whole (§2.1); its facts pay the claim union | bounded | `0487689d`, `aa12eb1e` | config, view shape |
+| `itemDetail:entity` (T3) | grows | every part filters on a survivor; counts and documents are hub aggregates; the claims join computes `claims_live` whole | grows with a hub's page order unless indexed per member (§2.3) | `853e1e5b`, `b1f733ee`, `0487689d`, `aa12eb1e` | stored values, config, view shape |
+| `itemDetail:observation\|relation` | grows | every fact, even a small one, pays the claim union; a hub fact's evidence lists and counts also read all of its evidence | bounded | `aa12eb1e`, `2e7b8248`, `4eb3ef75` | view shape, stored value, index |
+| `passageText:claim-chunk` | bounded | fetches one chunk body by key | bounded | — | — |
 
-## 4. Assured operations
+## 4. Operations and other HTTP reads
 
 `combined_context` runs `claims_and_sources_context` and then the default
 `facts_context`, so it inherits both.
 
-| Statement or fragment | Verdict | Why | Ticket |
+| Read | Today | Why | Ticket |
 |---|---|---|---|
-| Anchored one-hop and guard (`spine/postgres_graph_sql.py:175`, `:31`), `graph_neighborhood` per hop | grows | filter on survivor endpoints; the guard sorts all of the anchor's edges | `853e1e5b` |
-| `resolve_entity` T1/T2 blocks (`surfaces/query_engine.py:6033`) | grows | every alias above the similarity threshold is materialized, walked and sorted before `LIMIT 21` | `c930993e` |
-| `resolve_entity` T0 exact lemma | bounded | `ix_aliases_lemma_exact` | — |
-| `entities_current` liveness EXISTS (all operations) | bounded per row; a hub with stale provenance can walk all of its decisions | stops at the first live row | (stored liveness, not filed) |
-| Entity-scoped testimony and fact nomination (`adapters/postgres_p1.py:1116`, `:1368`, `:1746`) | grows with a hub, then refuses at 50,000 | enumerates the whole scope, then ranks | `4f11e959` |
-| Confirmation counts and `evidence_total` (`query_engine.py:6283`, `:6369`) | grows with a hub fact | per-fact evidence aggregates | `2e7b8248`, `c930993e` |
-| `support_state` in confirmation | grows | `review_queue` scan | `4eb3ef75` |
-| Contradiction co-members (`query_engine.py:6338`) | grows with a group | fully confirmed, capped in Python | `c930993e` |
-| Document filters (`core/document_filters.py`) | grows | `document_metadata` has no `doc_id`/date/language index | `4f2fc99b` |
+| `resolve_entity` exact lemma (T0) | grows with the entities sharing a lemma | reads every alias with the lemma from the non-unique `ix_aliases_lemma_exact`, removes duplicates, then checks each candidate's liveness | `c930993e` |
+| `resolve_entity` similar names (T1/T2, `surfaces/query_engine.py:6033`) | grows | every alias above the similarity threshold is collected, checked and sorted before `LIMIT 21` | `c930993e` |
+| `resolve_entity` with `context_entity_ids` | grows | filters graph edges on survivor endpoints; pays the claim union | `853e1e5b`, `aa12eb1e` |
+| `entities_current` liveness check (all operations) | grows with a merge cluster | walks the cluster's members and their provenance until a live one is found; a large cluster with stale provenance walks them all | `853e1e5b` |
+| Anchored one-hop and guard (`spine/postgres_graph_sql.py:31`, `:175`), `graph_neighborhood` and `graph_path` per hop | grows | filter on survivor endpoints; the guard sorts all of the anchor's edges; each hop reads `entities_live` (§2.6) | `853e1e5b`, `10003149`, `c930993e` |
+| `graph_citation_path` | grows with the head document's references | `crossrefs_live` groups and sorts all of a document's references before each hop's limit | `c930993e` |
+| Entity-scoped testimony and fact nomination (`adapters/postgres_p1.py:1116`, `:1368`, `:1746`) | grows with a hub up to 50,000 rows, then refuses | counts the scope up to the budget, then enumerates and ranks it (§2.6) | `4f11e959` |
+| Confirmation counts and `evidence_total` (`query_engine.py:6283`, `:6369`) | grows with a hub fact | per-fact evidence aggregates (§2.4) | `2e7b8248`, `c930993e` |
+| Per-candidate confirmation | bounded per candidate, except the shared costs above | keyed per candidate; inherits the liveness walk, the claim union and evidence counts | as above |
+| `support_state` in confirmation | grows | the `review_queue` probe scans | `4eb3ef75` |
+| Contradiction co-members (`query_engine.py:6338`) | grows with a contradiction group | fully confirmed with no LIMIT, capped afterwards in Python | `c930993e` |
+| Document filters (`core/document_filters.py`) | grows | `document_metadata` has no `doc_id`, date or language index; while any lineage is pending, unfiltered searches use this path too | `4f2fc99b` |
 | Drained ANN cursor (`adapters/p1_ranked.py:464`) | grows on that path | `count(*)` of all searchable rows | `ef32fd87` |
 | `_PENDING_IN_FORCE` (`query_engine.py:6905`) | grows with the unready backlog | `DISTINCT … ORDER BY` before `LIMIT` | `c930993e` |
-| Keyed chunk, mention and decision lookups (all) | grows with deployment age | monthly partitions probed by ID | `0707a966` |
-| Nomination confirm per candidate; selected occurrences; effective intervals; small fixed lookups | bounded | keyed per candidate | — |
+| `GET`/`POST /search/{claims,chunks}` | bounded by the work budget, but the share of wasted candidates grows with versions | budget-capped HNSW and BM25 with keyed confirmation; the served-version filter runs per candidate | `10c4c282`, `ef32fd87` |
+| `GET /lookup/relations`, `/lookup/observations` | grows (unanchored), or with a hub or an entity's history | no `ingested_at` index; anchored reads sort all of the entity's facts before the gate; the evidence gate aggregates | `dbc2abc5`, `c930993e`, `08dc74e2`, `853e1e5b` |
+| `GET /transcript/relation/{id}` | grows | an `OR` on the unindexed `related_relation_id` scans the adjudication log | `8de65b38` |
+| `GET /hydrate/relation/{id}` | grows with a hub fact | all supporting claims and documents returned unpaged | `9d3534d6` |
+| `POST /documents/search` | grows | computed walk key, channels that group before their limit, `judged` union arms, an unbounded period scan | `ac8fa40a` |
+| `GET /documents/{id}/sections/{key}/history` (*to verify*) | grows with a document or a hub section | loads every version and pages in Python | `9d3534d6` |
+| `POST /documents/references`, incoming | grows with a hub document | index column order forces a sort of all incoming references | `9d3534d6` |
+| `GET /forgets` | grows | unpaged (known, design §7.1) | `9d3534d6` |
+| `GET /documents` | default bounded; a rare status grows | the order index supplies the default; the newest-version status is computed per row | `3a07bca8` |
+| Bounded: `/chunks/adjacent` (both forms), `/query/space*`, `/query/saved*`, `GET /forgets/{id}`, `GET /tags`, `GET /identity/merges`, `GET /operations` | bounded | keyed, a registry, or keyset over an index | — |
 
 ## 5. Documented examples
 
-Of the 19 shipped `examples.*` saved queries, 3 are bounded
-(`claims_hybrid_rrf`, `chunks_hybrid_rrf`, and probably
-`graph_citation_path`). Of about 23 statements on the docs site, one is (a
-keyed `documents_live` lookup). The others grow for these reasons:
+No shipped `examples.*` saved query is bounded in every case:
+
+- `claims_hybrid_rrf` and `chunks_hybrid_rrf` are bounded unless their
+  semantic call drains the vector cursor (`ef32fd87`).
+- `graph_citation_path` grows with the head document's references
+  (`c930993e`).
+
+Of about 23 statements on the docs site, one is bounded: a keyed
+`documents_live` lookup. The others grow, for these reasons:
 
 - §2.1 and §2.2: `claims_verbatim`, `chunk_neighbors`, `explain`,
-  `facts_by_tag`, `multi_hop_context`, and the docs statements joining search
-  results to current state;
+  `facts_by_tag`, `multi_hop_context`, and the docs statements that join
+  search results to current state;
 - §2.3: `claims_about`, `documents_about`, `relation_current`,
   `observation_current`, `identity_as_of`, `entity_timeline`,
   `graph_neighborhood`, `graph_path`, and the docs graph examples;
-- whole views: `changed_since`, `pages_about` (`10003149`);
-- whole-view aggregates and unindexable shapes: `claims_as_of`, the
-  deployment-ID `count(*)`, the `GROUP BY` predicate and `source_kind`
-  counts, `claim_text ILIKE`, `versions_in_scope` without `doc_ids`, and the
-  recursive `reach` example (`8dc6ef52`, `cf6e635e`).
+- whole-deployment views: `changed_since`, `pages_about` (`10003149`);
+- whole-view aggregates and shapes no index can serve:
+  - `claims_as_of`;
+  - the deployment-ID `count(*)`;
+  - the `GROUP BY` counts by predicate and by `source_kind`;
+  - `claim_text ILIKE`;
+  - `versions_in_scope` without `doc_ids`;
+  - the recursive `reach` example.
+
+  These are tracked in `8dc6ef52` and `cf6e635e`.
 
 The ask-about-the-past example is also incorrect (`c696af9d`).
 
 ## 6. Order of fixes
 
-1. `0487689d` (sandbox join order) and `aa12eb1e` (union arms). Both are
-   engine query-shape changes with no semantic change, and together they
-   remove most whole-view builds: T4 becomes bounded by the document, and
-   every fact read stops building the claim union. Then `4eb3ef75`,
-   `dbc2abc5` and `3af5383a`, the cheap index and console fixes that bound
-   the default lists.
+1. `0487689d` (sandbox join order) and `aa12eb1e` (union arms). Both change
+   query shape and configuration only, not what any view means. Together
+   they remove most whole-view work from the console and the operations.
+   Then the cheap index fixes that bound the default lists: `4eb3ef75` and
+   `dbc2abc5`. (UMC #1648, for ticket `3af5383a`, already bound the
+   documents list.)
 2. The stored values, each after a short design under D180 §5.2:
    - the survivor mapping (`853e1e5b`, owned by the #820 work);
    - entity counts (`b1f733ee`, for T3 and the entity list);
    - fact evidence statistics (`2e7b8248`, for T2).
-3. The rest by user impact: the hub refusal in the context operations
-   (`4f11e959`), search (`4332fb24`), the predicate vocabulary (`cf6e635e`),
-   time-scoped claims, operations shapes, examples, partitions.
+3. The rest, by user impact:
+   - the hub refusal in the context operations (`4f11e959`);
+   - document search (`ac8fa40a`);
+   - substring search (`4332fb24`);
+   - the predicate registry read (`cf6e635e`);
+   - search version scope (`10c4c282`);
+   - the remaining operation and route shapes;
+   - the examples.
 
 ## 7. Not verified here
 
-- Plans were estimates on a 40-document deployment plus plan-shape tests on
-  an empty schema. Which index the planner picks at 100,000 documents is
-  confirmed per fix with the growth harness.
-- The operation and example rows marked "subagent audit" in their tickets
-  were read from code and `EXPLAIN` on the empty schema. Each fix
-  re-verifies its statement.
-- Planning time with default collapse limits was measured for the console
-  statements only. The examples, docs SQL and Cypher-compiled statements
-  are checked in `0487689d`.
+- The plans are estimates on a 40-document deployment, plus plan-shape tests
+  on synthetic tables. Which index the planner chooses at 100,000 documents
+  is confirmed in each fix with the growth harness.
+- The operation and example rows, and the HTTP-route rows, come from code
+  reading and from `EXPLAIN` on the empty migrated schema. Rows marked *to
+  verify* were not re-checked. Each fix re-verifies its statement.
+- Planning time under the default collapse limits was measured for the
+  console statements only.
