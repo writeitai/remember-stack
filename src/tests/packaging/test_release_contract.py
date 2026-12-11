@@ -536,6 +536,11 @@ def test_typescript_client_publishes_each_new_version_without_a_person() -> None
     assert "BEFORE_SHA: ${{ github.event.before }}" in publish
     assert 'if [ "$version" = "$previous" ]; then' in publish
     assert '-f head_sha="$GITHUB_SHA"' in publish
+    # Only the publishing job holds the concurrency group: a retry run or a
+    # push that publishes nothing never queues the re-run behind it.
+    _, publish_job = publish.split("\n  publish:\n", 1)
+    assert publish.count("group: typescript-client-npm-publish") == 1
+    assert "group: typescript-client-npm-publish" in publish_job
     assert "types: [release-completed]" in publish
     assert "https://pypi.org/pypi/remember/${python_version}/json" in publish
     assert "environment: npm-publish" in publish

@@ -17,10 +17,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: typescript-client-npm-publish
-  cancel-in-progress: false
-
 env:
   NODE_VERSION: '24.22.3'
 
@@ -177,6 +173,11 @@ jobs:
 
   publish:
     needs: pack
+    # Only a run that is publishing enters the group, so a retry or a push that
+    # publishes nothing never holds it or displaces a waiting publish.
+    concurrency:
+      group: typescript-client-npm-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm-publish

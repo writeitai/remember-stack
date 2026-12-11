@@ -11205,7 +11205,9 @@ re-runs it instead of publishing from its own run. A missing or malformed
 `source_sha` fails the retry. A release merge commit that changed no SDK
 manifest has no push run, so the retry does nothing. A person retries a failed
 publish the same way, with `gh run rerun`. The manual `workflow_dispatch`
-trigger is removed.
+trigger is removed. Only the publishing job holds the workflow's concurrency
+group, so the retry run and a push that publishes nothing never hold it, and
+cannot displace a re-run waiting to publish.
 
 **Why a re-run.** A re-run keeps its original commit and event. The CI gate,
 the packed tarball and the npm provenance therefore all name the released
@@ -11215,8 +11217,7 @@ the re-run of A's push run publishes A, and B never enters that version.
 
 **Alternatives.** Packing the released commit from the dispatch run gives the
 right tarball, but its provenance names the `main` tip. Letting the push run
-wait for PyPI would hold a runner and the workflow's single concurrency slot
-for the hour the release takes.
+wait for PyPI would hold a runner for the hour the release takes.
 
 **Consequences.** No human step is added. If the push run for the released
 commit is still running when the release finishes, the retry fails and names
