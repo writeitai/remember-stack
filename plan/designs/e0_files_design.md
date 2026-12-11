@@ -733,24 +733,80 @@ are a thin client wrapper, not an engine mount scheduler or new truth surface.
 Use the CLI's existing D136 connection precedence for the API key and project;
 the signed key's `org` identifies the organisation. The issuer metadata's
 `remember_account_endpoint` supplies the remember.dev API base, independently of
-the engine URL. Resolve a project name or the key's default through the existing
+the engine URL; it must share the signed key's issuer origin, or the wrapper
+sends the key nowhere. Resolve a project name or the key's default through the existing
 `remember_project_endpoint`; an explicit UUID needs no deployment lookup. Send
 `POST <API base>/v1/orgs/{org_id}/mount-sessions` with `Authorization: Bearer <key>`
 and JSON `{"project_id":"<uuid>","idempotency_key":"<uuid4>"}`. Generate a fresh
-UUID4 per invocation. The key needs `memory:read` on that project. A 201 or 200
+UUID4 per invocation. The key needs `memory:read` on that project. A 201
 response contains `session_id`, secret `ticket` and RFC3339 `expires_at`; the
-ticket is single-use and valid for five minutes. Do not follow POST redirects
-or echo response bodies in errors. Explain 401/403/404 failures without exposing
-credentials.
+ticket is single-use and valid for five minutes. A 200 is an idempotent replay
+that carries `session_id` and `expires_at` but no ticket; with a fresh
+idempotency key the wrapper never expects one, so it treats a ticketless answer
+as an invalid session. Use
+`session_id` in events, URLs or messages only once it is a lowercase UUID. Do
+not follow POST redirects or echo response bodies in errors. Explain 401/403/404 failures without exposing
+credentials. For any refusal, report the HTTP status and the control plane's
+error code, such as `project.offboarding` or `mount_session.key_expiring`, but
+only when it is a lowercase slug (letters, digits, `_` and `.`, at most 64
+characters). The code tells the user why the mount was refused without printing
+any server-supplied text. Retryability and the next action follow the HTTP
+status, as for the CLI's other errors, so a 5xx refusal is retryable; the
+envelope's own `retryable` flag is not read.
 
 Mountable stays in the foreground and emits JSON lines. Wait for
 `{"event":"mounted","path":"<canonical DIR>",...}`, add `session_id` to that
-event, and flush it immediately. Keep the wrapper attached until mountable exits,
+event, and flush it immediately. The wrapper does not compare that path with
+its own spelling of DIR: mountable resolves links, case and Windows drive roots
+itself. Keep the wrapper attached until mountable exits,
 forwarding its events, diagnostics and exit status with the ticket redacted.
 Another terminal can run `remember unmount DIR`, which invokes
-`mountable unmount DIR` with no ticket or cloud credential lookup. Missing
-mountable reports the supported npm/uv installation commands. This lifecycle
-follows [mountable's CLI source](https://github.com/writeitai/mountable/blob/d936589b1e200e347f03dfc32609c5d368668ae2/cmd/mountable/mount.go).
+`mountable unmount DIR` with no ticket or cloud credential lookup. Neither child
+process inherits `REMEMBER_API_KEY`, in any letter case: the ticket is
+mountable's only credential. Missing
+mountable reports the supported npm/uv installation commands; on Windows,
+where those packages do not carry mountable's beta yet, it points to
+mountable's [Windows guide](https://github.com/writeitai/mountable#windows-beta) instead. Python never runs a `.cmd` or
+`.bat` mountable, because Windows would pass DIR through cmd.exe.
+
+The wrapper tries to close the remote session when its foreground mount ends,
+and expiry ends it otherwise. The wrapper owns the session from the moment a
+response yields a valid `session_id`, before it validates the other fields, so
+an invalid ticket or a failed start closes it too. When mountable exits for any reason,
+the wrapper sends `DELETE <API base>/v1/orgs/{org_id}/mount-sessions/{session_id}`
+to the same endpoint with the same key, without following redirects. Ten
+seconds bound the whole request, and only its status is used. Without
+this, a mount that fails before mounting (for example, a missing DIR) would
+leave an open session whose ID the user never saw. If closing fails, the
+wrapper prints the session ID and the `remember mount-sessions close` command;
+the session still ends at its expiry.
+
+A terminal Ctrl-C reaches mountable as well as the wrapper. mountable unmounts
+on its own, and treats a different second signal during that shutdown as an
+abort; the same signal again within a second counts as the same request. From
+before the session request until its close finishes, both wrappers record
+Ctrl-C instead of exiting at once. A Ctrl-C before the request is sent creates
+no session; one during the request closes the issued session without starting
+mountable. Otherwise the wrappers keep forwarding mountable's events and give
+it ten seconds to unmount. During that grace the Python wrapper sends no signal
+of its own. The Node wrapper forwards SIGINT on Linux and macOS, for a Ctrl-C
+that reached only the wrapper, and nothing on Windows, where the console
+delivers Ctrl-C to mountable itself and Node's `kill()` would end mountable at
+once. A mountable still running after the grace is stopped: Python terminates
+it and kills it ten seconds later if needed, and Node kills it. The wrappers
+then close the session and exit with status 130, even when another failure
+occurred. SIGTERM, as a supervisor sends it to the process group, follows the
+same path: Node forwards SIGTERM rather than SIGINT, and the exit status is 143
+(`terminated`).
+
+After mountable exits, the wrappers read its remaining output for at most two
+seconds (Python's stdout and stderr readers wait two seconds each), because a descendant that outlived it, such as the binary behind a
+killed npm launcher, can keep the pipes open. If the reader of the wrapper's
+stdout goes away, the wrapper notices at its next write, stops mountable,
+closes the session and fails. A closed stderr reader only loses diagnostics;
+the wrapper keeps draining mountable's stderr.
+Python bounds the whole session request to 30 seconds, as Node does. This
+lifecycle follows [mountable's CLI source](https://github.com/writeitai/mountable/blob/d936589b1e200e347f03dfc32609c5d368668ae2/cmd/mountable/mount.go).
 
 **Self-host.** Mount the configured corpus bucket using any S3 FUSE tool with
 read-only credentials/options and bounded stat/list/data caching. A local

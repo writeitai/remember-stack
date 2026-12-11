@@ -259,6 +259,10 @@ def resolve_project(
     try:
         metadata = fetch_issuer_metadata(claims.iss, http=http)
         endpoint = metadata.endpoint("remember_project_endpoint")
+        if not same_origin(claims.iss, endpoint):  # The key goes only to its issuer.
+            raise ProjectResolutionError(
+                detail="project endpoint must share the issuer origin"
+            )
         request = http.build_request(
             "GET",
             endpoint,

@@ -723,7 +723,8 @@ When no engine URL is explicit and the key is a signed key, the client reads
 its claims **without verifying them** — only to route; the engine verifies —
 and resolves the target:
 
-1. Call `GET {remember_project_endpoint}` with the key as bearer and
+1. Call `GET {remember_project_endpoint}`, which must share the issuer's
+   origin (otherwise the key is not sent), with the key as bearer and
    `?project=<id or name>` when a project was given (omitted, the issuer
    answers with its default project for the key). The response is
    `{"project": "<id>", "name": "<name>", "api_url": "https://…"}`. The

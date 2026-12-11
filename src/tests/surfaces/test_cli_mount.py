@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+import io
 import json
+import os
 from pathlib import Path
+import signal
 import sys
 import time
 from uuid import UUID
@@ -17,13 +20,14 @@ import pytest
 import remember.cli as cli
 from remember.credentials import StoredCredentials
 from remember.credentials import write_credentials
+import remember.mount as mount_module
 from tests.surfaces.fake_issuer import ISSUER
 from tests.surfaces.fake_issuer import make_key
 
 _PROJECT = "b24f9363-4f38-48f6-9fad-8ad28fa9a912"
 _OTHER_PROJECT = "f25e917d-7fe6-4332-84ea-ad718f599a9c"
 _TICKET = "mtbltk_only-on-stdin_opaque-secret"
-_SESSION = "session-123"
+_SESSION = "5f0c7e3a-9d1b-4c2e-8a6f-1b2c3d4e5f60"
 
 
 class _Cloud:
@@ -38,16 +42,23 @@ class _Cloud:
             "ticket": _TICKET,
             "expires_at": "2030-01-01T00:05:00Z",
         }
+        self.close_status = 200
+        self.on_close: Callable[[], None] = lambda: None
+        self.on_session: Callable[[], None] = lambda: None
+        self.on_discovery: Callable[[], None] = lambda: None
+        self.account = f"{ISSUER}/api"
+        self.project_endpoint = f"{ISSUER}/api/v1/keys/self/project"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if request.url.path == "/.well-known/oauth-authorization-server":
+            self.on_discovery()
             return httpx.Response(
                 200,
                 json={
                     "issuer": ISSUER,
-                    "remember_account_endpoint": "https://account.test/api",
-                    "remember_project_endpoint": f"{ISSUER}/api/v1/keys/self/project",
+                    "remember_account_endpoint": self.account,
+                    "remember_project_endpoint": self.project_endpoint,
                 },
             )
         assert request.headers["Authorization"] == f"Bearer {self.key}"
@@ -61,12 +72,21 @@ class _Cloud:
                     "api_url": "https://engine.test",
                 },
             )
-        assert str(request.url) == "https://account.test/api/v1/orgs/o1/mount-sessions"
+        sessions = f"{self.account}/v1/orgs/o1/mount-sessions"
+        if request.method == "DELETE":
+            assert str(request.url) == f"{sessions}/{_SESSION}"
+            self.on_close()
+            return httpx.Response(self.close_status, json={"session_id": _SESSION})
+        assert str(request.url) == sessions
         assert request.method == "POST"
+        self.on_session()
         return httpx.Response(self.status, json=self.body)
 
     def sessions(self) -> list[httpx.Request]:
         return [r for r in self.requests if r.method == "POST"]
+
+    def closes(self) -> list[httpx.Request]:
+        return [r for r in self.requests if r.method == "DELETE"]
 
 
 @pytest.fixture()
@@ -124,7 +144,6 @@ def test_mount_stdin_only_ticket_and_matching_event(
     cloud.status = status
     evidence = mountable(
         "emit(event='starting')\n"
-        "emit(event='mounted', path='/another/mount')\n"
         "emit(event='mounted', path=directory, filesystem_id='fs-1', mode='ro')\n"
         "emit(event='unmounted', reason='unmount', detail='')\n"
     )
@@ -136,9 +155,13 @@ def test_mount_stdin_only_ticket_and_matching_event(
     alias.symlink_to(directory, target_is_directory=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("REMEMBER_API_URL", "https://engine-override.test")
+    monkeypatch.setenv("remember_api_key", cloud.key)
 
     assert cli.main(["mount", "alias"]) == 0
     call = json.loads(evidence.read_text())
+    assert {name.upper() for name in call["env"]}.isdisjoint({"REMEMBER_API_KEY"})
+    assert cloud.key not in json.dumps(call["env"])
+    assert call["env"]["REMEMBER_API_URL"] == "https://engine-override.test"
     assert call["argv"] == [
         "mount",
         "--ticket-stdin",
@@ -247,6 +270,7 @@ def test_missing_executable_precedes_any_ticket_request(
     command: str,
 ) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(mount_module, "_WINDOWS", False)  # Windows: see below.
     assert cli.main([command, str(tmp_path)]) == 1
     assert cloud.requests == []
     out, err = capfd.readouterr()
@@ -279,10 +303,59 @@ def test_http_errors_do_not_start_mountable_or_print_response_secrets(
     cloud.body = {"detail": _TICKET}
     assert cli.main(["mount", str(tmp_path)]) == 1
     assert not evidence.exists()
+    assert cloud.closes() == []
     out, err = capfd.readouterr()
     assert out == ""
-    assert f"HTTP {status}" in err
+    assert f"API {status}" in err
     assert message in err
+    assert _TICKET not in err
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "retryable"),
+    [
+        (409, "project.offboarding", "false"),
+        (403, "project_not_covered", "false"),
+        (401, "key.revoked", "false"),
+        (409, "mount_session.key_expiring", "false"),
+        (503, "mount_session.unavailable", "true"),
+    ],
+)
+def test_http_errors_keep_the_control_plane_code_but_not_its_text(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    status: int,
+    code: str,
+    retryable: str,
+) -> None:
+    evidence = mountable("")
+    cloud.status = status
+    cloud.body = {"detail": {"code": code, "message": _TICKET, "retryable": False}}
+    assert cli.main(["mount", str(tmp_path), "--json"]) == 1
+    assert not evidence.exists()
+    err = capfd.readouterr().err
+    error = json.loads(err)["error"]
+    assert (error["code"], error["status_code"]) == (code, status)
+    assert str(error["retryable"]).lower() == retryable
+    assert _TICKET not in err
+
+
+@pytest.mark.parametrize("code", [_TICKET, "Not A Code", 7, "x" * 65])
+def test_http_error_codes_that_are_not_slugs_are_dropped(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    code: object,
+) -> None:
+    mountable("")
+    cloud.status = 409
+    cloud.body = {"detail": {"code": code}}
+    assert cli.main(["mount", str(tmp_path)]) == 1
+    err = capfd.readouterr().err
+    assert "[engine_client_error, retryable=false]" in err
     assert _TICKET not in err
 
 
@@ -292,6 +365,17 @@ def test_http_errors_do_not_start_mountable_or_print_response_secrets(
         None,
         [],
         {"ticket": _TICKET},
+        {
+            "session_id": "../" + _SESSION,
+            "ticket": _TICKET,
+            "expires_at": "2030-01-01T00:05:00Z",
+        },
+        {
+            "session_id": _SESSION.upper(),
+            "ticket": _TICKET,
+            "expires_at": "2030-01-01T00:05:00Z",
+        },
+        {"session_id": _SESSION},
         {"session_id": _SESSION, "ticket": _TICKET, "expires_at": _TICKET},
         {"session_id": _SESSION, "ticket": "", "expires_at": "2030-01-01T00:05:00Z"},
         {
@@ -320,6 +404,52 @@ def test_invalid_session_response_never_prints_ticket(
     out, err = capfd.readouterr()
     assert "invalid mount session" in err
     assert _TICKET not in out + err
+    # A session with a usable ID is closed, including a ticketless replay.
+    issued = isinstance(body, dict) and body.get("session_id") == _SESSION
+    assert len(cloud.closes()) == (1 if issued else 0)
+
+
+def test_account_endpoint_on_another_origin_gets_no_key(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    evidence = mountable("")
+    cloud.account = "https://account.test/api"
+    assert cli.main(["mount", str(tmp_path)]) == 1
+    assert "invalid mount endpoint" in capfd.readouterr().err
+    assert not evidence.exists()
+    assert cloud.sessions() == [] and cloud.closes() == []
+
+
+def test_project_endpoint_on_another_origin_gets_no_key(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence = mountable("")
+    monkeypatch.delenv("REMEMBER_PROJECT")  # The default project needs a lookup.
+    cloud.project_endpoint = "https://elsewhere.test/api/v1/keys/self/project"
+    assert cli.main(["mount", str(tmp_path)]) == 1
+    assert not evidence.exists()
+    assert [r.url.host for r in cloud.requests] == ["issuer.test"]
+
+
+def test_ticketless_replay_is_closed_without_mounting(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    evidence = mountable("")
+    cloud.status = 200
+    cloud.body = {"session_id": _SESSION, "expires_at": "2030-01-01T00:05:00Z"}
+    assert cli.main(["mount", str(tmp_path)]) == 1
+    assert not evidence.exists()
+    assert "invalid mount session" in capfd.readouterr().err
+    assert len(cloud.closes()) == 1
 
 
 @pytest.mark.parametrize("key", [None, "self-host-shared-secret"])
@@ -385,15 +515,40 @@ def test_child_failure_after_mount_is_not_reported_as_success(
     assert _TICKET not in out + err
 
 
-@pytest.mark.parametrize(
-    "script",
-    [
-        "",
-        "emit(event='mounted', path='/wrong')\n",
-        "print('not JSON')\n",
-        "print('[]')\n",
-    ],
-)
+@pytest.mark.parametrize("command", ["mount", "unmount"])
+def test_batch_file_mountable_precedes_any_ticket_request(
+    cloud: _Cloud,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    # An npm shim on Windows: cmd.exe would reparse DIR, so it is never run.
+    shim = tmp_path / "mountable.cmd"
+    shim.write_text("@echo off\r\n", encoding="utf-8")
+    monkeypatch.setattr(mount_module.shutil, "which", lambda _: str(shim))
+    assert cli.main([command, str(tmp_path / "R&D")]) == 1
+    assert cloud.requests == []
+    _, err = capfd.readouterr()
+    assert "cmd.exe" in err and "mountable.exe" in err
+
+
+def test_missing_mountable_on_windows_points_to_its_windows_setup(
+    cloud: _Cloud,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(mount_module, "_WINDOWS", True)
+    assert cli.main(["mount", str(tmp_path)]) == 1
+    assert cloud.requests == []
+    _, err = capfd.readouterr()
+    assert "github.com/writeitai/mountable#windows-beta" in err
+    assert "npm install" not in err
+
+
+@pytest.mark.parametrize("script", ["", "print('not JSON')\n", "print('[]')\n"])
 def test_no_matching_mounted_event_is_a_failure(
     cloud: _Cloud,
     mountable: Callable[[str], Path],
@@ -406,6 +561,45 @@ def test_no_matching_mounted_event_is_a_failure(
     out, err = capfd.readouterr()
     assert "mountable" in err
     assert "session_id" not in out
+    # The session ends with the failed mount instead of staying open unseen.
+    assert len(cloud.closes()) == 1
+
+
+def test_mounted_event_keeps_mountables_spelling_of_the_path(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    # On Windows, mountable reports a drive as its root, upper-cased.
+    mountable("emit(event='mounted', path='X:\\\\')\n")
+    assert cli.main(["mount", str(tmp_path)]) == 0
+    out, _ = capfd.readouterr()
+    assert json.loads(out) == {
+        "event": "mounted",
+        "path": "X:\\",
+        "session_id": _SESSION,
+    }
+
+
+def test_diagnostics_keep_the_stderr_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-16")
+    monkeypatch.setattr(sys, "stderr", stderr)
+    mount_module._to_stderr("first")
+    mount_module._to_stderr("second")
+    assert stderr.buffer.getvalue().decode("utf-16") == "first\nsecond\n"
+
+
+def test_diagnostics_to_a_closed_reader_leave_nothing_to_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader, writer = os.pipe()
+    os.close(reader)
+    with open(writer, "w", encoding="utf-8") as stderr:
+        monkeypatch.setattr(sys, "stderr", stderr)
+        mount_module._to_stderr("lost")
+        mount_module._to_stderr("lost too")
+        stderr.flush()  # As the interpreter does at exit.
 
 
 def test_redacts_ticket_in_child_json_and_plain_diagnostics(
@@ -479,6 +673,299 @@ def test_reports_session_before_foreground_mount_ends_and_unmount_stops_it(
             release.touch()
 
 
+def test_session_is_closed_when_the_mount_ends(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    mountable("")
+    assert cli.main(["mount", str(tmp_path)]) == 0
+    [close] = cloud.closes()
+    assert close.headers["Authorization"] == f"Bearer {cloud.key}"
+    assert capfd.readouterr().err == ""
+
+
+def test_mountable_error_before_mounting_closes_the_session(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    mountable(
+        "emit(error={'code': 'mount_failed', 'message': 'no such directory'})\n"
+        "sys.exit(1)\n"
+    )
+    assert cli.main(["mount", str(tmp_path / "missing")]) == 1
+    assert len(cloud.sessions()) == 1
+    assert len(cloud.closes()) == 1
+    assert "no such directory" in capfd.readouterr().out
+
+
+@pytest.mark.parametrize("status", [401, 503])
+def test_failed_close_names_the_session_and_keeps_the_result(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    status: int,
+) -> None:
+    mountable("")
+    cloud.close_status = status
+    assert cli.main(["mount", str(tmp_path)]) == 0
+    err = capfd.readouterr().err
+    assert f"remember mount-sessions close {_SESSION}" in err
+    assert _TICKET not in err
+
+
+def test_interrupt_lets_mountable_finish_its_own_unmount(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    # A terminal Ctrl-C reaches both processes; a second signal from the
+    # wrapper would turn mountable's clean unmount into an abort.
+    terminated = tmp_path / "terminated"
+    mountable(
+        "import signal, time\n"
+        f"signal.signal(signal.SIGTERM, lambda *_: (Path({str(terminated)!r}).touch(), sys.exit(143)))\n"
+        "emit(event='mounted', path=directory)\n"
+        "os.kill(os.getppid(), signal.SIGINT)\n"
+        "time.sleep(0.5)\n"
+        "emit(event='unmounted', reason='signal', detail='')\n"
+    )
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    out, err = capfd.readouterr()
+    assert '"reason": "signal"' in out
+    assert not terminated.exists()
+    assert len(cloud.closes()) == 1
+    assert "interrupted" in err
+    assert _TICKET not in out + err
+
+
+def test_sigterm_lets_mountable_finish_and_closes_the_session(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    # A supervisor's SIGTERM to the process group reaches both processes.
+    terminated = tmp_path / "terminated"
+    mountable(
+        "import signal, time\n"
+        f"signal.signal(signal.SIGTERM, lambda *_: (Path({str(terminated)!r}).touch(), sys.exit(143)))\n"
+        "emit(event='mounted', path=directory)\n"
+        "os.kill(os.getppid(), signal.SIGTERM)\n"
+        "time.sleep(0.5)\n"
+        "emit(event='unmounted', reason='signal', detail='')\n"
+    )
+    assert cli.main(["mount", str(tmp_path)]) == 143
+    out, err = capfd.readouterr()
+    assert '"reason": "signal"' in out
+    assert not terminated.exists()
+    assert len(cloud.closes()) == 1
+    assert "terminated" in err
+
+
+def test_interrupt_terminates_mountable_that_keeps_running(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only the wrapper was interrupted, so mountable never starts unmounting.
+    monkeypatch.setattr(mount_module, "_INTERRUPT_GRACE_SECONDS", 0.2)
+    terminated = tmp_path / "terminated"
+    mountable(
+        "import signal, time\n"
+        f"signal.signal(signal.SIGTERM, lambda *_: (Path({str(terminated)!r}).touch(), sys.exit(0)))\n"
+        "emit(event='mounted', path=directory)\n"
+        "os.kill(os.getppid(), signal.SIGINT)\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n"
+    )
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert terminated.exists()
+    assert len(cloud.closes()) == 1
+
+
+def test_interrupt_keeps_forwarding_events_while_mountable_unmounts(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    # More output than a pipe holds: the wrapper must keep reading it.
+    terminated = tmp_path / "terminated"
+    mountable(
+        "import signal\n"
+        f"signal.signal(signal.SIGTERM, lambda *_: (Path({str(terminated)!r}).touch(), sys.exit(143)))\n"
+        "emit(event='mounted', path=directory)\n"
+        "os.kill(os.getppid(), signal.SIGINT)\n"
+        "for n in range(200):\n"
+        "    emit(event='progress', n=n, detail='x' * 1024)\n"
+        "emit(event='unmounted', reason='signal', detail='')\n"
+    )
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    out = capfd.readouterr().out
+    assert out.count('"event": "progress"') == 200
+    assert '"reason": "signal"' in out
+    assert not terminated.exists()
+    assert len(cloud.closes()) == 1
+
+
+def test_interrupt_kills_mountable_that_ignores_termination(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mount_module, "_INTERRUPT_GRACE_SECONDS", 0.2)
+    mountable(
+        "import signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "emit(event='mounted', path=directory)\n"
+        "os.kill(os.getppid(), signal.SIGINT)\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n"
+    )
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert len(cloud.closes()) == 1
+
+
+def test_drain_is_bounded_when_a_descendant_holds_the_pipes(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Like the npm launcher: killing it leaves the binary holding stdout.
+    monkeypatch.setattr(mount_module, "_INTERRUPT_GRACE_SECONDS", 0.2)
+    monkeypatch.setattr(mount_module, "_DRAIN_SECONDS", 0.2)
+    mountable(
+        "import signal, subprocess, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "emit(event='mounted', path=directory)\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])\n"
+        "os.kill(os.getppid(), signal.SIGINT)\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n"
+    )
+    started = time.monotonic()
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert time.monotonic() - started < 3
+    assert len(cloud.closes()) == 1
+
+
+def test_drain_is_bounded_while_a_descendant_keeps_writing(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mount_module, "_DRAIN_SECONDS", 0.2)
+    ticker = tmp_path / "ticker.py"
+    ticker.write_text(
+        "import json, time\n"
+        "for _ in range(250):\n"
+        "    print(json.dumps({'event': 'tick'}), flush=True)\n"
+        "    time.sleep(0.02)\n",
+        encoding="utf-8",
+    )
+    mountable(
+        "import subprocess\n"
+        "emit(event='mounted', path=directory)\n"
+        f"subprocess.Popen([sys.executable, {str(ticker)!r}])\n"
+    )
+    started = time.monotonic()
+    assert cli.main(["mount", str(tmp_path)]) == 0
+    assert time.monotonic() - started < 3
+    assert len(cloud.closes()) == 1
+
+
+def test_interrupt_before_the_request_creates_no_session(
+    cloud: _Cloud, mountable: Callable[[str], Path], tmp_path: Path
+) -> None:
+    evidence = mountable("")
+    cloud.on_discovery = lambda: os.kill(os.getpid(), signal.SIGINT)
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert not evidence.exists()
+    assert cloud.sessions() == []
+    assert cloud.closes() == []
+
+
+def test_slow_session_request_is_abandoned_at_the_deadline(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(mount_module, "_REQUEST_SECONDS", 0.2)
+    evidence = mountable("")
+    cloud.on_session = lambda: time.sleep(2)
+    started = time.monotonic()
+    assert cli.main(["mount", str(tmp_path), "--json"]) == 1
+    assert time.monotonic() - started < 1.5
+    assert not evidence.exists()
+    assert json.loads(capfd.readouterr().err)["error"]["retryable"] is True
+
+
+def test_interrupt_while_requesting_closes_without_mounting(
+    cloud: _Cloud, mountable: Callable[[str], Path], tmp_path: Path
+) -> None:
+    evidence = mountable("")
+    cloud.on_session = lambda: os.kill(os.getpid(), signal.SIGINT)
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert not evidence.exists()
+    assert len(cloud.closes()) == 1
+
+
+def test_interrupt_takes_precedence_over_a_mount_failure(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    mountable("print('not JSON')\n")
+    cloud.on_close = lambda: os.kill(os.getpid(), signal.SIGINT)
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert len(cloud.closes()) == 1
+    assert "interrupted" in capfd.readouterr().err
+
+
+def test_interrupt_during_close_still_closes_the_session(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    mountable("")
+    cloud.on_close = lambda: os.kill(os.getpid(), signal.SIGINT)
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    err = capfd.readouterr().err
+    assert len(cloud.closes()) == 1
+    assert "could not close" not in err
+    assert "interrupted" in err
+
+
+def test_slow_close_is_abandoned_at_the_deadline(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(mount_module, "_CLOSE_SECONDS", 0.2)
+    mountable("")
+    cloud.on_close = lambda: time.sleep(2)
+    started = time.monotonic()
+    assert cli.main(["mount", str(tmp_path)]) == 0
+    assert time.monotonic() - started < 1.5
+    assert f"remember mount-sessions close {_SESSION}" in capfd.readouterr().err
+
+
 @pytest.mark.parametrize("code", [0, 2, 19])
 def test_unmount_gets_no_ticket_or_credentials(
     cloud: _Cloud,
@@ -494,10 +981,10 @@ def test_unmount_gets_no_ticket_or_credentials(
         "print('unmount diagnostic', file=sys.stderr)\n"
         f"sys.exit({code})\n"
     )
-    monkeypatch.delenv("REMEMBER_API_KEY")
     assert cli.main(["unmount", str(tmp_path)]) == code
     assert cloud.requests == []
     call = json.loads(evidence.read_text())
+    assert "REMEMBER_API_KEY" not in call["env"]
     assert call["argv"] == ["unmount", str(tmp_path)]
     assert call["stdin"] == ""
     out, err = capfd.readouterr()
