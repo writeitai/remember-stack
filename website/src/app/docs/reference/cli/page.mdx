@@ -1123,14 +1123,14 @@ The command creates a mount session and passes its one-time ticket to
 mountable on stdin. It stays in the foreground until the mount ends. Stdout
 carries mountable's JSON events; the `mounted` event includes the
 `session_id`. To stop, press Ctrl-C or run `remember unmount DIR` in another
-terminal. After Ctrl-C, mountable unmounts, the session is closed, and the
-command exits with status 130. `remember unmount` needs no key and creates no
-session.
+terminal. After Ctrl-C, mountable unmounts, the command tries to close the
+session, and it exits with status 130. `remember unmount` needs no key and
+creates no session.
 
 When mountable exits, for any reason, `remember mount` tries to close the
 session. If it cannot within ten seconds, it prints the session ID to close
-with `remember mount-sessions close`; otherwise the session ends at its
-expiry. A session lasts at most 12 hours and never beyond the key's expiry,
+with `remember mount-sessions close`, using the same key if you passed
+`--api-key`; otherwise the session ends at its expiry. A session lasts at most 12 hours and never beyond the key's expiry,
 and the mount ends with it. Closing a session also ends a mount that is still
 running.
 

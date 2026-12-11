@@ -43,6 +43,7 @@ class _Cloud:
         }
         self.close_status = 200
         self.on_close: Callable[[], None] = lambda: None
+        self.on_session: Callable[[], None] = lambda: None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -73,6 +74,7 @@ class _Cloud:
             return httpx.Response(self.close_status, json={"session_id": _SESSION})
         assert str(request.url) == sessions
         assert request.method == "POST"
+        self.on_session()
         return httpx.Response(self.status, json=self.body)
 
     def sessions(self) -> list[httpx.Request]:
@@ -402,6 +404,21 @@ def test_invalid_session_response_never_prints_ticket(
     assert len(cloud.closes()) == (1 if issued else 0)
 
 
+def test_ticketless_replay_is_closed_without_mounting(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    evidence = mountable("")
+    cloud.status = 200
+    cloud.body = {"session_id": _SESSION, "expires_at": "2030-01-01T00:05:00Z"}
+    assert cli.main(["mount", str(tmp_path)]) == 1
+    assert not evidence.exists()
+    assert "invalid mount session" in capfd.readouterr().err
+    assert len(cloud.closes()) == 1
+
+
 @pytest.mark.parametrize("key", [None, "self-host-shared-secret"])
 def test_mount_requires_a_cloud_key_without_network(
     cloud: _Cloud,
@@ -677,6 +694,48 @@ def test_interrupt_keeps_forwarding_events_while_mountable_unmounts(
     assert '"reason": "signal"' in out
     assert not terminated.exists()
     assert len(cloud.closes()) == 1
+
+
+def test_interrupt_kills_mountable_that_ignores_termination(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mount_module, "_INTERRUPT_GRACE_SECONDS", 0.2)
+    mountable(
+        "import signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "emit(event='mounted', path=directory)\n"
+        "os.kill(os.getppid(), signal.SIGINT)\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n"
+    )
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert len(cloud.closes()) == 1
+
+
+def test_interrupt_while_requesting_closes_without_mounting(
+    cloud: _Cloud, mountable: Callable[[str], Path], tmp_path: Path
+) -> None:
+    evidence = mountable("")
+    cloud.on_session = lambda: os.kill(os.getpid(), signal.SIGINT)
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert not evidence.exists()
+    assert len(cloud.closes()) == 1
+
+
+def test_interrupt_takes_precedence_over_a_mount_failure(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    mountable("print('not JSON')\n")
+    cloud.on_close = lambda: os.kill(os.getpid(), signal.SIGINT)
+    assert cli.main(["mount", str(tmp_path)]) == 130
+    assert len(cloud.closes()) == 1
+    assert "interrupted" in capfd.readouterr().err
 
 
 def test_interrupt_during_close_still_closes_the_session(

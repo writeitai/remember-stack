@@ -127,7 +127,8 @@ async function session(a: Arguments, http: HttpTransport): Promise<Session> {
     if (![200, 201].includes(response.status)) throw await sessionError(response);
     let body: unknown;
     try {
-      body = await responseJson({ response });
+      // Plain JSON, so that an invalid field elsewhere cannot hide a valid session ID.
+      body = JSON.parse(await response.text());
     } catch {
       // Reported as an invalid session below.
     }
@@ -196,7 +197,7 @@ interface Interrupt { requested: boolean; stop: () => void }
 
 let stopMountChild: (() => void) | undefined;
 
-/** Give an active mount time to unmount, drain its output and close its session after Ctrl-C. */
+/** From the session request until its close, record Ctrl-C and let mountable unmount first. */
 export function interruptMount(): boolean {
   if (!stopMountChild) return false;
   stopMountChild();
@@ -207,20 +208,25 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
   warnIfExpiring();
   const launcher = await mountable();
   const directory = await localPath(a.get('directory'));
-  const started = await session(a, http);
   const interrupt: Interrupt = { requested: false, stop: () => undefined };
   stopMountChild = () => {
     interrupt.requested = true;
     interrupt.stop();
   };
   try {
-    await run(launcher, directory, started, interrupt);
+    const started = await session(a, http);
+    try {
+      // Interrupted while requesting: close the session without mounting.
+      if (!interrupt.requested) await run(launcher, directory, started, interrupt);
+    } finally {
+      // The remote session ends with the mount, so a failed mount leaves none open.
+      await closeSession(started, http);
+    }
   } finally {
-    // The remote session ends with the mount, so a failed mount leaves none open.
-    await closeSession(started, http);
     stopMountChild = undefined;
+    // A recorded Ctrl-C decides the exit status, even after another failure.
+    if (interrupt.requested) throw interrupted();
   }
-  if (interrupt.requested) throw interrupted();
 }
 
 async function run({ executable, prefix }: Launcher, directory: string, started: Session, interrupt: Interrupt): Promise<void> {

@@ -18,7 +18,9 @@ import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 from threading import Thread
+import time
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -293,7 +295,9 @@ class IssuerProbe(WireProbe):
         self.drop_token_once = False
         self.rate_limit_identity = False
         self.redirect_device = False
-        self.mount_refusal: tuple[int, dict[str, Any]] | None = None
+        self.mount_reply: tuple[int, dict[str, Any]] | None = None
+        self.mount_requested = Event()
+        self.mount_delay = 0.0
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -366,8 +370,10 @@ class IssuerProbe(WireProbe):
             )
             body = json.loads(request.content)
             assert body["project_id"] == ID and body["idempotency_key"]
-            if self.mount_refusal is not None:
-                status, refusal = self.mount_refusal
+            self.mount_requested.set()
+            time.sleep(self.mount_delay)
+            if self.mount_reply is not None:
+                status, refusal = self.mount_reply
                 return httpx.Response(status, json=refusal)
             return httpx.Response(
                 201,
@@ -622,7 +628,7 @@ fi
             (403, "project_not_covered", False),
             (503, "mount_session.unavailable", True),
         ]:
-            probe.mount_refusal = (
+            probe.mount_reply = (
                 status,
                 {
                     "detail": {
@@ -642,7 +648,45 @@ fi
                     error["error"]["retryable"],
                 ) == (refusal_code, status, retryable), refused.stderr
                 assert "fixture-private-ticket" not in refused.stdout + refused.stderr
-        probe.mount_refusal = None
+        # A valid session ID is closed even when another field is invalid.
+        probe.mount_reply = (
+            201,
+            {
+                "session_id": MOUNT_SESSION,
+                "ticket": "fixture-private-ticket",
+                "expires_at": 2**64,
+            },
+        )
+        for command in commands:
+            before = len(closes())
+            invalid = invoke(command, ["mount", "--json", str(directory)], env)
+            assert observed(invalid)[:2] == (1, None), invalid.stderr
+            assert closes()[before:] == [session_path], closes()
+        probe.mount_reply = None
+        # Ctrl-C while the session is requested closes it without mounting.
+        probe.mount_delay = 1.0
+        for command in commands:
+            before = len(closes())
+            probe.mount_requested.clear()
+            with subprocess.Popen(
+                [*command, "mount", "--json", str(directory)],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                start_new_session=True,
+            ) as process:
+                try:
+                    assert probe.mount_requested.wait(10), "no session request"
+                    os.killpg(process.pid, signal.SIGINT)
+                    stdout, stderr = process.communicate(timeout=20)
+                    assert process.returncode == 130 and not stdout, stderr
+                finally:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+            assert closes()[before:] == [session_path], closes()
+        probe.mount_delay = 0.0
         # A terminal's Ctrl-C reaches the whole process group; Node also
         # forwards a Ctrl-C that reached only itself.
         env["REMEMBER_TEST_MOUNT_INTERRUPT"] = "yes"

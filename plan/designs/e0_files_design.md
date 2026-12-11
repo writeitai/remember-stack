@@ -740,8 +740,9 @@ and JSON `{"project_id":"<uuid>","idempotency_key":"<uuid4>"}`. Generate a fresh
 UUID4 per invocation. The key needs `memory:read` on that project. A 201
 response contains `session_id`, secret `ticket` and RFC3339 `expires_at`; the
 ticket is single-use and valid for five minutes. A 200 is an idempotent replay
-that carries only `session_id`; with a fresh idempotency key the wrapper never
-expects one, so it treats a ticketless answer as an invalid session. Use
+that carries `session_id` and `expires_at` but no ticket; with a fresh
+idempotency key the wrapper never expects one, so it treats a ticketless answer
+as an invalid session. Use
 `session_id` in events, URLs or messages only once it is a lowercase UUID. Do
 not follow POST redirects or echo response bodies in errors. Explain 401/403/404 failures without exposing
 credentials. For any refusal, report the HTTP status and the control plane's
@@ -762,9 +763,10 @@ process inherits `REMEMBER_API_KEY`, in any letter case: the ticket is
 mountable's only credential. Missing
 mountable reports the supported npm/uv installation commands.
 
-The remote session lives exactly as long as its foreground mount. The wrapper
-owns it from the moment a response yields a valid `session_id`, so an invalid
-ticket or a failed start closes it too. When mountable exits for any reason,
+The wrapper tries to close the remote session when its foreground mount ends,
+and expiry ends it otherwise. The wrapper owns the session from the moment a
+response yields a valid `session_id`, before it validates the other fields, so
+an invalid ticket or a failed start closes it too. When mountable exits for any reason,
 the wrapper sends `DELETE <API base>/v1/orgs/{org_id}/mount-sessions/{session_id}`
 to the same endpoint with the same key, without following redirects. Ten
 seconds bound the whole request, and its response body is not read. Without
@@ -776,10 +778,14 @@ the session still ends at its expiry.
 A terminal Ctrl-C reaches mountable as well as the wrapper. mountable unmounts
 on its own, and treats a different second signal during that shutdown as an
 abort; the same signal again within a second counts as the same request. From
-the moment a session is issued until its close finishes, both wrappers record
-Ctrl-C instead of exiting at once. They keep forwarding mountable's events,
-stop a mountable still running after ten seconds, close the session, and then
-exit with status 130. The Python wrapper sends mountable no signal of its own.
+the session request until its close finishes, both wrappers record Ctrl-C
+instead of exiting at once. If it arrived while the session was being
+requested, they close the session without starting mountable. Otherwise they
+keep forwarding mountable's events and stop a mountable still running after
+ten seconds: Python terminates it and kills it ten seconds later if needed,
+Node kills it. Then they close the session and exit with status 130, even when
+another failure occurred. The Python wrapper sends mountable no signal of its
+own.
 The Node wrapper forwards SIGINT on Linux and macOS, for a Ctrl-C that reached
 only the wrapper; on Windows the console delivers Ctrl-C to mountable itself,
 and Node's `kill()` would end mountable at once, so it forwards nothing. This

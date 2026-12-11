@@ -219,13 +219,23 @@ def _child_environment() -> dict[str, str]:
     }
 
 
+def _stop(process: subprocess.Popen[str]) -> None:
+    """Terminate mountable, and kill it if it is still running after the grace."""
+    process.terminate()
+    try:
+        process.wait(timeout=_INTERRUPT_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        process.kill()
+
+
 class _Interrupts:
-    """Record Ctrl-C until the mount and its session end, instead of raising.
+    """Record Ctrl-C from the session request until its close, then raise it.
 
     A terminal's Ctrl-C reaches mountable too, which then unmounts on its own
     and aborts on a second signal, so the wrapper sends none. It keeps
-    forwarding mountable's events, terminates a mountable still running after
-    the grace period, and closes the session before reporting the interrupt.
+    forwarding mountable's events, stops a mountable still running after the
+    grace period, and closes the session; leaving the block then raises
+    ``KeyboardInterrupt``, which takes precedence over any other failure.
     """
 
     def __init__(self) -> None:
@@ -247,6 +257,8 @@ class _Interrupts:
             self._timer.cancel()
         if self._restore is not None:
             self._restore()
+        if self.received:
+            raise KeyboardInterrupt
 
     def watch(self, process: subprocess.Popen[str]) -> None:
         self._process = process
@@ -259,7 +271,7 @@ class _Interrupts:
 
     def _arm(self) -> None:
         if self._process is not None and self._timer is None:
-            self._timer = Timer(_INTERRUPT_GRACE_SECONDS, self._process.terminate)
+            self._timer = Timer(_INTERRUPT_GRACE_SECONDS, _stop, args=(self._process,))
             self._timer.daemon = True
             self._timer.start()
 
@@ -273,11 +285,13 @@ def mount(directory: str, *, connection: Connection, http: httpx.Client) -> int:
     """
     executable = _mountable()  # Do not mint a ticket without an installed client.
     directory = str(Path(directory).resolve())
-    session_id, url, body = _create_session(connection=connection, http=http)
-    assert connection.key is not None  # _create_session requires the key.
-    key = connection.key.get_secret_value()
     with _Interrupts() as interrupts:
+        session_id, url, body = _create_session(connection=connection, http=http)
+        assert connection.key is not None  # _create_session requires the key.
+        key = connection.key.get_secret_value()
         try:
+            if interrupts.received:
+                raise KeyboardInterrupt  # Interrupted while requesting: no mount.
             code, mounted = _run(
                 executable=executable,
                 directory=directory,
@@ -287,8 +301,6 @@ def mount(directory: str, *, connection: Connection, http: httpx.Client) -> int:
             )
         finally:
             _close_session(url=url, session_id=session_id, key=key, http=http)
-    if interrupts.received:
-        raise KeyboardInterrupt
     if code:
         return code
     if not mounted:
@@ -358,12 +370,8 @@ def _run(
             code = _exit_code(process.wait())
         finally:
             if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                _stop(process)
+                process.wait()
             diagnostics.join()
     return code, mounted
 
