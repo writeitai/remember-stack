@@ -756,7 +756,9 @@ envelope's own `retryable` flag is not read.
 
 Mountable stays in the foreground and emits JSON lines. Wait for
 `{"event":"mounted","path":"<canonical DIR>",...}`, add `session_id` to that
-event, and flush it immediately. Keep the wrapper attached until mountable exits,
+event, and flush it immediately. The wrapper does not compare that path with
+its own spelling of DIR: mountable resolves links, case and Windows drive roots
+itself. Keep the wrapper attached until mountable exits,
 forwarding its events, diagnostics and exit status with the ticket redacted.
 Another terminal can run `remember unmount DIR`, which invokes
 `mountable unmount DIR` with no ticket or cloud credential lookup. Neither child

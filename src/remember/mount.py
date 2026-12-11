@@ -221,24 +221,22 @@ def _safe_line(line: str, ticket: str) -> str:
 
 
 def _to_stderr(line: str) -> None:
-    """Write one line to stderr at best effort, leaving nothing buffered.
+    """Print one diagnostic line at best effort.
 
-    With stderr's reader gone, a buffered line would fail again when the
-    interpreter flushes at exit and change the exit status, so the line goes
-    straight to the file descriptor when there is one.
+    With stderr's reader gone, the unwritten line stays buffered and would fail
+    again when the interpreter flushes at exit, changing the exit status. As
+    Python's documentation advises for a broken pipe, stderr then goes to the
+    null device.
     """
     with suppress(OSError, ValueError):
-        sys.stderr.flush()
-    try:
-        descriptor = sys.stderr.fileno()
-    except (OSError, ValueError):  # A replaced stream without a descriptor.
-        with suppress(OSError, ValueError):
+        try:
             print(line, file=sys.stderr, flush=True)
-        return
-    data = (line + "\n").encode(sys.stderr.encoding or "utf-8", "backslashreplace")
-    with suppress(OSError):
-        while data:
-            data = data[os.write(descriptor, data) :]
+        except BrokenPipeError:
+            null = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(null, sys.stderr.fileno())
+            finally:
+                os.close(null)
 
 
 def _stderr(stream: TextIO, ticket: str) -> None:
@@ -459,8 +457,8 @@ def _run(
                     action="Check the installed mountable version and local mountpoint.",
                 )
             if event.get("event") == "mounted":
-                if event.get("path") != directory:
-                    continue
+                # mountable reports DIR canonically (links, case, Windows
+                # drive roots), so its path is not compared with ours.
                 mounted = True
                 event["session_id"] = session_id
             print(_safe_line(json.dumps(event), ticket), flush=True)

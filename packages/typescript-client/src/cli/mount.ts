@@ -65,7 +65,7 @@ async function mountable(): Promise<Launcher> {
 }
 
 async function localPath(path: string): Promise<string> {
-  // Resolve symlinks for mountable's mounted-event path check.
+  // Absolute, with symlinks resolved, as mountable reports a mountpoint.
   try {
     return await realpath(path);
   } catch (error) {
@@ -294,7 +294,8 @@ async function run({ executable, prefix }: Launcher, directory: string, started:
         throw failure('mount_failed', 'mountable returned an invalid JSON event.', 'Check the installed mountable version and local mountpoint.');
       }
       if (event.event === 'mounted') {
-        if (event.path !== directory) continue;
+        // mountable reports DIR canonically (links, case, Windows drive
+        // roots), so its path is not compared with ours.
         mounted = true;
         event.session_id = started.session_id;
       }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+import io
 import json
 import os
 from pathlib import Path
@@ -143,7 +144,6 @@ def test_mount_stdin_only_ticket_and_matching_event(
     cloud.status = status
     evidence = mountable(
         "emit(event='starting')\n"
-        "emit(event='mounted', path='/another/mount')\n"
         "emit(event='mounted', path=directory, filesystem_id='fs-1', mode='ro')\n"
         "emit(event='unmounted', reason='unmount', detail='')\n"
     )
@@ -514,15 +514,7 @@ def test_child_failure_after_mount_is_not_reported_as_success(
     assert _TICKET not in out + err
 
 
-@pytest.mark.parametrize(
-    "script",
-    [
-        "",
-        "emit(event='mounted', path='/wrong')\n",
-        "print('not JSON')\n",
-        "print('[]')\n",
-    ],
-)
+@pytest.mark.parametrize("script", ["", "print('not JSON')\n", "print('[]')\n"])
 def test_no_matching_mounted_event_is_a_failure(
     cloud: _Cloud,
     mountable: Callable[[str], Path],
@@ -537,6 +529,43 @@ def test_no_matching_mounted_event_is_a_failure(
     assert "session_id" not in out
     # The session ends with the failed mount instead of staying open unseen.
     assert len(cloud.closes()) == 1
+
+
+def test_mounted_event_keeps_mountables_spelling_of_the_path(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    # On Windows, mountable reports a drive as its root, upper-cased.
+    mountable("emit(event='mounted', path='X:\\\\')\n")
+    assert cli.main(["mount", str(tmp_path)]) == 0
+    out, _ = capfd.readouterr()
+    assert json.loads(out) == {
+        "event": "mounted",
+        "path": "X:\\",
+        "session_id": _SESSION,
+    }
+
+
+def test_diagnostics_keep_the_stderr_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-16")
+    monkeypatch.setattr(sys, "stderr", stderr)
+    mount_module._to_stderr("first")
+    mount_module._to_stderr("second")
+    assert stderr.buffer.getvalue().decode("utf-16") == "first\nsecond\n"
+
+
+def test_diagnostics_to_a_closed_reader_leave_nothing_to_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader, writer = os.pipe()
+    os.close(reader)
+    with open(writer, "w", encoding="utf-8") as stderr:
+        monkeypatch.setattr(sys, "stderr", stderr)
+        mount_module._to_stderr("lost")
+        mount_module._to_stderr("lost too")
+        stderr.flush()  # As the interpreter does at exit.
 
 
 def test_redacts_ticket_in_child_json_and_plain_diagnostics(

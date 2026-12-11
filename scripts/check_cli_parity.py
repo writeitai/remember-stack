@@ -425,11 +425,13 @@ class IssuerProbe(WireProbe):
                 response = {"deployment_id": ID, "request_id": ID}
             elif request.method == "POST" and path.endswith("/keys"):
                 response = {"key": "new-key-returned-once", "id": ID}
-            elif request.method == "DELETE" and self.refuse_mount_close:
-                status = 401
-                response = {"detail": "fixture close refused"}
             elif request.method == "DELETE":
-                response = {"revoked": True}
+                self.hold("close")
+                if self.refuse_mount_close:
+                    status = 401
+                    response = {"detail": "fixture close refused"}
+                else:
+                    response = {"revoked": True}
             else:
                 response = self.fixtures[path]
             self.calls.append((wire, response, status))
@@ -594,7 +596,7 @@ IFS= read -r ticket
 if [ "$ticket" != fixture-private-ticket ]; then exit 91; fi
 if [ -n "$REMEMBER_API_KEY" ]; then exit 92; fi
 trap 'printf "fixture mount cleanup finished\\n" >&2; exit 0' INT TERM
-printf '{"event":"mounted","path":"%s","echo":"%s"}\n' "$4" "$ticket"
+printf '{"event":"mounted","path":"%s","echo":"%s"}\n' "${REMEMBER_TEST_MOUNT_PATH:-$4}" "$ticket"
 printf '%s\\n' '{"diagnostic":"fixture-private-\\u0074icket"}' >&2
 if [ "$REMEMBER_TEST_MOUNT_INTERRUPT" = yes ]; then
     while sleep 0.1; do :; done
@@ -610,9 +612,6 @@ fi
 if [ "$REMEMBER_TEST_MOUNT_ORPHAN_INVALID" = yes ]; then
     (sleep 0.3; printf 'not JSON\n'; exec sleep 30) &
     echo $! >> "$REMEMBER_TEST_ORPHANS"
-fi
-if [ "$REMEMBER_TEST_MOUNT_LINGER" = yes ]; then
-    sleep 1
 fi
 if [ "$REMEMBER_TEST_MOUNT_NOISE" = yes ]; then
     while sleep 0.1; do printf 'fixture diagnostic\n' >&2; done
@@ -751,33 +750,54 @@ fi
                 with suppress(ProcessLookupError):
                     os.kill(int(pid), signal.SIGKILL)
         # A refused close with stderr's reader gone keeps a finished mount's
-        # exit status: the recovery hint is best effort.
+        # exit status. The close is held until the reader is gone, so the
+        # recovery hint is the first write to the closed pipe.
         probe.refuse_mount_close = True
+        probe.mount_hold = "close"
+        try:
+            for command in commands:
+                probe.held.clear()
+                probe.release.clear()
+                before = len(closes())
+                with subprocess.Popen(
+                    [*command, "mount", "--json", str(directory)],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    encoding="utf-8",
+                    start_new_session=True,
+                ) as process:
+                    try:
+                        assert process.stdout is not None
+                        assert process.stderr is not None
+                        assert select.select([process.stdout], [], [], 10)[0]
+                        line = process.stdout.readline()
+                        assert json.loads(line)["event"] == "mounted"
+                        assert probe.held.wait(10), "no close request"
+                        process.stderr.close()
+                        probe.release.set()
+                        process.stdout.read()
+                        assert process.wait(timeout=20) == 0
+                    finally:
+                        probe.release.set()
+                        with suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                assert closes()[before:] == [session_path], closes()
+        finally:
+            probe.mount_hold = None
+            probe.refuse_mount_close = False
+        # mountable's own spelling of the mountpoint, such as a Windows drive
+        # root, is the mount: the wrappers do not compare it with theirs.
         for command in commands:
-            before = len(closes())
-            with subprocess.Popen(
-                [*command, "mount", "--json", str(directory)],
-                env={**env, "REMEMBER_TEST_MOUNT_LINGER": "yes"},
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                encoding="utf-8",
-                start_new_session=True,
-            ) as process:
-                try:
-                    assert process.stdout is not None
-                    assert process.stderr is not None
-                    assert select.select([process.stdout], [], [], 10)[0]
-                    line = process.stdout.readline()
-                    assert json.loads(line)["event"] == "mounted"
-                    process.stderr.close()
-                    process.stdout.read()
-                    assert process.wait(timeout=20) == 0
-                finally:
-                    with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
-            assert closes()[before:] == [session_path], closes()
-        probe.refuse_mount_close = False
+            respelled = invoke(
+                command,
+                ["mount", "--json", str(directory)],
+                {**env, "REMEMBER_TEST_MOUNT_PATH": "X:\\\\"},  # JSON-escaped
+            )
+            assert respelled.returncode == 0, respelled.stderr
+            event = json.loads(respelled.stdout.splitlines()[0])
+            assert event["path"] == "X:\\" and event["session_id"] == MOUNT_SESSION
         # Closed output readers: stdout ends the mount; stderr loses only
         # diagnostics. Either way the session is closed.
         for command in commands:
