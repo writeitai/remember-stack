@@ -527,6 +527,28 @@ def test_deleting_entities_takes_their_rows_with_them(database_engine: Engine) -
     with database_engine.begin() as connection:
         connection.execute(text("DELETE FROM entities WHERE entity_id = :a"), {"a": a})
     _assert_exact(engine=database_engine)
+    # One statement removes a terminal before its members: the rows that
+    # name it go with it, whichever of its members is removed first.
+    terminal, first, second = _entities(engine=database_engine, count=3)
+    _redirect(engine=database_engine, pairs={first: terminal, second: first})
+    with database_engine.begin() as connection:
+        order = (
+            connection.execute(
+                text(
+                    "SELECT entity_id FROM entities WHERE entity_id IN (:t, :f, :s)"
+                    " ORDER BY ctid"
+                ),
+                {"t": terminal, "f": first, "s": second},
+            )
+            .scalars()
+            .all()
+        )
+        assert order[0] == terminal
+        connection.execute(
+            text("DELETE FROM entities WHERE entity_id IN (:t, :f, :s)"),
+            {"t": terminal, "f": first, "s": second},
+        )
+    _assert_exact(engine=database_engine)
 
 
 def _corrupt(
