@@ -519,12 +519,15 @@ duplicates), and that the table equals the contract of §3.2, after each of:
 - a cycle written by direct SQL, standing in for corrupt data;
 - several independent chains in one deployment.
 
-Reverse lookups are compared with the baseline's reverse walk, separately
-for the terminal-only seed of `SURVIVOR_SCOPE_BODY` and the
-visibility-qualified seed of `entity_mentions_ctes`, for three requested IDs:
-a retired terminal, a merged-away ID and a terminal that `entities_current`
-hides. A merged-away ID brings nothing for either seed; the other two bring
-their group for the terminal-only seed and nothing for the
+Reverse lookups are checked for three kinds of requested ID: a retired
+terminal, a merged-away ID and a terminal that `entities_current` hides.
+The terminal-only seed of `SURVIVOR_SCOPE_BODY` is compared with the
+baseline's reverse walk. The production `entity_mentions_ctes` runs over
+current content, with each ID alone and all together beside visible
+terminals with and without merged members, and must return exactly the
+visible groups' current mentions; its retired terminal has a member with a
+current mention. A merged-away ID brings nothing for either seed; the other
+two bring their group for the terminal-only seed and nothing for the
 visibility-qualified one.
 
 Because every other view and statement reads survivors only through
@@ -532,9 +535,9 @@ Because every other view and statement reads survivors only through
 from the helper's parity; the existing `memory_v1`, D48 deletion-matrix,
 D163, graph and P1 tests run unchanged against the new helper and must pass.
 
-**Concurrency.** Two overlapping sweeps on one chain run in both commit
-orders, and a merge races a sweep; the table must equal the oracle after both
-commit. A test checks the rule of §6.3 directly: for sweeps over fixtures
+**Concurrency.** Two real forget sweeps whose entities lie on one chain run
+in both orders, the second waiting on the first's entity rows, and a merge
+races a sweep; the table must equal the oracle after both commit. A test checks the rule of §6.3 directly: for sweeps over fixtures
 with chains, every entity the sweep retires has its whole chain in the set
 the lock pass locks. Sweeps also run during the backfill and across the view
 switch, since the previous release's sweep is the same code: in particular a
@@ -559,13 +562,16 @@ batch's report and its commit leaves the drift to be repaired and reported
 again.
 
 **Migration.** Tests upgrade a populated database (the table equals the
-oracle afterwards), resume an interrupted backfill, downgrade to the
-previous release's revision from an interrupted backfill (the relations,
+oracle afterwards), resume a backfill interrupted after its first batch
+committed, downgrade to the previous release's revision from that state (the relations,
 functions, triggers, view definitions and grants then equal the previous
 release's, which is everything D152's guard and reader check; only the two
 unused enum labels of §8 remain; nothing else of D181
-remains), interrupt the third revision after its first view commits and
-then both rerun it and downgrade from the backfill's stamp, measure how long
+remains), hold a `REPEATABLE READ` snapshot taken before the backfill's
+last batch commits and check that the walks stay in use until it ends,
+interrupt a downgrade between its view restorations (the same state an
+upgrade interrupted between switches leaves) and then both rerun the upgrade
+and finish the downgrade from the backfill's stamp, measure how long
 a backfill batch holds the epoch on a deep chain, check that the graph
 catalog repair
 restores the new graph node view, and downgrade. The migration alone leaves
@@ -670,11 +676,18 @@ must end first.
 
 Until the third revision's first switch, every reader uses the walk; a
 partly switched state, stamped at the backfill, is correct too, because
-every switched view reads a complete mapping. Each revision's downgrade
-therefore first restores all three walk definitions, dependents first, each
-view in its own transaction, so a downgrade from any stamp leaves no view
-reading the mapping. The backfill's downgrade changes nothing else, since
-the first revision's triggers keep the table exact. The first revision's
+every switched view reads a complete mapping. The backfill's stamp
+therefore allows any mix of switched views, and the head's stamp means all
+three are switched. The third revision's downgrade only moves the stamp
+back: restoring views there, each in its own transaction, could stop
+between commits with the head's stamp still in place, and a later
+`upgrade head` would skip the partly restored schema. The backfill's and
+the first revision's downgrades first restore all three walk definitions,
+dependents first, each view in its own transaction, so a downgrade to the
+previous release leaves no view reading the mapping, and one interrupted
+between those commits stays at the backfill's stamp, from which a rerun of
+either command finishes it. The backfill's downgrade changes nothing else,
+since the first revision's triggers keep the table exact. The first revision's
 downgrade then deletes the stage's runs and drops the triggers, the
 functions and the table, so a downgrade from an interrupted backfill leaves
 the previous release's views and D152 inventory. Only the stage and target
@@ -735,6 +748,7 @@ and profile qualified for that head.
 | A backfill batch cannot get the epoch within three seconds | The revision fails with the lock-timeout error; the runner retries it (D161) and the rerun resumes. |
 | A snapshot older than the drain outlasts it | The third revision fails with the lock-timeout error before switching anything; the runner retries it, and readers keep the walk until it succeeds. |
 | The third revision stops after switching some views | Its stamp stays at the backfill and every view is correct; a rerun switches the rest, and a downgrade from that stamp restores the switched views first (§10.2). |
+| A downgrade stops between restoring views | Its stamp is the backfill's, as above: a rerun of the downgrade restores the rest, and `upgrade head` switches them all again (§10.2). |
 | A reconciliation run fails | Later slots are already seeded; repairs it committed stay, each already reported. |
 | A redirect is written at another isolation level than `READ COMMITTED` | The trigger raises and the write rolls back. |
 | The previous release runs during the rolling upgrade | Its writes keep the table exact through the triggers (§6.3) and its reads use the views, which return the same rows; its `ops inspect` fails on the new stage label until it is replaced (§10.2). |
