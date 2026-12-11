@@ -403,23 +403,25 @@ the query-space manifest identity, so ordinary setup atomically suspends active
 saved queries for revalidation before publishing the new hash. It also rolls
 the current benchmark surface pin; recorded run identities remain unchanged.
 
-Entity membership checks start at the candidate terminal ID and walk its
-absorbed members through the indexed `merged_into` links (D153's execution;
-under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) a stored survivor mapping maintained under D180's contract may
-replace the walk with the same membership). Each member's
+Entity membership checks start at the candidate terminal ID and read its
+absorbed members from the stored survivor mapping
+([D181](entity_survivor_mapping_design.md#72-reverse-member-lookups)), the
+same membership D153's walk of the indexed `merged_into` links produced, as
+one index range. Each member's
 unsuperseded decisions are selected by the entity index inside a lateral
 `OFFSET 0` fence before joining mentions and visible source coordinates.
 The latest unsuperseded decision still wins by `(decided_at, decision_id)`;
 a non-latest row cannot establish provenance. The forward survivor view
-starts its recursive walk at the requested source row. Reverse scoped
-retrieval starts at requested terminal IDs and follows indexed redirects,
-rather than building an all-entity closure and filtering afterwards. Cycles
-and dangling chains emit no terminal, and no arbitrary depth cap is added.
-These forward and reverse walks are D153's execution. Under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), where a
-merge cluster grows with the deployment, the expansion must still do work
-proportional to the page, for example from a stored survivor mapping
-maintained under [read performance §5.2](read_performance_design.md#52-the-maintenance-contract) and indexed in both directions,
-with the same membership, cycle and dangling-chain semantics.
+reads the requested source row's stored survivor by key, and reverse scoped
+retrieval reads the requested terminal IDs' members as one range of the
+stored mapping's terminal index
+([D181](entity_survivor_mapping_design.md#7-how-reads-use-it)), rather than
+building an all-entity closure and filtering afterwards. Cycles and dangling
+chains emit no terminal, and no arbitrary depth cap is added: the mapping has
+the same membership, cycle and dangling-chain semantics as D153's forward and
+reverse walks, which it replaces and which remain the test oracle. Under
+[D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), where a merge cluster grows with the deployment, the work per
+member that follows the lookup must still be proportional to the page.
 
 Final fact hydration must also keep its authority lookup inside a per-ID
 lateral `OFFSET 0` fence. A materialized requested-ID list followed by an

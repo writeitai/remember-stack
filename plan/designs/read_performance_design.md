@@ -817,14 +817,17 @@ baseline (§8.5) find further cases, and each is marked when its fix lands.
   projections and its read-time counts no longer bind where rule 1 needs
   stored values; its eligibility, provenance, partition-probe and
   correctness boundaries stay.
-- **D163** — its per-row recursive survivor walk is replaced by a stored
-  survivor mapping under §5.2; evidence-first eligibility stays.
+- **D163** — its per-row recursive survivor walk is replaced by the stored
+  survivor mapping of [D181](entity_survivor_mapping_design.md) under §5.2;
+  evidence-first eligibility stays.
 - **D154** — already requires keyset pagination for browse lists.
 - **D142** — its ranking, completeness and ANN qualification stay; its read
   paths are catalog patterns and pass §8.
-- **Draft PR #820** — a stored survivor mapping, first proposed to wait for
-  a measured miss. Rule 0 replaces that trigger: a per-row recursive
-  survivor walk is a defect, and the stored mapping is the expected remedy.
+- **D181** — the [stored entity survivors](entity_survivor_mapping_design.md),
+  this design's first stored value. Draft PR #820 had proposed it behind a
+  measured-miss trigger; rule 0 replaced that trigger. D181 also adds the
+  `reconcile_stored_values` stage that runs §5.2's reconciliation for every
+  stored value.
 - **Board tickets T2 `c096c716`, T3 `c62a80c2`, T4 `7af9a852`** — instances
   of rule 1 violations on the console. The baseline links them rather than
   filing duplicates, and `known_violations.json` records them only for the
