@@ -7186,8 +7186,9 @@ curl -fsS "$REMEMBER_API_URL/query/sql" \
 ```
 
 The third argument caps the rows: 200 by default, at most 1,000. The function
-applies the cap itself, taking facts in fact-ID order, before anything your
-query adds. A `WHERE` on its output therefore searches only those rows, and
+applies the cap itself, taking facts by kind, then by ID within each kind,
+before anything your query adds; the example's `ORDER BY valid_from` sorts
+only the rows it returns. A `WHERE` on its output therefore searches only those rows, and
 on a memory with more facts than the cap it can miss matches. Read the
 result as a sample of what was believed, not a search.
 
