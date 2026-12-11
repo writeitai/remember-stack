@@ -15,6 +15,8 @@ from typing import Final
 from pglast import parse_sql
 from pglast import prettify  # noqa: F401  (re-exported for tests' readability)
 from pglast.ast import A_Expr
+from pglast.ast import A_Indirection
+from pglast.ast import A_Star
 from pglast.ast import ColumnRef
 from pglast.ast import CommonTableExpr
 from pglast.ast import FuncCall
@@ -29,6 +31,7 @@ from pglast.ast import SortBy
 from pglast.ast import String
 from pglast.ast import SubLink
 from pglast.ast import TypeCast
+from pglast.enums import A_Expr_Kind
 from pglast.enums import CTEMaterialize
 from pglast.enums import SetOperation
 from pglast.parser import ParseError
@@ -587,6 +590,14 @@ def _collect_ctes(statement: SelectStmt) -> tuple[frozenset[str], bool]:
                     raise _reject(
                         QueryErrorCode.RELATION_NOT_ALLOWED,
                         f"CTE name {nested_name} shadows a {_PUBLIC_SCHEMA} relation",
+                    )
+                if nested_name in names:
+                    # One name, one CTE: the view cap resolves references by
+                    # name, and a reader should not have to work out scopes.
+                    raise _reject(
+                        QueryErrorCode.RELATION_NOT_ALLOWED,
+                        f"CTE name {nested_name} is defined twice; give each CTE"
+                        " its own name",
                     )
                 names.add(nested_name)
 
@@ -1391,55 +1402,141 @@ def _star_target():  # noqa: ANN202
     return ResTarget(val=ColumnRef(fields=(A_Star(),)))
 
 
-def view_reference_count(statement: SelectStmt) -> int:
-    """Count the memory_v1 views a statement plans, expanding CTE references.
+_COPIED_OPERANDS: Final[dict[A_Expr_Kind, tuple[int, int]]] = {
+    # How many copies of (left operand, each right operand) parse analysis
+    # makes: `a BETWEEN b AND c` becomes `a >= b AND a <= c`, and the
+    # SYMMETRIC form ORs both orders.
+    A_Expr_Kind.AEXPR_BETWEEN: (2, 1),
+    A_Expr_Kind.AEXPR_NOT_BETWEEN: (2, 1),
+    A_Expr_Kind.AEXPR_BETWEEN_SYM: (4, 2),
+    A_Expr_Kind.AEXPR_NOT_BETWEEN_SYM: (4, 2),
+}
 
-    Each reference to a CTE adds the views of its body, so the count is an
-    upper bound whether PostgreSQL inlines the CTE or materializes it once. A
-    recursive CTE's reference to itself adds nothing.
+
+def _copies(ancestors: Ancestor) -> int:
+    """How many copies of this node parse analysis plans.
+
+    `BETWEEN` copies its operands (above), and `IN` with a list compares a
+    copy of its left operand with each element. `(subquery).*` copies the
+    subquery once per column of its row type, which the gate cannot see, so a
+    view inside one is refused.
     """
-    bodies: dict[str, list[Node]] = {}
+    copies = 1
+    step: Ancestor | None = ancestors
+    while step is not None and step.node is not None:
+        node, member = step.node, step.member
+        if isinstance(node, A_Expr) and node.kind is not None:
+            left, right = _COPIED_OPERANDS.get(node.kind, (1, 1))
+            if node.kind == A_Expr_Kind.AEXPR_IN and isinstance(node.rexpr, tuple):
+                left = len(node.rexpr)
+            copies *= left if member == "lexpr" else right
+        elif (
+            isinstance(node, A_Indirection)
+            and member == "arg"
+            and any(isinstance(item, A_Star) for item in node.indirection or ())
+        ):
+            raise _reject(
+                QueryErrorCode.STATEMENT_NOT_ALLOWED,
+                "(subquery).* over a view or CTE is not allowed; select the"
+                " columns in FROM instead",
+            )
+        step = step.parent
+    return copies
 
-    class _Bodies(Visitor):
+
+class _Unit:
+    """One planned query: the main statement or one CTE body, without the CTE
+    bodies nested in it."""
+
+    def __init__(self) -> None:
+        self.views = 0
+        self.references: list[tuple[str, int]] = []
+        self.definitions: list[tuple[str, int]] = []
+
+
+def view_reference_count(statement: SelectStmt) -> int:
+    """Bound how many memory_v1 view trees PostgreSQL may plan for a statement.
+
+    The main statement is planned once. PostgreSQL plans a CTE either once per
+    planning of the query that defines it (materialized, as soon as anything
+    references it, even an unused sibling) or once at each reference
+    (inlined), so the bound takes the larger of the two. The count is the sum,
+    over the main statement and every CTE body, of how often it is planned
+    times the views it references, with operands that parse analysis copies
+    counted once per copy. `_collect_ctes` makes CTE names unique, so a name
+    resolves to one CTE. Evaluation is iterative, so a long chain of CTEs
+    cannot exhaust the Python stack.
+    """
+    bodies: dict[str, Node] = {}
+
+    class _Definitions(Visitor):
         def visit_CommonTableExpr(self, ancestors, node: CommonTableExpr):  # noqa: ANN001, ANN201
             if node.ctequery is not None:
-                name = str(node.ctename or "").lower()
-                bodies.setdefault(name, []).append(node.ctequery)
+                bodies[str(node.ctename or "").lower()] = node.ctequery
             return None
 
-    _Bodies()(statement)
-    expanded: dict[str, int] = {}
+    _Definitions()(statement)
+    referenced: set[str] = set()
 
-    def count(node: Node, expanding: frozenset[str]) -> int:
-        class _Count(Visitor):
-            def __init__(self) -> None:
-                super().__init__()
-                self.total = 0
+    def scan(root: Node, own: str | None) -> _Unit:
+        unit = _Unit()
 
-            def visit_CommonTableExpr(self, ancestors, node):  # noqa: ANN001, ANN201
-                return Skip  # a body counts where it is referenced
+        class _Scan(Visitor):
+            def visit_CommonTableExpr(self, ancestors, node: CommonTableExpr):  # noqa: ANN001, ANN201
+                unit.definitions.append(
+                    (str(node.ctename or "").lower(), _copies(ancestors))
+                )
+                return Skip  # its body is a unit of its own
 
             def visit_RangeVar(self, ancestors, node: RangeVar):  # noqa: ANN001, ANN201
                 name = (node.relname or "").lower()
                 if node.schemaname is None and name in bodies:
-                    if name not in expanding:
-                        self.total += cte(name, expanding)
+                    referenced.add(name)
+                    if name != own:  # a recursive self-reference reads its work table
+                        unit.references.append((name, _copies(ancestors)))
                 elif name in MEMORY_V1_VIEW_NAMES:
-                    self.total += 1
+                    unit.views += _copies(ancestors)
                 return None
 
-        counter = _Count()
-        counter(node)
-        return counter.total
+        _Scan()(root)
+        return unit
 
-    def cte(name: str, expanding: frozenset[str]) -> int:
-        if name not in expanded:
-            expanded[name] = max(
-                count(body, expanding | {name}) for body in bodies[name]
-            )
-        return expanded[name]
+    units: dict[str | None, _Unit] = {None: scan(statement, None)}
+    for name, body in bodies.items():
+        units[name] = scan(body, name)
 
-    return count(statement, frozenset())
+    # Each CTE's planning count depends on the units that define and reference
+    # it; resolve them in dependency order.
+    feeds: dict[str | None, list[str]] = {key: [] for key in units}
+    waiting: dict[str, int] = dict.fromkeys(bodies, 0)
+    for key, unit in units.items():
+        for name, _ in [*unit.definitions, *unit.references]:
+            feeds[key].append(name)
+            waiting[name] += 1
+    planned: dict[str | None, int] = {None: 1}
+    by_definition: dict[str, int] = dict.fromkeys(bodies, 0)
+    by_reference: dict[str, int] = dict.fromkeys(bodies, 0)
+    ready: list[str | None] = [None]
+    while ready:
+        key = ready.pop()
+        unit = units[key]
+        for name, copies in unit.definitions:
+            by_definition[name] += planned[key] * copies
+        for name, copies in unit.references:
+            by_reference[name] += planned[key] * copies
+        for name in feeds[key]:
+            waiting[name] -= 1
+            if waiting[name] == 0:
+                planned[name] = max(
+                    by_definition[name] if name in referenced else 0, by_reference[name]
+                )
+                ready.append(name)
+    if len(planned) != len(units):
+        raise _reject(
+            QueryErrorCode.STATEMENT_NOT_ALLOWED,
+            "CTEs may not reference one another in a cycle",
+        )
+    return sum(planned[key] * unit.views for key, unit in units.items())
 
 
 def validate_sql(
