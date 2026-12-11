@@ -125,26 +125,27 @@ next patch version.
 ## TypeScript client on npm
 
 `@rememberdev/client` (`packages/typescript-client`) has its own version, independent of the
-engine's (D141). It reaches npm with no human step (D178):
+engine's (D141). It reaches npm with no human step (D178, D179):
 
 - The `Prepare next release` workflow also takes the next SDK patch version, because every
   release changes the engine version the SDK's CLI runs (`uvx remember==VERSION` for `setup`,
   `doctor` and `mcp`). Start the release branch from that pull request so it carries the SDK
   version; a release without it leaves npm on the previous SDK.
 - A push to `main` that changes `packages/typescript-client/package.json` starts
-  `typescript-client-publish.yml`, and so does the `release-completed` event this release
-  workflow sends at its end. The workflow publishes only a version npm does not have, only
-  once PyPI has the engine version the CLI runs, and only after the `TypeScript client`
-  workflow passes on the same commit. It then packs the tarball and publishes it with
-  provenance. npm makes it the `latest` version. A release therefore reaches npm about an hour
-  after its pull request merges, once PyPI has it.
-- Every run publishes one exact commit on `main`. A push run publishes the pushed commit. The
-  `release-completed` event carries the release's `source_sha`, so its run packs the released
-  commit even when `main` has moved on since.
-- To retry a failed publish, run the workflow from `main` with the release merge commit:
-  `gh workflow run typescript-client-publish.yml --ref main -f source_sha=<merge SHA>`. Without
-  `source_sha` it publishes the current `main` tip. It skips a version npm already
-  has. Never reuse a published version: fix the cause and raise the patch version.
+  `typescript-client-publish.yml`. Only that push run publishes, and only when the push changed
+  the package's `version`. It publishes only a version npm does not have, only once PyPI has the
+  engine version the CLI runs, and only after the `TypeScript client` workflow passes on the same
+  commit. It then packs the tarball and publishes it with provenance, so the checked commit,
+  the tarball and the provenance name one commit. npm makes it the `latest` version.
+- At a release merge, PyPI does not have the engine version yet, so the push run publishes
+  nothing. The `release-completed` event this release workflow sends at its end carries the
+  released commit (`source_sha`). The publish workflow then re-runs that commit's push run, which
+  keeps its original commit even when `main` has moved on. A release therefore reaches npm
+  about an hour after its pull request merges, once PyPI has it.
+- To retry a failed publish, re-run the push run for the release merge commit:
+  `gh run list --workflow typescript-client-publish.yml --event push --commit <merge SHA>`,
+  then `gh run rerun <run ID>`. It skips a version npm already has. Never reuse a published
+  version: fix the cause and raise the patch version.
 
 The npm package trusts one publisher, and no npm token belongs in GitHub:
 

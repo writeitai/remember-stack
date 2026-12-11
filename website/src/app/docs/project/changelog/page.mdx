@@ -45,7 +45,7 @@ seconds. If it cannot, it prints the session ID and the
 **Ctrl-C unmounts cleanly.** After a Ctrl-C, the Python CLI used to stop
 mountable while mountable was still unmounting, and mountable aborted. Both
 CLIs now wait up to ten seconds for mountable to unmount, then stop it if it is
-still running, close the session and exit with status 130. SIGTERM to the
+still running, try to close the session and exit with status 130. SIGTERM to the
 process group ends the mount the same way and exits with status 143.
 
 **Your key stays with its issuer.** mountable no longer inherits
