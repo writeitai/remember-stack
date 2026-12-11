@@ -1087,6 +1087,21 @@ outbound destinations, and egress policy belong to the agent harness. Any two
 populations that must not read one another require separate deployments; a
 saved-query filter is not an authorization boundary.
 
+**Forget's erasure window** (owner decision 2026-12-11, Board `0b251f2c`).
+Forget tombstones the lineage, so every `memory_v1` relation hides its content
+at once (D159); the queued sweep then physically erases the derived rows and
+text shortly after, normally within seconds to minutes, retrying until done.
+Until the sweep finishes, the hidden rows still sit in the base tables under
+the plain views. Because the views are not `security_barrier`, a deliberately
+crafted statement from a key of the same deployment can learn one bit per
+statement about them: whether an expression that can fail, evaluated before
+the view's visibility filter, raised an error. This is accepted: access is
+same-deployment only (physical tenancy above), that key could read the content
+before the forget, no ordinary surface exposes it, and every alternative costs
+more — `security_barrier` slows every query, clearing only text columns at
+tombstone time leaves the other columns probeable, and a fully synchronous
+sweep would redesign D159.
+
 ### 4.3 Limits
 
 HTTP, SDK and MCP execution requests accept `max_rows` from 0 to 1,000 and

@@ -1248,6 +1248,15 @@ from what survives. The forget record (IDs and progress, never text) follows
 the job: `erasing`, then `complete`, or `waiting_for_redaction` while a
 knowledge page someone wrote still cites the document.
 
+Until that job finishes, normally within seconds to minutes, the erased rows
+are hidden but still stored. During that window a
+[SQL query](https://remember.dev/docs/reference/http-api/query) written on purpose to probe them,
+sent with a key of the same deployment, can learn one bit per statement about
+them (whether the statement fails). No other deployment can reach them, no
+ordinary read shows them, and that key could read the document before it was
+forgotten. We accept this short window because closing it would cost more:
+slower plans for every query, or a forget that waits for the whole erasure.
+
 There is no undo. Sending the same bytes, or the same `source_kind` and
 `source_ref`, again is refused with `409` `document_forgotten`, and connectors
 skip the file. To add the content back on purpose, ingest it with
