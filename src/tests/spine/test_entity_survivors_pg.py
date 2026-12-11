@@ -229,13 +229,11 @@ def _differences(*, connection: Connection, deployment_id: UUID) -> list[str]:
             EXCEPT ALL
             SELECT * FROM ({_WALK})
             AS walk(deployment_id, entity_id, survivor_entity_id)
-            WHERE walk.deployment_id = :d
-              AND walk.entity_id <> walk.survivor_entity_id""",
+            WHERE walk.deployment_id = :d""",
         "walk members the table lacks": f"""
             SELECT * FROM ({_WALK})
             AS walk(deployment_id, entity_id, survivor_entity_id)
             WHERE walk.deployment_id = :d
-              AND walk.entity_id <> walk.survivor_entity_id
             EXCEPT ALL
             SELECT deployment_id, member_entity_id, terminal_entity_id
             FROM entity_survivors WHERE deployment_id = :d""",
@@ -256,11 +254,12 @@ def _assert_exact(*, engine: Engine) -> None:
 
 
 def _survivors(*, engine: Engine, deployment_id: UUID = _FIRST) -> dict[UUID, UUID]:
+    """The stored rows of merged entities; terminals' own rows are left out."""
     with engine.connect() as connection:
         rows = connection.execute(
             text(
                 "SELECT member_entity_id, terminal_entity_id FROM entity_survivors"
-                " WHERE deployment_id = :d"
+                " WHERE deployment_id = :d AND member_entity_id <> terminal_entity_id"
             ),
             {"d": deployment_id},
         ).all()
@@ -430,7 +429,29 @@ def test_a_redirect_written_at_repeatable_read_is_refused(
             )
         assert getattr(refused.value.orig, "sqlstate", None) == "55000"
         connection.rollback()
+        # A new entity without a redirect only writes its own row, which no
+        # other transaction can see yet, so any level may create it.
+        created = uuid4()
+        connection.execute(
+            text(
+                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                " normalized_name) VALUES (:e, :d, 'new', 'new')"
+            ),
+            {"e": created, "d": _FIRST},
+        )
+        connection.commit()
     _assert_exact(engine=database_engine)
+    with database_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text(
+                    "SELECT terminal_entity_id FROM entity_survivors"
+                    " WHERE deployment_id = :d AND member_entity_id = :e"
+                ),
+                {"d": _FIRST, "e": created},
+            ).scalar_one()
+            == created
+        )
 
 
 def test_the_sweep_lock_pass_covers_every_retired_entitys_chain(
@@ -566,9 +587,14 @@ def test_reconciliation_repairs_and_reports_each_batch(
                 "DELETE FROM entity_survivors WHERE member_entity_id = :g",
                 {"g": g},
             ),
-            (  # a row for an entity without a redirect, and one for a terminal
-                "INSERT INTO entity_survivors VALUES (:dep, :h, :a), (:dep, :a, :d)",
-                {"dep": _FIRST, "h": h, "a": a, "d": d},
+            (  # a terminal naming another entity, in the second batch
+                "UPDATE entity_survivors SET terminal_entity_id = :a"
+                " WHERE member_entity_id = :h",
+                {"a": a, "h": h},
+            ),
+            (  # a terminal without its own row, in the first batch
+                "DELETE FROM entity_survivors WHERE member_entity_id = :a",
+                {"a": a},
             ),
         ],
     )
@@ -576,8 +602,8 @@ def test_reconciliation_repairs_and_reports_each_batch(
         assert _differences(connection=connection, deployment_id=_FIRST)
     reconciler = StoredValueReconciler(engine=database_engine)
     with caplog.at_level(logging.ERROR, logger=stored_values.__name__):
-        # First batch: c's terminal rewritten, a's row deleted; second batch:
-        # h's row deleted, g's row written.
+        # First batch: c's terminal rewritten, a's row written; second batch:
+        # g's row written, h's terminal rewritten.
         assert reconciler.reconcile(deployment_id=_FIRST) == 4
     drift = [r for r in caplog.records if getattr(r, "error_code", None)]
     assert [r.error_code for r in drift] == ["stored_value_drift"] * 2  # type: ignore[attr-defined]
@@ -622,7 +648,7 @@ def test_a_backfill_batch_on_a_deep_chain_holds_the_epoch_briefly(
                 {"d": _FIRST, "limit": BACKFILL_BATCH_SIZE},
             ).scalar_one()
         held = monotonic() - started
-    assert repaired == depth
+    assert repaired == depth + 1
     record_property("d181_deep_chain_depth", depth)
     record_property("d181_deep_chain_batch_seconds", round(held, 3))
     # Well inside D161's three-second lock budget for whoever waits.

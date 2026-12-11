@@ -4079,18 +4079,16 @@ def test_mention_count_plan_keys_survivor_walk(corpus: _Corpus) -> None:
             {"deployment": _DEPLOYMENT_ID},
         ).scalar_one()[0]["Plan"]
     nodes = tuple(_plan_nodes(node=plan))
-    # The stored survivor view (D181): both branches keyed by the resolution.
-    survivor_lookups = {
-        node.get("Alias"): f"{node.get('Index Cond', '')} {node.get('Filter', '')}"
+    # The stored survivor view (D181): one probe keyed by the resolution.
+    survivor_lookups = [
+        f"{node.get('Index Cond', '')} {node.get('Filter', '')}"
         for node in nodes
-        if (node.get("Relation Name"), node.get("Alias"))
-        in {("entities", "terminal"), ("entity_survivors", "stored")}
-    }
-    assert set(survivor_lookups) == {"terminal", "stored"}
-    assert "terminal.deployment_id = m.deployment_id" in survivor_lookups["terminal"]
-    assert "terminal.entity_id = rd.entity_id" in survivor_lookups["terminal"]
-    assert "stored.deployment_id = m.deployment_id" in survivor_lookups["stored"]
-    assert "stored.member_entity_id = rd.entity_id" in survivor_lookups["stored"]
+        if node.get("Relation Name") == "entity_survivors"
+    ]
+    assert survivor_lookups
+    for conditions in survivor_lookups:
+        assert "stored.deployment_id = m.deployment_id" in conditions
+        assert "stored.member_entity_id = rd.entity_id" in conditions
 
 
 def test_fact_identity_reads_skip_unrequested_evidence_counts(corpus: _Corpus) -> None:

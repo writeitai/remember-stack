@@ -3,8 +3,9 @@
 revision: p9_76_0097
 
 ``entity_survivors`` holds one row per entity whose redirect chain ends in a
-terminal entity. Two row triggers on ``entities`` recompute the subtree of a
-changed redirect in the writer's own transaction, so every release that writes
+terminal entity, naming that terminal; a terminal names itself. Two row
+triggers on ``entities`` write a new entity's row and recompute the subtree of
+a changed redirect in the writer's own transaction, so every release that writes
 redirects, including the previous one during an online upgrade, keeps the
 table exact. Three private SQL functions are the only derivation: the
 triggers, this backfill and the scheduled reconciliation use them.
@@ -49,13 +50,12 @@ CREATE TABLE IF NOT EXISTS entity_survivors (
   FOREIGN KEY (deployment_id, member_entity_id)
     REFERENCES entities (deployment_id, entity_id),
   FOREIGN KEY (deployment_id, terminal_entity_id)
-    REFERENCES entities (deployment_id, entity_id),
-  CHECK (member_entity_id <> terminal_entity_id)
+    REFERENCES entities (deployment_id, entity_id)
 );
 CREATE INDEX IF NOT EXISTS ix_entity_survivors_terminal
   ON entity_survivors (deployment_id, terminal_entity_id, member_entity_id);
 COMMENT ON TABLE entity_survivors IS
-  'D181 stored survivors: one row per entity whose merged_into chain ends in a terminal entity (merged_into IS NULL), naming that terminal. Terminals and entities in a redirect cycle have no row. Maintained only by refresh_entity_survivors() from the entities triggers, and by reconcile_entity_survivors(); entities.merged_into stays the authority (D21).';
+  'D181 stored survivors: one row per entity whose merged_into chain ends in a terminal entity (merged_into IS NULL), naming that terminal; a terminal names itself. Entities in a redirect cycle have no row. Maintained only by refresh_entity_survivors() from the entities triggers, and by reconcile_entity_survivors(); entities.merged_into stays the authority (D21).';
 """
 
 ENTITY_SURVIVORS_FUNCTIONS_DDL = r"""
@@ -111,13 +111,11 @@ BEGIN
   )
   SELECT array_agg(entity_id ORDER BY entity_id) INTO members FROM subtree;
 
-  DELETE FROM entity_survivors AS stored
-  WHERE stored.deployment_id = p_deployment_id
-    AND stored.member_entity_id = ANY(members)
-    AND (terminal IS NULL OR stored.member_entity_id = terminal);
-  GET DIAGNOSTICS removed = ROW_COUNT;
-
-  IF terminal IS NULL THEN
+  IF terminal IS NULL THEN  -- a cycle: no survivor, no rows
+    DELETE FROM entity_survivors AS stored
+    WHERE stored.deployment_id = p_deployment_id
+      AND stored.member_entity_id = ANY(members);
+    GET DIAGNOSTICS removed = ROW_COUNT;
     RETURN removed;
   END IF;
   INSERT INTO entity_survivors AS stored (
@@ -125,13 +123,12 @@ BEGIN
   )
   SELECT p_deployment_id, member.entity_id, terminal
   FROM unnest(members) AS member(entity_id)
-  WHERE member.entity_id <> terminal
   ORDER BY member.entity_id
   ON CONFLICT (deployment_id, member_entity_id) DO UPDATE
     SET terminal_entity_id = EXCLUDED.terminal_entity_id
     WHERE stored.terminal_entity_id IS DISTINCT FROM EXCLUDED.terminal_entity_id;
   GET DIAGNOSTICS written = ROW_COUNT;
-  RETURN removed + written;
+  RETURN written;
 END;
 $$;
 COMMENT ON FUNCTION refresh_entity_survivors(uuid, uuid) IS
@@ -149,7 +146,6 @@ LANGUAGE sql STABLE AS $$
     FROM entities AS entity
     WHERE entity.deployment_id = p_deployment_id
       AND entity.entity_id BETWEEN p_first AND p_last
-      AND entity.merged_into IS NOT NULL
   ) AS expected
   WHERE expected.terminal_entity_id IS NOT NULL
 $$;
@@ -262,6 +258,13 @@ COMMENT ON FUNCTION reconcile_entity_survivors(uuid, uuid, integer) IS
 CREATE OR REPLACE FUNCTION maintain_entity_survivors() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'INSERT' AND NEW.merged_into IS NULL THEN
+    -- A new entity is its own survivor, and no other transaction can see it
+    -- yet to redirect into it, so this holds at any isolation level.
+    INSERT INTO entity_survivors (deployment_id, member_entity_id, terminal_entity_id)
+    VALUES (NEW.deployment_id, NEW.entity_id, NEW.entity_id);
+    RETURN NULL;
+  END IF;
   -- Only at READ COMMITTED does each statement below see what other redirect
   -- writers and backfill batches committed before it (D181 §5.1).
   IF current_setting('transaction_isolation') <> 'read committed' THEN
@@ -274,7 +277,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION maintain_entity_survivors() IS
-  'D181: entities trigger body; recompute the changed entity''s subtree in the writer''s transaction, which must run at READ COMMITTED.';
+  'D181: entities trigger body; write a new entity''s own row, or recompute the subtree of a changed or newly merged entity in the writer''s transaction, which must then run at READ COMMITTED.';
 
 REVOKE ALL ON FUNCTION entity_survivor_terminal(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION refresh_entity_survivors(uuid, uuid) FROM PUBLIC;
@@ -288,7 +291,7 @@ CREATE OR REPLACE TRIGGER trg_entity_survivors_redirect
   EXECUTE FUNCTION maintain_entity_survivors();
 CREATE OR REPLACE TRIGGER trg_entity_survivors_insert
   AFTER INSERT ON entities
-  FOR EACH ROW WHEN (NEW.merged_into IS NOT NULL)
+  FOR EACH ROW
   EXECUTE FUNCTION maintain_entity_survivors();
 """
 

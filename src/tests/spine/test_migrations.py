@@ -205,8 +205,9 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
     # aliases already present (D103), and D140 fills its selection projection
     # from existing versions and rewrites it per lineage in a trigger
     # function. D159 converts D74 forget manifests into forget records and
-    # enqueues the unfinished ones' sweeps. All derive from existing rows;
-    # none seeds a deployment.
+    # enqueues the unfinished ones' sweeps. D181 writes each entity's stored
+    # survivor from the existing redirects, in its trigger and its
+    # reconciliation. All derive from existing rows; none seeds a deployment.
     inserts_per_revision = {
         path.name: path.read_text(encoding="utf-8").lower().count("insert into")
         for path in _VERSIONS.glob("p*_*.py")
@@ -220,6 +221,7 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
         "p9_38_0059_d140_effective_time.py": 2,
         "p9_54_0075_forget_records.py": 2,
         "p9_74_0095_document_t0_v2.py": 2,
+        "p9_76_0097_entity_survivors.py": 3,
     }
     assert "bootstrap_deployment" not in migration_source
 
@@ -773,7 +775,7 @@ def test_postgresql_fresh_downgrade_reupgrade_mutation_and_noop_lifecycle() -> N
         "observation_evidence": 64,
         "relation_evidence": 64,
     }
-    assert len(fresh_inventory.tables) == 96
+    assert len(fresh_inventory.tables) == 97
     assert fresh_inventory.empty_tables == ("deployments", "entity_types", "predicates")
 
     engine = create_engine(database_url)

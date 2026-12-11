@@ -48,14 +48,10 @@ CREATE OR REPLACE VIEW v_memory_entity_survivor (
   entity_id,
   survivor_entity_id
 ) AS
-SELECT terminal.deployment_id, terminal.entity_id, terminal.entity_id
-FROM public.entities AS terminal
-WHERE terminal.merged_into IS NULL
-UNION ALL
 SELECT stored.deployment_id, stored.member_entity_id, stored.terminal_entity_id
 FROM public.entity_survivors AS stored;
 COMMENT ON VIEW v_memory_entity_survivor IS
-  'Private deployment-scoped survivor of every entity (D181): an entity without a redirect is its own survivor; a merged entity''s survivor is its stored entity_survivors row, maintained in every redirect''s own transaction. Cyclic, dangling or foreign redirects yield no row. A bounded internal graph role may receive exact-column read access.';
+  'Private deployment-scoped survivor of every entity (D181), read from entity_survivors, which every redirect change maintains in its own transaction: an entity without a redirect is its own survivor; a merged entity''s survivor is the terminal of its chain. Cyclic, dangling or foreign redirects yield no row. A bounded internal graph role may receive exact-column read access.';
 """
 """The survivor helper over the stored mapping (D181 §7.1)."""
 
@@ -111,14 +107,22 @@ ENTITIES_STORED_MEMBERS_DDL = _replace_exact(
     )
 """,
     new="""    WITH members(entity_id) AS (
+      SELECT e.entity_id
+      UNION ALL
       SELECT survivor.entity_id
       FROM public.v_memory_entity_survivor AS survivor
       WHERE survivor.deployment_id = e.deployment_id
         AND survivor.survivor_entity_id = e.entity_id
+        AND survivor.entity_id <> e.entity_id
     )
 """,
 )
-"""``entities_current`` with its provenance members read by survivor (D181 §7.2)."""
+"""``entities_current`` with its provenance members read by survivor (D181 §7.2).
+
+The survivor itself comes first, as in the walk this replaces: the membership
+check stops at the first member with provenance, so a survivor with its own
+provenance is never slowed by its group.
+"""
 
 ENTITIES_LIVE_STORED_SURVIVOR_DDL = _replace_exact(
     statement=_MATERIALIZED_ENTITY_VIEW,
