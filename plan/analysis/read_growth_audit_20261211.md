@@ -231,10 +231,7 @@ An index finds stored values. It can find a merge seed or a stored entity
 ID, and since migration p9_56_0077 a walk can start from a known seed. It
 cannot find the rows whose *walked* value is X. A filter such as "facts about
 entity X" therefore walks every candidate row's chain unless another
-restriction narrows the rows first. Storing the survivor (`853e1e5b`) lets
-an index find those rows. A page of them also needs an access path in the
-requested order within the survivor's group; otherwise a hub's rows are
-still sorted whole (`cbfbdbf1`).
+restriction narrows the rows first.
 
 Example: in the Brain plan for an entity's detail (T3), listing one
 entity's names sorts all 4,132 aliases in the deployment.
@@ -244,10 +241,11 @@ every merge, unmerge and forget, plus scheduled reconciliation (D180 §5.2).
 That is the work of draft #820 and design ticket `57e00b9c`. Ticket
 `853e1e5b` lists the read patterns the mapping must make keyed.
 
-Listing a hub's facts or mentions in time order still grows with the hub
-unless an index supplies that order per member, merged across the group's
-members (`cbfbdbf1`). Storing the survivor on the rows helps only together
-with an index on the survivor and the page order.
+Finding the rows is not enough for a page. Listing a hub's facts or
+mentions in time order still grows with the hub unless an index supplies
+that order per member, merged across the group's members (`cbfbdbf1`).
+Storing the survivor on the rows helps only together with an index on the
+survivor and the page order.
 
 ### 2.4 Values that only exist after counting
 
@@ -445,7 +443,7 @@ shapes and are listed for completeness.
 | Drained ANN cursor (`adapters/p1_ranked.py:464`) | grows on that path | `count(*)` of all searchable rows | `ef32fd87` |
 | `_PENDING_IN_FORCE` (`query_engine.py:6905`) | grows with the unready backlog | `DISTINCT … ORDER BY` before `LIMIT` | `c930993e` |
 | `GET`/`POST /search/{claims,chunks}` | grows on three paths; otherwise capped by the work budget, with a growing share of wasted candidates | budget-capped HNSW and BM25 with keyed confirmation; the served-version and time filters run per candidate; a drained vector cursor counts every searchable row; the POST document filters read `document_metadata` without an index; every call runs the pending probe (`_touched_pending`, `query_engine.py:774`), whose `DISTINCT … ORDER BY` grows with the unready backlog | `10c4c282`, `ef32fd87`, `4f2fc99b`, `c930993e` |
-| `GET /lookup/relations`, `/lookup/observations` | grows (unanchored), or with a hub or an entity's history | no `ingested_at` index; anchored reads sort all of the entity's facts before the gate; the evidence gate aggregates; each returned fact's open-support flag scans the review queue (`_OPEN_SUPPORT_FLAGS`, `query_engine.py:7500`, no index on `candidate->>'fact_id'`) | `dbc2abc5`, `c930993e`, `08dc74e2`, `853e1e5b`, `4eb3ef75` |
+| `GET /lookup/relations`, `/lookup/observations` | grows with the review queue whenever facts are returned; also unanchored, or with a hub or an entity's history | no `ingested_at` index; anchored reads sort all of the entity's facts before the gate; the evidence gate aggregates; each returned fact's open-support flag scans the review queue (`_OPEN_SUPPORT_FLAGS`, `query_engine.py:7500`, no index on `candidate->>'fact_id'`) | `dbc2abc5`, `c930993e`, `08dc74e2`, `853e1e5b`, `4eb3ef75` |
 | `GET /transcript/relation/{id}` | grows | an `OR` on the unindexed `related_relation_id` scans the adjudication log | `8de65b38` |
 | `GET /hydrate/relation/{id}` | grows | the open-support flag of every returned relation scans the review queue (`_enrich_facts`, `query_engine.py:3098`; `_OPEN_SUPPORT_FLAGS`), even for a relation with one supporting claim; a hub fact also returns all supporting claims and documents unpaged | `4eb3ef75`, `9d3534d6` |
 | `POST /documents/search` | grows | computed walk key, channels that group before their limit, `judged` union arms, an unbounded period scan | `ac8fa40a` |
