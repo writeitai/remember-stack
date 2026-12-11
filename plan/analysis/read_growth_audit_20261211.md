@@ -185,7 +185,9 @@ referenced through `LATERAL`, with the key in each arm, made four one-row
 lookups per arm.
 
 Three engine views join on such unions by key (latest definitions in
-`p9_48_0069_shared_eligibility.py` and `p9_09_0030_fact_authority_performance.py`):
+`p9_48_0069_shared_eligibility.py`, `p9_55_0076_archive.py`, which keeps the
+union of `v_memory_fact_source_qualified` and changes its review predicate,
+and `p9_09_0030_fact_authority_performance.py`):
 
 - `v_memory_fact_source_qualified`, behind every fact view, decides whether
   a fact has visible evidence. It joins evidence to
@@ -215,18 +217,24 @@ endpoints' survivor checks (§2.3) and evidence counts (§2.4) remain.
 
 When two entities are merged, readers must see the surviving one.
 `v_memory_entity_survivor` finds it by walking the merge chain recursively.
-Every entity column the views publish is the output of that walk, for
+Every entity column that resolves merges is the output of that walk, for
 example:
 
 - `subject_entity_id` and `object_entity_id`;
 - `resolved_entity_id`;
 - `entity_document_mentions.entity_id`.
 
+Columns that keep the stored ID, such as `entities_current.entity_id` and
+`entity_aliases_current.source_entity_id`, are not walked.
+
 An index finds stored values. It can find a merge seed or a stored entity
 ID, and since migration p9_56_0077 a walk can start from a known seed. It
 cannot find the rows whose *walked* value is X. A filter such as "facts about
 entity X" therefore walks every candidate row's chain unless another
-restriction narrows the rows first.
+restriction narrows the rows first. Storing the survivor (`853e1e5b`) lets
+an index find those rows. A page of them also needs an access path in the
+requested order within the survivor's group; otherwise a hub's rows are
+still sorted whole (`cbfbdbf1`).
 
 Example: in the Brain plan for an entity's detail (T3), listing one
 entity's names sorts all 4,132 aliases in the deployment.
@@ -264,8 +272,10 @@ keep today's meaning exactly. The design for each must cover:
 - **Counting rule.** D54 counts distinct lineages per stance, not rows.
 - **Time.** A stored value never depends on the evaluation instant (D180
   §5.1). The console's T2 values qualify. They count claims in
-  `fact_claim_evidence_live`, whose inputs change only on writes: the
-  periodised branch is evaluated at `'infinity'`, and none of the views
+  `fact_claim_evidence_live`, whose inputs change only on writes. Its
+  carried-claim branch reads the stored `periodised` flag, which
+  `refresh_document_version_scope` computes at write time with
+  `'infinity'`, and checks for a qualifying occurrence. None of the views
   behind it reads a clock. `evidence_total` in the context operations
   (`surfaces/query_engine.py:6424`) does not qualify. It is counted after
   the request's scope filter (`core/text_scope.py:337`), and in `current`
@@ -425,6 +435,7 @@ shapes and are listed for completeness.
 | Anchored one-hop and guard (`spine/postgres_graph_sql.py:31`, `:175`), `graph_neighborhood` and `graph_path` per hop | grows | filter on survivor endpoints; the guard sorts all of the anchor's edges; each hop reads `entities_live` (§2.6) | `853e1e5b`, `10003149`, `c930993e` |
 | `graph_citation_path` | grows with the head document's references | `crossrefs_live` groups and sorts all of a document's references before each hop's limit | `c930993e` |
 | Entity-scoped testimony and fact nomination (`adapters/postgres_p1.py:1116`, `:1368`, `:1746`) | grows with a hub up to 50,000 rows, then refuses | counts the scope up to the budget, then enumerates and ranks it (§2.6) | `4f11e959` |
+| Evidence for returned facts in `facts_context` (`_facts_context_evidence`, `query_engine.py:1543`, `:6424`) | grows | runs whenever facts are returned; it joins `v_memory_fact_claim_live` across the §2.2 union, so even one ordinary fact can pay deployment-wide claim work. A hub fact adds its evidence aggregate, and the per-stance limit comes after the count | `aa12eb1e`, `2e7b8248`, `c930993e` |
 | Confirmation counts and `evidence_total` (`query_engine.py:6283`, `:6369`) | grows with a hub fact | per-fact evidence aggregates (§2.4) | `2e7b8248`, `c930993e` |
 | Per-candidate confirmation | bounded per candidate, except the shared costs above | keyed per candidate; inherits the liveness walk, the claim union and evidence counts | as above |
 | `support_state` in confirmation | grows | the `review_queue` probe scans | `4eb3ef75` |
