@@ -1115,7 +1115,11 @@ not exist yet, or a free drive letter such as `X:`, and mountable creates it.
 It needs a key with `memory:read` on the project and
 the mountable client, installed with
 `npm install --global --ignore-scripts mountable-cli` or
-`uv tool install mountable`. Any project that has been set up can be mounted.
+`uv tool install mountable`. On Windows, where mountable is a beta, those
+packages do not include it yet: put `mountable.exe` from a
+`mountable-windows-*.tar.gz` archive on mountable's
+[releases page](https://github.com/writeitai/mountable/releases) on `PATH`.
+Any project that has been set up can be mounted.
 See [Files and mounts](/docs/cloud/files-and-mounts) for what the mount
 contains.
 

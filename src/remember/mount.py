@@ -79,6 +79,13 @@ def _mountable() -> str:
             "`npm install --global --ignore-scripts mountable-cli` "
             "or `uv tool install mountable`"
         )
+    if Path(executable).suffix.lower() in {".bat", ".cmd"}:
+        # Windows runs batch files through cmd.exe, which would reparse DIR.
+        raise ValueError(
+            f"mountable on PATH is the batch file {executable}, which Windows "
+            "runs through cmd.exe; put mountable.exe from mountable's Windows "
+            "release archive first on PATH"
+        )
     return executable
 
 
@@ -259,13 +266,15 @@ def _lines(process: subprocess.Popen[str], lines: Queue[str | None]) -> Iterator
     """mountable's stdout lines, read for at most the drain period after it exits."""
     exited_at: float | None = None
     while True:
+        # Checked before every read, so output that keeps arriving cannot
+        # extend the drain.
+        if exited_at is None and process.poll() is not None:
+            exited_at = time.monotonic()
+        if exited_at is not None and time.monotonic() - exited_at > _DRAIN_SECONDS:
+            return
         try:
             line = lines.get(timeout=0.1)
         except Empty:
-            if process.poll() is not None:
-                exited_at = exited_at or time.monotonic()
-                if time.monotonic() - exited_at > _DRAIN_SECONDS:
-                    return
             continue
         if line is None:
             return

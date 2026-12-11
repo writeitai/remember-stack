@@ -514,6 +514,24 @@ def test_child_failure_after_mount_is_not_reported_as_success(
     assert _TICKET not in out + err
 
 
+@pytest.mark.parametrize("command", ["mount", "unmount"])
+def test_batch_file_mountable_precedes_any_ticket_request(
+    cloud: _Cloud,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    # An npm shim on Windows: cmd.exe would reparse DIR, so it is never run.
+    shim = tmp_path / "mountable.cmd"
+    shim.write_text("@echo off\r\n", encoding="utf-8")
+    monkeypatch.setattr(mount_module.shutil, "which", lambda _: str(shim))
+    assert cli.main([command, str(tmp_path / "R&D")]) == 1
+    assert cloud.requests == []
+    _, err = capfd.readouterr()
+    assert "cmd.exe" in err and "mountable.exe" in err
+
+
 @pytest.mark.parametrize("script", ["", "print('not JSON')\n", "print('[]')\n"])
 def test_no_matching_mounted_event_is_a_failure(
     cloud: _Cloud,
@@ -820,6 +838,32 @@ def test_drain_is_bounded_when_a_descendant_holds_the_pipes(
     )
     started = time.monotonic()
     assert cli.main(["mount", str(tmp_path)]) == 130
+    assert time.monotonic() - started < 3
+    assert len(cloud.closes()) == 1
+
+
+def test_drain_is_bounded_while_a_descendant_keeps_writing(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mount_module, "_DRAIN_SECONDS", 0.2)
+    ticker = tmp_path / "ticker.py"
+    ticker.write_text(
+        "import json, time\n"
+        "for _ in range(250):\n"
+        "    print(json.dumps({'event': 'tick'}), flush=True)\n"
+        "    time.sleep(0.02)\n",
+        encoding="utf-8",
+    )
+    mountable(
+        "import subprocess\n"
+        "emit(event='mounted', path=directory)\n"
+        f"subprocess.Popen([sys.executable, {str(ticker)!r}])\n"
+    )
+    started = time.monotonic()
+    assert cli.main(["mount", str(tmp_path)]) == 0
     assert time.monotonic() - started < 3
     assert len(cloud.closes()) == 1
 

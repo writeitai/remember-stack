@@ -777,7 +777,6 @@ fi
                         assert probe.held.wait(10), "no close request"
                         process.stderr.close()
                         probe.release.set()
-                        process.stdout.read()
                         assert process.wait(timeout=20) == 0
                     finally:
                         probe.release.set()
