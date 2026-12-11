@@ -404,12 +404,23 @@ mention them.
 | Entity-scoped claims and sources retrieval (`claims_and_sources_context` with an entity: P1 testimony nomination and its mention budget) | no | yes | every member's resolved mentions are checked for current content before the mention budget applies, so members whose mentions are not current are read without filling the budget |
 | One-hop graph guard | no | yes | candidates are ordered before the evidence gate and the `budget + 1` limit |
 | `entities_current` membership of a requested entity, counts not selected | no | yes, at worst | members without provenance are probed until one qualifies |
+| `entity_aliases_current` filtered by a survivor (an entity's names) | not in what it must read, but a larger deployment can lead the planner to repeat the membership check once per alias of the group, and the measured work then grows | yes | the group's aliases are sorted before the page limit, and a plan that repeats the membership check per alias does members × membership work |
 | `entities_current` counts (`live_mention_count`, `live_document_count`) of a requested entity | yes | yes | the counts aggregate `entity_document_mentions` at read time, which reads the mention view in the next row |
 | Mentions filtered by survivor (`v_memory_mention_current_content`, and `entity_document_mentions` over it) | yes | yes | the survivor is resolved per mention behind an `OFFSET 0` fence, so the filter cannot drive the read |
 | Graph node view (`rememberstack_graph_internal.entities_live`) | yes | — | it materializes the deployment's provenance on each expansion |
 
-Every pattern above that still grows already grew before this design, by at
-least as much; this design adds no growth. The counts of `entities_current`
+Before this design every pattern above resolved survivors by walking
+redirects across the deployment, so its work grew with the deployment, and
+the walk's cost hid most of the group's own. A pattern marked here as growing
+with the deployment grew with it before as well. A pattern marked as growing
+only with the group no longer grows with the deployment, but it now grows
+with the group, in some cases faster than before, when the walk's cost did
+not depend on the group. Where the walk was already cheap, a read can also
+cost somewhat more than before: each endpoint or member is probed in the
+mapping and then in `entities`. A check that probes members until one has
+provenance visits them in member-ID order, which can reach the qualifying
+member later than the walk's order did. §9 says how the implementation
+measures both axes before and after. The counts of `entities_current`
 are computed only when a read selects them: the view joins them with a
 `LEFT JOIN LATERAL` that PostgreSQL removes when no count column is used, so
 the membership row and the counts row are separate patterns. Those that fail
