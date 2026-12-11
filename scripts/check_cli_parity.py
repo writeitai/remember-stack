@@ -598,8 +598,17 @@ fi
 if [ "$REMEMBER_TEST_MOUNT_CHATTER" = yes ]; then
     while sleep 0.1; do printf '{"event":"tick"}\n'; done
 fi
+# Descendants that outlive the fixture and keep its pipes open.
 if [ "$REMEMBER_TEST_MOUNT_ORPHAN" = yes ]; then
-    sleep 5 &
+    sleep 30 &
+    echo $! >> "$REMEMBER_TEST_ORPHANS"
+fi
+if [ "$REMEMBER_TEST_MOUNT_ORPHAN_INVALID" = yes ]; then
+    (sleep 0.3; printf 'not JSON\n'; exec sleep 30) &
+    echo $! >> "$REMEMBER_TEST_ORPHANS"
+fi
+if [ "$REMEMBER_TEST_MOUNT_NOISE" = yes ]; then
+    while sleep 0.1; do printf 'fixture diagnostic\n' >&2; done
 fi
 """,
         encoding="utf-8",
@@ -712,36 +721,58 @@ fi
                 assert closes()[before:] == ([session_path] if issued else []), stage
         probe.mount_hold = None
         # A descendant holding mountable's pipes after it exits cannot hold
-        # the close, and a closed output reader still ends with a close.
+        # the close or the exit, even when it then prints invalid output.
+        orphans = directory / "orphans"
+        try:
+            for command in commands:
+                for mode, code in [("ORPHAN", 0), ("ORPHAN_INVALID", 1)]:
+                    before, started = len(closes()), time.monotonic()
+                    orphaned = invoke(
+                        command,
+                        ["mount", "--json", str(directory)],
+                        {
+                            **env,
+                            f"REMEMBER_TEST_MOUNT_{mode}": "yes",
+                            "REMEMBER_TEST_ORPHANS": str(orphans),
+                        },
+                    )
+                    assert orphaned.returncode == code, (mode, orphaned.stderr)
+                    assert time.monotonic() - started < 10, mode
+                    assert closes()[before:] == [session_path], closes()
+        finally:
+            for pid in orphans.read_text().split() if orphans.exists() else []:
+                with suppress(ProcessLookupError):
+                    os.kill(int(pid), signal.SIGKILL)
+        # Closed output readers: stdout ends the mount; stderr loses only
+        # diagnostics. Either way the session is closed.
         for command in commands:
-            before = len(closes())
-            orphaned = invoke(
-                command,
-                ["mount", "--json", str(directory)],
-                {**env, "REMEMBER_TEST_MOUNT_ORPHAN": "yes"},
-            )
-            assert orphaned.returncode == 0, orphaned.stderr
-            assert closes()[before:] == [session_path], closes()
-            before = len(closes())
-            with subprocess.Popen(
-                [*command, "mount", "--json", str(directory)],
-                env={**env, "REMEMBER_TEST_MOUNT_CHATTER": "yes"},
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                encoding="utf-8",
-                start_new_session=True,
-            ) as process:
-                try:
-                    assert process.stdout is not None
-                    assert select.select([process.stdout], [], [], 10)[0]
-                    assert json.loads(process.stdout.readline())["event"] == "mounted"
-                    process.stdout.close()
-                    assert process.wait(timeout=20) != 0
-                finally:
-                    with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
-            assert closes()[before:] == [session_path], closes()
+            for stream in ["stdout", "stderr"]:
+                before = len(closes())
+                noise = "CHATTER" if stream == "stdout" else "NOISE"
+                with subprocess.Popen(
+                    [*command, "mount", "--json", str(directory)],
+                    env={**env, f"REMEMBER_TEST_MOUNT_{noise}": "yes"},
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    encoding="utf-8",
+                    start_new_session=True,
+                ) as process:
+                    try:
+                        assert process.stdout is not None
+                        assert process.stderr is not None
+                        assert select.select([process.stdout], [], [], 10)[0]
+                        line = process.stdout.readline()
+                        assert json.loads(line)["event"] == "mounted"
+                        getattr(process, stream).close()
+                        if stream == "stderr":
+                            time.sleep(0.5)  # Several diagnostics hit the closed pipe.
+                            os.killpg(process.pid, signal.SIGINT)
+                        assert process.wait(timeout=20) != 0, stream
+                    finally:
+                        with suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                assert closes()[before:] == [session_path], (stream, closes())
         # A terminal's Ctrl-C reaches the whole process group; Node also
         # forwards a Ctrl-C that reached only itself.
         env["REMEMBER_TEST_MOUNT_INTERRUPT"] = "yes"

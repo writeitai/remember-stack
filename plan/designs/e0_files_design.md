@@ -733,7 +733,8 @@ are a thin client wrapper, not an engine mount scheduler or new truth surface.
 Use the CLI's existing D136 connection precedence for the API key and project;
 the signed key's `org` identifies the organisation. The issuer metadata's
 `remember_account_endpoint` supplies the remember.dev API base, independently of
-the engine URL. Resolve a project name or the key's default through the existing
+the engine URL; it must share the signed key's issuer origin, or the wrapper
+sends the key nowhere. Resolve a project name or the key's default through the existing
 `remember_project_endpoint`; an explicit UUID needs no deployment lookup. Send
 `POST <API base>/v1/orgs/{org_id}/mount-sessions` with `Authorization: Bearer <key>`
 and JSON `{"project_id":"<uuid>","idempotency_key":"<uuid4>"}`. Generate a fresh
@@ -794,7 +795,9 @@ occurred.
 After mountable exits, the wrappers read its remaining output for at most two
 seconds, because a descendant that outlived it, such as the binary behind a
 killed npm launcher, can keep the pipes open. If the reader of the wrapper's
-stdout goes away, the wrapper stops mountable, closes the session and fails.
+stdout goes away, the wrapper notices at its next write, stops mountable,
+closes the session and fails. A closed stderr reader only loses diagnostics;
+the wrapper keeps draining mountable's stderr.
 Python bounds the whole session request to 30 seconds, as Node does. This
 lifecycle follows [mountable's CLI source](https://github.com/writeitai/mountable/blob/d936589b1e200e347f03dfc32609c5d368668ae2/cmd/mountable/mount.go).
 

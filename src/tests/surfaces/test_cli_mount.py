@@ -45,6 +45,7 @@ class _Cloud:
         self.on_close: Callable[[], None] = lambda: None
         self.on_session: Callable[[], None] = lambda: None
         self.on_discovery: Callable[[], None] = lambda: None
+        self.account = f"{ISSUER}/api"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -54,7 +55,7 @@ class _Cloud:
                 200,
                 json={
                     "issuer": ISSUER,
-                    "remember_account_endpoint": "https://account.test/api",
+                    "remember_account_endpoint": self.account,
                     "remember_project_endpoint": f"{ISSUER}/api/v1/keys/self/project",
                 },
             )
@@ -69,7 +70,7 @@ class _Cloud:
                     "api_url": "https://engine.test",
                 },
             )
-        sessions = "https://account.test/api/v1/orgs/o1/mount-sessions"
+        sessions = f"{self.account}/v1/orgs/o1/mount-sessions"
         if request.method == "DELETE":
             assert str(request.url) == f"{sessions}/{_SESSION}"
             self.on_close()
@@ -404,6 +405,20 @@ def test_invalid_session_response_never_prints_ticket(
     # A session with a usable ID is closed, including a ticketless replay.
     issued = isinstance(body, dict) and body.get("session_id") == _SESSION
     assert len(cloud.closes()) == (1 if issued else 0)
+
+
+def test_account_endpoint_on_another_origin_gets_no_key(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    evidence = mountable("")
+    cloud.account = "https://account.test/api"
+    assert cli.main(["mount", str(tmp_path)]) == 1
+    assert "invalid mount endpoint" in capfd.readouterr().err
+    assert not evidence.exists()
+    assert cloud.sessions() == [] and cloud.closes() == []
 
 
 def test_ticketless_replay_is_closed_without_mounting(

@@ -39,6 +39,7 @@ from remember.connection import Connection
 from remember.connection import resolve_project
 from remember.errors import MemoryApiError
 from remember.issuer import fetch_issuer_metadata
+from remember.issuer import same_origin
 from remember.mcp_tools import map_error
 
 _SESSION_HINTS = {
@@ -141,6 +142,9 @@ def _create_session(
         )
     key = connection.key.get_secret_value()
     metadata = fetch_issuer_metadata(claims.iss, http=http)
+    base = metadata.endpoint("remember_account_endpoint").rstrip("/")
+    if not same_origin(claims.iss, base):  # The key goes only to its issuer.
+        raise ValueError("remember.dev advertised an invalid mount endpoint")
     project = connection.project
     try:
         project_id = UUID(project) if project else None
@@ -149,7 +153,6 @@ def _create_session(
     if project_id is None:
         resolved = resolve_project(key=key, claims=claims, project=project, http=http)
         project_id = UUID(resolved.project)
-    base = metadata.endpoint("remember_account_endpoint").rstrip("/")
     sessions = f"{base}/v1/orgs/{quote(claims.org, safe='')}/mount-sessions"
     if cancelled():
         raise KeyboardInterrupt  # Interrupted before any session exists.
@@ -222,7 +225,10 @@ def _safe_line(line: str, ticket: str) -> str:
 def _stderr(stream: TextIO, ticket: str) -> None:
     with stream:
         for line in stream:
-            print(_safe_line(line, ticket), file=sys.stderr, flush=True)
+            # A closed diagnostics reader loses diagnostics, not the mount:
+            # keep draining so that mountable never blocks on a full pipe.
+            with suppress(OSError, ValueError):
+                print(_safe_line(line, ticket), file=sys.stderr, flush=True)
 
 
 def _pump(stream: TextIO, lines: Queue[str | None]) -> None:

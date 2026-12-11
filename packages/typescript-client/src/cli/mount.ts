@@ -222,7 +222,10 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
     life.outputClosed = true;
     life.stop('SIGINT');
   };
+  // A closed diagnostics reader loses diagnostics, not the mount.
+  const diagnosticError = (): void => undefined;
   process.stdout.on('error', outputError);
+  process.stderr.on('error', diagnosticError);
   try {
     const started = await session(a, http, life);
     try {
@@ -235,6 +238,7 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
   } finally {
     stopMountChild = undefined;
     process.stdout.off('error', outputError);
+    process.stderr.off('error', diagnosticError);
     // A recorded Ctrl-C decides the exit status, even after another failure.
     if (life.interrupted) throw interrupted();
   }
@@ -303,6 +307,9 @@ async function run({ executable, prefix }: Launcher, directory: string, started:
       clearTimeout(drain);
       life.stop = () => undefined;
       diagnostics.close();
+      // A descendant may still hold the pipes; nothing more is read from them.
+      child.stdout.destroy();
+      child.stderr.destroy();
     }
   }
 }
