@@ -53,7 +53,9 @@ release workflow's publish jobs gain the reference-run dependency keyed to
 
 ## Step 3 — fixes
 
-Fix the listed violations, each removing its entry. Documented examples
+Fix the ticketed defects. A fix removes from `known_violations.json` the
+pairs and gates it makes pass (design §8.5); a rule 0 defect that was
+tracked only by its ticket closes with the ticket. Documented examples
 are among them: the SQL guide's deployment-ID probes
 (`SELECT count(*) FROM documents_live`) become bounded one-row reads; the
 examples that aggregate the whole deployment (facts grouped by predicate,

@@ -392,17 +392,21 @@ example sorting observations by a count of distinct evidence claims computed
 in the statement. Making the views thin cannot fix those. The order is:
 
 1. The engine stores the value and exposes it (§6). The console's statement
-   does not change yet; it keeps its ticket and its known-violation entry.
+   does not change yet; it keeps its ticket and whatever known-violation
+   entry it has (§8.5).
 2. An engine pull request adds the console's new statement to
    `umc_console.json` as its own entry, exported from the UMC branch under a
-   new variant ID. It must pass. The old entry and its known-violation
-   entry stay, because the deployed console still sends the old statement,
-   so it keeps its gate coverage and its telemetry group.
+   new variant ID. It must pass. The old entry stays, with its ticket,
+   because the deployed console still sends the old statement, so it keeps
+   its gate coverage and its telemetry group; its known-violation entry
+   follows §8.5 like any other (a pair and gate it passes is removed at
+   once).
 3. UMC merges the console change once the engine release that exposes the
    value serves every Project; its sync check passes, since the new entry
    is in the engine's copy. Once that console change is deployed, the old
    entry is one UMC no longer sends (§7.3's warning), and an engine pull
-   request removes it together with its known-violation entry.
+   request removes it together with any known-violation entry it still
+   has, and its ticket closes.
 
 ## 8. Rule 5 — test growth, not milliseconds
 
@@ -474,8 +478,10 @@ merged away (the Brain's merge events per survivor), and facts with ended
 validity and invalidated belief.
 
 **Floors.** Every value bound to a next-page entry has at least 60
-qualifying rows at every size, so a console SQL first page is full and has
-its lookahead row, and a cursor-paged `http` read has at least two pages of
+qualifying rows at every size, and at least `2 × page_size + 1` for an
+entry with a larger page (a cursor-paged `http` read such as a documented
+50-item document search needs 101), so a console SQL first page is full and
+has its lookahead row, and a cursor-paged `http` read has two full pages of
 matches: for example at least 60 archived documents, 60 documents
 carrying both role tags, 60 relations of the role predicate and 60 of
 `hub_entity`. A floor overrides a share above where the share would give
@@ -537,11 +543,13 @@ server runs nothing else.
   page's lookahead row. A cursor-paged `http` read, which D154 lets return
   a short or empty page with a cursor, is checked against the fixture's
   expected sequence, which its entry's `oracle` (an SQL statement run
-  outside measurement) returns as item IDs in the read's order: the harness
-  follows the cursor until it has as many items as two full pages or the
-  cursor ends, every empty page must return a cursor different from the one
-  it was given, and the items collected must equal the oracle's sequence
-  from its start. The measured statement is the read after the first page. A
+  outside measurement) returns as item IDs in the read's order. The target
+  is `min(2 × page_size, the oracle's row count)` items. The harness follows
+  the cursor, at most 20 requests, until it has collected the target; the
+  collected items must equal exactly the oracle's first target items. A
+  cursor that ends before the target, a request limit reached first, or an
+  empty page whose cursor repeats one already seen fails the outcome. The
+  measured statement is the read after the first page. A
   detail entry's item must be present and carry the bound ID; a wrapper row
   with no item fails. A
   timeout, a deadline boundary or the query role's temporary-file limit is a
