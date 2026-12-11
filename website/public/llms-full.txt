@@ -27373,6 +27373,19 @@ published as `rememberstack`.
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
 
+## 0.22.31 (December 2026)
+
+**The TypeScript client publishes to npm with each release.**
+`@rememberdev/client` 0.1.2 accompanies this release and runs
+`remember==0.22.31` for `setup`, `doctor` and `mcp`. From now on, each release
+publishes the next `@rememberdev/client` version to npm once PyPI has the
+matching `remember` version. Install it with `npm install @rememberdev/client`;
+see the [TypeScript SDK](https://remember.dev/docs/reference/typescript-sdk).
+
+This release has no API change and no database migration. Native capture
+operators should install the matching helpers and register a capture profile
+regenerated from this release before resuming captures.
+
 ## 0.22.30 (December 2026)
 
 **Storage capture after the claim lookup upgrade.** The native capture helpers
