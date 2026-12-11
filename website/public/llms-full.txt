@@ -11876,10 +11876,11 @@ It also checks the versions of `pgvector`,
 ## Stored values
 
 Some values that reads need are stored when they change instead of being
-computed on every read. The first is the survivor of every merged entity:
-the entity a chain of merges ends in. The transaction that merges, un-merges
-or forgets an entity updates the stored survivors too, so a read never sees
-them disagree with the merges.
+computed on every read. The first is the survivor of every entity: the
+entity a chain of merges ends in, which is the entity itself until it is
+merged. The transaction that creates, merges, un-merges or forgets an
+entity updates the stored survivors too, so a read never sees them disagree
+with the merges.
 
 Once a day per deployment, the `reconcile_stored_values` stage of the `llm`
 worker recomputes every stored value from its source and repairs any
@@ -13211,14 +13212,15 @@ embedding reuse carry forward.
 
 ### Stored entity survivors
 
-The upgrade stores the survivor of every merged entity
+The upgrade stores the survivor of every entity
 ([Stored values](https://remember.dev/docs/self-hosting/operating#stored-values)) in three
 migration revisions, `p9_76_0097` to `p9_78_0099`. The first adds the table
 and keeps it current from then on; the second fills it in short batches
 while the previous release keeps serving (a batch waits for merges and
 forgets in progress, as a merge does); the third switches reads to it.
 Before it switches, it waits for every database transaction that was
-already open, because a transaction that began earlier could miss merged
+already open and may hold a snapshot (any login, including ones the
+migration role cannot see), because such a transaction could miss merged
 entities. Like every lock wait during an upgrade, it gives up after the
 lock timeout and retries. If a transaction stays open through every retry,
 such as a long `pg_dump`, the migration fails before switching anything;
@@ -13229,15 +13231,16 @@ results, so the SQL surface changes. To keep the previous API online, run
 the incoming release's `alembic upgrade head` first, drain the previous
 readers, then run the incoming release's `setup`. It publishes the new SQL
 surface and moves active saved queries to pending revalidation; revalidate
-them to resume them. Until the previous release's processes are replaced,
-their `remember ops inspect` fails on the new `reconcile_stored_values`
-stage.
+them to resume them. Once that `setup` has seeded the new
+`reconcile_stored_values` stage, the previous release's
+`remember ops inspect` fails on it until those processes are replaced.
 
 The migration is reversible. To go back, stop the incoming API and
 workers, run `alembic downgrade p9_75_0096` with the incoming release, then
 run the previous release's `setup` before restarting its API, and
 revalidate saved queries under the restored surface. This also works after
-an interrupted upgrade. Pause and drain managed storage captures before
+an interrupted upgrade, and an interrupted downgrade can be run again or
+reversed with `alembic upgrade head`. Pause and drain managed storage captures before
 migrating in either direction, and install the target release's capture
 helpers before resuming them.
 

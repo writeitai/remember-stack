@@ -200,23 +200,16 @@ BEGIN
   -- and stored rows commit together, so any difference seen here is real
   -- drift or a backfill gap.
   SELECT EXISTS (
-    (SELECT expected.member_entity_id, expected.terminal_entity_id
-     FROM entity_survivors_expected(p_deployment_id, batch_first, batch_last)
-       AS expected
-     EXCEPT
-     SELECT stored.member_entity_id, stored.terminal_entity_id
-     FROM entity_survivors AS stored
-     WHERE stored.deployment_id = p_deployment_id
-       AND stored.member_entity_id BETWEEN batch_first AND batch_last)
-    UNION ALL
-    (SELECT stored.member_entity_id, stored.terminal_entity_id
-     FROM entity_survivors AS stored
-     WHERE stored.deployment_id = p_deployment_id
-       AND stored.member_entity_id BETWEEN batch_first AND batch_last
-     EXCEPT
-     SELECT expected.member_entity_id, expected.terminal_entity_id
-     FROM entity_survivors_expected(p_deployment_id, batch_first, batch_last)
-       AS expected)
+    SELECT 1
+    FROM entity_survivors_expected(p_deployment_id, batch_first, batch_last)
+      AS expected
+    FULL JOIN (
+      SELECT stored.member_entity_id, stored.terminal_entity_id
+      FROM entity_survivors AS stored
+      WHERE stored.deployment_id = p_deployment_id
+        AND stored.member_entity_id BETWEEN batch_first AND batch_last
+    ) AS stored ON stored.member_entity_id = expected.member_entity_id
+    WHERE expected.terminal_entity_id IS DISTINCT FROM stored.terminal_entity_id
   ) INTO differing;
   IF NOT differing THEN
     RETURN QUERY SELECT batch_last, 0;
@@ -329,11 +322,12 @@ def upgrade() -> None:
 def restore_walk_views() -> None:
     """Put back the three walks p9_78_0099 replaces, dependents first.
 
-    Each replacement commits on its own (D163 §6.1). Every D181 downgrade runs
-    it first: p9_78_0099 may have stopped after switching some views while
-    the stamp stayed at p9_77_0098, and no downgrade may leave a view reading
-    a table that is about to go. Replacing a view that already walks changes
-    nothing.
+    Each replacement commits on its own (D163 §6.1). The downgrades of
+    p9_77_0098 and p9_76_0097 run it first: at p9_77_0098's stamp any mix of
+    switched views may be in place (p9_78_0099's upgrade stopped between
+    switches, its downgrade moved only the stamp, or this function stopped
+    between commits), and no downgrade may leave a view reading a table that
+    is about to go. Replacing a view that already walks changes nothing.
     """
     with op.get_context().autocommit_block():
         apply_view_ddl(sql=_MATERIALIZED_ENTITY_VIEW)

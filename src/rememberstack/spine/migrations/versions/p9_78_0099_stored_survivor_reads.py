@@ -19,6 +19,9 @@ stored mapping, each replaced in its own committed step: replacing a view and
 a view it depends on in one transaction can deadlock with a reader that
 holds one and waits for the other (D163 §6.1). Every step is a ``CREATE OR
 REPLACE``, so a rerun repeats it. Offline ``--sql`` mode is refused.
+
+Its downgrade only moves the stamp back to p9_77_0098, whose downgrade
+restores the walks.
 """
 
 from collections.abc import Sequence
@@ -31,9 +34,6 @@ from rememberstack.spine.migrations.versions.p9_18_0039_graph_entity_provenance_
 )
 from rememberstack.spine.migrations.versions.p9_48_0069_shared_eligibility import (
     ENTITIES_CONSTRAINED_PROVENANCE_DDL,
-)
-from rememberstack.spine.migrations.versions.p9_76_0097_entity_survivors import (
-    restore_walk_views,
 )
 from rememberstack.spine.postgres_graph_sql import _replace_exact
 
@@ -176,7 +176,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Restore the walks, dependents first, each in its own committed step."""
-    if op.get_context().as_sql:
-        raise RuntimeError("D181 p9_78_0099 requires an online downgrade")
-    restore_walk_views()
+    """Move the stamp back only; p9_77_0098's downgrade restores the walks.
+
+    The backfill's stamp already allows any mix of switched views, each
+    correct, while the head's stamp means all three are switched. Restoring
+    them here, each in its own transaction, could stop between commits with
+    the head's stamp still in place, and ``upgrade head`` would then skip the
+    partly restored schema (D181 §10.2).
+    """

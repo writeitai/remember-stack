@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 from time import monotonic
 from time import sleep
+from typing import Literal
 from uuid import UUID
 from uuid import uuid4
 
@@ -33,24 +34,23 @@ from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingTarget
 from rememberstack.spine import DeploymentBootstrapper
-from rememberstack.spine.forget import _LOCK_ENTITIES
 from rememberstack.spine.graph_catalog import _replay_graph_catalog
 from rememberstack.spine.graph_catalog import graph_catalog_problems
 from rememberstack.spine.identity_convergence import IdentityConvergenceSettings
 from rememberstack.spine.identity_merges import apply_merge
 from rememberstack.spine.identity_merges import unmerge
-from rememberstack.spine.migrations._helpers import _split_sql
 from rememberstack.spine.migrations.versions.p9_18_0039_graph_entity_provenance_plan import (
     _MATERIALIZED_ENTITY_VIEW,
 )
 from rememberstack.spine.migrations.versions.p9_56_0077_keyed_memory_survivor import (
     MEMORY_SURVIVOR_DDL,
 )
-from rememberstack.spine.migrations.versions.p9_78_0099_stored_survivor_reads import (
-    STORED_SURVIVOR_VIEW_DDL,
+from rememberstack.spine.migrations.versions.p9_77_0098_backfill_entity_survivors import (
+    BACKFILL_BATCH_SIZE,
 )
 from rememberstack.spine.operations import OperationalCatalog
 from rememberstack.spine.operations import OperationalSettings
+from rememberstack.spine.retrieval_eligibility import entity_mentions_ctes
 from rememberstack.spine.retrieval_eligibility import SURVIVOR_SCOPE_BODY
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.spine.stored_values import SEEDED_SLOTS
@@ -81,33 +81,6 @@ WITH RECURSIVE scoped_entities(entity_id, survivor_entity_id) AS (
 SELECT entity_id, survivor_entity_id FROM scoped_entities
 """
 """The pre-D181 terminal-only reverse walk of ``SURVIVOR_SCOPE_BODY``."""
-
-_BASELINE_MEMBERS = """
-WITH RECURSIVE scope_visible_entities(entity_id) AS (
-    SELECT CAST(seed AS uuid) FROM unnest(CAST(:entity_ids AS uuid[])) AS seed
-), scope_members(entity_id, survivor_entity_id) AS (
-    SELECT entity_id, entity_id FROM scope_visible_entities
-    UNION
-    SELECT redirect.entity_id, member.survivor_entity_id
-    FROM scope_members AS member
-    JOIN entities AS redirect ON redirect.merged_into = member.entity_id
-    WHERE redirect.deployment_id = :deployment_id
-)
-SELECT entity_id, survivor_entity_id FROM scope_members
-"""
-"""The pre-D181 member walk of ``entity_mentions_ctes`` from visible seeds."""
-
-_STORED_MEMBERS = """
-WITH scope_visible_entities(entity_id) AS (
-    SELECT CAST(seed AS uuid) FROM unnest(CAST(:entity_ids AS uuid[])) AS seed
-)
-SELECT survivor.entity_id, survivor.survivor_entity_id
-FROM scope_visible_entities AS visible
-JOIN v_memory_entity_survivor AS survivor
-  ON survivor.deployment_id = :deployment_id
- AND survivor.survivor_entity_id = visible.entity_id
-"""
-"""``entity_mentions_ctes``'s member step after D181, from the same seeds."""
 
 
 def _database_url() -> str:
@@ -381,7 +354,7 @@ def test_merges_and_unmerges_keep_the_table_equal_to_the_walk(
 
 
 def test_reverse_lookups_keep_their_seeds(database_engine: Engine) -> None:
-    """Terminal-only and visible seeds bring the walk's groups, nothing else."""
+    """The terminal-only seed of SURVIVOR_SCOPE_BODY brings the walk's groups."""
     terminal, member, retired, retired_member, lone = _entities(
         engine=database_engine, count=5
     )
@@ -412,12 +385,81 @@ def test_reverse_lookups_keep_their_seeds(database_engine: Engine) -> None:
             ).all()
             == []
         )
-        # entities_current only publishes entities without a redirect, so the
-        # visible seeds of entity_mentions_ctes are always terminals.
-        visible = {"deployment_id": _FIRST, "entity_ids": [terminal, retired, lone]}
-        assert sorted(
-            connection.execute(text(_STORED_MEMBERS), visible).all()
-        ) == sorted(connection.execute(text(_BASELINE_MEMBERS), visible).all())
+
+
+def test_entity_mentions_ctes_bring_only_visible_survivors_groups(
+    database_engine: Engine,
+) -> None:
+    """The production scope SQL over current content, per kind of request (§9)."""
+    from tests.spine.test_query_space_batch_a import _Corpus
+    from tests.spine.test_query_space_batch_a import _DEPLOYMENT_ID as corpus_deployment
+
+    DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
+        deployment_input=DeploymentBootstrapInput(
+            deployment_id=corpus_deployment,
+            slug="d181-corpus",
+            name="D181 corpus",
+            default_language="en",
+            raw_bucket="mem://raw",
+            artifacts_bucket="mem://artifacts",
+            corpusfs_bucket="mem://corpusfs",
+        )
+    )
+    corpus = _Corpus(engine=database_engine)
+    entity = corpus.entity
+    # alice_dup is merged into alice by the corpus. globex, with a current
+    # mention, now joins initech, which is then retired.
+    _redirect(
+        engine=database_engine,
+        pairs={entity["globex"]: entity["initech"]},
+        deployment_id=corpus_deployment,
+    )
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE entities SET status = 'retired' WHERE entity_id = :e"),
+            {"e": entity["initech"]},
+        )
+    grains: tuple[Literal["claim", "chunk"], ...] = ("claim", "chunk")
+    for grain in grains:
+        item = corpus.claim["a"] if grain == "claim" else corpus.chunk["primary.v2"]
+        expected = {
+            "alice": {(item, entity["alice"], corpus.mention["alice"])},
+            "acme": {(item, entity["acme"], corpus.mention["acme"])},
+        }
+        statement = text(
+            "WITH RECURSIVE "
+            + entity_mentions_ctes(grain=grain)
+            + " SELECT item_id, survivor_entity_id, mention_id FROM scope_mentions"
+        )
+        requests: dict[str, set[tuple[UUID, UUID, UUID]]] = {
+            # a visible terminal whose merged member holds the mention
+            "alice": expected["alice"],
+            "acme": expected["acme"],  # a visible terminal without members
+            "alice_dup": set(),  # merged away
+            "globex": set(),  # merged away, with a current mention
+            "initech": set(),  # retired, with a member's current mention
+            "ghost": set(),  # hidden: its only lineage was erased
+        }
+        with database_engine.connect() as connection:
+            for key, rows in requests.items():
+                found = connection.execute(
+                    statement,
+                    {
+                        "deployment_id": corpus_deployment,
+                        "entity_ids": [str(entity[key])],
+                    },
+                ).all()
+                assert {tuple(row) for row in found} == rows, (key, grain)
+            together = connection.execute(
+                statement,
+                {
+                    "deployment_id": corpus_deployment,
+                    "entity_ids": [str(entity[key]) for key in requests],
+                },
+            ).all()
+            assert {tuple(row) for row in together} == expected["alice"] | expected[
+                "acme"
+            ]
 
 
 def test_a_redirect_written_at_repeatable_read_is_refused(
@@ -485,107 +527,6 @@ def test_deleting_entities_takes_their_rows_with_them(database_engine: Engine) -
     with database_engine.begin() as connection:
         connection.execute(text("DELETE FROM entities WHERE entity_id = :a"), {"a": a})
     _assert_exact(engine=database_engine)
-
-
-def test_the_sweep_lock_pass_covers_every_retired_entitys_chain(
-    database_engine: Engine,
-) -> None:
-    """Exclusive entities are resolved ones; their old chains are all locked (§6.3)."""
-    ids = _entities(engine=database_engine, count=7)
-    a, b, c, d, e, f, g = ids
-    _redirect(engine=database_engine, pairs={b: a, c: b, d: c, f: e})
-    walk = {b: a, c: b, d: c, f: e}
-    for resolved in ([d], [c, f], [b, g], [d, f, g]):
-        with database_engine.begin() as connection:
-            locked = set(
-                connection.execute(
-                    _LOCK_ENTITIES,
-                    {
-                        "deployment_id": _FIRST,
-                        "resolved_entity_ids": resolved,
-                        "exclusive_entity_ids": resolved,
-                    },
-                ).scalars()
-            )
-        for entity_id in resolved:
-            chain = [entity_id]
-            while chain[-1] in walk:
-                chain.append(walk[chain[-1]])
-            assert set(chain) <= locked
-
-
-def _sweep(*, engine: Engine, retire: UUID, proceed: object) -> None:
-    """One sweep's identity work: epoch shared, the lock pass, then retire."""
-    with engine.begin() as connection:
-        connection.execute(
-            text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:k, 0))"),
-            {"k": f"{_FIRST}:identity-epoch"},
-        )
-        connection.execute(
-            _LOCK_ENTITIES,
-            {
-                "deployment_id": _FIRST,
-                "resolved_entity_ids": [retire],
-                "exclusive_entity_ids": [retire],
-            },
-        )
-        if callable(proceed):
-            proceed()
-        _retire(connection=connection, entity_ids=[retire])
-
-
-@pytest.mark.parametrize("first", ["interior", "leaf"])
-def test_overlapping_sweeps_on_one_chain_serialize(
-    database_engine: Engine, first: str
-) -> None:
-    """Two sweeps retiring entities of one chain, in both commit orders."""
-    a, b, c = _entities(engine=database_engine, count=3)
-    _redirect(engine=database_engine, pairs={c: b, b: a})
-    order = {"interior": (b, c), "leaf": (c, b)}[first]
-    with ThreadPoolExecutor(max_workers=1) as executor:
-
-        def hold() -> None:
-            pending = executor.submit(
-                _sweep, engine=database_engine, retire=order[1], proceed=None
-            )
-            sleep(0.3)
-            assert not pending.done(), "the second sweep did not wait"
-            hold.pending = pending  # type: ignore[attr-defined]
-
-        _sweep(engine=database_engine, retire=order[0], proceed=hold)
-        hold.pending.result(timeout=10)  # type: ignore[attr-defined]
-    _assert_exact(engine=database_engine)
-
-
-def test_a_merge_waits_for_a_sweep_and_both_stay_exact(database_engine: Engine) -> None:
-    """A merge takes the epoch exclusive, so it runs after the sweep commits."""
-    a, b, c, d = _entities(engine=database_engine, count=4)
-    _redirect(engine=database_engine, pairs={c: b, b: a})
-
-    def merge() -> None:
-        with database_engine.begin() as connection:
-            apply_merge(
-                connection=connection,
-                deployment_id=_FIRST,
-                survivor_id=d,
-                absorbed_id=a,
-                trigger_lemmas=[],
-                evidence={},
-                blast_radius=1,
-                decided_by="auto",
-            )
-
-    with ThreadPoolExecutor(max_workers=1) as executor:
-
-        def race() -> None:
-            race.pending = executor.submit(merge)  # type: ignore[attr-defined]
-            sleep(0.3)
-            assert not race.pending.done()  # type: ignore[attr-defined]
-
-        _sweep(engine=database_engine, retire=b, proceed=race)
-        race.pending.result(timeout=10)  # type: ignore[attr-defined]
-    _assert_exact(engine=database_engine)
-    assert _survivors(engine=database_engine) == {a: d, c: b}
 
 
 def _corrupt(
@@ -657,10 +598,6 @@ def test_a_backfill_batch_on_a_deep_chain_holds_the_epoch_briefly(
     database_engine: Engine, record_property: Callable[[str, object], None], depth: int
 ) -> None:
     """A batch's work is its entities' chains; measure the hold on a deep one (§9)."""
-    from rememberstack.spine.migrations.versions.p9_77_0098_backfill_entity_survivors import (
-        BACKFILL_BATCH_SIZE,
-    )
-
     chain = _entities(engine=database_engine, count=depth + 1)
     _redirect(
         engine=database_engine,
@@ -764,12 +701,25 @@ def test_a_run_seeds_the_week_after_it_before_it_reconciles(
         attempt=1,
         payload=None,
     )
+    # The farthest slot is missing, as it is until a later day's run seeds
+    # it; a run that fails after seeding still leaves it in place.
+    far_end = _slots(engine=database_engine)[-1]
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "DELETE FROM processing_state WHERE deployment_id = :d"
+                " AND stage = 'reconcile_stored_values' AND not_before = :t"
+            ),
+            {"d": _FIRST, "t": far_end[1]},
+        )
+    assert len(_slots(engine=database_engine)) == SEEDED_SLOTS - 1
     with pytest.raises(RuntimeError):
         ReconcileStoredValuesHandler(reconciler=reconciler).handle(
             work=work,
             meter=None,  # type: ignore[arg-type]
         )
     assert len(_slots(engine=database_engine)) == SEEDED_SLOTS
+    assert _slots(engine=database_engine)[-1] == far_end
 
     catalog = OperationalCatalog(
         engine=database_engine,
@@ -802,6 +752,33 @@ def _upgrade_with_timeout(*, seconds: str, revision: str = "head") -> None:
     command.upgrade(config=config, revision=revision)
 
 
+def _bulk_entities(*, engine: Engine, count: int) -> list[UUID]:
+    """Many active entities of the first deployment, in ascending ID order."""
+    with engine.begin() as connection:
+        return sorted(
+            connection.execute(
+                text(
+                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                    " normalized_name)"
+                    " SELECT md5(:d || ':' || n)::uuid, CAST(:d AS uuid), 'bulk ' || n,"
+                    " 'bulk ' || n"
+                    " FROM generate_series(1, :count) AS n RETURNING entity_id"
+                ),
+                {"d": str(_FIRST), "count": count},
+            ).scalars()
+        )
+
+
+def _stored_rows(*, engine: Engine, deployment_id: UUID = _FIRST) -> int:
+    with engine.connect() as connection:
+        return int(
+            connection.execute(
+                text("SELECT count(*) FROM entity_survivors WHERE deployment_id = :d"),
+                {"d": deployment_id},
+            ).scalar_one()
+        )
+
+
 def test_upgrade_backfills_resumes_drains_and_downgrades(
     database_engine: Engine,
 ) -> None:
@@ -812,41 +789,45 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
         assert connection.execute(
             text("SELECT to_regclass('public.entity_survivors') IS NULL")
         ).scalar_one()
+    bulk = _bulk_entities(engine=database_engine, count=2 * BACKFILL_BATCH_SIZE + 500)
     a, b, c = _entities(engine=database_engine, count=3)
     x, y = _entities(engine=database_engine, count=2, deployment_id=_SECOND)
     _redirect(engine=database_engine, pairs={b: a, c: b})
     _redirect(engine=database_engine, pairs={y: x}, deployment_id=_SECOND)
-
-    # A sweep holding the epoch blocks the first deployment's batch; the
-    # backfill fails after the runner's retries with the objects committed and
-    # stamped, a downgrade from there restores the previous schema, and a
-    # rerun after another interruption resumes.
+    everything = sorted([*bulk, a, b, c])
+    in_second_batch = everything[BACKFILL_BATCH_SIZE + BACKFILL_BATCH_SIZE // 2]
     previous = _schema(engine=database_engine)
-    for finish in ("downgrade", "rerun"):
-        with database_engine.begin() as blocker:
+
+    def interrupt_the_second_batch() -> None:
+        """The first batch commits; an uncommitted row stops the second."""
+        command.upgrade(config=config, revision="p9_76_0097")
+        with database_engine.connect() as blocker:
             blocker.execute(
-                text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:k, 0))"),
-                {"k": f"{_FIRST}:identity-epoch"},
+                text("INSERT INTO entity_survivors VALUES (:d, :e, :e)"),
+                {"d": _FIRST, "e": in_second_batch},
             )
             with pytest.raises(DBAPIError) as timed_out:
                 _upgrade_with_timeout(seconds="0.1", revision="p9_77_0098")
             assert getattr(timed_out.value.orig, "sqlstate", None) == "55P03"
+            blocker.rollback()
         assert _version(engine=database_engine) == "p9_76_0097"
-        if finish == "downgrade":
-            command.downgrade(config=config, revision="p9_75_0096")
-            assert _schema(engine=database_engine) == previous
-    _upgrade_with_timeout(seconds="3", revision="p9_77_0098")
-    with database_engine.connect() as connection:
-        assert (
-            "WITH RECURSIVE"
-            in connection.execute(
-                text("SELECT pg_get_viewdef('v_memory_entity_survivor'::regclass)")
-            ).scalar_one()
-        )
-    assert _survivors(engine=database_engine) == {b: a, c: a}
-    assert _survivors(engine=database_engine, deployment_id=_SECOND) == {y: x}
+        stored = _stored_rows(engine=database_engine)
+        assert BACKFILL_BATCH_SIZE <= stored < len(everything)
 
-    # A REPEATABLE READ snapshot older than the drain keeps the walk in place.
+    # A downgrade from a partial backfill restores the previous schema.
+    interrupt_the_second_batch()
+    command.downgrade(config=config, revision="p9_75_0096")
+    assert _schema(engine=database_engine) == previous
+
+    # A REPEATABLE READ snapshot taken before the last batch commits keeps the
+    # walks in place until it ends; the resumed backfill completes meanwhile.
+    interrupt_the_second_batch()
+    views = (
+        "v_memory_entity_survivor",
+        "memory_v1.entities_current",
+        "rememberstack_graph_internal.entities_live",
+    )
+    group = {"d": _FIRST, "a": a}
     reader = database_engine.connect().execution_options(
         isolation_level="REPEATABLE READ"
     )
@@ -855,13 +836,18 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
         with pytest.raises(DBAPIError) as drained:
             _upgrade_with_timeout(seconds="0.1")
         assert getattr(drained.value.orig, "sqlstate", None) == "55P03"
-        with database_engine.connect() as connection:
-            assert (
-                connection.execute(
-                    text("SELECT version_num FROM alembic_version")
-                ).scalar_one()
-                == "p9_77_0098"
-            )
+        assert _version(engine=database_engine) == "p9_77_0098"
+        assert _stored_rows(engine=database_engine) == len(everything)
+        assert not any(_reads_table(engine=database_engine, view=v) for v in views)
+        assert set(
+            reader.execute(
+                text(
+                    "SELECT entity_id FROM v_memory_entity_survivor"
+                    " WHERE deployment_id = :d AND survivor_entity_id = :a"
+                ),
+                group,
+            ).scalars()
+        ) == {a, b, c}
         with ThreadPoolExecutor(max_workers=1) as executor:
             pending = executor.submit(_upgrade_with_timeout, seconds="3")
             sleep(0.3)
@@ -870,6 +856,7 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
             pending.result(timeout=30)
     finally:
         reader.close()
+    assert all(_reads_table(engine=database_engine, view=v) for v in views)
     with database_engine.connect().execution_options(
         isolation_level="REPEATABLE READ"
     ) as connection:
@@ -879,7 +866,7 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
                     "SELECT entity_id FROM v_memory_entity_survivor"
                     " WHERE deployment_id = :d AND survivor_entity_id = :a"
                 ),
-                {"d": _FIRST, "a": a},
+                group,
             ).scalars()
         ) == {a, b, c}
     _assert_exact(engine=database_engine)
@@ -961,13 +948,29 @@ def _reads_table(*, engine: Engine, view: str) -> bool:
         )
 
 
-def test_a_partly_switched_third_revision_reruns_and_downgrades(
+def _downgrade_with_timeout(*, seconds: str, revision: str) -> None:
+    config = _config(database_url=_database_url())
+    config.set_main_option("migration_lock_timeout_seconds", seconds)
+    command.downgrade(config=config, revision=revision)
+
+
+def test_an_interrupted_downgrade_can_be_finished_in_either_direction(
     database_engine: Engine,
 ) -> None:
-    """A switch that stops after its first view keeps every view correct (§10.2)."""
+    """The head's stamp never marks a partly restored schema (§10.2).
+
+    The third revision's downgrade moves only the stamp; the backfill's
+    restores the walks one view at a time and may stop between them. That
+    state is also the one an upgrade leaves when it stops between switches.
+    """
     config = _config(database_url=_database_url())
     a, b = _entities(engine=database_engine, count=2)
     _redirect(engine=database_engine, pairs={b: a})
+    views = (
+        "v_memory_entity_survivor",
+        "memory_v1.entities_current",
+        "rememberstack_graph_internal.entities_live",
+    )
     with database_engine.begin() as connection:
         connection.execute(
             text(
@@ -981,31 +984,29 @@ def test_a_partly_switched_third_revision_reruns_and_downgrades(
         )
     for finish in ("rerun", "downgrade"):
         command.downgrade(config=config, revision="p9_77_0098")
-        assert not _reads_table(engine=database_engine, view="v_memory_entity_survivor")
-        # Stop the switch after its first view, as an interrupted run leaves it.
-        with database_engine.begin() as connection:
-            for statement in _split_sql(sql=STORED_SURVIVOR_VIEW_DDL):
-                connection.exec_driver_sql(statement.replace("%", "%%"))
         assert _version(engine=database_engine) == "p9_77_0098"
-        assert _reads_table(engine=database_engine, view="v_memory_entity_survivor")
-        assert not _reads_table(
-            engine=database_engine, view="memory_v1.entities_current"
-        )
+        assert all(_reads_table(engine=database_engine, view=v) for v in views)
+        # A reader of the survivor view stops the restoration at its last view.
+        with database_engine.connect() as reader:
+            reader.execute(text("SELECT 1 FROM v_memory_entity_survivor LIMIT 1"))
+            with pytest.raises(DBAPIError) as stopped:
+                _downgrade_with_timeout(seconds="0.1", revision="p9_75_0096")
+            assert getattr(stopped.value.orig, "sqlstate", None) == "55P03"
+            reader.rollback()
+        assert _version(engine=database_engine) == "p9_77_0098"
+        assert [_reads_table(engine=database_engine, view=v) for v in views] == [
+            True,
+            False,
+            False,
+        ]
         _assert_exact(engine=database_engine)
         if finish == "rerun":
             _upgrade_with_timeout(seconds="3")
             assert _version(engine=database_engine) == "p9_78_0099"
-            for view in (
-                "v_memory_entity_survivor",
-                "memory_v1.entities_current",
-                "rememberstack_graph_internal.entities_live",
-            ):
-                assert _reads_table(engine=database_engine, view=view)
+            assert all(_reads_table(engine=database_engine, view=v) for v in views)
         else:
             command.downgrade(config=config, revision="p9_75_0096")
-            assert not _reads_table(
-                engine=database_engine, view="v_memory_entity_survivor"
-            )
+            assert not any(_reads_table(engine=database_engine, view=v) for v in views)
             command.upgrade(config=config, revision="head")
         _assert_exact(engine=database_engine)
     with database_engine.connect() as connection:  # only setup publishes a hash

@@ -377,10 +377,11 @@ It also checks the versions of `pgvector`,
 ## Stored values
 
 Some values that reads need are stored when they change instead of being
-computed on every read. The first is the survivor of every merged entity:
-the entity a chain of merges ends in. The transaction that merges, un-merges
-or forgets an entity updates the stored survivors too, so a read never sees
-them disagree with the merges.
+computed on every read. The first is the survivor of every entity: the
+entity a chain of merges ends in, which is the entity itself until it is
+merged. The transaction that creates, merges, un-merges or forgets an
+entity updates the stored survivors too, so a read never sees them disagree
+with the merges.
 
 Once a day per deployment, the `reconcile_stored_values` stage of the `llm`
 worker recomputes every stored value from its source and repairs any
