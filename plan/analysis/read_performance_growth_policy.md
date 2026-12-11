@@ -236,7 +236,8 @@ definition would hide. Three guarantees make that true:
    D48 immediate: the transaction that hides a forgotten document also
    corrects every count it contributed to. Writes become more expensive, but
    the extra cost is bounded by what the change touches (one document's
-   mentions, one merge cluster), and it is paid in the background.
+   mentions, one merge cluster), and it is mostly paid in the background
+   (archive and the first forget hide pay it in the request).
 2. **Parity tests.** The read-time definition the view uses today is kept as
    a test oracle. Tests apply every kind of write to fixtures, including the
    D48 deletion matrix, and assert that the stored value equals what the
