@@ -62,7 +62,8 @@ query) are rewritten to a bounded scope, in the docs, `describe_query_space`'s
 worked examples and the open query space design together, each bounding
 evidence selection and ranking before its final limit; the full audit trail
 pages one fact's evidence; the shipped `examples.claims_as_of` stops counting
-unknown-precision claims across the whole deployment; `GET /forgets` gains a
+unknown-precision claims across the whole deployment at read time, keeping
+D41's exact `unknown_precision_excluded` meaning through a stored count; `GET /forgets` gains a
 page (archive and forget design §3.5). These are rule 0 defects: they stay
 on this list, with a ticket, even if a fixture happens to pass the numeric
 gate. The first stored value
@@ -79,6 +80,7 @@ changes the statement.
 ## Step 4 — production backstop
 
 The engine's hourly per-deployment, per-group counters and its
-`read_pattern_over_budget` error (design §9), HTTP read timing per route,
+`read_pattern_over_budget` error (design §9), saved-query timing at the
+facade and other HTTP read timing per route,
 and UMC's change to send the group name in its metadata-detail error reports.
 This needs the catalog of step 1 and is independent of the fixes.

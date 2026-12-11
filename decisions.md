@@ -11324,8 +11324,11 @@ query, so the fix belongs in the engine.
    reconciled on a schedule that repairs and reports drift as a bug. A
    stored value never depends on the reading instant: currency at the
    statement clock (D41) stays a read-time comparison over stored, indexed
-   inputs. Other read-time computation remains only for displayed values
-   whose input cannot grow with the deployment. Materialized views are not used: refresh
+   inputs, and ranked search keeps D142's query-dependent scoring (BM25
+   scores, vector distances for the request's own query) over indexed
+   inputs and bounded candidate sets. Other read-time computation remains
+   only for displayed values whose input cannot grow with the deployment.
+   Materialized views are not used: refresh
    lag would show forgotten content.
 3. `memory_v1` stays the contract, with unchanged semantics, and reads the
    stored values. D89 is clarified: engine-maintained stored values under

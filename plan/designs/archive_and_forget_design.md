@@ -308,8 +308,10 @@ progress and paths for the authored-redaction wait. It is the only forget state.
 `GET /forgets` and `GET /forgets/{forget_id}` return records, and
 `remember forget list|status` shows them. `GET /forgets` returns every
 record of the deployment, so its work grows with the deployment's history;
-under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) it gains a page (a `limit` and an opaque cursor in a stable
-order, newest first), and the unpaged list is a known violation until then.
+under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) it gains a D154 keyset page over its existing order,
+`(requested_at, forget_id)` ascending (oldest first, as the public API
+promises), with a `limit` and an opaque `next_cursor`; the unpaged list is
+a known violation until then.
 
 ### 3.6 Re-ingest guard and adding a document back
 

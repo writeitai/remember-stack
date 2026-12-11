@@ -88,7 +88,10 @@ Every supported read pattern satisfies all of these:
    time on the hub's detail page violates this rule.
 4. **Indexable filters and orders.** A value a read sorts, filters or joins on
    is a stored, indexed value before the read starts, or a comparison of one
-   with the statement's evaluation instant (D41). A filter whose matching rows are
+   with the statement's evaluation instant (D41). Ranked search is the other
+   case: a score that depends on the request's own query (a BM25 score, a
+   vector distance) cannot be stored, so D142 computes it over indexed
+   inputs and sorts a bounded candidate set by it. A filter whose matching rows are
    rare must be served by an index that finds them directly, not by walking
    another order until a page fills.
 
@@ -185,10 +188,13 @@ breaks D48 and D159.
 
 ### 5.4 What may still be computed at read time
 
-Two kinds of read-time computation remain:
+Three kinds of read-time computation remain:
 
 - comparisons of stored, indexed values with the evaluation instant (§5.1),
-  which may filter and sort; and
+  which may filter and sort;
+- D142's query-dependent ranking scores (BM25 scores, vector distances for
+  the request's own query), computed from indexed inputs over a bounded
+  candidate set, which may sort that set; and
 - display-only values on a returned row, not used to sort, filter or join,
   whose input cannot grow with the deployment: the rows of one document, the
   links of one claim.
@@ -259,7 +265,8 @@ The catalog lists every supported read pattern:
      upper bound or both, each file type and each tag mode with the role
      tags; for claims, the role document, and each time mode other than
      current with its dates (`at` with one date, `overlap` with a range,
-     `history`); for relations, each validity mode, the role predicate and
+     `history`); for relations, each validity mode, the role predicate (the
+     filter takes the ID of a relation carrying it, `relation`) and
      the role entity; and for every list with text search, a term that
      matches nothing and one that matches most rows;
    - a next page for each distinct statement text among these, bound to one
@@ -328,15 +335,17 @@ is JSON. Each entry has:
 | `options` | for `sql` and `saved_query`: the execution options the request passes outside the statement, such as `max_rows` |
 | `method`, `route`, `path`, `query`, `body` | for `http`: the HTTP method, the route template (an assured operation is `POST /operations/{name}`), and the values of its path parameters, query parameters and JSON body, each where the route expects them |
 | `saved_query`, `parameters` | for `saved_query`: the example's name and parameters |
-| `next_page_of`, `page_by`, `page_size` | for a next-page entry: the first-page entry, the ID column that, with `sort_key`, continues the list, and the number of rows a page shows (the console fetches one more as lookahead) |
-| `expect` | `rows` (at least one row or item), `more` (a list whose first page has its lookahead row, so a next page exists) or `empty` (a term that matches nothing) |
+| `next_page_of`, `page_by`, `page_size` | for a next-page entry: the first-page entry; for SQL keyset paging, the ID column that, with `sort_key`, continues the list, and the number of rows a page shows (the console fetches one more as lookahead); for an `http` read that pages by an opaque cursor, `page_by` is `cursor` and the entry binds the `next_cursor` the first response returned |
+| `expect` | `rows` (at least one row or item), `more` (a list whose first page has its lookahead row, or for an `http` read a `next_cursor`, so a next page exists), `item` (a detail read: its item is present and carries the bound ID) or `empty` (a term that matches nothing) |
 | `boundaries` | the boundaries the result may disclose (a row cap, a truncation, a work-budget stop, `ann_scan_bound`); default none |
 
-A parameter or argument is either a literal or `{"role": "<name>"}`: a
-representative row the synthetic dataset supplies (§8.2), such as
-`hub_entity` or `heaviest_document`. Next-page entries use the roles
-`after_sort` and `after_id`, filled from the last displayed row of the first
-page (row `page_size`, not the lookahead row). Each `sql` entry's statement
+A parameter or argument is either a literal or `{"role": "<name>"}`. A
+fixture role is a value the synthetic dataset supplies (§8.2), such as
+`hub_entity` or `heaviest_document`. A page role is a value taken from the
+first page's response: SQL next-page entries use `after_sort` and
+`after_id`, filled from the last displayed row of the first page (row
+`page_size`, not the lookahead row), and cursor-paged `http` entries use
+`next_cursor`. Each `sql` entry's statement
 hash, the hash of the normalized statement the executor computes before it
 folds in parameter types, is computed when the catalog is loaded from the
 SQL alone, so production can compute the same value; it is never stored.
@@ -481,8 +490,10 @@ growth with size (partition-probe overhead is outside this design, §14).
 **Checks.** The generator records the row count and a checksum of every
 base table it writes. The expected values for each size are checked in; a
 run that differs fails, so nondeterminism or an unreviewed generator change
-cannot pass silently. Every role resolves to one value of its expected
-shape: one row's ID, two tags for `tags`, an instant for `today`.
+cannot pass silently. Every fixture role resolves to one value of its
+declared shape: a row's ID for the row roles (including `relation`, which
+the console's predicate filter takes), predicate text for `predicate`, two
+tags for `tags`, an instant for `today`.
 
 ### 8.3 What is measured
 
@@ -501,9 +512,14 @@ server runs nothing else.
   successful result with rows as the entry's `expect` says, disclosing no
   boundary the entry's `boundaries` does not list (a read that stops early
   returns less work and must not pass as a fast one), and for a
-  next-page entry a page whose first row is the first page's lookahead row
-  (on the static fixture nothing moves between the two reads, so any other
-  first row means the continuation skipped or repeated rows). A
+  next-page entry a continuation that neither skips nor repeats rows (on the
+  static fixture nothing moves between the two reads): for SQL keyset
+  paging, the page's first row is the first page's lookahead row; for a
+  cursor-paged `http` read, the page's first item is the one that follows
+  the first page's last item in the fixture's expected order, and a short
+  first page that still returned a cursor (D154) continues the same way. A
+  detail entry's item must be present and carry the bound ID; a wrapper row
+  with no item fails. A
   timeout, a deadline boundary or the query role's temporary-file limit is a
   gate failure of that run (below): each is how a read whose work grows hits
   the limits production enforces. The executor reports the temporary-file
