@@ -1112,6 +1112,7 @@ the applicable default/hard class and cites this table.
 | `work_mem` | 16 MiB | 32 MiB | 64 MiB |
 | SQL/graph temporary files | 64 MiB | 64 MiB | 64 MiB |
 | Recursive CTEs / maximum depth | 1 / 4 | 1 / 6 | 1 / 6 |
+| `memory_v1` view references / statement, a CTE's views counted at each reference | 16 | 16 | 16 |
 | `facts_as_of` returned rows | 200 | 1,000 | 1,000 |
 | Semantic or lexical nomination SRF calls / `k` each / total nominations | 1 / 20 / 100 | 3 / 100 / 200 | 3 / 100 / 200 |
 | `fetch_chunk_bodies` calls / chunk IDs each | 1 / 50 | 3 / 50 | 3 / 50 |
@@ -1125,6 +1126,14 @@ the applicable default/hard class and cites this table.
 | Concurrent SQL statements per deployment | 8 | 16 | 4 |
 | Principal SQL statement-seconds / rolling 60 s | 30 | 60 | 60 |
 | Deployment SQL statement-seconds / rolling 60 s | 120 | 240 | 240 |
+
+The view-reference cap bounds planning memory. Each `memory_v1` view expands
+into a deep view tree, and PostgreSQL's planner memory grows with the number of
+views a statement joins: about 0.5 GB for 16 on PostgreSQL 18, which the
+statement timeout does not bound. The widest statement in the engine examples,
+the docs and the managed console's catalog references 9 views (the console's
+document detail) and plans in about 200 MB. The gate refuses a wider statement
+with `quota_exceeded` before PostgreSQL plans it (D180).
 
 Parallel query is disabled for interactive roles. SQL consumes the
 per-principal/deployment concurrency slots and rolling statement-second

@@ -757,6 +757,7 @@ def _sandbox_limits_member() -> dict[str, CanonicalValue]:
             name: category for name, category in sorted(grammar.SRF_CATEGORIES.items())
         },
         "recursion_depth_max": grammar.RECURSION_DEPTH_MAX,
+        "view_references_max": grammar.VIEW_REFERENCES_MAX,
     }
     resource_limits: dict[str, CanonicalValue] = {
         tier.value: {

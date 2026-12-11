@@ -16188,9 +16188,9 @@
     }
   ],
   "query_surface_manifest": {
-    "built_manifest_sha256": "1a2b8bb7949cc3c9f0fe9d74ec44dc49ac7bbb188ebe1dd0a83795dc1db8c3ec",
-    "checked_in_manifest_sha256": "1a2b8bb7949cc3c9f0fe9d74ec44dc49ac7bbb188ebe1dd0a83795dc1db8c3ec",
-    "surface_manifest_hash": "cf3201cf26b185338c4b23d1a78c5688908ec00e084da73af9fc20f16167806e"
+    "built_manifest_sha256": "4c45c05b84314b18f65b24d2eb8fa6eb73af68143f1bd098c9253db0935d3238",
+    "checked_in_manifest_sha256": "4c45c05b84314b18f65b24d2eb8fa6eb73af68143f1bd098c9253db0935d3238",
+    "surface_manifest_hash": "bd017d360e416821eaf68e330a2bbae392dcd3314804ae5c3eb897a9a6867d3e"
   },
   "readiness_expected_components": [
     [

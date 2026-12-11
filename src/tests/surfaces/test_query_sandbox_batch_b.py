@@ -17,6 +17,8 @@ from uuid import UUID
 
 from alembic import command
 from alembic.config import Config
+from pglast import parse_sql
+from pglast.ast import SelectStmt
 import psycopg
 from pydantic import ValidationError
 import pytest
@@ -32,10 +34,13 @@ from rememberstack.surfaces.query_sandbox.discovery import search_query_space
 from rememberstack.surfaces.query_sandbox.discovery import TWO_LAYER_HEADLINE_FULL
 from rememberstack.surfaces.query_sandbox.errors import QueryErrorCode
 from rememberstack.surfaces.query_sandbox.errors import SandboxRejection
+from rememberstack.surfaces.query_sandbox.examples import EXAMPLE_QUERIES
 from rememberstack.surfaces.query_sandbox.executor import QuerySandboxExecutor
 from rememberstack.surfaces.query_sandbox.grammar import PUBLIC_SCALAR_FUNCTION_NAMES
 from rememberstack.surfaces.query_sandbox.grammar import PUBLIC_SRF_NAMES
 from rememberstack.surfaces.query_sandbox.grammar import validate_sql
+from rememberstack.surfaces.query_sandbox.grammar import view_reference_count
+from rememberstack.surfaces.query_sandbox.grammar import VIEW_REFERENCES_MAX
 from rememberstack.surfaces.query_sandbox.limits import LimitTier
 from rememberstack.surfaces.query_sandbox.limits import TIER_LIMITS
 from tests.database_reset import reset_database
@@ -254,6 +259,78 @@ def test_srf_invocation_cap() -> None:
             " semantic_chunks($3), lexical_chunks($4)"
         )
     assert caught.value.code == QueryErrorCode.QUOTA_EXCEEDED
+
+
+def _select(sql: str) -> SelectStmt:
+    statement = parse_sql(sql)[0].stmt
+    assert isinstance(statement, SelectStmt)
+    return statement
+
+
+def _views(count: int) -> str:
+    """``count`` comma-joined references to one small view."""
+    return ", ".join(f"documents_live AS d{index}" for index in range(count))
+
+
+def test_view_reference_cap() -> None:
+    """§4.3: planner memory grows with the views joined, so the gate caps them."""
+    validate_sql(f"SELECT 1 FROM {_views(VIEW_REFERENCES_MAX)}")
+    with pytest.raises(SandboxRejection) as caught:
+        validate_sql(f"SELECT 1 FROM {_views(VIEW_REFERENCES_MAX + 1)}")
+    assert caught.value.code == QueryErrorCode.QUOTA_EXCEEDED
+    assert str(VIEW_REFERENCES_MAX) in caught.value.message
+
+
+@pytest.mark.parametrize("materialized", ("", "MATERIALIZED ", "NOT MATERIALIZED "))
+def test_a_cte_counts_its_views_at_each_reference(materialized: str) -> None:
+    """The planner may inline a CTE at every reference, so each one counts."""
+    half = VIEW_REFERENCES_MAX // 2
+    within = f"WITH wide AS {materialized}(SELECT 1 FROM {_views(half)})"
+    validate_sql(f"{within} SELECT 1 FROM wide AS a, wide AS b")
+    with pytest.raises(SandboxRejection) as caught:
+        validate_sql(f"{within} SELECT 1 FROM wide AS a, wide AS b, wide AS c")
+    assert caught.value.code == QueryErrorCode.QUOTA_EXCEEDED
+
+
+def test_view_references_count_nested_ctes_subqueries_and_recursion() -> None:
+    """Nested CTEs expand at their references; a recursive self-reference adds
+    nothing; subqueries and set-operation arms count like any FROM item."""
+    for sql, expected in (
+        ("SELECT 1 FROM documents_live", 1),
+        (
+            "SELECT 1 FROM documents_live WHERE EXISTS"
+            " (SELECT 1 FROM claims_live) UNION ALL SELECT 1 FROM claims_live",
+            3,
+        ),
+        (
+            "WITH a AS (SELECT 1 FROM documents_live, claims_live),"
+            " b AS (SELECT 1 FROM a AS x, a AS y) SELECT 1 FROM b AS p, b AS q",
+            8,
+        ),
+        (
+            "SELECT 1 FROM (WITH inner_cte AS (SELECT 1 FROM claims_live)"
+            " SELECT 1 FROM inner_cte AS i, inner_cte AS j) AS nested",
+            2,
+        ),
+        (
+            "WITH RECURSIVE reach(entity_id, depth) AS ("
+            " SELECT $1::uuid, 0"
+            " UNION ALL"
+            " SELECT e.object_entity_id, r.depth + 1"
+            " FROM reach AS r"
+            " JOIN graph_edges_current AS e ON e.subject_entity_id = r.entity_id"
+            " WHERE r.depth < 3"
+            ") SELECT DISTINCT entity_id FROM reach",
+            1,
+        ),
+    ):
+        assert view_reference_count(_select(sql)) == expected, sql
+
+
+def test_the_shipped_examples_fit_well_inside_the_view_cap() -> None:
+    """The cap leaves room to compose: every shipped example uses at most half."""
+    for name, (_, sql) in EXAMPLE_QUERIES.items():
+        assert view_reference_count(_select(sql)) <= VIEW_REFERENCES_MAX // 2, name
 
 
 # --- §9.5 tenancy sentinels under the real query role -----------------------

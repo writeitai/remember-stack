@@ -943,7 +943,7 @@ def test_core_prose_is_authority_for_live_graph_and_claims_verbatim() -> None:
     assert "memory_v1.graph_neighborhood" in graph_entry["example"]
     assert (
         load_manifest()["surface_manifest_hash"]
-        == "cf3201cf26b185338c4b23d1a78c5688908ec00e084da73af9fc20f16167806e"
+        == "bd017d360e416821eaf68e330a2bbae392dcd3314804ae5c3eb897a9a6867d3e"
     )
 
 

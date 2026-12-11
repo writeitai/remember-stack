@@ -18196,7 +18196,7 @@ deployment on the same release.
 | `limits` | object | `interactive` and `analytical` limit sets. |
 | `core_operation_descriptors` | object | The assured operations as the manifest records them. |
 | `function_signatures` | object | Every function's arguments, result columns and caps. |
-| `sql_grammar` | object | The allowlists: `functions`, `operators`, `cast_types`, `statement_node_classes`, `public_functions`, `srf_categories`, `srf_invocations_max_per_category`, `recursion_depth_max`. |
+| `sql_grammar` | object | The allowlists: `functions`, `operators`, `cast_types`, `statement_node_classes`, `public_functions`, `srf_categories`, `srf_invocations_max_per_category`, `recursion_depth_max`, `view_references_max`. |
 | `examples` | array of string | `examples.<name>` for each shipped example when `include_examples=true`; empty otherwise. |
 
 ### Errors
@@ -20746,10 +20746,15 @@ A caller may lower a limit, or raise it up to the hard cap. Over HTTP only
 | Parameters, encoded size | 262,144 bytes | 1,048,576 bytes |
 | Recursive CTEs per statement | 1 | 1 |
 | Recursion depth | 6 | 6 |
+| Views per statement, a CTE's views counted each time it is referenced | 16 | 16 |
 | Concurrent statements per caller | 2 | 1 |
 | Concurrent statements per deployment | 8 | 4 |
 | Statement seconds per caller per minute | 30 | 60 |
 | Statement seconds per deployment per minute | 120 | 240 |
+
+A statement that references more views than the cap is refused with
+`quota_exceeded` before it runs. Join fewer views, or split the work into
+several statements.
 
 Rows beyond the row cap, or beyond the byte cap, are cut and the result says
 `truncated: true` with `truncation_reason` `row_cap` or `byte_cap`. Exceeding
