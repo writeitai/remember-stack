@@ -138,8 +138,12 @@ engine's (D141). It reaches npm with no human step (D178):
   workflow passes on the same commit. It then packs the tarball and publishes it with
   provenance. npm makes it the `latest` version. A release therefore reaches npm about an hour
   after its pull request merges, once PyPI has it.
-- To retry a failed publish, run the workflow from `main`:
-  `gh workflow run typescript-client-publish.yml --ref main`. It skips a version npm already
+- Every run publishes one exact commit on `main`. A push run publishes the pushed commit. The
+  `release-completed` event carries the release's `source_sha`, so its run packs the released
+  commit even when `main` has moved on since.
+- To retry a failed publish, run the workflow from `main` with the release merge commit:
+  `gh workflow run typescript-client-publish.yml --ref main -f source_sha=<merge SHA>`. Without
+  `source_sha` it publishes the current `main` tip. It skips a version npm already
   has. Never reuse a published version: fix the cause and raise the patch version.
 
 The npm package trusts one publisher, and no npm token belongs in GitHub:

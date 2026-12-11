@@ -35,7 +35,7 @@ status and the control plane's error code, for example `project.offboarding`
 for an archived project or `mount_session.key_expiring` for a key that
 expires too soon. A `503` is retryable. No other server text is shown.
 
-**A failed mount no longer leaves its session open.** A mount that failed
+**A failed mount tries to close its session.** A mount that failed
 before mounting, for example because `DIR` did not exist, used to leave its
 session open for up to 12 hours without showing its ID. Now, when mountable
 exits for any reason, `remember mount` tries to close the session within ten

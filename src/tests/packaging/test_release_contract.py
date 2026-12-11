@@ -518,6 +518,20 @@ def test_typescript_client_publishes_each_new_version_without_a_person() -> None
     )
     assert "paths: [packages/typescript-client/package.json]" in publish
     assert "workflows/typescript-client.yml/runs" in publish
+    # A retry publishes the released commit, never a later main tip.
+    release = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert (
+        '-f "client_payload[source_sha]=${{ needs.prepare.outputs.source_sha }}"'
+        in release
+    )
+    assert (
+        "${{ inputs.source_sha || github.event.client_payload.source_sha"
+        " || github.sha }}" in publish
+    )
+    assert 'git merge-base --is-ancestor "$SOURCE_SHA" FETCH_HEAD' in publish
+    assert '-f head_sha="$SOURCE_SHA"' in publish
+    assert "GITHUB_SHA" not in publish
+    assert publish.count("ref: ${{ needs.version.outputs.source_sha }}") == 1
     assert "types: [release-completed]" in publish
     assert "https://pypi.org/pypi/remember/${python_version}/json" in publish
     assert "environment: npm-publish" in publish

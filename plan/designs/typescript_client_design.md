@@ -541,8 +541,11 @@ version that the CLI's `setup`, `doctor` and `mcp` commands run through
 starts the workflow, and so do the release workflow's `release-completed`
 event and a manual run from `main`. The workflow skips a version npm already
 has, and waits while PyPI lacks the engine version the CLI runs, so npm never
-offers a CLI whose Python commands cannot install. It waits for the TypeScript
-client workflow to pass on the exact main commit before packing the artifact,
+offers a CLI whose Python commands cannot install. Each run publishes one exact
+commit on `main`: the pushed commit, or the released commit that the
+`release-completed` event or a manual run names. A retry therefore never packs
+SDK changes merged after the release under the release's version number. It
+waits for the TypeScript client workflow to pass on that commit before packing the artifact,
 then publishes that artifact with provenance through npm trusted publishing.
 Build and pack run without access to the publish identity.
 The [delivery plan](../plans/typescript_client.md) gives the release order and

@@ -5,6 +5,11 @@ name: Publish TypeScript client to npm
 # release-completed event from release.yml retries it. Dispatch it to retry by
 # hand. npm trusted publishing binds this file name and the npm-publish
 # environment: rename neither without updating the npm package.
+#
+# Every run publishes one exact main commit: the pushed commit, the released
+# source_sha that release-completed carries, or the source_sha given by hand.
+# A dispatch otherwise runs at the current main tip, which can hold SDK changes
+# merged after the release without a version bump.
 on:
   push:
     branches: [main]
@@ -12,6 +17,10 @@ on:
   repository_dispatch:
     types: [release-completed]
   workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact main commit to publish (the release merge commit); empty means the main tip
+        required: false
 
 permissions: {}
 
@@ -32,10 +41,36 @@ jobs:
       contents: read
     outputs:
       publish: ${{ steps.version.outputs.publish }}
+      source_sha: ${{ steps.source.outputs.sha }}
     steps:
+      - id: source
+        name: Choose the exact commit to publish
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha || github.event.client_payload.source_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::source_sha must be a full 40-character commit SHA.'
+            exit 1
+          fi
+          echo "sha=${REQUESTED_SHA}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          ref: ${{ steps.source.outputs.sha }}
+          fetch-depth: 0
+      - name: Publish only a commit that is on main
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$SOURCE_SHA" FETCH_HEAD; then
+            echo "::error::${SOURCE_SHA} is not on main."
+            exit 1
+          fi
+          echo "Publishing from ${SOURCE_SHA}."
       - id: version
         name: Publish only a version npm lacks, once PyPI has its engine release
         working-directory: packages/typescript-client
@@ -80,13 +115,14 @@ jobs:
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.version.outputs.source_sha }}
         run: |
           set -uo pipefail
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/typescript-client.yml/runs"
           # The push that changed this commit also starts the checks (about five
           # minutes). A failed poll is retried rather than ending the wait.
           for _ in $(seq 1 120); do
-            run="$(gh api --method GET "$runs" -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -F per_page=1 \
+            run="$(gh api --method GET "$runs" -f branch=main -f event=push -f head_sha="$SOURCE_SHA" -F per_page=1 \
               --jq '.workflow_runs[0] | "\(.status) \(.conclusion) \(.html_url)"')" || run=''
             case "$run" in
               'completed success '*) echo "TypeScript client checks passed: ${run##* }"; exit 0 ;;
@@ -99,6 +135,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          ref: ${{ needs.version.outputs.source_sha }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -106,10 +143,13 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check:package
       - name: Pack the npm artifact and record its inputs
+        env:
+          SOURCE_SHA: ${{ needs.version.outputs.source_sha }}
         run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
           {
-            printf 'Source: %s\n\n' "$GITHUB_SHA"
+            printf 'Source: %s\n\n' "$SOURCE_SHA"
             printf 'Node: %s, npm: %s\n\n' "$(node --version)" "$(npm --version)"
             printf '```\n'
             cat contracts/metadata.json
