@@ -29,8 +29,10 @@ deployment is slow for every customer, so the fix belongs in the engine.
   bounded result of an assured operation.
 - **Work** — the number of 8 KiB database pages a read touches: PostgreSQL's
   shared buffers hit plus read, the counters `EXPLAIN (ANALYZE, BUFFERS)`
-  prints. For a fixed plan and fixed data it is the same on every run,
-  whatever is cached, which makes it a stable measure on noisy machines.
+  prints. For fixed plans and fixed data it is far less sensitive to cache
+  residency and machine load than wall time (planning is included, and a
+  cached plan can make a later execution's count differ slightly), which
+  makes it a stable measure on noisy machines.
 - **Supported read pattern** — one entry of the workload catalog (§7): a
   console statement, an assured operation call or a documented example, with
   representative parameters.
@@ -577,9 +579,11 @@ server runs nothing else.
   statement that called it) and planning. These are the counters
   `EXPLAIN (ANALYZE, BUFFERS)` prints, summed over the whole read. The work
   run uses a benchmark limits profile, available only to the harness: the
-  interactive limits with a 120-second statement timeout and operation
-  deadline, graph SQL included, and no quota, so the work of a slow pattern
-  can still be counted. A pattern that exceeds 120 seconds or the
+  interactive limits with a 120-second statement timeout, operation
+  deadline and transaction timeout (raising every shorter per-path limit,
+  such as the graph path's transaction timeout, to the same 120 seconds),
+  graph SQL included, and no quota, so the work of a slow pattern can still
+  be counted. The latency run keeps every production limit. A pattern that exceeds 120 seconds or the
   temporary-file limit fails the growth gate as "work above the cap", with
   no work number recorded.
 - **Plans.** During the work run the server also loads `auto_explain`
@@ -651,7 +655,10 @@ budget the engine's reads use); the dependency inputs (`pyproject.toml`,
 `uv.lock`), since libraries such as `pglast` produce the SQL the sandbox
 runs; the PostgreSQL image and server configuration (`Dockerfile.postgres`,
 `.github/ci/start-postgres.sh`); the docs site's pages with runnable reads;
-the catalog, the generator and the harness. A whole-source rule rather than
+the catalog, the generator and the harness; and the read-growth workflows
+and the CI inputs that set up their runs (`.github/workflows/` files that
+run the read-growth jobs, `.github/ci/` helpers they call), so a pass
+measured under an earlier configuration is not reused. A whole-source rule rather than
 a list of modules: supported reads reach into many packages (query space,
 eligibility, tags, processing layers, graph SQL, operation dispatch, the P1
 adapters, and even worker modules, whose version constants the readiness

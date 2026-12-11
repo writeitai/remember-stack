@@ -90,7 +90,9 @@ that would catch the next case before a user does.
 
 `memory_v1` is the public read surface: 29 PLAIN views (manifest
 `src/rememberstack/spine/query_space/memory_v1_manifest.json`), 10 private
-helpers and 15 functions. A deployment-bound login role can read only these.
+helpers the manifest tracks internally, and 15 functions. A deployment-bound
+login role can read the public views and call the published functions; its
+access to the private helpers is revoked.
 Per the [open query space design](../designs/open_query_space_design.md) §1
 and §4.2, the views exist for two reasons:
 
@@ -431,8 +433,8 @@ Estimated footprint of the 100,000-document dataset from the table above:
 roughly 80 million rows across the base tables. At an assumed 150–300 bytes
 per row including indexes, that is about 15–25 GB, plus the bounded vector
 subset and the BM25 indexes. That exceeds the documented 14 GB guarantee;
-GitHub-hosted Linux images normally also have a large temporary disk at
-`/mnt`. Generation is SQL-side (`INSERT … SELECT` over `generate_series`
+many GitHub-hosted Linux VMs also have a large temporary disk at `/mnt`,
+but not all do, so the job must measure the space it actually gets. Generation is SQL-side (`INSERT … SELECT` over `generate_series`
 with deterministic hashing), so its time is dominated by index maintenance;
 an estimate of 30–90 minutes on 4 CPUs is plausible but unmeasured.
 
