@@ -207,9 +207,12 @@ Three kinds of read-time computation remain:
   whose input cannot grow with the deployment: the rows of one document, the
   links of one claim.
 
-Any aggregate whose input can grow with the deployment (an entity's
-mentions, a fact's evidence lineages, a predicate's relations) is stored,
-whether it is displayed or used to sort, filter or join.
+Any aggregate whose input can grow with the deployment and whose result
+only writes change (an entity's mentions, a fact's evidence lineages) is
+stored, whether it is displayed or used to sort, filter or join. An
+aggregate that the statement clock can change without a write (a count of
+the facts current now) is not stored: it is evaluated with bounded work over
+the indexed temporal inputs of §5.1.
 
 ## 6. Rule 3 — `memory_v1` stays the contract and becomes thin
 
@@ -740,7 +743,7 @@ same for the console. A reviewer asks:
 1. Does any supported read, by construction, do work that grows with the
    deployment (§3's signs)?
 2. Is every new sort, filter and join served by an index, and every new list
-   keyset-paged?
+   whose size can grow with the deployment keyset-paged (rule 1)?
 3. Does every new stored value meet §5.2, with its parity tests and
    reconciliation?
 4. Is every new console statement of a shape §7.1 covers, operation shape or
