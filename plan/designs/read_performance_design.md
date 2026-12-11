@@ -161,13 +161,17 @@ that can run against the database maintains it and the backfill is complete.
 Maintenance by a database trigger covers the previous release's writes too,
 so the migration can create the trigger, backfill and switch the view
 together. Maintenance in application code takes two releases: the first
-maintains and backfills the value while the view still computes it, and the
-second switches the view once the first is the oldest release still
-writing.
+maintains and backfills the value while the view still computes it. The
+second runs once the first is the oldest release still writing: its
+migration reruns the backfill as a catch-up, which repairs anything the
+release before the first wrote after the first backfill, and then switches
+the view.
 
 ### 5.3 Why write time, and why not materialized views
 
-Writes are asynchronous pipeline work with no interactive deadline. Reads are
+Writes are mostly asynchronous pipeline work with no interactive deadline;
+the synchronous ones, an archive or the first hide of a forget, touch one
+document. Reads are
 interactive: open SQL runs under a 5-second default statement timeout (open
 query space §4.3), and the assured operations under their own configured
 deadlines, for people and agents alike. Moving the work to the write side puts it where time is cheap,
@@ -202,8 +206,12 @@ evidence lineages, a predicate's relations) is stored.
 - A changed definition rolls `surface_manifest_hash` and revalidates saved
   queries through the existing manifest contract (open query space §5 and
   §6). Because semantics do not change, this is not a `memory_v2`.
-- Where a supported read needs a stored value that no view exposes, for
-  example an entity's live mention count for the console's "most mentions"
+- An existing column may already carry the value a read needs:
+  `entities_current.live_mention_count` is the count the console's "most
+  mentions" order recomputes from `entity_document_mentions`. Storing it
+  behind that column, and the console ordering by the column, fixes the read
+  without a new column. Where no view exposes a value a supported read needs,
+  for example a fact's latest evidence link time for the "recently linked"
   order, the engine adds it under the existing additive rule (open query
   space §3.2: a nullable column at the end of a view, or a new view), which
   rolls the manifest hash. Existing columns keep their meaning.
@@ -229,16 +237,25 @@ The catalog lists every supported read pattern:
    `web/src/lib/memory/memoryQueries.ts` and `memoryChoices.ts`), exported
    from UMC's Brain-checks suite A registry
    (`web/prod-checks/consoleStatements.ts`):
-   - every detail and choice statement;
-   - for each list, every order with no filter, and every value of every
-     filter alone with every order. A filter is one control set away from
-     its default. Its values are: each status choice; each date field with a
-     lower bound, an upper bound or both; each file type; each tag mode with
-     the role tags; a text term that matches nothing and one that matches
-     most rows; and for relations, each validity mode, a predicate and an
-     entity;
-   - a next page for each distinct statement text among these, bound to the
-     value with the most qualifying rows (values that differ only in a bound
+   - every detail and choice statement in every form the registry builds,
+     including the label lookup for a selected predicate and entity
+     together: these statements read a fixed set of IDs, so the one-filter
+     rule below does not apply to them;
+   - for each list, the default statement (no control changed: documents
+     newest first with every status, claims current, observations by
+     recording time, entities by name, relations still believed) with every
+     order, and every value of every filter alone with every order. A filter
+     is one control set away from its default. Its values are: for
+     documents, each status choice, each date field with a lower bound, an
+     upper bound or both, each file type and each tag mode with the role
+     tags; for claims, the role document, and each time mode other than
+     current with its dates (`at` with one date, `overlap` with a range,
+     `history`); for relations, each validity mode, the role predicate and
+     the role entity; and for every list with text search, a term that
+     matches nothing and one that matches most rows;
+   - a next page for each distinct statement text among these, bound to one
+     representative value with at least the floor of qualifying rows (§8.2),
+     the same value at both sizes (values that differ only in a bound
      parameter share a statement text).
 
    The registry today samples representative cases and a few combinations;
@@ -303,10 +320,10 @@ A parameter or argument is either a literal or `{"role": "<name>"}`: a
 representative row the synthetic dataset supplies (§8.2), such as
 `hub_entity` or `heaviest_document`. Next-page entries use the roles
 `after_sort` and `after_id`, filled from the last displayed row of the first
-page (row `page_size`, not the lookahead row). Each
-`sql` entry's typed hash, the value the executor computes from the
-normalized statement and its parameters' type families, is computed when the
-catalog is loaded; it is never stored.
+page (row `page_size`, not the lookahead row). Each `sql` entry's statement
+hash, the hash of the normalized statement the executor computes before it
+folds in parameter types, is computed when the catalog is loaded from the
+SQL alone, so production can compute the same value; it is never stored.
 
 ### 7.3 Keeping the console's statements in sync
 
@@ -414,11 +431,13 @@ merged away (the Brain's merge events per survivor), and facts with ended
 validity and invalidated belief.
 
 **Floors.** Every value bound to a next-page entry has at least 60
-qualifying rows at the smallest size, so its first page is full and has its
+qualifying rows at every size, so its first page is full and has its
 lookahead row: for example at least 60 archived documents, 60 documents
 carrying both role tags, 60 relations of the role predicate and 60 of
-`hub_entity`. The generator asserts every floor. The pull-request pair cannot
-shrink below the size at which the floors hold.
+`hub_entity`. A floor overrides a share above where the share would give
+fewer rows (2% archived is 20 documents at 1,000). The generator asserts
+every floor. The smallest size of a pair is at least the size at which the
+floors fit, and the pull-request pair never shrinks below it.
 
 **Vectors.** A fixed number of rows per embedded target (claims, chunks,
 facts, entities) carries a deterministic 1,536-dimensional embedding: 10,000
@@ -449,9 +468,11 @@ cannot pass silently. Every role resolves to exactly one row.
 
 The generator and the harness live in `benchmarks/read_growth/`, outside
 the package, because they compose adapters. The harness runs each pattern
-through the production code path: `QuerySandboxExecutor` for SQL and saved
-queries, with the deployment-bound query role, and the operation executor for
-assured operations, with the deterministic test embedder. The measurement
+through the production code path: `QuerySandboxExecutor` for SQL, the
+open-query facade's `run_saved_query` for saved queries (so registry
+resolution and stored limits are part of the read), both with the
+deployment-bound query role, and the operation executor for assured
+operations, with the deterministic test embedder. The measurement
 server runs nothing else.
 
 - **Outcome.** Before a run counts, its result must be the expected one: a
@@ -459,11 +480,14 @@ server runs nothing else.
   next-page entry a page whose first row is the first page's lookahead row
   (on the static fixture nothing moves between the two reads, so any other
   first row means the continuation skipped or repeated rows). A
-  timeout or deadline boundary is a gate failure of that run (below). Any
-  other outcome, an error, a quota refusal, missing rows or a missing
-  cursor, is "not measured" and fails the run outright: it is a fixture or
+  timeout, a deadline boundary or the query role's temporary-file limit
+  (`resource_limit`) is a gate failure of that run (below): each is how a
+  read whose work grows hits the limits production enforces. Any other
+  outcome, another error, a quota refusal, missing rows or a missing cursor,
+  is "not measured" and fails the run outright: it is a fixture or
   infrastructure fault, and an empty index or a refused read must never pass
-  as a fast one.
+  as a fast one. A runner fault, such as a full disk, surfaces as a
+  database or harness error, never as `resource_limit`.
 - **Work run.** The server loads `pg_stat_statements` with `track = top`,
   `track_utility = on` and `track_planning = on`. The harness runs a pattern
   once to warm it and fill its roles, resets the statistics, runs it again and
@@ -477,8 +501,9 @@ server runs nothing else.
   run uses a benchmark limits profile, available only to the harness: the
   interactive limits with a 120-second statement timeout and operation
   deadline, graph SQL included, and no quota, so the work of a slow pattern
-  can still be counted. A pattern that exceeds 120 seconds fails the growth
-  gate as "work above the cap", with no work number recorded.
+  can still be counted. A pattern that exceeds 120 seconds or the
+  temporary-file limit fails the growth gate as "work above the cap", with
+  no work number recorded.
 - **Plans.** During the work run the server also loads `auto_explain`
   (`log_min_duration = 0`, `log_analyze`, `log_buffers`,
   `log_nested_statements`, JSON), so the plans of the statements actually
@@ -491,8 +516,8 @@ server runs nothing else.
   (nearest rank). The per-principal rate quota (statement-seconds per
   minute) is disabled for the harness's principal: it limits how often a
   principal may read, not how long one read takes, and twenty slow samples
-  in a row would otherwise exhaust it. A timeout in this run fails the time
-  gate as "over the deadline".
+  in a row would otherwise exhaust it. A timeout or `resource_limit` in this
+  run fails the time gate as "over the deadline".
 
 The CI PostgreSQL start script preloads only the engine's own extensions
 today; the read-growth jobs add these two libraries to their server.
@@ -535,17 +560,17 @@ is fixed in that pull request. A new pattern must pass.
 | Nightly on `main` | reference pair; growth and time gates | failures alert like other nightly failures |
 | Release | reference pair; growth and time gates | the release workflow's publish jobs depend on a job that takes the newest completed reference run on the release's `source_sha` or on an ancestor of it with no read-affecting path changed since. That run must have passed; an older pass never overrides a newer failure. Without such a run, the job runs the reference pair on `source_sha` |
 
-Read-affecting paths are one list in `.github/ci/changed-scope.sh`, shared by
-the pull-request selection and the release check: migrations; every module
-that composes SQL a supported read runs (today `spine/query_space/`,
-`spine/retrieval_eligibility.py`, `spine/postgres_graph_sql.py`,
-`core/text_scope.py`, `core/document_filters.py`, `surfaces/query_sandbox/`,
-`surfaces/query_engine.py`, `surfaces/graph_queries.py` and the P1 search
-adapters); the PostgreSQL image
-and server configuration (`Dockerfile.postgres`,
-`.github/ci/start-postgres.sh`); the docs site's pages with runnable reads;
-the catalog, the generator and the harness. A pull request that adds a module
-of that kind adds it to the list (§10).
+Read-affecting paths are one rule in `.github/ci/changed-scope.sh`, shared by
+the pull-request selection and the release check: any change under
+`src/rememberstack/` except `workers/`, `llm/` and `eval/` (ingestion, model
+calls and evaluation, which compose no read); the PostgreSQL image and server
+configuration (`Dockerfile.postgres`, `.github/ci/start-postgres.sh`); the docs
+site's pages with runnable reads; the catalog, the generator and the harness.
+A directory rule rather than a list of modules, because every SQL-composing
+module a supported read runs (query space, eligibility, tags, processing
+layers, graph SQL, operation dispatch, the P1 adapters) lives inside it, and a
+new one is covered without anyone remembering to add it. The cost is that the
+pull-request job also runs on engine changes that cannot affect a read.
 
 The repository is public, so its jobs run on GitHub-hosted runners (free for
 public repositories; the writeitai self-hosted pool refuses them). The
@@ -564,10 +589,11 @@ known-violation ticket.
 Synthetic data cannot anticipate every shape of real data, so production
 watches the same patterns:
 
-- **What production can tell apart.** An SQL read is recognised by the
-  typed hash the executor already computes; catalog entries that share a
-  typed hash (a no-match and a common text term bound to the same statement)
-  form one telemetry group, named by the smallest entry ID among them. A
+- **What production can tell apart.** An SQL read is recognised by its
+  statement hash (§7.2), which the executor already computes; catalog entries
+  that share it (the same statement bound to different values, such as a
+  term that matches nothing and one that matches most rows) form one
+  telemetry group, named by the smallest entry ID among them. A
   saved query is recognised by its namespace and name where the open-query
   facade runs it. An assured operation is recognised
   by its name only, so its variants form one group, `operation.<name>`. No
@@ -610,9 +636,7 @@ same for the console. A reviewer asks:
    keyset-paged?
 3. Does every new stored value meet §5.2, with its parity tests and
    reconciliation?
-4. Does a new module that composes SQL for a supported read join the
-   read-affecting path list (§8.6)?
-5. Is every new console statement, operation shape or documented example in
+4. Is every new console statement, operation shape or documented example in
    the catalog, passing §8?
 
 ## 11. Failure and recovery

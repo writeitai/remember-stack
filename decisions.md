@@ -8310,7 +8310,11 @@ lists the attributes; the observability docs describe them.
 > statistics stays a valid optimization, but it is no longer the scaling
 > strategy: a value that a supported read sorts, filters or joins on, or
 > shows on a row whose input grows with the deployment, is stored at write
-> time under D180's contract. Request embedding reuse is unchanged.
+> time under D180's contract. The forward and reverse merge-redirect walks
+> below describe the execution shipped at the time; under D180 a merge
+> expansion whose size grows with the deployment must still do work
+> proportional to the page, for example from a stored survivor mapping.
+> Request embedding reuse is unchanged.
 
 **D168 amendment (2026-12-01).** A receipt held until its read releases its
 session has not failed when its vector is cached; if it then cannot be
@@ -11330,7 +11334,7 @@ query, so the fix belongs in the engine.
    nightly and as a release gate; pull requests that change read paths run
    the growth gate on a smaller pair, ten times apart.
 6. In production the engine recognises catalog patterns by the executor's
-   typed query hash (SQL), namespace and name (saved queries) or operation
+   statement hash (SQL), namespace and name (saved queries) or operation
    name (assured operations), and logs a coded ERROR when a pattern's hourly p95, as one
    engine process observes it for a deployment, exceeds 2,500 ms. The WriteIt
    Brain checks stay the post-release smoke test.

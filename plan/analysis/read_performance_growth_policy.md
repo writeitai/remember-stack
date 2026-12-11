@@ -264,10 +264,11 @@ The base tables already carry D54's cached `evidence_count` and
 recounted when a fact decision is applied (`spine/apply_fact_decision.py`
 `_recount_fact`) and when lifecycle reconciliation removes or archives
 content (`workers/reconcile.py`, `spine/lifecycle.py`). But they count
-distinct documents with current testimony straight from base tables, without
-the live-document and archive filters and the carried-claim membership that
-the public views apply through `v_memory_fact_claim_live`, so they are not
-the public definition, and nothing proves they equal it. D180's contract,
+distinct documents with current testimony straight from base tables. The
+public counts come from `v_memory_fact_claim_live`, which reads claims
+through `claims_live` (the D48 live-lineage filter) and adds carried
+periodised claims, so the two can differ, and nothing proves they are
+equal. D180's contract,
 parity with the view definition and reconciliation against it, is what such
 a column needs before a view may read it.
 
@@ -277,9 +278,10 @@ A growth guarantee needs a definite list of reads. Customers may send any
 read-only SQL; no engine can make every possible query fast. The list is:
 
 1. the remember.dev console's statements (UMC
-   `web/src/lib/memory/memoryQueries.ts` and `memoryChoices.ts`), as single-
-   filter shapes: each list with no filter or one filter, with every order,
-   on the first and next page, and every detail and choice statement. UMC's
+   `web/src/lib/memory/memoryQueries.ts` and `memoryChoices.ts`), as the
+   design §7.1 defines them: each list with no filter or one filter, with
+   every order, on the first and next page, and every detail and choice
+   statement. UMC's
    suite A registry samples them with representative parameters today and
    grows to this coverage. Statements combining several filters are best
    effort: one list's builder can emit thousands of them, and only an index
@@ -457,13 +459,13 @@ already measures `elapsed_ms` for every query (`QueryResult/v1` and the audit
 event in `surfaces/query_sandbox/audit.py`). The audit trail is not drained
 by any sink today, and the hosted runtime sends only coded error reports
 (UMC D107). The simplest backstop that fits both is engine-side: the engine
-recognises a catalog pattern by the typed hash its executor already computes
+recognises a catalog pattern by the statement hash its executor already computes
 (no SQL text is kept or sent), keeps two hourly counters per deployment and
 pattern group in each process's memory (reads, and reads over 2,500 ms; p95 exceeds
 2,500 ms exactly when more than 5% of reads do), and logs one coded ERROR
 (D158) for an over-budget hour. What production can tell apart is coarser
 than the catalog: entries that bind the same statement to different terms
-share a typed hash, and an assured operation is known only by its name, so
+share a statement hash, and an assured operation is known only by its name, so
 these form groups. Self-hosters receive the whole record through whatever
 error handler they attach. remember.dev's metadata-detail error reports carry
 the stable code but no record fields and never the deployment ID (D107);
@@ -511,7 +513,7 @@ changes.
   holds, so D180 leaves it under D153's own measurement.
 - The open query space's §10 recorded deferrals: none is triggered by an
   observed read-performance miss. The pgvectorscale entry concerns the ANN
-  index implementation, whose search work is already bounded by HNSW.
+  index implementation, whose own work stays under D142's qualification.
 - Draft PR #820 is not merged, so nothing on `main` carries its stance. Its
   recommendation to keep the recursive survivor lookup until a measured miss
   is superseded by D180 rule 0; a per-row recursive walk is a growth defect,

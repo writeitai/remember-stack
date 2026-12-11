@@ -415,9 +415,11 @@ starts its recursive walk at the requested source row. Reverse scoped
 retrieval starts at requested terminal IDs and follows indexed redirects,
 rather than building an all-entity closure and filtering afterwards. Cycles
 and dangling chains emit no terminal, and no arbitrary depth cap is added.
-These forward and reverse walks are D153's execution. Under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) a stored
-survivor mapping, maintained under [read performance §5.2](read_performance_design.md#52-the-maintenance-contract) and indexed in both directions, may
-serve them with the same membership, cycle and dangling-chain semantics.
+These forward and reverse walks are D153's execution. Under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), where a
+merge cluster grows with the deployment, the expansion must still do work
+proportional to the page, for example from a stored survivor mapping
+maintained under [read performance §5.2](read_performance_design.md#52-the-maintenance-contract) and indexed in both directions,
+with the same membership, cycle and dangling-chain semantics.
 
 Final fact hydration must also keep its authority lookup inside a per-ID
 lateral `OFFSET 0` fence. A materialized requested-ID list followed by an

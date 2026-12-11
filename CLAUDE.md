@@ -183,8 +183,8 @@ the owner's decision — do not describe them as solved):
 **The requirement (owner, binding).** A supported read costs about the same on a
 deployment with 40 documents as on one with millions. Supported reads are the
 [workload catalog](plan/designs/read_performance_design.md#7-rule-4--a-declared-workload-catalog-owned-by-the-engine):
-the console's statements with no filter or one filter, the four assured operations and
-the documented examples.
+the console's statements as design §7.1 defines them (no filter or one filter), the four
+assured operations and the documented examples.
 The `memory_v1` views are also what customers' agents query, so a slow view is slow for
 every customer.
 
