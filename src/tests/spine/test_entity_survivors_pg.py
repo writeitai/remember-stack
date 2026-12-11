@@ -297,9 +297,18 @@ def test_direct_redirect_changes_keep_the_table_equal_to_the_walk(
     assert _survivors(engine=database_engine) == {b: a, d: c, e: c}
 
     _redirect(engine=database_engine, pairs={a: b})  # a cycle: corrupt data
+    _redirect(engine=database_engine, pairs={f: a})  # a chain entering it
     _assert_exact(engine=database_engine)
     assert _survivors(engine=database_engine) == {d: c, e: c}
-    _redirect(engine=database_engine, pairs={a: None})
+    with database_engine.connect() as connection:
+        assert not connection.execute(
+            text(
+                "SELECT member_entity_id FROM entity_survivors"
+                " WHERE member_entity_id IN (:a, :b, :f)"
+            ),
+            {"a": a, "b": b, "f": f},
+        ).all()
+    _redirect(engine=database_engine, pairs={a: None, f: None})
     _assert_exact(engine=database_engine)
 
     inserted = uuid4()
@@ -430,28 +439,52 @@ def test_a_redirect_written_at_repeatable_read_is_refused(
         assert getattr(refused.value.orig, "sqlstate", None) == "55000"
         connection.rollback()
         # A new entity without a redirect only writes its own row, which no
-        # other transaction can see yet, so any level may create it.
-        created = uuid4()
-        connection.execute(
-            text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:e, :d, 'new', 'new')"
-            ),
-            {"e": created, "d": _FIRST},
-        )
-        connection.commit()
-    _assert_exact(engine=database_engine)
-    with database_engine.connect() as connection:
-        assert (
+        # other transaction can see yet, so any level may create it; the row
+        # commits or rolls back with the entity.
+        for outcome in ("rollback", "commit"):
+            created = uuid4()
             connection.execute(
                 text(
-                    "SELECT terminal_entity_id FROM entity_survivors"
-                    " WHERE deployment_id = :d AND member_entity_id = :e"
+                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                    " normalized_name) VALUES (:e, :d, 'new', 'new')"
                 ),
-                {"d": _FIRST, "e": created},
-            ).scalar_one()
-            == created
+                {"e": created, "d": _FIRST},
+            )
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT terminal_entity_id FROM entity_survivors"
+                        " WHERE deployment_id = :d AND member_entity_id = :e"
+                    ),
+                    {"d": _FIRST, "e": created},
+                ).scalar_one()
+                == created
+            )
+            getattr(connection, outcome)()
+            _assert_exact(engine=database_engine)
+            with database_engine.connect() as reader:
+                stored = reader.execute(
+                    text(
+                        "SELECT terminal_entity_id FROM entity_survivors"
+                        " WHERE deployment_id = :d AND member_entity_id = :e"
+                    ),
+                    {"d": _FIRST, "e": created},
+                ).scalar_one_or_none()
+            assert stored == (created if outcome == "commit" else None)
+
+
+def test_deleting_entities_takes_their_rows_with_them(database_engine: Engine) -> None:
+    """The engine never deletes entities; cleanup that does stays exact."""
+    a, b, c = _entities(engine=database_engine, count=3)
+    _redirect(engine=database_engine, pairs={b: a})
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("DELETE FROM entities WHERE entity_id IN (:b, :c)"), {"b": b, "c": c}
         )
+    _assert_exact(engine=database_engine)
+    with database_engine.begin() as connection:
+        connection.execute(text("DELETE FROM entities WHERE entity_id = :a"), {"a": a})
+    _assert_exact(engine=database_engine)
 
 
 def test_the_sweep_lock_pass_covers_every_retired_entitys_chain(

@@ -48,14 +48,14 @@ CREATE TABLE IF NOT EXISTS entity_survivors (
   terminal_entity_id uuid NOT NULL,
   PRIMARY KEY (deployment_id, member_entity_id),
   FOREIGN KEY (deployment_id, member_entity_id)
-    REFERENCES entities (deployment_id, entity_id),
+    REFERENCES entities (deployment_id, entity_id) ON DELETE CASCADE,
   FOREIGN KEY (deployment_id, terminal_entity_id)
     REFERENCES entities (deployment_id, entity_id)
 );
 CREATE INDEX IF NOT EXISTS ix_entity_survivors_terminal
   ON entity_survivors (deployment_id, terminal_entity_id, member_entity_id);
 COMMENT ON TABLE entity_survivors IS
-  'D181 stored survivors: one row per entity whose merged_into chain ends in a terminal entity (merged_into IS NULL), naming that terminal; a terminal names itself. Entities in a redirect cycle have no row. Maintained only by refresh_entity_survivors() from the entities triggers, and by reconcile_entity_survivors(); entities.merged_into stays the authority (D21).';
+  'D181 stored survivors: one row per entity whose merged_into chain ends in a terminal entity (merged_into IS NULL), naming that terminal; a terminal names itself. An entity whose chain enters a redirect cycle has no row. A deleted entity takes its own row with it (the engine retires entities and never deletes them). Maintained only by refresh_entity_survivors() from the entities triggers, and by reconcile_entity_survivors(); entities.merged_into stays the authority (D21).';
 """
 
 ENTITY_SURVIVORS_FUNCTIONS_DDL = r"""
