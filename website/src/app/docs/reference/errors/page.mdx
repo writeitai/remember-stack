@@ -165,7 +165,7 @@ an HTTP error at the status below, with
 |---|---|---|---|
 | `parse_error` | 422 | The SQL does not parse, or contains a NUL byte. | Fix the syntax. |
 | `multiple_statements` | 422 | More than one statement. | Send one statement. |
-| `statement_not_allowed` | 422 | Not a read-only `SELECT`/`VALUES`/`WITH`, or uses a construct outside the grammar (row locks, `SELECT INTO`, `TABLESAMPLE`, `WITHIN GROUP`, a reserved `__rememberstack_` name, `(subquery).*` over a view). | Rewrite within the [grammar](/docs/reference/query-space#what-a-statement-may-contain). |
+| `statement_not_allowed` | 422 | Not a read-only `SELECT`/`VALUES`/`WITH`, or uses a construct outside the grammar (row locks, `SELECT INTO`, `TABLESAMPLE`, `WITHIN GROUP`, a reserved `__rememberstack_` name, `(subquery).*` over a view, or a view-reading subquery in the select list of a `FROM` subquery or CTE). | Rewrite within the [grammar](/docs/reference/query-space#what-a-statement-may-contain). |
 | `relation_not_allowed` | 422 | A table, view or schema outside `memory_v1`, or a CTE name defined twice. | Use the [views](/docs/reference/query-space#views). |
 | `function_not_allowed` | 422 | A function not on the allowlist (including `now()`), a qualified function outside `memory_v1`/`pg_catalog`, a table function, an XML expression or a session keyword. | Use an [allowed function](/docs/reference/query-space#built-in-functions); pass times as parameters. |
 | `function_placement_not_allowed` | 422 | A public function outside a top-level `FROM` item, packed with others in `ROWS FROM`, or given a computed argument. | Follow the [placement rules](/docs/reference/query-space#public-function-placement). |

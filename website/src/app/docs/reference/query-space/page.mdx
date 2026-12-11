@@ -209,13 +209,22 @@ A caller may lower a limit, or raise it up to the hard cap. Over HTTP only
 | Statement seconds per deployment per minute | 120 | 240 |
 
 A statement that references more than 16 views is refused with
-`quota_exceeded` before it runs. A CTE's views count at each reference, and
-also once if only an unused CTE references it. `BETWEEN` counts its left
-operand twice (four times with `SYMMETRIC`), and `IN (a, b, c)` counts its
-left operand once per list item, because PostgreSQL copies those operands.
-`(subquery).*` over a view or CTE is refused with `statement_not_allowed`;
-select the columns in `FROM` instead. Each CTE name may be defined only once
-per statement. Join fewer views, or split the work into several statements.
+`quota_exceeded` before it runs. The count follows how PostgreSQL plans:
+- a CTE's views count at each reference, and once even when nothing
+  references the CTE;
+- a view inside `EXISTS` counts twice;
+- `BETWEEN` counts its left operand twice, and `IN (a, b, c)` counts its left
+  operand once per list item.
+
+Two shapes that PostgreSQL copies an unknown number of times are refused with
+`statement_not_allowed`:
+- `(subquery).*` over a view or CTE: select the columns in `FROM` instead;
+- a subquery that reads a view or CTE in the select list of a `FROM` subquery
+  or CTE: join it with `LEFT JOIN LATERAL` instead. (The top-level select
+  list is fine.)
+
+Each CTE name may be defined only once per statement. Join fewer views, or
+split the work into several statements.
 
 Rows beyond the row cap, or beyond the byte cap, are cut and the result says
 `truncated: true` with `truncation_reason` `row_cap` or `byte_cap`. Exceeding

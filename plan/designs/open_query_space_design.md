@@ -1135,18 +1135,25 @@ the docs and the managed console's catalog references 9 views (the console's
 document detail) and plans in about 200 MB. The gate refuses a statement above
 16 with `quota_exceeded` before PostgreSQL plans it (D180).
 
-The count is an upper bound on the view trees PostgreSQL plans. The main
-statement is planned once. A CTE is planned once per planning of the query that
-defines it when materialized (as soon as anything references it, even an unused
-sibling CTE), or once per reference when inlined; the count takes the larger.
-Parse analysis copies some operands, so a view inside one counts once per copy:
-`BETWEEN` copies its left operand twice (`SYMMETRIC`: four times, both bounds
-twice), and `IN` with a list copies its left operand per element.
-`(subquery).*` copies the subquery per column of a row type the gate cannot
-see, so it is refused over a view or CTE (`statement_not_allowed`). CTE names
-are unique within a statement (`relation_not_allowed`), so every reference
-resolves to one CTE. The bound is evaluated iteratively, so long CTE chains
-cannot exhaust the gate's stack.
+The count is an upper bound on the view trees PostgreSQL rewrites and plans.
+The main statement is planned once. Every CTE body is rewritten, and a CTE is
+planned once per planning of the query that defines it when materialized, or
+once per reference when inlined (which copies the rewritten body, unreferenced
+nested CTEs included). Each CTE counts the larger, referenced or not. Within a
+query, a view counts once per copy PostgreSQL may plan:
+- a correlated `EXISTS` is planned twice, as itself and as a hashed `IN`;
+- `BETWEEN` copies its left operand twice, and `IN` with a list copies its left
+  operand per element.
+
+Two shapes that PostgreSQL copies an unbounded number of times are refused over
+a view or CTE (`statement_not_allowed`):
+- `(subquery).*`, copied per column of a row type the gate cannot see;
+- a subquery in the select list of a `FROM` subquery or CTE body, which pull-up
+  copies to every use of the column. `LEFT JOIN LATERAL` reads it once.
+
+CTE names are unique within a statement (`relation_not_allowed`), so every
+reference resolves to one CTE. The bound is evaluated iteratively, so long CTE
+chains cannot exhaust the gate's stack.
 
 Parallel query is disabled for interactive roles. SQL consumes the
 per-principal/deployment concurrency slots and rolling statement-second

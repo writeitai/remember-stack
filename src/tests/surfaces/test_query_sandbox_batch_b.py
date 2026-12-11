@@ -300,7 +300,7 @@ def test_view_references_count_nested_ctes_subqueries_and_recursion() -> None:
         (
             "SELECT 1 FROM documents_live WHERE EXISTS"
             " (SELECT 1 FROM claims_live) UNION ALL SELECT 1 FROM claims_live",
-            3,
+            4,  # an EXISTS counts twice
         ),
         (
             "WITH a AS (SELECT 1 FROM documents_live, claims_live),"
@@ -340,14 +340,22 @@ def test_a_cte_only_an_unused_sibling_reads_still_counts() -> None:
     with pytest.raises(SandboxRejection) as caught:
         validate_sql(sql)
     assert caught.value.code == QueryErrorCode.QUOTA_EXCEEDED
-    # Inlined at each of three references to a CTE that is itself inlined
-    # three times: nine copies of the inner CTE's views.
+    # `e` is inlined at its three references, copying the nested `w` with it,
+    # so `w`'s view counts three times.
     nested = (
         "WITH e AS NOT MATERIALIZED (SELECT 1 FROM (WITH w AS MATERIALIZED"
         " (SELECT 1 FROM documents_live), u AS (SELECT 1 FROM w) SELECT 1) AS s)"
         " SELECT 1 FROM e AS e1, e AS e2, e AS e3"
     )
     assert view_reference_count(_select(nested)) == 3
+    # PostgreSQL rewrites, and an inlined parent copies, even an unreferenced
+    # CTE's views.
+    unused = (
+        "WITH e AS NOT MATERIALIZED (SELECT 1 FROM (WITH unused AS"
+        " (SELECT 1 FROM documents_live) SELECT 1) AS s)"
+        " SELECT 1 FROM e AS e1, e AS e2"
+    )
+    assert view_reference_count(_select(unused)) == 2
 
 
 def test_a_cte_name_is_defined_once() -> None:
@@ -373,9 +381,46 @@ def test_operands_parse_analysis_copies_count_once_per_copy() -> None:
         (f"SELECT 1 WHERE 1 IN ({one}, 2, 3)", 1),
     ):
         assert view_reference_count(_select(sql)) == expected, sql
-    with pytest.raises(SandboxRejection) as caught:
-        validate_sql("SELECT (SELECT d FROM documents_live AS d LIMIT 1).*")
-    assert caught.value.code == QueryErrorCode.STATEMENT_NOT_ALLOWED
+    for sql in (
+        "SELECT (SELECT d FROM documents_live AS d LIMIT 1).*",
+        "SELECT (ARRAY[ROW(1, 2)])[(SELECT 1 FROM documents_live LIMIT 1)].*",
+    ):
+        with pytest.raises(SandboxRejection) as caught:
+            validate_sql(sql)
+        assert caught.value.code == QueryErrorCode.STATEMENT_NOT_ALLOWED, sql
+
+
+def test_a_correlated_exists_counts_twice() -> None:
+    """PostgreSQL plans an EXISTS twice: as itself and as a hashed IN."""
+    sql = (
+        "SELECT 1 FROM documents_live AS d WHERE EXISTS"
+        " (SELECT 1 FROM claims_live AS c WHERE c.doc_id = d.doc_id AND EXISTS"
+        " (SELECT 1 FROM facts_current))"
+    )
+    assert view_reference_count(_select(sql)) == 1 + 2 + 4
+
+
+def test_a_view_subquery_in_a_pulled_up_select_list_is_refused() -> None:
+    """A FROM subquery or CTE body is pulled up into its parent, which copies
+    each output expression to every use, so a view-reading subquery there is
+    refused; a LATERAL join reads it once, and the top-level select list is
+    not copied."""
+    one = "(SELECT 1 FROM documents_live LIMIT 1)"
+    for sql in (
+        f"SELECT s.x, s.x FROM (SELECT {one} AS x) AS s",
+        f"WITH t AS (SELECT {one} AS x) SELECT x, x FROM t",
+        f"SELECT s.x FROM (SELECT 1 AS x UNION ALL SELECT {one}) AS s",
+    ):
+        with pytest.raises(SandboxRejection) as caught:
+            validate_sql(sql)
+        assert caught.value.code == QueryErrorCode.STATEMENT_NOT_ALLOWED, sql
+        assert "LATERAL" in caught.value.message
+    validate_sql(f"SELECT {one} AS x")
+    validate_sql(
+        "SELECT d.doc_id, c.n FROM documents_live AS d LEFT JOIN LATERAL"
+        " (SELECT count(*) AS n FROM claims_live AS c WHERE c.doc_id = d.doc_id)"
+        " AS c ON true"
+    )
 
 
 def test_a_long_cte_chain_is_counted_without_recursing() -> None:
