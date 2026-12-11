@@ -118,7 +118,11 @@ bounded work. The failed document-bridge hypothesis returned to design review
 and produced the ordered replacement below.
 
 For one terminal entity, retain reverse merge enumeration but enforce the
-following correlated chain. Each stage projects only the coordinates needed
+following correlated chain. (Reverse enumeration is the shipped execution:
+under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), where a merge cluster grows with the deployment, enumerating its
+members on each read is a growth defect, and a stored survivor mapping
+maintained under D180's contract supplies the members with the same
+semantics.) Each stage projects only the coordinates needed
 by the next, and uses a lookup boundary where needed to prevent reordering:
 
 | Probe | Key and existing access path |

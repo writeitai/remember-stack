@@ -222,23 +222,28 @@ The private entity node view starts with one indexed `deployments` row and
 enters a deployment-correlated lateral subquery. Inside that bound it computes
 the recursive survivor closure and materializes the
 `(entity_id, survivor_entity_id)` map and survivor provenance once per view
-expansion, then semi-joins active registry entities to that keyset. That is
-the shipped execution. Both materializations, the survivor closure and the
-survivor provenance built from the deployment's mentions and documents, are
-computed over the whole deployment on each read, which is a growth defect
-under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment). The remedy keeps the same map and the same D48
-surviving-provenance membership but bounds the work by the candidates: a
-stored survivor mapping maintained under D180's contract, and provenance
-checked for the candidate entities only. Every
-entity, resolution-event, mention, chunk, and document branch must filter the
-outer deployment **before** either materialization fence. This is a
-planner-shape requirement, not a projection: the CTE copies no durable rows and
-the view retains exactly the D48 surviving-provenance membership rule. Both a
-correlated provenance `EXISTS` at each entity row and a corpus-wide
-`(deployment_id, survivor_entity_id)` materialization are forbidden. The first
-repeats the provenance check for every candidate edge endpoint; the second
-makes one customer's query pay for every other deployment before its tenant
-filter applies.
+expansion, then semi-joins active registry entities to that keyset. Every
+entity, resolution-event, mention, chunk, and document branch filters the
+outer deployment before either materialization fence; the CTE copies no
+durable rows. That shape was chosen over two rejected ones: a correlated
+provenance `EXISTS` at each entity row, which repeats the provenance check
+for every candidate edge endpoint, and a corpus-wide
+`(deployment_id, survivor_entity_id)` materialization, which makes one
+customer's query pay for every other deployment before its tenant filter
+applies.
+
+That is the shipped execution, not the contract. Both fences, the survivor
+closure and the survivor provenance built from the deployment's mentions and
+documents, are computed over the whole deployment on each read, which is a
+growth defect under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment). The contract is:
+
+- membership is keyed by the deployment: no read touches another
+  deployment's rows;
+- the work is bounded by the candidates the read admits, not by the
+  deployment: each candidate's survivor comes from a stored survivor mapping
+  maintained under D180's contract, and provenance is checked once per
+  candidate entity, not once per edge endpoint;
+- membership is exactly the D48 surviving-provenance rule, unchanged.
 
 The one-hop read cannot stop itself after a work budget, so it begins with a
 separate static, indexed, tenant-and-anchor-first relational guard in

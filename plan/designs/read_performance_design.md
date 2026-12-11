@@ -243,13 +243,15 @@ The catalog lists every supported read pattern:
      these read a fixed set of IDs, so the one-filter rule below does not
      apply to them;
    - the choice searches (`memoryChoiceSearch`), which page through the
-     values a filter can take, as lists: each field with no term and with a
-     term that matches nothing, on the first and the next page;
+     values a filter can take, as lists: each field with no term on the
+     first and the next page, and with a term that matches nothing on the
+     first page;
    - for each list, the default statement with every order, and every value
      of every filter alone with every order. The default statement is what
      a list sends with no control changed, built-in predicates included:
      documents newest first, excluding archived documents; claims current,
-     reading `claims_live`, which excludes archived documents; observations
+     reading `claims_live` and excluding claims of archived documents;
+     observations
      by recording time and relations still believed, both excluding
      invalidated facts; entities by name. A filter
      is one control set away from its default. Its values are: for
@@ -261,7 +263,8 @@ The catalog lists every supported read pattern:
      the role entity; and for every list with text search, a term that
      matches nothing and one that matches most rows;
    - a next page for each distinct statement text among these, bound to one
-     representative value with at least the floor of qualifying rows (§8.2),
+     representative value with at least the floor of qualifying rows (§8.2;
+     never the term that matches nothing),
      the same value at both sizes (values that differ only in a bound
      parameter share a statement text).
 
@@ -273,16 +276,18 @@ The catalog lists every supported read pattern:
 2. the four assured operations — `resolve_entity`,
    `claims_and_sources_context`, `facts_context`, `combined_context` — with
    representative arguments, including each temporal mode and an
-   entity-scoped call, and the other read operations of the HTTP API that
-   the docs show (for example `search_documents`);
+   entity-scoped call, and the other HTTP API reads the docs show (for
+   example `GET /documents` or `POST /search/chunks`);
 3. the documented examples: the shipped `examples.*` saved queries and every
    runnable read the docs site shows, in its guides and in its CLI, SDK and
-   query-space references, except examples written to show a rejection.
-   Examples follow rule 1 like any supported read. A statement used only to
-   learn the deployment ID from the result envelope reads one bounded row,
-   not `count(*)` over a whole view, and an example that aggregates the whole
-   deployment is rewritten to a bounded scope (one entity, one document).
-   Until rewritten, such examples are known violations (§8.5).
+   query-space references, except examples written to show a rejection or
+   a wrong answer. Examples follow rule 1 like any supported read. A
+   statement used only to learn the deployment ID from the result envelope
+   reads one bounded row, not `count(*)` over a whole view; an example that
+   aggregates the whole deployment is rewritten to a bounded scope (one
+   entity, one document); a documented read that returns a whole collection
+   without paging (today `GET /forgets`) gains a page. Until fixed, such
+   examples are known violations (§8.5).
 
 **Combined filters.** The console's builders append each filter
 independently, so one list can emit thousands of distinct statements (the
@@ -317,10 +322,10 @@ is JSON. Each entry has:
 
 | Field | Meaning |
 |---|---|
-| `id` | Stable pattern ID: `console.<builder>:<variant>`, `operation.<name>:<variant>` or `example.<name>`. A next-page entry appends `:page2`. |
-| `kind` | `sql`, `operation` or `saved_query` |
+| `id` | Stable pattern ID: `console.<builder>:<variant>`, `operation.<name>:<variant>` (an assured operation), `api.<route>:<variant>` (another HTTP read, named by its route's endpoint name) or `example.<name>`. A next-page entry appends `:page2`. |
+| `kind` | `sql`, `http` or `saved_query` |
 | `sql`, `parameters` | for `sql`: the exact statement and its parameter list |
-| `operation`, `arguments` | for `operation`: a read operation of the HTTP API, named as its route is (one of the four assured operations, or another documented read such as `search_documents`), and its request body |
+| `method`, `route`, `path`, `query`, `body` | for `http`: the HTTP method, the route template (an assured operation is `POST /operations/{name}`), and the values of its path parameters, query parameters and JSON body, each where the route expects them |
 | `saved_query`, `parameters` | for `saved_query`: the example's name and parameters |
 | `next_page_of`, `page_by`, `page_size` | for a next-page entry: the first-page entry, the ID column that, with `sort_key`, continues the list, and the number of rows a page shows (the console fetches one more as lookahead) |
 | `expect` | `rows` (at least one row or item), `more` (a list whose first page has its lookahead row, so a next page exists) or `empty` (a term that matches nothing) |
@@ -484,8 +489,8 @@ through the production code path: `QuerySandboxExecutor` for SQL, the
 open-query facade's `run_saved_query` for saved queries (so registry
 resolution and stored limits are part of the read), both with the
 deployment-bound query role, and the engine's HTTP API, called in process
-as the SDKs and the CLI call it, for operations, with the deterministic test
-embedder. The measurement
+with the entry's method, route, parameters and body as the SDKs and the CLI
+call it, for `http` entries, with the deterministic test embedder. The measurement
 server runs nothing else.
 
 - **Outcome.** Before a run counts, its result must be the expected one: a
@@ -532,8 +537,10 @@ server runs nothing else.
   (nearest rank). The per-principal rate quota (statement-seconds per
   minute) is disabled for the harness's principal: it limits how often a
   principal may read, not how long one read takes, and twenty slow samples
-  in a row would otherwise exhaust it. A timeout or `resource_limit` in this
-  run fails the time gate as "over the deadline".
+  in a row would otherwise exhaust it. A timeout, a deadline boundary or a
+  confirmed temporary-file limit (as in the outcome rules) in this run fails
+  the time gate as "over the deadline"; any other `resource_limit` is "not
+  measured".
 
 The CI PostgreSQL start script preloads only the engine's own extensions
 today; the read-growth jobs add these two libraries to their server.
@@ -579,7 +586,9 @@ is fixed in that pull request. A new pattern must pass.
 Read-affecting paths are one rule in `.github/ci/changed-scope.sh`, shared by
 the pull-request selection and the release check: any change under
 `src/rememberstack/` except `workers/`, `llm/` and `eval/` (ingestion, model
-calls and evaluation, which compose no read); the dependency inputs
+calls and evaluation, which compose no read); the shared package
+`src/remember/`, whose modules (such as `retrieval.py`'s default candidate
+depth and database budget) the engine's reads use; the dependency inputs
 (`pyproject.toml`, `uv.lock`), since libraries such as `pglast` produce the SQL
 the sandbox runs; the PostgreSQL image and server configuration
 (`Dockerfile.postgres`, `.github/ci/start-postgres.sh`); the docs
@@ -613,13 +622,15 @@ watches the same patterns:
   term that matches nothing and one that matches most rows) form one
   telemetry group, named by the smallest entry ID among them. A
   saved query is recognised by its namespace and name where the open-query
-  facade runs it. An assured operation is recognised
-  by its name only, so its variants form one group, `operation.<name>`. No
-  SQL text or parameter value is kept or sent.
+  facade runs it. An HTTP read is recognised by its route, so its variants
+  form one group: `operation.<name>` for an assured operation,
+  `api.<route>` for any other. No SQL text or parameter value is kept or
+  sent.
 - **Summary.** Each engine process keeps, per deployment and group, two
   counters for the current hour: reads, and reads slower than 2,500 ms. SQL
-  reads use the existing `elapsed_ms` of each `QueryResult/v1`; operations,
-  which report no elapsed time today, are timed where they are dispatched.
+  reads use the existing `elapsed_ms` of each `QueryResult/v1`; HTTP reads,
+  which report no elapsed time today, are timed where their route handles
+  the request.
   The nearest-rank p95 exceeds 2,500 ms exactly when more than 5% of the
   hour's reads do.
 - **Alert.** When the hour closes, each over-budget deployment and group

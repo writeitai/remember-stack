@@ -467,8 +467,8 @@ pattern group in each process's memory (reads, and reads over 2,500 ms; p95 exce
 2,500 ms exactly when more than 5% of reads do), and logs one coded ERROR
 (D158) for an over-budget hour. What production can tell apart is coarser
 than the catalog: entries that bind the same statement to different terms
-share a statement hash, and an assured operation is known only by its name, so
-these form groups. Self-hosters receive the whole record through whatever
+share a statement hash, and an HTTP read such as an assured operation is
+known only by its route, so these form groups. Self-hosters receive the whole record through whatever
 error handler they attach. remember.dev's metadata-detail error reports carry
 the stable code but no record fields and never the deployment ID (D107);
 forwarding the group name, a fixed catalog identifier, is a UMC change made

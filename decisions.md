@@ -11335,8 +11335,8 @@ query, so the fix belongs in the engine.
    nightly and as a release gate; pull requests that change read paths run
    the growth gate on a smaller pair, ten times apart.
 6. In production the engine recognises catalog patterns by the executor's
-   statement hash (SQL), namespace and name (saved queries) or operation
-   name (assured operations), and logs a coded ERROR when a pattern's hourly p95, as one
+   statement hash (SQL), namespace and name (saved queries) or route (HTTP
+   reads, including the assured operations), and logs a coded ERROR when a pattern's hourly p95, as one
    engine process observes it for a deployment, exceeds 2,500 ms. The WriteIt
    Brain checks stay the post-release smoke test.
 7. Review checks new reads and schema changes against rules 0–2
