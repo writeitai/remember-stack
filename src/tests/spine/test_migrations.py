@@ -3089,13 +3089,33 @@ def test_d180_review_support_index_builds_online_and_serves_the_probes() -> None
                     },
                 ).scalars()
             )
+        # Both probes imply the partial predicate. On this empty table the
+        # view's EXISTS is hashed once per statement, so only the batch probe
+        # shows the fact keys as an index condition.
         assert "ix_review_support_open" in view_plan, view_plan
         assert "ix_review_support_open" in flags_plan, flags_plan
+        assert any(
+            "Index Cond" in line and "fact_id" in line
+            for line in flags_plan.splitlines()
+        ), flags_plan
         with pytest.raises(
             RuntimeError,
             match="D180 review support index requires an online migration.*offline --sql",
         ):
             command.downgrade(config=config, revision="p9_76_0097:p9_75_0096", sql=True)
+        # The downgrade drops only its own index, never another object that
+        # took the name, and tolerates the index being gone already.
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP INDEX public.ix_review_support_open")
+            connection.exec_driver_sql(
+                "CREATE INDEX ix_review_support_open ON public.review_queue (status)"
+            )
+        with pytest.raises(RuntimeError, match="belongs to a different object"):
+            command.downgrade(config=config, revision="p9_75_0096")
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP INDEX public.ix_review_support_open")
+        command.downgrade(config=config, revision="p9_75_0096")
+        command.upgrade(config=config, revision="head")
         command.downgrade(config=config, revision="p9_75_0096")
         with engine.connect() as connection:
             assert connection.execute(definition).all() == []

@@ -126,11 +126,14 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop the index concurrently."""
+    """Drop the index concurrently, refusing a foreign object with its name."""
     context = op.get_context()
     if context.as_sql:
         raise RuntimeError(_OFFLINE_REFUSAL)
+    connection = op.get_bind()
     with context.autocommit_block():
-        op.get_bind().exec_driver_sql(
-            f"DROP INDEX CONCURRENTLY IF EXISTS public.{_NAME}"
-        )
+        existing = _index(connection=connection)
+        if existing is None:
+            return
+        _verify_shape(row=existing, table_oid=_plain_table_oid(connection=connection))
+        connection.exec_driver_sql(f"DROP INDEX CONCURRENTLY public.{_NAME}")
