@@ -399,7 +399,7 @@ shapes and are listed for completeness.
 | `selectedMemoryChoices:documents`, `claims` | bounded | these resolve the labels of filters saved on the documents tab (tags, read from the tag registry) and on the claims tab (a document, read from `documents_live`); a constant ID array reaches both by key (§2.1) | bounded | — | — |
 | `selectedMemoryChoices:relations:*` | grows | constant fact IDs reach the fact arms, but each fact's evidence check builds the claim union (§2.2) | bounded | `aa12eb1e` | view shape |
 | `itemDetail:document` (T4) | grows | `evidence_lineage` computes every fact's visibility (§2.2), plus survivor and view work | unverified hypothesis: grows with the document only if the endpoints' survivor checks and the evidence counts of hub facts linked from the document are bounded too (§2.2) | `aa12eb1e`, `0487689d`, `853e1e5b`, `2e7b8248` | view shape, config, stored values |
-| `itemDetail:claim` | grows | a lookup by claim ID computes `document_versions_visible` whole (§2.1); its facts pay the claim union | expected bounded; verified on data in `0487689d` | `0487689d`, `aa12eb1e` | config, view shape |
+| `itemDetail:claim` | grows | a lookup by claim ID computes `document_versions_visible` whole (§2.1); its facts pay the claim union | expected bounded; to be verified on data in `0487689d` | `0487689d`, `aa12eb1e` | config, view shape |
 | `itemDetail:entity` (T3) | grows | every part filters on a survivor; counts and documents are hub aggregates; the claims join computes `document_versions_visible` whole | grows with a hub's page order unless indexed per member (§2.3) | `853e1e5b`, `b1f733ee`, `0487689d`, `aa12eb1e` | stored values, config, view shape |
 | `itemDetail:observation\|relation` | grows | in the Brain plans every fact's detail, even a small fact's, computes the claim union; a hub fact's evidence lists and counts also read all of its evidence | bounded only once the evidence lists are served in indexed pages and the counts are stored; stored counts alone leave the hub-sized lists | `aa12eb1e`, `2e7b8248`, `9d3534d6`, `4eb3ef75` | view shape, stored value, paging, index |
 | `passageText:claim-chunk` | bounded | fetches one chunk body by key | bounded | — | — |
@@ -437,8 +437,10 @@ shapes and are listed for completeness.
 | `POST /readiness` | grows with forget history | inspects the versions named in the request, but checks them against `forgets.version_ids` with an overlap no index serves (`spine/readiness.py:571`) | `9d3534d6` |
 | `GET /forgets` | grows | unpaged (known, design §7.1) | `9d3534d6` |
 | `GET /documents` | default bounded except under archive skew; a rare status grows | the order index supplies the default but includes archived documents, which the default hides; the newest-version status is computed per row | `3a07bca8` |
-| `GET /query/saved` | grows with the saved-query registry | returns every matching saved query without a page (`surfaces/query_sandbox/saved_queries.py:849`); the registry grows with saved queries, not with documents | `9d3534d6` |
-| Bounded: `/chunks/adjacent` (both forms), `/query/space*`, `GET /query/saved/{namespace}/{name}`, `GET /forgets/{id}`, `GET /tags`, `GET /identity/merges`, `GET /operations` | bounded | keyed, a registry, or keyset over an index; running a saved query executes its own SQL, classified in §5 | — |
+| `GET /query/saved` | grows with the saved-query registry | returns every matching saved query without a page (`surfaces/query_sandbox/saved_queries.py:849`); the registry grows with saved queries, not with documents, up to its quota of 1,000 identities per deployment with 50 versions each (`saved_queries.py:52`) | `9d3534d6` |
+| `GET /processing-layers`, `GET /operations`, `GET /deployment` | grows with archived processing gaps | all three use the same layer-state check, `_OPEN_GAP_EXISTS` (`spine/processing_layers.py:1434`). Its partial index includes the open gaps of archived documents, which are kept for unarchive, and the probe drops them only after the join, so an enabled layer with many archived gaps and no live one reads all of them | `212997aa` |
+| `GET /identity/merges` | grows under reversal skew | `ix_merge_events_recent` orders every event; the page drops reversal rows with `NOT EXISTS` before filling (`spine/identity_surface.py:238`), so a run of reversals ahead of the first forward merge is read row by row | `212997aa` |
+| Bounded: `/chunks/adjacent` (both forms), `/query/space*`, `GET /query/saved/{namespace}/{name}`, `GET /forgets/{id}`, `GET /tags` | bounded | keyed, a registry, or keyset over an index; running a saved query executes its own SQL, classified in §5 | — |
 
 ## 5. Documented examples
 
@@ -497,9 +499,15 @@ The ask-about-the-past example is also incorrect (`c696af9d`).
    §3 and §4. Each fix measures how much whole-view work it removes.
    Then the cheap index fixes that bound the default lists: `4eb3ef75` and
    `dbc2abc5`. (UMC #1648, for ticket `3af5383a`, already bound the
-   documents list.)
+   documents list's default order, except under archive skew.)
+   `deployment_id` is being dropped from the engine's data tables
+   (Board `fd73567a`, release 0.23.0; one deployment per database, D68).
+   Once it is gone, indexes lead with their real key, and UMC #1648's
+   deployment bindings are removed with it. The fixes here add no
+   `deployment_id` column or index key.
 2. The stored values, each after a short design under D180 §5.2:
-   - the survivor mapping (`853e1e5b`, owned by the #820 work);
+   - the survivor mapping (`853e1e5b`, owned by the #820 work), then the
+     reads of one merge group that still scan the whole group (`cbfbdbf1`);
    - entity counts (`b1f733ee`, for T3 and the entity list);
    - fact evidence statistics (`2e7b8248`, for T2).
 3. The rest, by user impact:
