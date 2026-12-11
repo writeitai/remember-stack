@@ -131,8 +131,9 @@ Concrete examples from the current definitions:
   by probing `review_queue` through a JSON field (line 288).
 - **Mentions** resolve each mention's survivor through a lateral merge walk
   (`p9_65_0086_key_mention_survivor.py`, line 35).
-- Every lineage-derived row joins back to `spine.documents` and its current
-  version and ready representation (the D48 template, open query space §3.3).
+- Every lineage-derived row joins back to `spine.documents` to check that
+  its lineage survives, and current content also to its current version and
+  ready representation (the D48 template, open query space §3.3).
 
 Each of these is fine when the query touches a few rows. The problem starts
 when a query **sorts or filters on such a value**. "Entities by most
@@ -490,7 +491,9 @@ changes.
 |---|---|---|
 | D89 | "Application code may not reconstruct evidence counts or review state" is clarified: engine-maintained stored values under D180's contract are part of the single authority. | Retained operations read `memory_v1`; no second authority in application code. |
 | D149 | Read-time demand pruning is no longer the scaling strategy for values that reads sort, filter or join on; those are stored. Its forward and reverse redirect walks are marked as the execution of the time; a growing merge expansion must still do work proportional to the page. | Pruning unrequested statistics stays a valid optimization; request embedding reuse is unchanged. |
-| Effective time and section references design (D140 historical belief check) | Where a fact's surviving evidence lineages grow with the deployment, how the check executes falls under D180. | Its eligibility and clock semantics. |
+| Effective time and section references design (D140 historical belief check, filter-only document walk) | Where a fact's surviving evidence lineages grow with the deployment, how the check executes falls under D180; the capped filter-only walk is shipped execution, and a supported filter reaches rare matches through a direct access path. | Its eligibility and clock semantics; the pinned belief instant, the immutable candidate order and the cursor. |
+| Open query space design (bound two-layer examples) | The RIGHT query, predicate discovery, divergence and full audit trail are known growth defects until bounded forms replace them. | The four lessons the examples teach. |
+| Archive and forget design §3.5 (forget list) | `GET /forgets` gains a page. | The forget record and its statuses. |
 | D153 | The rejection of persisted activity flags and visibility projections and demand-prunable read-time counts no longer bind where a supported read's work would grow; stored values are allowed and expected under D180's contract. | Shared eligibility, provenance order, the endpoint rule, the accepted partition-probe overhead (it grows with a deployment's age, not its size), the ban on guessed time bounds and all correctness boundaries. |
 | D163 | The per-row recursive survivor walk for each stored endpoint is replaced by a stored survivor mapping under D180's contract. | Evidence-first eligibility, endpoint semantics, deployment-keyed lookups. |
 | Open query space design §3.3 and §9 gate 4 | The "Counts" row and the stored support-state rule now permit stored values under D180's contract, maintained with every queue change and every archive or unarchive (D159); a value that can drift stays forbidden. | D41/D48/D54/D159 semantics, the view surface and manifest rules. |

@@ -242,7 +242,9 @@ growth defect under [D180](../../decisions.md#d180-reads-do-work-proportional-to
 - the work is bounded by the candidates the read admits, not by the
   deployment: each candidate's survivor comes from a stored survivor mapping
   maintained under D180's contract, and provenance is checked once per
-  candidate entity, not once per edge endpoint;
+  candidate entity, not once per edge endpoint, with work per candidate
+  bounded however large its merge cluster is (shared retrieval eligibility
+  §4.1);
 - membership is exactly the D48 surviving-provenance rule, unchanged.
 
 The one-hop read cannot stop itself after a work budget, so it begins with a

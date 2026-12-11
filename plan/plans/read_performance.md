@@ -59,8 +59,13 @@ are among them: the SQL guide's deployment-ID probes
 examples that aggregate the whole deployment (facts grouped by predicate,
 facts whose newest testimony disagrees, the open query space design's RIGHT
 query) are rewritten to a bounded scope, in the docs, `describe_query_space`'s
-worked examples and the open query space design together; `GET /forgets`
-gains a page. The first stored value
+worked examples and the open query space design together, each bounding
+evidence selection and ranking before its final limit; the full audit trail
+pages one fact's evidence; the shipped `examples.claims_as_of` stops counting
+unknown-precision claims across the whole deployment; `GET /forgets` gains a
+page (archive and forget design §3.5). These are rule 0 defects: they stay
+on this list, with a ticket, even if a fixture happens to pass the numeric
+gate. The first stored value
 also brings the reconciliation task of design §5.2. Each stored value's view
 switch follows design §5.2's upgrade rule: with the trigger in the same
 release, or, for application-side maintenance, in the next release, whose

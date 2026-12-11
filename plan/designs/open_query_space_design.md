@@ -1331,11 +1331,14 @@ boundary, and claims do not answer current truth.
 The bound two-layer example set teaches the four lessons below. Under
 [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) every example does work proportional to its page. As written, the
 RIGHT query, predicate discovery and two-layer divergence read the whole
-deployment, so they are known violations of D180's growth test until their
-fix replaces them with bounded forms (one subject entity and a page limit)
-here, on the docs site and in `describe_query_space`'s worked examples
-together; a deployment-wide predicate vocabulary with counts is a stored
-value under D180 rule 2. The WRONG query shows a wrong answer and is not a
+deployment, and the full audit trail reads every piece of evidence of one
+fact, whose evidence set grows with the deployment. All four are known
+growth defects until their fix replaces them with bounded forms here, on
+the docs site and in `describe_query_space`'s worked examples together:
+evidence selection and ranking bounded before the final limit (one subject
+entity, a bounded slice of each fact's evidence, a page limit), not a limit
+applied after the whole set is ranked. A deployment-wide predicate
+vocabulary with counts is a stored value under D180 rule 2. The WRONG query shows a wrong answer and is not a
 supported read.
 
 **Contrast pair.** This is the WRONG current-truth query because a claim's

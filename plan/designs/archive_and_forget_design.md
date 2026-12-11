@@ -306,7 +306,10 @@ CREATE INDEX ix_forgets_content ON forgets USING gin (content_hashes);
 Sweep locators retain only IDs, content hashes and opaque keys. The record also holds sweep
 progress and paths for the authored-redaction wait. It is the only forget state.
 `GET /forgets` and `GET /forgets/{forget_id}` return records, and
-`remember forget list|status` shows them.
+`remember forget list|status` shows them. `GET /forgets` returns every
+record of the deployment, so its work grows with the deployment's history;
+under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) it gains a page (a `limit` and an opaque cursor in a stable
+order, newest first), and the unpaged list is a known violation until then.
 
 ### 3.6 Re-ingest guard and adding a document back
 

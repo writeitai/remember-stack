@@ -8551,8 +8551,10 @@ must qualify before advertising chargeable evidence.
 > of persisted activity flags and visibility projections ("this evidence does
 > not justify that state"), and demand-prunable read-time counts. D180
 > supplies the atomic maintenance contract such stored values need and makes
-> them the expected remedy. Shared eligibility, the provenance order, the
-> endpoint rule, the accepted partition-probe overhead, the ban on guessed
+> them the expected remedy. The provenance probe order below describes the
+> authority check's semantics; where its execution would grow with a merge
+> cluster, D180 bounds the work per candidate. Shared eligibility, the
+> provenance order as semantics, the endpoint rule, the accepted partition-probe overhead, the ban on guessed
 > time bounds and every correctness boundary below stay binding.
 
 > [D161](#d161-release-corpus-read-transactions-before-object-io-and-retry-contended-migrations)
@@ -11279,8 +11281,10 @@ flags, read-time counts) and D163 (the per-row survivor walk), marked in
 their entries; reconciles open query space §3.3 and §9 gate 4, P1 search
 §8.2, §8.6 and §8.7, shared retrieval eligibility §3, §4.1, §4.3 and §8, the
 P2 graph design's survivor closure, provenance and one-hop guard, the D140
-design's historical belief check, the registries design's redirect rule and
-document inventory §4 in place.
+design's historical belief check and filter-only document walk, the open
+query space design's bound examples, the archive and forget design's forget
+list, the registries design's redirect rule and document inventory §4 in
+place.
 **Design.** [Read performance](plan/designs/read_performance_design.md).
 **Analysis.** [Why reads must do work proportional to the page](plan/analysis/read_performance_growth_policy.md).
 **Delivery.** [Plan](plan/plans/read_performance.md).
@@ -11335,8 +11339,8 @@ query, so the fix belongs in the engine.
    nightly and as a release gate; pull requests that change read paths run
    the growth gate on a smaller pair, ten times apart.
 6. In production the engine recognises catalog patterns by the executor's
-   statement hash (SQL), namespace and name (saved queries) or route (HTTP
-   reads, including the assured operations), and logs a coded ERROR when a pattern's hourly p95, as one
+   statement hash (SQL), namespace and name (saved queries) or route (other
+   HTTP reads, including the assured operations), and logs a coded ERROR when a pattern's hourly p95, as one
    engine process observes it for a deployment, exceeds 2,500 ms. The WriteIt
    Brain checks stay the post-release smoke test.
 7. Review checks new reads and schema changes against rules 0–2

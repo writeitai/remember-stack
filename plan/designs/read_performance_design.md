@@ -325,10 +325,12 @@ is JSON. Each entry has:
 | `id` | Stable pattern ID: `console.<builder>:<variant>`, `operation.<name>:<variant>` (an assured operation), `api.<route>:<variant>` (another HTTP read, named by its route's endpoint name) or `example.<name>`. A next-page entry appends `:page2`. |
 | `kind` | `sql`, `http` or `saved_query` |
 | `sql`, `parameters` | for `sql`: the exact statement and its parameter list |
+| `options` | for `sql` and `saved_query`: the execution options the request passes outside the statement, such as `max_rows` |
 | `method`, `route`, `path`, `query`, `body` | for `http`: the HTTP method, the route template (an assured operation is `POST /operations/{name}`), and the values of its path parameters, query parameters and JSON body, each where the route expects them |
 | `saved_query`, `parameters` | for `saved_query`: the example's name and parameters |
 | `next_page_of`, `page_by`, `page_size` | for a next-page entry: the first-page entry, the ID column that, with `sort_key`, continues the list, and the number of rows a page shows (the console fetches one more as lookahead) |
 | `expect` | `rows` (at least one row or item), `more` (a list whose first page has its lookahead row, so a next page exists) or `empty` (a term that matches nothing) |
+| `boundaries` | the boundaries the result may disclose (a row cap, a truncation, a work-budget stop, `ann_scan_bound`); default none |
 
 A parameter or argument is either a literal or `{"role": "<name>"}`: a
 representative row the synthetic dataset supplies (§8.2), such as
@@ -433,7 +435,7 @@ reviewed generator change.
 | `typical_entity` | mentioned in one document |
 | `merged_entity` | merged into `hub_entity` through a chain of three redirects |
 | `hub_observation` | an observation about `hub_entity` with evidence from 1% of documents |
-| `relation`, `predicate` | the most recently ingested relation of `hub_entity`, and its predicate, one of 100 |
+| `relation`, `predicate` | the most recently ingested relation of `hub_entity`, and its predicate, one of 100; the console's predicate filter takes a relation's ID, so its entries bind `relation` |
 | `tags` | two of 60 tags (the Brain has 7; 60 lets the tag list have a next page) |
 | `claim`, `chunk` | the first claim of `heaviest_document`, and its chunk |
 | `today` | a fixed instant after all synthetic data |
@@ -479,7 +481,8 @@ growth with size (partition-probe overhead is outside this design, §14).
 **Checks.** The generator records the row count and a checksum of every
 base table it writes. The expected values for each size are checked in; a
 run that differs fails, so nondeterminism or an unreviewed generator change
-cannot pass silently. Every role resolves to exactly one row.
+cannot pass silently. Every role resolves to one value of its expected
+shape: one row's ID, two tags for `tags`, an instant for `today`.
 
 ### 8.3 What is measured
 
@@ -488,13 +491,16 @@ the package, because they compose adapters. The harness runs each pattern
 through the production code path: `QuerySandboxExecutor` for SQL, the
 open-query facade's `run_saved_query` for saved queries (so registry
 resolution and stored limits are part of the read), both with the
-deployment-bound query role, and the engine's HTTP API, called in process
-with the entry's method, route, parameters and body as the SDKs and the CLI
-call it, for `http` entries, with the deterministic test embedder. The measurement
+deployment-bound query role and the entry's `options`, and the engine's
+HTTP API, called in process with the entry's method, route, parameters and
+body as the SDKs and the CLI call it, for `http` entries, with the
+deterministic test embedder. The measurement
 server runs nothing else.
 
 - **Outcome.** Before a run counts, its result must be the expected one: a
-  successful result with rows as the entry's `expect` says, and for a
+  successful result with rows as the entry's `expect` says, disclosing no
+  boundary the entry's `boundaries` does not list (a read that stops early
+  returns less work and must not pass as a fast one), and for a
   next-page entry a page whose first row is the first page's lookahead row
   (on the static fixture nothing moves between the two reads, so any other
   first row means the continuation skipped or repeated rows). A
@@ -584,20 +590,21 @@ is fixed in that pull request. A new pattern must pass.
 | Release | reference pair; growth and time gates | the release workflow's publish jobs depend on a job that takes the newest completed reference run on the release's `source_sha` or on an ancestor of it with no read-affecting path changed since. That run must have passed; an older pass never overrides a newer failure. Without such a run, the job runs the reference pair on `source_sha` |
 
 Read-affecting paths are one rule in `.github/ci/changed-scope.sh`, shared by
-the pull-request selection and the release check: any change under
-`src/rememberstack/` except `workers/`, `llm/` and `eval/` (ingestion, model
-calls and evaluation, which compose no read); the shared package
-`src/remember/`, whose modules (such as `retrieval.py`'s default candidate
-depth and database budget) the engine's reads use; the dependency inputs
-(`pyproject.toml`, `uv.lock`), since libraries such as `pglast` produce the SQL
-the sandbox runs; the PostgreSQL image and server configuration
-(`Dockerfile.postgres`, `.github/ci/start-postgres.sh`); the docs
-site's pages with runnable reads; the catalog, the generator and the harness.
-A directory rule rather than a list of modules, because every SQL-composing
-module a supported read runs (query space, eligibility, tags, processing
-layers, graph SQL, operation dispatch, the P1 adapters) lives inside it, and a
-new one is covered without anyone remembering to add it. The cost is that the
-pull-request job also runs on engine changes that cannot affect a read.
+the pull-request selection and the release check: any change under `src/`
+except `src/tests/` (the engine and the shared package `src/remember/`,
+whose modules such as `retrieval.py`'s default candidate depth and database
+budget the engine's reads use); the dependency inputs (`pyproject.toml`,
+`uv.lock`), since libraries such as `pglast` produce the SQL the sandbox
+runs; the PostgreSQL image and server configuration (`Dockerfile.postgres`,
+`.github/ci/start-postgres.sh`); the docs site's pages with runnable reads;
+the catalog, the generator and the harness. A whole-source rule rather than
+a list of modules: supported reads reach into many packages (query space,
+eligibility, tags, processing layers, graph SQL, operation dispatch, the P1
+adapters, and even worker modules, whose version constants the readiness
+read selects on), three review rounds each found another one a list had
+missed, and a new module is covered without anyone remembering to add it.
+The cost is that the pull-request job also runs on source changes that
+cannot affect a read.
 
 The repository is public, so its jobs run on GitHub-hosted runners (free for
 public repositories; the writeitai self-hosted pool refuses them). The
@@ -622,15 +629,19 @@ watches the same patterns:
   term that matches nothing and one that matches most rows) form one
   telemetry group, named by the smallest entry ID among them. A
   saved query is recognised by its namespace and name where the open-query
-  facade runs it. An HTTP read is recognised by its route, so its variants
+  facade runs it. Both keep these keys when they arrive over HTTP
+  (`/query/sql`, `/query/saved/...`), so other SQL sent to the same route
+  never joins a catalog group. Any other HTTP read is recognised by its
+  route, so its variants
   form one group: `operation.<name>` for an assured operation,
   `api.<route>` for any other. No SQL text or parameter value is kept or
   sent.
 - **Summary.** Each engine process keeps, per deployment and group, two
   counters for the current hour: reads, and reads slower than 2,500 ms. SQL
-  reads use the existing `elapsed_ms` of each `QueryResult/v1`; HTTP reads,
-  which report no elapsed time today, are timed where their route handles
-  the request.
+  reads use the existing `elapsed_ms` of each `QueryResult/v1`; saved
+  queries are timed by the facade's wall time, which includes registry
+  resolution as the harness measures it; other HTTP reads, which report no
+  elapsed time today, are timed where their route handles the request.
   The nearest-rank p95 exceeds 2,500 ms exactly when more than 5% of the
   hour's reads do.
 - **Alert.** When the hour closes, each over-budget deployment and group
