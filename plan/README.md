@@ -87,6 +87,10 @@ and relies on D166's periodic convergence to merge late; see its
 [2026-12-07 before/after evaluation](analysis/d166_d167_before_after_evaluation_20261206.md)
 measures both changes on LoCoMo `conv-42` and on a private brain corpus.
 
+For how reads resolve merged entities to their survivors, see
+[D181 stored entity survivors](designs/entity_survivor_mapping_design.md) and the
+[indexed membership analysis](analysis/indexed_current_entity_membership.md).
+
 For conversational anaphora and question-affirmation resolution across dialogue turns,
 see [D131 cross-turn conversational anaphora extraction](designs/cross_turn_conversational_anaphora_extraction_design.md)
 and the [analysis](analysis/cross_turn_conversational_anaphora_analysis.md).

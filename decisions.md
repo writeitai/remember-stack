@@ -8319,8 +8319,9 @@ lists the attributes; the observability docs describe them.
 > time under D180's contract. The forward and reverse merge-redirect walks
 > below describe the execution shipped at the time; under D180 a merge
 > expansion whose size grows with the deployment must still do work
-> proportional to the page, for example from a stored survivor mapping.
-> Request embedding reuse is unchanged.
+> proportional to the page, for example from a stored survivor mapping
+> ([D181](#d181-entity-survivors-are-stored-at-write-time) stores
+> it). Request embedding reuse is unchanged.
 
 **D168 amendment (2026-12-01).** A receipt held until its read releases its
 session has not failed when its vector is cached; if it then cannot be
@@ -9234,6 +9235,9 @@ file and images to restore and restart. Follow the
 > under D180; a stored survivor mapping maintained under D180's contract
 > replaces the walk. Evidence-first eligibility, the endpoint semantics and
 > keying every lookup by deployment and entity ID stay binding.
+> [D181](#d181-entity-survivors-are-stored-at-write-time) is that
+> mapping: `v_memory_entity_survivor` reads stored survivors, and the reverse
+> member walks of scoped retrieval read the same view.
 
 **Status:** accepted; implemented. **Date:** 2026-11-27.
 **Amends:** D153's physical fact path.
@@ -9421,6 +9425,12 @@ amendment.
 > [Design §6](plan/designs/object_store_unavailable_design.md#6-ingest-after-a-commit-refused-originals-and-retries)
 
 ## D166. Periodic identity convergence decided by Jev with a pair decision log
+
+> **§12 relied on by [D181](#d181-entity-survivors-are-stored-at-write-time) (2026-12-11).**
+> The stored survivor mapping stays exact under overlapping forget sweeps
+> because forget's entity lock pass locks the redirect chain of every entity a
+> sweep retires. A change to that pass, or to how a sweep chooses the
+> entities it retires, must keep that property.
 
 > **Superseded in part by [D172](#d172-same-name-pairs-their-own-merge-bar-no-hub-guard-one-order-to-refuse) (2026-12-08).**
 > This entry gives every pair one merge bar, refuses any pair whose two roots
@@ -11381,3 +11391,92 @@ exposes the stored value it needs. The
 reference job runs on GitHub-hosted runners because the repository is public;
 if it does not fit, a larger runner is an owner decision and the scale is not
 reduced.
+
+## D181. Entity survivors are stored at write time
+
+**Date.** 2026-12-11. **Status.** Accepted on reviewed merge. **Authority.**
+D180 rule 0 (owner-approved read-performance policy, 2026-12-11).
+**Amends.** D163 (its per-row survivor walk and reverse member walks are
+replaced; marked in its entry). Relies on D166 §12's forget lock pass,
+unchanged (marked in its entry). Reconciles shared retrieval eligibility
+§4.1 and §4.3, the P2 graph design's survivor map, P1 search's entity
+membership, the registries design's redirect rule and the read performance
+design's §15 in place.
+**Design.** [Stored entity survivors](plan/designs/entity_survivor_mapping_design.md).
+**Analysis.** [Indexed entity membership](plan/analysis/indexed_current_entity_membership.md).
+**Delivery.** [Read performance plan, step 3](plan/plans/read_performance.md#step-3--fixes).
+
+**Context.** A merge never rewrites stored entity IDs (D21): the absorbed
+entity gets a redirect, and readers follow the redirect chain to the
+survivor. `v_memory_entity_survivor` walked that chain recursively for every
+row a `memory_v1` view returns, and scoped retrieval, `entities_current` and
+the graph node view walked the redirect index backwards from a survivor to
+find its members. No index holds the result of a walk, so a read that filters
+or joins on a survivor column had to walk every row of the deployment; under
+D180 rule 0 that is a defect now. Draft PR #820 had proposed storing the
+survivor but recommended waiting for a measured budget miss; D180 replaced
+that trigger.
+
+**Decision.**
+
+1. A private table `entity_survivors (deployment_id, member_entity_id,
+   terminal_entity_id)` holds one row for each entity whose redirect chain
+   ends in a terminal entity, a terminal naming itself, keyed by entity and
+   indexed by terminal, with same-deployment foreign keys. Entities in a
+   redirect cycle have no row, exactly as the walk gives them no survivor.
+2. Row triggers on `entities` (a changed `merged_into`, or a new entity)
+   recompute the changed entity's subtree from the redirects in the
+   same transaction, so every writer, including a previous release, keeps it
+   exact. One set of private SQL functions is the only derivation, used by
+   the triggers, the backfill and the reconciliation.
+3. Merges and un-merges exclude every other redirect change through the
+   exclusive identity epoch. Forget sweeps, which only clear redirects and
+   can run together, already lock the old redirect chain of every entity they
+   retire in their existing ordered lock pass, so overlapping sweeps on one
+   chain run one after the other. Every redirect writer runs at `READ
+   COMMITTED` (the sweep now forces it, as merges and un-merges already do),
+   and the trigger refuses any other level. Only the engine writes
+   redirects; other writes are unsupported and are repaired by the
+   reconciliation.
+4. `v_memory_entity_survivor` becomes a plain read of the table. Its
+   columns, meaning and grants are unchanged; both lookup directions, and
+   joins from facts and mentions, become index probes. Scoped retrieval's member sets, `memory_v1.entities_current` and
+   the graph node view read the same view instead of walking, and the graph
+   catalog repair replays and checks that definition.
+5. The migration installs the table and triggers, backfills every
+   deployment in short batches that each hold the identity epoch exclusive
+   like a merge, within D161's lock budget, each step its own revision. The
+   last revision waits for every snapshot that could predate the backfill
+   to end, then switches the views. No reader carries a fallback to the walk. A previous-release
+   `ops inspect` fails on the new stage label until it is replaced, as
+   for D165; returning to the previous release starts with the downgrade.
+6. A new periodic stage, `reconcile_stored_values`, runs daily per
+   deployment and keeps a week of future runs seeded. It is D180 §5.2.3's
+   reconciliation for every stored value; the survivor reconciler is the
+   first. It compares each batch with the redirects in one statement,
+   repairs only real differences under the exclusive identity epoch, and
+   logs `stored_value_drift` with the batch's count, never an entity ID,
+   before the repair commits.
+
+**Alternatives.** Keep the walk (a survivor filter can never use an index).
+Rewrite only the statements (fewer repeated walks, still no index for a
+survivor filter). Store members only and add the terminals from `entities`
+through a `UNION ALL` (PostgreSQL cannot probe such a view from a join, so a
+page of one fact read every terminal). A survivor column on every entity row
+(rewrites full entity rows). Canonical endpoints on fact rows (a merge rewrites every fact
+of the absorbed side; D180 §5.1 prefers bounded maintenance). A materialized
+view (refresh lag breaks D48). Maintenance in application code (a previous
+release would write redirects without maintaining it during an upgrade).
+
+**Consequences.** Survivor lookups are index-served in both directions, and a
+read filtered by survivor does work proportional to the group instead of the
+deployment. A merge, un-merge or forget cut rewrites the rows of the subtree
+it moves, in its own transaction, and creating an entity writes its own row;
+nothing else pays. Facts and mentions keep
+their stored IDs, so reads of one group still grow with the group (a page of
+its facts orders every candidate of the group before the limit), and mentions
+filtered by survivor and the graph node view still grow with the deployment
+for other reasons; the design lists each pattern and axis, and those that fail
+D180's gates follow its known-violations rules. Changing the views'
+definitions rolls the query-space manifest hash; semantics do not change, so
+`memory_v1` stays.

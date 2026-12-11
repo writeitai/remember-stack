@@ -16,7 +16,8 @@ eligibility, ranking, finite budgets and D56 reuse semantics remain intact.
 > endpoints by a per-row recursive walk (§4.3), D180 now governs: a value
 > whose read-time computation would make a supported read grow with the
 > deployment is stored at write time under [read performance §5.2](read_performance_design.md#52-the-maintenance-contract), and those clauses say so in
-> place. Shared eligibility, the provenance order, endpoint semantics, the
+> place. [D181](entity_survivor_mapping_design.md) stores the survivor that
+> §4.3's endpoint lookups read. Shared eligibility, the provenance order, endpoint semantics, the
 > accepted partition-probe overhead (which grows with a deployment's age, not
 > its size), the ban on guessed time bounds and every correctness boundary
 > stay binding.
@@ -106,9 +107,10 @@ caller skip checks.
 
 ### 4.1 Entity provenance: constrain the existing probe chain
 
-The current D149 definition already walks reverse merge members, starts from
-unsuperseded decisions for those members, and checks the latest decision per
-mention. These semantics are retained. The defect is physical: the captured
+The D149 definition takes the reverse merge members of each candidate (walked
+at read time before [D181](entity_survivor_mapping_design.md#72-reverse-member-lookups),
+read from the stored survivor mapping since), starts from unsuperseded
+decisions for those members, and checks the latest decision per mention. These semantics are retained. The defect is physical: the captured
 `conv26/scoped-claims_and_sources_context/plan-004.json.gz` joins 3,701 decisions
 to 19 versions (70,301 pairs), probes chunk partitions by document for every
 pair, and joins the mention's own chunk last. Its document-bridge alternative
@@ -130,7 +132,7 @@ by the next, and uses a lookup boundary where needed to prevent reordering:
 
 | Probe | Key and existing access path |
 | --- | --- |
-| Terminal and reverse members | `entities` primary/unique entity keys; `ix_entities_redirect (merged_into)` |
+| Terminal and reverse members | `v_memory_entity_survivor` by survivor: one range of the stored mapping's terminal index, which holds the terminal and its members ([D181](../../decisions.md#d181-entity-survivors-are-stored-at-write-time)) |
 | Member's candidate decisions | `ix_resdec_entity_live (deployment_id, entity_id, mention_id) WHERE superseded_by IS NULL` |
 | Latest decision for that mention | `ix_resdec_live (mention_id) WHERE superseded_by IS NULL`, ordered among **all** matching decisions by `decided_at DESC, decision_id DESC`; not restricted to the candidate member |
 | Decision's mention | Partition primary-key prefix `mention_id`; check deployment |
@@ -296,7 +298,9 @@ nomination also need the inverse direction: begin from requested entities,
 without evaluating every current mention in the deployment. Its relation is:
 
 1. Requested visible survivor IDs under the operation's current-identity scope.
-2. Their reverse merge members through the existing `_SURVIVOR_SCOPE_BODY`.
+2. Their reverse merge members: the rows of `v_memory_entity_survivor` whose
+   survivor is a requested ID, read from the stored mapping
+   ([D181](entity_survivor_mapping_design.md#72-reverse-member-lookups)).
 3. Candidate decisions through `ix_resdec_entity_live`.
 4. Latest unsuperseded decision across **all** decisions of each mention through
    `ix_resdec_live`, including decisions moved to another entity.
@@ -449,20 +453,15 @@ by deployment and chunk ID with a matching document inside the probe.
 
 Resolve each stored endpoint in its own `LATERAL (... OFFSET 0)` lookup
 of `v_memory_entity_survivor`. The fact's deployment and stored subject ID
-bind the seed. A relation supplies its stored object ID for the second
-lookup. The view exposes the seed's deployment and entity ID directly.
-At each redirect, use a fenced point lookup on the seed deployment and
-the previous row's `merged_into` ID. Recursive `UNION` deduplicates
-`(entity_id, merged_into)` pairs, and only a row with `merged_into IS NULL`
-yields a survivor. The recursive term reads at most one input row per
-iteration. A walk starts with one seed, and its unique redirect target can
-produce at most one row for the next iteration. Making that bound explicit
-keeps the planner from costing each iteration as multiple point lookups.
-Missing seeds, dangling targets, cycles and foreign hops yield no survivor.
-`v_graph_survivor` projects this same walk in its
-existing two-column shape. This per-row recursive walk is the shipped
-execution; under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment) (amending D163) a stored survivor mapping, maintained
-under D180's contract with these same semantics, replaces it. Apply the shared `entities_current` check to the
+bind the lookup; a relation supplies its stored object ID for the second
+lookup. The view reads the stored survivor mapping of
+[D181](entity_survivor_mapping_design.md#71-the-survivor-view): every
+endpoint's survivor, its own when it has no redirect, is one primary-key
+probe of `entity_survivors`, maintained in every redirect's own transaction. Missing
+seeds, dangling targets, cycles and foreign hops yield no survivor, exactly
+as the per-row recursive walk this replaces (D163's shipped execution, now
+the test oracle). `v_graph_survivor` projects the same view in its existing
+two-column shape. Apply the shared `entities_current` check to the
 resolved endpoints as above.
 
 #### Evidence-driven D140 time gate
@@ -608,6 +607,9 @@ D56 remains unchanged. A schema/read-path migration does not authorize a
 paid rebuild or relabeling existing ingestion metadata.
 
 ### 6.1 D163 migration
+
+*Historical: the migration D163 shipped. [D181](entity_survivor_mapping_design.md#10-installing-it)
+later replaced the survivor view's walk with the stored mapping.*
 
 Start from the deployed archive-aware `p9_55_0076` schema. Use separate
 Alembic revisions in the following upgrade order.

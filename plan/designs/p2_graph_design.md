@@ -135,8 +135,9 @@ surface.
 
 D98 drops the six legacy `v_graph_entities`, `v_graph_documents`,
 `v_graph_relates`, `v_graph_mentioned_in`, `v_graph_crossref`, and
-`v_graph_is_document` snapshot-export views. The proposed D163 amendment
-puts the shared forward merge walk in `v_memory_entity_survivor`.
+`v_graph_is_document` snapshot-export views. D163 puts the shared forward
+merge resolution in `v_memory_entity_survivor`, which reads the stored
+survivor mapping of [D181](entity_survivor_mapping_design.md).
 `v_graph_survivor` is its two-column private projection.
 [D163 fact-path design](shared_retrieval_eligibility_design.md#43-facts-one-source-qualified-projection-one-endpoint-rule)
 
@@ -219,12 +220,13 @@ bounded server-side result fold together must:
    as the canonical helper.
 
 The private entity node view starts with one indexed `deployments` row and
-enters a deployment-correlated lateral subquery. Inside that bound it computes
-the recursive survivor closure and materializes the
-`(entity_id, survivor_entity_id)` map and survivor provenance once per view
-expansion, then semi-joins active registry entities to that keyset. Every
-entity, resolution-event, mention, chunk, and document branch filters the
-outer deployment before either materialization fence; the CTE copies no
+enters a deployment-correlated lateral subquery. Inside that bound it reads
+the `(entity_id, survivor_entity_id)` map from the stored survivor mapping
+([D181](entity_survivor_mapping_design.md#72-reverse-member-lookups)), not a
+recursive closure, and materializes that map and survivor provenance once per
+view expansion, then semi-joins active registry entities to that keyset.
+Every entity, resolution-event, mention, chunk, and document branch filters
+the outer deployment before either materialization fence; the CTE copies no
 durable rows. That shape was chosen over two rejected ones: a correlated
 provenance `EXISTS` at each entity row, which repeats the provenance check
 for every candidate edge endpoint, and a corpus-wide
@@ -233,9 +235,11 @@ customer's query pay for every other deployment before its tenant filter
 applies.
 
 That is the shipped execution, not the contract. Both fences, the survivor
-closure and the survivor provenance built from the deployment's mentions and
+map and the survivor provenance built from the deployment's mentions and
 documents, are computed over the whole deployment on each read, which is a
-growth defect under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment). The contract is:
+growth defect under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment). D181 removes only the recursive walk; the
+remaining remedy is a stored liveness value under D180's contract, outside
+D181. The contract is:
 
 - membership is keyed by the deployment: no read touches another
   deployment's rows;
@@ -250,11 +254,13 @@ growth defect under [D180](../../decisions.md#d180-reads-do-work-proportional-to
 The one-hop read cannot stop itself after a work budget, so it begins with a
 separate static, indexed, tenant-and-anchor-first relational guard in
 the same read-only repeatable-read transaction. The guard expands the anchor's
-merge membership (read-time redirect expansion in the shipped execution;
-under [D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), where a merge cluster grows with the deployment, finding the
-members and probing their endpoints must do work proportional to the guard's
-`budget + 1` limit, not to the cluster, with the same membership, eligibility
-and truncation semantics), probes both raw relation endpoint indexes, counts temporal-
+merge membership (the rows of `v_memory_entity_survivor` whose survivor is the
+anchor, one range of the stored mapping's terminal index under
+[D181](entity_survivor_mapping_design.md#71-the-survivor-view); under
+[D180](../../decisions.md#d180-reads-do-work-proportional-to-the-page-not-to-the-deployment), where a merge cluster grows with the deployment, probing the
+members' endpoints must do work proportional to the guard's `budget + 1`
+limit, not to the cluster, with the same membership, eligibility and
+truncation semantics), probes both raw relation endpoint indexes, counts temporal-
 and-predicate-eligible candidate rows, and uses a `budget + 1` limit. Counting
 before the graph views remove missing provenance is deliberately conservative:
 those rows are still possible rewrite work. The graph role receives only the

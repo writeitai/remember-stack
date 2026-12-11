@@ -73,9 +73,10 @@ pattern actually fails. The first stored value
 also brings the reconciliation task of design §5.2. Each stored value's view
 switch follows design §5.2's upgrade rule: with the trigger in the same
 release, or, for application-side maintenance, in the next release, whose
-migration reruns the backfill as a catch-up before switching the view. Finishing draft PR #820
-(a stored survivor mapping for the per-row merge walk) belongs here, under
-rule 0 rather than its measured-miss trigger. Console statements that
+migration reruns the backfill as a catch-up before switching the view. The
+stored survivor mapping for the per-row merge walk ([D181](../designs/entity_survivor_mapping_design.md),
+finishing draft PR #820 under rule 0 rather than its measured-miss trigger)
+belongs here and brings that task: the `reconcile_stored_values` stage. Console statements that
 aggregate across the deployment themselves (the observation and entity
 sorts) follow design §7.4: the engine exposes the stored value, then UMC
 changes the statement.

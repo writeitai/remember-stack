@@ -1919,7 +1919,13 @@ exact attribution per call, the decision adds the capture.
 - **Forget's entity rows in one pass.** Before its first entity update — right after it
   collects the ids — the sweep locks every entity row it can update (the resolved
   entities, their `merged_into` ancestors and the exclusive entities) in one statement,
-  `ORDER BY entity_id FOR NO KEY UPDATE`; the epoch it holds keeps `merged_into` fixed.
+  `ORDER BY entity_id FOR NO KEY UPDATE`. The shared epoch it holds keeps merges and
+  un-merges out; another sweep can only clear redirects, and the ordered row locks
+  serialize two sweeps whose cuts lie on one chain. Every exclusive entity is a resolved
+  one, so the pass locks the redirect chain of every entity the sweep retires; D181's
+  stored survivor mapping relies on that
+  ([D181 §6.3](entity_survivor_mapping_design.md#63-the-rule-and-why-the-existing-locks-already-meet-it)),
+  and the sweep runs at `READ COMMITTED`.
   Its later updates (profile clears, retirements, renames) only re-lock rows it holds,
   so it never holds one root while waiting for another that the apply statement or the
   refresher, both ascending, holds.
