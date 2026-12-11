@@ -68,6 +68,14 @@ PUBLIC_SRF_NAMES: Final = frozenset(
 )
 SRF_INVOCATIONS_MAX: Final = 3
 
+#: §4.3: each memory_v1 view expands into a deep view tree, and PostgreSQL's
+#: planner memory grows with the number of views a statement joins (about
+#: 30 MB per view on PostgreSQL 18; 16 views take about 0.5 GB). The statement
+#: timeout bounds planning time but not this memory, and project databases
+#: share a server, so the gate caps the count. A CTE's views count again at
+#: each reference, because the planner may inline it at each one.
+VIEW_REFERENCES_MAX: Final = 16
+
 #: §4.3 caps the nomination calls and the body-fetch calls SEPARATELY, at three
 #: each. Counting them together would reject a statement that is inside both
 #: caps, which is a different (and stricter) rule than the one that was
@@ -1383,6 +1391,57 @@ def _star_target():  # noqa: ANN202
     return ResTarget(val=ColumnRef(fields=(A_Star(),)))
 
 
+def view_reference_count(statement: SelectStmt) -> int:
+    """Count the memory_v1 views a statement plans, expanding CTE references.
+
+    Each reference to a CTE adds the views of its body, so the count is an
+    upper bound whether PostgreSQL inlines the CTE or materializes it once. A
+    recursive CTE's reference to itself adds nothing.
+    """
+    bodies: dict[str, list[Node]] = {}
+
+    class _Bodies(Visitor):
+        def visit_CommonTableExpr(self, ancestors, node: CommonTableExpr):  # noqa: ANN001, ANN201
+            if node.ctequery is not None:
+                name = str(node.ctename or "").lower()
+                bodies.setdefault(name, []).append(node.ctequery)
+            return None
+
+    _Bodies()(statement)
+    expanded: dict[str, int] = {}
+
+    def count(node: Node, expanding: frozenset[str]) -> int:
+        class _Count(Visitor):
+            def __init__(self) -> None:
+                super().__init__()
+                self.total = 0
+
+            def visit_CommonTableExpr(self, ancestors, node):  # noqa: ANN001, ANN201
+                return Skip  # a body counts where it is referenced
+
+            def visit_RangeVar(self, ancestors, node: RangeVar):  # noqa: ANN001, ANN201
+                name = (node.relname or "").lower()
+                if node.schemaname is None and name in bodies:
+                    if name not in expanding:
+                        self.total += cte(name, expanding)
+                elif name in MEMORY_V1_VIEW_NAMES:
+                    self.total += 1
+                return None
+
+        counter = _Count()
+        counter(node)
+        return counter.total
+
+    def cte(name: str, expanding: frozenset[str]) -> int:
+        if name not in expanded:
+            expanded[name] = max(
+                count(body, expanding | {name}) for body in bodies[name]
+            )
+        return expanded[name]
+
+    return count(statement, frozenset())
+
+
 def validate_sql(
     sql: str, *, expected_schema_hash: str | None = None
 ) -> ValidatedQuery:
@@ -1411,6 +1470,12 @@ def validate_sql(
 
     gate = _AllowlistVisitor(cte_names=cte_names)
     gate(statement)
+    if view_reference_count(statement) > VIEW_REFERENCES_MAX:
+        raise _reject(
+            QueryErrorCode.QUOTA_EXCEEDED,
+            f"at most {VIEW_REFERENCES_MAX} view references per statement"
+            " (a CTE's views count at each reference)",
+        )
 
     placement = _SrfPlacementVisitor()
     placement(statement)
