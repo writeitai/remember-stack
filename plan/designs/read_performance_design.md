@@ -207,9 +207,12 @@ Three kinds of read-time computation remain:
   whose input cannot grow with the deployment: the rows of one document, the
   links of one claim.
 
-Any aggregate whose input can grow with the deployment (an entity's
-mentions, a fact's evidence lineages, a predicate's relations) is stored,
-whether it is displayed or used to sort, filter or join.
+Any aggregate whose input can grow with the deployment and whose result
+only writes change (an entity's mentions, a fact's evidence lineages) is
+stored, whether it is displayed or used to sort, filter or join. An
+aggregate that the statement clock can change without a write (a count of
+the facts current now) is not stored: it is evaluated with bounded work over
+the indexed temporal inputs of §5.1.
 
 ## 6. Rule 3 — `memory_v1` stays the contract and becomes thin
 

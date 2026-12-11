@@ -177,11 +177,11 @@ mentions is not.
 ## 4. Why the current stance fails
 
 The working rule so far was "measure first; build only when a real miss
-proves it". Draft PR #820, as first proposed ("Evaluate indexed entity
+proves it". PR #820, as first proposed ("Evaluate indexed entity
 membership for fact lookup"), stated it directly for a stored survivor
 mapping: keep the recursive lookup until "a representative profile or
-recurring database budget miss implicates membership". The draft has since
-been retitled to store the survivors at write time. D153's design rejects "persistent
+recurring database budget miss implicates membership". It merged instead
+as D181, which stores the survivors at write time. D153's design rejects "persistent
 activity flags" because "this evidence does not justify that state"
 ([shared retrieval eligibility §8](../designs/shared_retrieval_eligibility_design.md#8-economics-and-alternatives)).
 
@@ -221,7 +221,7 @@ allowed to act.
 | A cache in UMC in front of the console | Fixes only the console, not customers' agents, which query the same views. A stale cache entry is the same D48 problem. Rule 3 of `CLAUDE.md` also keeps correctness inside the engine. |
 | `security_barrier` or row-level security on the views | Irrelevant to growth, and deliberately not used (open query space §4.2): `security_barrier` blocks predicate pushdown, which would make every query slower. |
 | Drop the views and let callers read tables | Loses the compiled D41/D48/D54 rules and the public contract. Callers would re-derive visibility and get it wrong. |
-| **Store, at write time, every value that reads filter, sort or join on; keep the views and make them read the stored values** | **Chosen.** Writes are asynchronous pipeline work with no interactive deadline; reads are interactive under a 5-second deadline shared by people and agents. Moving the work to the write side puts it where time is cheap, and an index on the stored value makes the read proportional to the page. |
+| **Store, at write time, every value that reads filter, sort or join on; keep the views and make them read the stored values** | **Chosen.** Most writes are asynchronous pipeline work with no interactive deadline (archive and the first forget hide run in the request and pay the maintenance cost there, bounded by one document); reads are interactive under a 5-second deadline shared by people and agents. Moving the work to the write side puts it where time is cheap, and an index on the stored value makes the read proportional to the page. |
 
 ### 5.1 What "store at write time" must guarantee
 
@@ -298,7 +298,8 @@ read-only SQL; no engine can make every possible query fast. The list is:
    `facts_context`, `combined_context`) with representative arguments;
 3. the documented examples: the shipped `examples.*` saved queries and every
    runnable read the docs site shows (SQL statements and HTTP read
-   operations such as `search_documents`).
+   operations such as `search_documents`), except examples written to show a
+   rejection or a wrong answer.
 
 Customer SQL outside this list stays best effort under the query space's
 existing limits (§4.3: statement timeout, memory, temp and row caps).
@@ -532,12 +533,10 @@ changes.
 - The open query space's §10 recorded deferrals: none is triggered by an
   observed read-performance miss. The pgvectorscale entry concerns the ANN
   index implementation, whose own work stays under D142's qualification.
-- Draft PR #820 is not merged, so nothing on `main` carries its stance. Its
-  original recommendation to keep the recursive survivor lookup until a
-  measured miss is superseded by D180 rule 0; a per-row recursive walk is a
-  growth defect, and a stored survivor mapping is the default remedy. The
-  draft now proposes storing the survivors at write time and is finished
-  under D180.
+- PR #820's original recommendation to keep the recursive survivor lookup
+  until a measured miss is superseded by D180 rule 0; a per-row recursive
+  walk is a growth defect, and a stored survivor mapping is the default
+  remedy. #820 merged as D181, which stores the survivors at write time.
 
 **ultimate-memory-cloud, marked in a separate pull request after this one
 merges:** the Memory search design (`design/designs/fe/memory-search.md`),
