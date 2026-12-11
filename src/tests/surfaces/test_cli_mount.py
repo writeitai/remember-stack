@@ -270,6 +270,7 @@ def test_missing_executable_precedes_any_ticket_request(
     command: str,
 ) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(mount_module, "_WINDOWS", False)  # Windows: see below.
     assert cli.main([command, str(tmp_path)]) == 1
     assert cloud.requests == []
     out, err = capfd.readouterr()
