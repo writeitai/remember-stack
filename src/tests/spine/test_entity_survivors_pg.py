@@ -545,9 +545,10 @@ def test_reconciliation_repairs_and_reports_each_batch(
     """Wrong, missing, extra and terminal rows are repaired and reported (§8)."""
     import rememberstack.spine.stored_values as stored_values
 
-    ids = _entities(engine=database_engine, count=8)
-    a, b, c, d, e, f, g, h = ids
-    _redirect(engine=database_engine, pairs={b: a, c: b, e: d, g: f})
+    ids = _entities(engine=database_engine, count=10)
+    a, b, c, d, e, f, g, h, i, j = ids
+    # i and j form a cycle, written directly as corrupt data would be.
+    _redirect(engine=database_engine, pairs={b: a, c: b, e: d, g: f, i: j, j: i})
     monkeypatch.setattr(stored_values, "SURVIVOR_BATCH_SIZE", 4)
     _corrupt(
         engine=database_engine,
@@ -570,6 +571,11 @@ def test_reconciliation_repairs_and_reports_each_batch(
                 "DELETE FROM entity_survivors WHERE member_entity_id = :a",
                 {"a": a},
             ),
+            (  # an extra row for an entity in a cycle, in the third batch
+                "INSERT INTO entity_survivors (deployment_id, member_entity_id,"
+                " terminal_entity_id) VALUES (:d, :i, :a)",
+                {"d": _FIRST, "i": i, "a": a},
+            ),
         ],
     )
     with database_engine.connect() as connection:
@@ -577,11 +583,11 @@ def test_reconciliation_repairs_and_reports_each_batch(
     reconciler = StoredValueReconciler(engine=database_engine)
     with caplog.at_level(logging.ERROR, logger=stored_values.__name__):
         # First batch: c's terminal rewritten, a's row written; second batch:
-        # g's row written, h's terminal rewritten.
-        assert reconciler.reconcile(deployment_id=_FIRST) == 4
+        # g's row written, h's terminal rewritten; third batch: i's row deleted.
+        assert reconciler.reconcile(deployment_id=_FIRST) == 5
     drift = [r for r in caplog.records if getattr(r, "error_code", None)]
-    assert [r.error_code for r in drift] == ["stored_value_drift"] * 2  # type: ignore[attr-defined]
-    assert [r.repaired for r in drift] == [2, 2]  # type: ignore[attr-defined]
+    assert [r.error_code for r in drift] == ["stored_value_drift"] * 3  # type: ignore[attr-defined]
+    assert [r.repaired for r in drift] == [2, 2, 1]  # type: ignore[attr-defined]
     assert {r.stored_value for r in drift} == {"entity_survivors"}  # type: ignore[attr-defined]
     for record in drift:
         assert str(c) not in record.getMessage()
@@ -792,10 +798,12 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
     bulk = _bulk_entities(engine=database_engine, count=2 * BACKFILL_BATCH_SIZE + 500)
     a, b, c = _entities(engine=database_engine, count=3)
     x, y = _entities(engine=database_engine, count=2, deployment_id=_SECOND)
-    _redirect(engine=database_engine, pairs={b: a, c: b})
-    _redirect(engine=database_engine, pairs={y: x}, deployment_id=_SECOND)
     everything = sorted([*bulk, a, b, c])
     in_second_batch = everything[BACKFILL_BATCH_SIZE + BACKFILL_BATCH_SIZE // 2]
+    # A merged member in the last batch, written after the reader's snapshot.
+    late = everything[-1]
+    _redirect(engine=database_engine, pairs={b: a, c: b, late: a})
+    _redirect(engine=database_engine, pairs={y: x}, deployment_id=_SECOND)
     previous = _schema(engine=database_engine)
 
     def interrupt_the_second_batch() -> None:
@@ -839,6 +847,18 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
         assert _version(engine=database_engine) == "p9_77_0098"
         assert _stored_rows(engine=database_engine) == len(everything)
         assert not any(_reads_table(engine=database_engine, view=v) for v in views)
+        # The reader's snapshot lacks the last batch's rows, so a switched
+        # view would miss late; the walk still returns it.
+        assert (
+            reader.execute(
+                text(
+                    "SELECT count(*) FROM entity_survivors"
+                    " WHERE deployment_id = :d AND member_entity_id = :late"
+                ),
+                {"d": _FIRST, "late": late},
+            ).scalar_one()
+            == 0
+        )
         assert set(
             reader.execute(
                 text(
@@ -847,7 +867,7 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
                 ),
                 group,
             ).scalars()
-        ) == {a, b, c}
+        ) == {a, b, c, late}
         with ThreadPoolExecutor(max_workers=1) as executor:
             pending = executor.submit(_upgrade_with_timeout, seconds="3")
             sleep(0.3)
@@ -868,7 +888,7 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
                 ),
                 group,
             ).scalars()
-        ) == {a, b, c}
+        ) == {a, b, c, late}
     _assert_exact(engine=database_engine)
 
     StoredValueReconciler(engine=database_engine).schedule(deployment_id=_FIRST)
