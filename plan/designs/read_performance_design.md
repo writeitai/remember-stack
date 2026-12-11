@@ -168,7 +168,11 @@ maintains and backfills the value while the view still computes it. The
 second runs once the first is the oldest release still writing: its
 migration reruns the backfill as a catch-up, which repairs anything the
 release before the first wrote after the first backfill, and then switches
-the view.
+the view. Readers matter too: a reader whose repeatable-read snapshot
+predates the completed backfill would read the new view definition over
+rows whose stored values it cannot see. The cutover accounts for every such
+snapshot (for example by switching the view only after they have ended);
+the exact sequencing belongs to each migration's design.
 
 ### 5.3 Why write time, and why not materialized views
 
@@ -243,7 +247,8 @@ The catalog lists every supported read pattern:
    `web/src/lib/memory/memoryQueries.ts` and `memoryChoices.ts`), exported
    from UMC's Brain-checks suite A registry
    (`web/prod-checks/consoleStatements.ts`):
-   - every item-detail statement, and every label lookup for selected
+   - every item-detail statement (including the claim detail's second
+     statement, the passage fetch `passageText`), and every label lookup for selected
      choices (`selectedMemoryChoices`) in every form the registry builds,
      including the lookup for a selected predicate and entity together:
      these read a fixed set of IDs, so the one-filter rule below does not
@@ -337,10 +342,14 @@ is JSON. Each entry has:
 | `saved_query`, `parameters` | for `saved_query`: the example's name and parameters |
 | `next_page_of`, `page_by`, `page_size` | for a next-page entry: the first-page entry; for SQL keyset paging, the ID column that, with `sort_key`, continues the list, and the number of rows a page shows (the console fetches one more as lookahead); for an `http` read that pages by an opaque cursor, `page_by` is `cursor` and the entry binds the `next_cursor` the first response returned |
 | `expect` | `rows` (at least one row or item), `more` (a list whose first page has its lookahead row, or for an `http` read a `next_cursor`, so a next page exists), `item` (a detail read: its item is present and carries the bound ID) or `empty` (a term that matches nothing) |
+| `not_null` | columns that must be non-null in every returned row, for statements whose answer is a value rather than an item, such as the claim detail's passage fetch (`source_text`) |
 | `boundaries` | the boundaries the result may disclose (a row cap, a truncation, a work-budget stop, `ann_scan_bound`); default none |
 
-A parameter or argument is either a literal or `{"role": "<name>"}`. A
-fixture role is a value the synthetic dataset supplies (§8.2), such as
+A parameter or argument is a literal, `{"role": "<name>"}`, or an array
+whose elements are either (a role inside an array is substituted in place,
+so the console's selected-label lookups bind arrays such as
+`[{"role": "relation"}]`). A fixture role is a value the synthetic dataset
+supplies (§8.2), such as `deployment` (the fixture deployment's ID),
 `hub_entity` or `heaviest_document`. A page role is a value taken from the
 first page's response: SQL next-page entries use `after_sort` and
 `after_id`, filled from the last displayed row of the first page (row
@@ -438,6 +447,7 @@ reviewed generator change.
 
 | Role | Shape |
 |---|---|
+| `deployment` | the one deployment the fixture holds |
 | `heaviest_document` | 400 claims at every size; no other document is larger |
 | `typical_document` | 65 claims |
 | `hub_entity` | mentioned in 25% of documents (the Brain's top entity), so its mentions grow with the deployment |
@@ -513,11 +523,14 @@ server runs nothing else.
   boundary the entry's `boundaries` does not list (a read that stops early
   returns less work and must not pass as a fast one), and for a
   next-page entry a continuation that neither skips nor repeats rows (on the
-  static fixture nothing moves between the two reads): for SQL keyset
-  paging, the page's first row is the first page's lookahead row; for a
-  cursor-paged `http` read, the page's first item is the one that follows
-  the first page's last item in the fixture's expected order, and a short
-  first page that still returned a cursor (D154) continues the same way. A
+  static fixture nothing moves between the reads). For console SQL keyset
+  paging, the first page is full and the next page's first row is the first
+  page's lookahead row. For a cursor-paged `http` read, which D154 lets
+  return a short or empty page with a cursor, the harness follows the
+  cursor until it has as many items as two full pages or the cursor ends,
+  and the items it collected must equal, in order, those one read with a
+  limit of two pages returns; the measured statement is the read after the
+  first page. A
   detail entry's item must be present and carry the bound ID; a wrapper row
   with no item fails. A
   timeout, a deadline boundary or the query role's temporary-file limit is a
@@ -587,9 +600,12 @@ than the reference.
 pattern ID to the Board ticket that tracks its fix, and the pairs and gates
 it fails. A listed pattern that fails a listed gate in a listed pair does not
 fail the run, whether it failed by measurement or by timing out. Any other
-failure does, and a "not measured" outcome is never listed. In the reference pair, a listed pattern
-that now passes also fails the run until its entry is removed, so fixed
-entries cannot linger.
+failure does, and a "not measured" outcome is never listed. A listed
+pattern that now passes a gate its entry lists for the pair being run also
+fails the run until that pair and gate are removed from the entry, so fixed
+entries cannot linger, and a pass in one pair never trips over a failure
+still recorded for the other. Rule 0 defects that pass the gates
+numerically are tracked by their tickets, not in this list.
 
 The first baseline runs both pairs and creates the list. Afterwards fixes
 remove entries, and an entry is added only with the owner's approval and a
@@ -708,8 +724,11 @@ same for the console. A reviewer asks:
 
 ## 12. Security and data
 
-- No new grants. Stored values live in the private schema; views read them
-  as the view owner, exactly as they read base tables today.
+- No new access to private storage. Stored values live in the private
+  schema; views read them as the view owner, exactly as they read base
+  tables today. A new `memory_v1` view gets only the grants every public
+  view gets under the existing contract (owner, and `SELECT` for the query
+  role); the query role is never granted private tables.
 - Telemetry carries telemetry groups, counts and the deployment ID, never
   SQL text or parameter values; the hosted runtime forwards no deployment ID
   (§9).
