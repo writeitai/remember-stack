@@ -67,6 +67,13 @@ publishes the next `@rememberdev/client` version to npm once PyPI has the
 matching `remember` version. Install it with `npm install @rememberdev/client`;
 see the [TypeScript SDK](/docs/reference/typescript-sdk).
 
+**Release infrastructure: npm packages come from the released commit (D179).**
+Each `@rememberdev/client` version is published from the commit that set
+that version. Changes merged after the release never enter that version. When
+the engine release finishes, it re-runs that commit's npm publish. The
+package's npm provenance therefore names the released commit; for 0.1.2 that
+is `6005be47d`.
+
 This release has no API change and no database migration. Native capture
 operators should install the matching helpers and register a capture profile
 regenerated from this release before resuming captures.
