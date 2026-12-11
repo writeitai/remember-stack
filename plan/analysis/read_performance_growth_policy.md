@@ -137,8 +137,12 @@ Concrete examples from the current definitions:
   its lineage survives, and current content also to its current version and
   ready representation (the D48 template, open query space §3.3).
 
-Each of these is fine when the query touches a few rows. The problem starts
-when a query **sorts or filters on such a value**. "Entities by most
+Each of these is fine when it runs for a few rows over small inputs. Two
+things break that. First, one row's input can itself grow with the
+deployment: a hub entity's mention count reads a fixed fraction of all
+mentions even on the hub's own detail page. Second, and more often on the
+console, a query **sorts or filters on such a value**, which forces the
+computation for every candidate row. "Entities by most
 mentions" cannot use any index, because the mention count does not exist
 until it has been computed. PostgreSQL must compute it for every entity, sort
 them all, and then return 50. "Observations by most evidence" must count the

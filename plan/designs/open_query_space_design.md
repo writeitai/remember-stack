@@ -1337,8 +1337,12 @@ growth defects until their fix replaces them with bounded forms here, on
 the docs site and in `describe_query_space`'s worked examples together:
 evidence selection and ranking bounded before the final limit (one subject
 entity, a bounded slice of each fact's evidence, a page limit), not a limit
-applied after the whole set is ranked. A deployment-wide predicate
-vocabulary with counts is a stored value under D180 rule 2. The WRONG query shows a wrong answer and is not a
+applied after the whole set is ranked. Predicate discovery's bounded form
+lists one subject entity's predicates with their current counts; exact
+deployment-wide counts of current facts change when a validity interval
+starts or ends without a write, so they would need temporal inputs
+maintained and indexed at write time and evaluated at the statement clock
+(D180 §5.1), not a stored count. The WRONG query shows a wrong answer and is not a
 supported read.
 
 **Contrast pair.** This is the WRONG current-truth query because a claim's

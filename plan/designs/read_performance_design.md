@@ -80,8 +80,10 @@ Every supported read pattern satisfies all of these:
    scan. Rows examined per row returned stay bounded as the deployment grows.
    A scan is acceptable only over a table whose size does not grow with the
    deployment (for example the tag registry).
-2. **Bounded pages with keyset pagination.** Lists return a bounded page and
-   continue from the last row's sort key and ID (D154). No offsets.
+2. **Bounded pages with keyset pagination.** Lists whose size can grow with
+   the deployment return a bounded page and continue from the last row's
+   sort key and ID (D154). No offsets. An independently capped collection,
+   such as D156's tag registry (`GET /tags`), may be returned whole.
 3. **Bounded per-row work.** The work spent on each examined row must not
    grow with the deployment. A lookup by key costs a logarithmic number of
    pages and is fine. An aggregate or recursive walk over a set that can grow
@@ -301,7 +303,8 @@ The catalog lists every supported read pattern:
    reads one bounded row, not `count(*)` over a whole view; an example that
    aggregates the whole deployment is rewritten to a bounded scope (one
    entity, one document); a documented read that returns a whole collection
-   without paging (today `GET /forgets`) gains a page. Each such example
+   that can grow with the deployment without paging (today `GET /forgets`)
+   gains a page. Each such example
    is a rule 0 defect with a ticket until it is fixed, whether or not it
    fails the gates; `known_violations.json` lists it only for the pairs and
    gates it actually fails (§8.5).
@@ -327,8 +330,9 @@ Customer SQL outside the catalog is best effort under the existing limits
 (open query space §4.3). The public docs say so.
 
 A new console screen, sort or filter, a new operation argument shape and a
-new documented example are not done until the pattern is in the catalog and
-passes §8.
+new documented example are not done until the patterns §7.1 covers (for the
+console: no filter or one filter, every order, next pages, details, label
+lookups and choice searches) are in the catalog and pass §8.
 
 ### 7.2 Where it lives and what an entry holds
 
@@ -739,8 +743,8 @@ same for the console. A reviewer asks:
    keyset-paged?
 3. Does every new stored value meet §5.2, with its parity tests and
    reconciliation?
-4. Is every new console statement, operation shape or documented example in
-   the catalog, passing §8?
+4. Is every new console statement of a shape §7.1 covers, operation shape or
+   documented example in the catalog, passing §8?
 
 ## 11. Failure and recovery
 

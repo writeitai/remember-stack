@@ -201,8 +201,9 @@ every customer.
   Never a materialized view or an unmaintained cache. A stored value never depends on
   the reading instant; currency at the statement clock (D41) stays a read-time
   comparison over stored, indexed inputs.
-- **Prove it with the growth gate.** A new or changed read pattern is in the catalog and
-  passes the growth test: work at 100,000 documents at most twice the work at 10,000.
+- **Prove it with the growth gate.** A new or changed read pattern of a shape the catalog
+  covers (design §7.1; console statements combining several filters are best effort) is in
+  the catalog and passes the growth test: work at 100,000 documents at most twice the work at 10,000.
 - **Reviewers check this rule explicitly** on every PR that adds or changes a read, a
   view, a migration or a stored value.
 
