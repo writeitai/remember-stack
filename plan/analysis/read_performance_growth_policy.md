@@ -323,9 +323,10 @@ runs at every scale.
 ### 7.1 Measure work, not milliseconds
 
 Time on shared CI runners is noisy. The number of 8 KiB database pages a
-query touches is not: for a given plan and data, PostgreSQL reports the same
-`shared hit + shared read` count on every run, whether the pages were cached
-or not. That is the number `EXPLAIN (ANALYZE, BUFFERS)` prints, and
+query touches is far less so: for given plans and data, PostgreSQL reports
+nearly the same `shared hit + shared read` count on every run, whether the
+pages were cached or not (planning is counted, and a cached plan can make a
+later execution's count differ slightly). That is the number `EXPLAIN (ANALYZE, BUFFERS)` prints, and
 `pg_stat_statements` records the same counters per statement.
 
 The gate compares this work at two sizes of the same synthetic deployment, 10
@@ -350,7 +351,9 @@ else makes their sum the read's total work. Plans for diagnosis come from
 `auto_explain` during the work run, because the executor's public explain
 path substitutes placeholder rows for the bridge. The work run raises the
 statement timeout so slow patterns can be counted; the latency run keeps the
-production limits.
+production per-read limits, and only its principal is exempt from the rate
+quota, which limits how often a principal reads, not how long one read
+takes.
 
 Time is still checked, as a secondary and generous gate: interactive
 patterns at the reference size must have p95 ≤ 1,000 ms, 20% of the

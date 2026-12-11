@@ -188,8 +188,9 @@ assured operations and the documented examples.
 The `memory_v1` views are also what customers' agents query, so a slow view is slow for
 every customer.
 
-- **Growth reasoning is enough to act.** A read that by construction does work that grows
-  with the deployment is a defect now, whatever today's timings say. Signs: a per-row
+- **Growth reasoning is enough to act.** A read that by construction examines a share of
+  the deployment that grows with it is a defect now, whatever today's timings say; an
+  ordinary index descent, whose page count grows only logarithmically, is fine. Signs: a per-row
   aggregate over an unbounded set feeding a sort or filter; a per-row recursive walk; a
   join or filter with no usable index; offset pagination.
 - **Store what reads filter, sort or join on.** Counts, liveness, survivor IDs and

@@ -205,8 +205,9 @@ Three kinds of read-time computation remain:
   whose input cannot grow with the deployment: the rows of one document, the
   links of one claim.
 
-Anything aggregated across documents (an entity's mentions, a fact's
-evidence lineages, a predicate's relations) is stored.
+Any aggregate whose input can grow with the deployment (an entity's
+mentions, a fact's evidence lineages, a predicate's relations) is stored,
+whether it is displayed or used to sort, filter or join.
 
 ## 6. Rule 3 — `memory_v1` stays the contract and becomes thin
 
@@ -583,7 +584,8 @@ server runs nothing else.
   deadline and transaction timeout (raising every shorter per-path limit,
   such as the graph path's transaction timeout, to the same 120 seconds),
   graph SQL included, and no quota, so the work of a slow pattern can still
-  be counted. The latency run keeps every production limit. A pattern that exceeds 120 seconds or the
+  be counted. The latency run keeps every production per-read limit; its
+  principal is only exempt from the rate quota (below). A pattern that exceeds 120 seconds or the
   temporary-file limit fails the growth gate as "work above the cap", with
   no work number recorded.
 - **Plans.** During the work run the server also loads `auto_explain`
