@@ -23,8 +23,10 @@ Terms used below:
   - T4: the detail page of the document with the most claims.
 - **`LATERAL`** marks a subquery that is evaluated once per row of the
   table before it, and may use that row's values, like a lookup.
-- **CTE** is a named subquery in a `WITH` clause. A `MATERIALIZED` CTE is
-  computed in full before the rest of the statement uses it.
+- **CTE** is a named subquery in a `WITH` clause. `MATERIALIZED` makes
+  PostgreSQL evaluate it separately: filters from the rest of the statement
+  do not reach inside it. PostgreSQL can stop producing its rows once the
+  consumer has enough, but a sort or aggregate inside it must finish first.
 - **ANN** (approximate nearest neighbour) search finds the stored vectors
   closest to a query vector through an **HNSW** graph index. **BM25** is the
   keyword relevance score of the full-text index.
@@ -149,8 +151,12 @@ settings with hash joins, merge joins and sequential scans disabled, shows:
 - `documents_live` is not: join removal reduces it to `documents`, which
   is read by its key.
 
-Under the default limits with the same settings, every table is read by
-key from the claim's document. A statement scoped to one document by a
+Under the default limits with the same settings, the plan read the claim
+through `ix_claims_current` by `deployment_id`, with `claim_id` as a filter
+(on empty tables the planner preferred that index to the claim's primary
+key). It then read every other table by key from the claim's document. So
+the plans show what the sandbox limits cut off. Whether a claim's detail is
+bounded under the default limits is verified on data in `0487689d`. A statement scoped to one document by a
 constant `doc_id` is keyed under the sandbox settings too, because the
 constant travels along the equalities.
 
@@ -277,11 +283,15 @@ the registry is not that set:
 - a forget hides a relation at once, but the sweep prunes unused registry
   values only later (`spine/forget.py:1042`).
 
-So the bounded read pages the registry by label and keeps each value only
-while one `EXISTS` finds a visible relation for it. The value disappears in
-the same transaction that hides its last relation (`cf6e635e`). The
-registry grows with free-text predicates, so the picker pages it; it does
-not assume the registry is small.
+Paging the registry by label and keeping each value only while an
+`EXISTS` finds a visible relation is not bounded either:
+- the page can walk arbitrarily many unused labels before it fills;
+- one probe can walk many hidden relations of one predicate.
+
+The bounded read needs an indexed set of the predicates that have a visible
+relation. If that membership is stored, it changes in the transaction that
+changes visibility, so a predicate leaves the picker as soon as its last
+visible relation is hidden (D48). Ticket `cf6e635e` chooses the shape.
 
 ### 2.5 Orders and filters without a usable index
 
@@ -385,11 +395,11 @@ shapes and are listed for completeness.
 | `factSearch:relation:predicate+entity` | best effort | two filters | — | — | — |
 | `memoryChoiceSearch:tag*` | bounded | the tag registry does not grow with documents | bounded | — | — |
 | `memoryChoiceSearch:document*`, `entity*` | grows | deployment bound since #1648, but there is no index on the label order; the term uses `ILIKE` | bounded | `dbc2abc5`, `4332fb24` | index |
-| `memoryChoiceSearch:predicate*` | grows | `GROUP BY predicate` over every visible relation | bounded by the registry page | `cf6e635e` | query shape |
+| `memoryChoiceSearch:predicate*` | grows | `GROUP BY predicate` over every visible relation | bounded only with an indexed set of predicates that have visible relations (§2.4) | `cf6e635e` | stored value or query shape |
 | `selectedMemoryChoices:documents`, `claims` | bounded | these resolve the labels of filters saved on the documents tab (tags, read from the tag registry) and on the claims tab (a document, read from `documents_live`); a constant ID array reaches both by key (§2.1) | bounded | — | — |
 | `selectedMemoryChoices:relations:*` | grows | constant fact IDs reach the fact arms, but each fact's evidence check builds the claim union (§2.2) | bounded | `aa12eb1e` | view shape |
-| `itemDetail:document` (T4) | grows | `evidence_lineage` computes every fact's visibility (§2.2), plus survivor and view work | expected to grow with the document only; confirmed by measurement | `aa12eb1e`, `0487689d`, `853e1e5b` | view shape, config |
-| `itemDetail:claim` | grows | a lookup by claim ID computes `document_versions_visible` whole (§2.1); its facts pay the claim union | bounded | `0487689d`, `aa12eb1e` | config, view shape |
+| `itemDetail:document` (T4) | grows | `evidence_lineage` computes every fact's visibility (§2.2), plus survivor and view work | unverified hypothesis: grows with the document only if the endpoints' survivor checks and the evidence counts of hub facts linked from the document are bounded too (§2.2) | `aa12eb1e`, `0487689d`, `853e1e5b`, `2e7b8248` | view shape, config, stored values |
+| `itemDetail:claim` | grows | a lookup by claim ID computes `document_versions_visible` whole (§2.1); its facts pay the claim union | expected bounded; verified on data in `0487689d` | `0487689d`, `aa12eb1e` | config, view shape |
 | `itemDetail:entity` (T3) | grows | every part filters on a survivor; counts and documents are hub aggregates; the claims join computes `document_versions_visible` whole | grows with a hub's page order unless indexed per member (§2.3) | `853e1e5b`, `b1f733ee`, `0487689d`, `aa12eb1e` | stored values, config, view shape |
 | `itemDetail:observation\|relation` | grows | in the Brain plans every fact's detail, even a small fact's, computes the claim union; a hub fact's evidence lists and counts also read all of its evidence | bounded only once the evidence lists are served in indexed pages and the counts are stored; stored counts alone leave the hub-sized lists | `aa12eb1e`, `2e7b8248`, `9d3534d6`, `4eb3ef75` | view shape, stored value, paging, index |
 | `passageText:claim-chunk` | bounded | fetches one chunk body by key | bounded | — | — |
@@ -415,7 +425,7 @@ shapes and are listed for completeness.
 | Document filters (`core/document_filters.py`) | grows | `document_metadata` has no `doc_id`, date or language index; while any lineage is pending, unfiltered searches use this path too | `4f2fc99b` |
 | Drained ANN cursor (`adapters/p1_ranked.py:464`) | grows on that path | `count(*)` of all searchable rows | `ef32fd87` |
 | `_PENDING_IN_FORCE` (`query_engine.py:6905`) | grows with the unready backlog | `DISTINCT … ORDER BY` before `LIMIT` | `c930993e` |
-| `GET`/`POST /search/{claims,chunks}` | grows on two paths; otherwise capped by the work budget, with a growing share of wasted candidates | budget-capped HNSW and BM25 with keyed confirmation; the served-version and time filters run per candidate; a drained vector cursor counts every searchable row; the POST document filters read `document_metadata` without an index | `10c4c282`, `ef32fd87`, `4f2fc99b` |
+| `GET`/`POST /search/{claims,chunks}` | grows on three paths; otherwise capped by the work budget, with a growing share of wasted candidates | budget-capped HNSW and BM25 with keyed confirmation; the served-version and time filters run per candidate; a drained vector cursor counts every searchable row; the POST document filters read `document_metadata` without an index; every call runs the pending probe (`_touched_pending`, `query_engine.py:774`), whose `DISTINCT … ORDER BY` grows with the unready backlog | `10c4c282`, `ef32fd87`, `4f2fc99b`, `c930993e` |
 | `GET /lookup/relations`, `/lookup/observations` | grows (unanchored), or with a hub or an entity's history | no `ingested_at` index; anchored reads sort all of the entity's facts before the gate; the evidence gate aggregates | `dbc2abc5`, `c930993e`, `08dc74e2`, `853e1e5b` |
 | `GET /transcript/relation/{id}` | grows | an `OR` on the unindexed `related_relation_id` scans the adjudication log | `8de65b38` |
 | `GET /hydrate/relation/{id}` | grows with a hub fact | all supporting claims and documents returned unpaged | `9d3534d6` |
@@ -424,10 +434,11 @@ shapes and are listed for completeness.
 | `POST /documents/references`, incoming (and the default `both`) | grows with a hub document | index column order forces a sort of all incoming references | `9d3534d6` |
 | `POST /documents/references`, outgoing | grows with one document | loads the source lineage's version history, then sorts the document's outgoing references in an order `ix_crossrefs_from` does not supply | `9d3534d6` |
 | `GET /documents/{id}/versions/{vid}/references` | grows with one version, so bounded by the document | sorts that version's reference generations, `LIMIT 100` with no cursor | — |
-| `POST /readiness` (*to verify*) | bounded by the requested versions | inspects the versions named in the request | — |
+| `POST /readiness` | grows with forget history | inspects the versions named in the request, but checks them against `forgets.version_ids` with an overlap no index serves (`spine/readiness.py:571`) | `9d3534d6` |
 | `GET /forgets` | grows | unpaged (known, design §7.1) | `9d3534d6` |
 | `GET /documents` | default bounded except under archive skew; a rare status grows | the order index supplies the default but includes archived documents, which the default hides; the newest-version status is computed per row | `3a07bca8` |
-| Bounded: `/chunks/adjacent` (both forms), `/query/space*`, saved-query metadata (`GET /query/saved`, `GET /query/saved/{namespace}/{name}`), `GET /forgets/{id}`, `GET /tags`, `GET /identity/merges`, `GET /operations` | bounded | keyed, a registry, or keyset over an index; running a saved query executes its own SQL, classified in §5 | — |
+| `GET /query/saved` | grows with the saved-query registry | returns every matching saved query without a page (`surfaces/query_sandbox/saved_queries.py:849`); the registry grows with saved queries, not with documents | `9d3534d6` |
+| Bounded: `/chunks/adjacent` (both forms), `/query/space*`, `GET /query/saved/{namespace}/{name}`, `GET /forgets/{id}`, `GET /tags`, `GET /identity/merges`, `GET /operations` | bounded | keyed, a registry, or keyset over an index; running a saved query executes its own SQL, classified in §5 | — |
 
 ## 5. Documented examples
 
@@ -438,10 +449,11 @@ No shipped `examples.*` saved query is bounded in every case:
 - `graph_citation_path` grows with the head document's references
   (`c930993e`).
 
-The docs-site statements reviewed are the 19 SQL blocks of
-`website/src/app/docs/reference/query-space/page.mdx` and the 4 of
-`guides/sql/page.mdx`. Of these 23, one is bounded: a keyed
-`documents_live` lookup.
+The docs-site statements reviewed are the runnable statements in the SQL
+blocks of `website/src/app/docs/reference/query-space/page.mdx` and
+`guides/sql/page.mdx`. Some blocks there are function signatures, not
+statements. One bounded example was found outside those pages: the keyed
+`documents_live` lookup on `guides/cite-sources/page.mdx`.
 
 Statements written inline on other pages were classified where they repeat
 a cause below, but were not reviewed one by one, so their verdicts are
@@ -456,7 +468,7 @@ operator SQL run against the database, not reads of the query surface. The
 per-statement record is the D180 workload catalog (plan step 1), which
 lists every runnable docs read.
 
-The reviewed statements that grow do so for these reasons:
+The statements that grow do so for these reasons:
 
 - §2.1 and §2.2: `claims_verbatim`, `chunk_neighbors`, `explain`,
   `facts_by_tag`, `multi_hop_context`, and the docs statements that join
