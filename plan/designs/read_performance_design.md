@@ -740,7 +740,7 @@ same for the console. A reviewer asks:
 1. Does any supported read, by construction, do work that grows with the
    deployment (§3's signs)?
 2. Is every new sort, filter and join served by an index, and every new list
-   keyset-paged?
+   whose size can grow with the deployment keyset-paged (rule 1)?
 3. Does every new stored value meet §5.2, with its parity tests and
    reconciliation?
 4. Is every new console statement of a shape §7.1 covers, operation shape or
