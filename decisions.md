@@ -11263,7 +11263,7 @@ the re-run.
 **Date.** 2026-12-11. **Status.** Accepted on reviewed merge. **Authority.**
 Owner approval of the read-performance policy, 2026-12-11.
 **Amends.** D89 (clarified), D149 (scaling strategy) and D153 (persisted
-flags), marked in their entries; reconciles open query space §3.3 and §9.4,
+flags), marked in their entries; reconciles open query space §3.3 and §9 gate 4,
 P1 search §8.2 and §8.7, shared retrieval eligibility §8 and document
 inventory §4 in place.
 **Design.** [Read performance](plan/designs/read_performance_design.md).

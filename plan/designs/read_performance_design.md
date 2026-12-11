@@ -16,7 +16,7 @@ production.
 
 Why it matters: the `memory_v1` views are not only what the remember.dev
 console reads. They are the public query surface that customers' own agents
-query (open query space design §1). A view whose cost grows with the
+query (open query space design §1, principle 1). A view whose cost grows with the
 deployment is slow for every customer, so the fix belongs in the engine.
 
 ## 2. Terms
@@ -179,8 +179,8 @@ evidence lineages, a predicate's relations) is stored.
   checks that are key lookups (the D48 template's join to the live lineage,
   D41's one evaluation instant).
 - A changed definition rolls `surface_manifest_hash` and revalidates saved
-  queries through the existing manifest contract (open query space §3.2 and
-  §5). Because semantics do not change, this is not a `memory_v2`.
+  queries through the existing manifest contract (open query space §5 and
+  §6). Because semantics do not change, this is not a `memory_v2`.
 - Consumers, including the engine's own assured operations, still read
   `memory_v1` and never base tables (D83).
 - **D89 clarified.** D89 forbids application code from reconstructing
