@@ -174,10 +174,12 @@ jobs:
   publish:
     needs: pack
     # Only a run that is publishing enters the group, so a retry or a push that
-    # publishes nothing never holds it or displaces a waiting publish.
+    # publishes nothing never holds it. Waiting publishes queue in order; none
+    # replaces another.
     concurrency:
       group: typescript-client-npm-publish
       cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm-publish
@@ -193,5 +195,20 @@ jobs:
         with:
           name: typescript-client-npm
           path: package-artifact
+      # A release's SDK version can reach npm after a later SDK-only version
+      # that published first. It still publishes, under the superseded dist-tag,
+      # and latest stays on the higher version.
       - name: Publish with npm trusted publishing and provenance
-        run: npm publish ./package-artifact/rememberdev-client-*.tgz --access public --ignore-scripts --provenance
+        run: |
+          set -euo pipefail
+          tarballs=(./package-artifact/rememberdev-client-*.tgz)
+          test "${#tarballs[@]}" -eq 1
+          tarball="${tarballs[0]}"
+          version="$(tar -xOzf "$tarball" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")"
+          latest="$(npm view @rememberdev/client dist-tags.latest)"
+          tag=latest
+          if [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+            tag=superseded
+            echo "::notice::@rememberdev/client ${latest} is already latest; ${version} publishes under the ${tag} dist-tag."
+          fi
+          npm publish "$tarball" --access public --ignore-scripts --provenance --tag "$tag"

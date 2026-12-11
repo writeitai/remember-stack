@@ -541,6 +541,11 @@ def test_typescript_client_publishes_each_new_version_without_a_person() -> None
     _, publish_job = publish.split("\n  publish:\n", 1)
     assert publish.count("group: typescript-client-npm-publish") == 1
     assert "group: typescript-client-npm-publish" in publish_job
+    assert "queue: max" in publish_job
+    # A release version that lands after a higher SDK-only version still
+    # publishes, without moving latest back.
+    assert "tag=superseded" in publish_job
+    assert '--provenance --tag "$tag"' in publish_job
     assert "types: [release-completed]" in publish
     assert "https://pypi.org/pypi/remember/${python_version}/json" in publish
     assert "environment: npm-publish" in publish

@@ -136,7 +136,10 @@ engine's (D141). It reaches npm with no human step (D178, D179):
   the package's `version`. It publishes only a version npm does not have, only once PyPI has the
   engine version the CLI runs, and only after the `TypeScript client` workflow passes on the same
   commit. It then packs the tarball and publishes it with provenance, so the checked commit,
-  the tarball and the provenance name one commit. npm makes it the `latest` version.
+  the tarball and the provenance name one commit. npm makes it the `latest` version, unless a
+  higher version is already `latest`. In that case it publishes under the `superseded` dist-tag,
+  for example when an SDK-only version merged during the release hour reaches npm first.
+  Waiting publishes queue in order, and none replaces another.
 - At a release merge, PyPI does not have the engine version yet, so the push run publishes
   nothing. The `release-completed` event this release workflow sends at its end carries the
   released commit (`source_sha`). The publish workflow then re-runs that commit's push run, which

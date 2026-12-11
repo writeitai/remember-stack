@@ -11206,8 +11206,11 @@ re-runs it instead of publishing from its own run. A missing or malformed
 manifest has no push run, so the retry does nothing. A person retries a failed
 publish the same way, with `gh run rerun`. The manual `workflow_dispatch`
 trigger is removed. Only the publishing job holds the workflow's concurrency
-group, so the retry run and a push that publishes nothing never hold it, and
-cannot displace a re-run waiting to publish.
+group, so the retry run and a push that publishes nothing never hold it.
+Waiting publishes queue in order (`queue: max`), and none replaces another.
+A version that reaches npm after a higher one, such as the release's `0.1.2`
+after an SDK-only `0.1.3` merged during the release hour, still publishes,
+under the `superseded` dist-tag, and `latest` stays on the higher version.
 
 **Why a re-run.** A re-run keeps its original commit and event. The CI gate,
 the packed tarball and the npm provenance therefore all name the released
