@@ -1132,8 +1132,21 @@ into a deep view tree, and PostgreSQL's planner memory grows with the number of
 views a statement joins: about 0.5 GB for 16 on PostgreSQL 18, which the
 statement timeout does not bound. The widest statement in the engine examples,
 the docs and the managed console's catalog references 9 views (the console's
-document detail) and plans in about 200 MB. The gate refuses a wider statement
-with `quota_exceeded` before PostgreSQL plans it (D180).
+document detail) and plans in about 200 MB. The gate refuses a statement above
+16 with `quota_exceeded` before PostgreSQL plans it (D180).
+
+The count is an upper bound on the view trees PostgreSQL plans. The main
+statement is planned once. A CTE is planned once per planning of the query that
+defines it when materialized (as soon as anything references it, even an unused
+sibling CTE), or once per reference when inlined; the count takes the larger.
+Parse analysis copies some operands, so a view inside one counts once per copy:
+`BETWEEN` copies its left operand twice (`SYMMETRIC`: four times, both bounds
+twice), and `IN` with a list copies its left operand per element.
+`(subquery).*` copies the subquery per column of a row type the gate cannot
+see, so it is refused over a view or CTE (`statement_not_allowed`). CTE names
+are unique within a statement (`relation_not_allowed`), so every reference
+resolves to one CTE. The bound is evaluated iteratively, so long CTE chains
+cannot exhaust the gate's stack.
 
 Parallel query is disabled for interactive roles. SQL consumes the
 per-principal/deployment concurrency slots and rolling statement-second

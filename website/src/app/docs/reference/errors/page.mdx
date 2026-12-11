@@ -165,15 +165,15 @@ an HTTP error at the status below, with
 |---|---|---|---|
 | `parse_error` | 422 | The SQL does not parse, or contains a NUL byte. | Fix the syntax. |
 | `multiple_statements` | 422 | More than one statement. | Send one statement. |
-| `statement_not_allowed` | 422 | Not a read-only `SELECT`/`VALUES`/`WITH`, or uses a construct outside the grammar (row locks, `SELECT INTO`, `TABLESAMPLE`, `WITHIN GROUP`, a reserved `__rememberstack_` name). | Rewrite within the [grammar](/docs/reference/query-space#what-a-statement-may-contain). |
-| `relation_not_allowed` | 422 | A table, view or schema outside `memory_v1`. | Use the [views](/docs/reference/query-space#views). |
+| `statement_not_allowed` | 422 | Not a read-only `SELECT`/`VALUES`/`WITH`, or uses a construct outside the grammar (row locks, `SELECT INTO`, `TABLESAMPLE`, `WITHIN GROUP`, a reserved `__rememberstack_` name, `(subquery).*` over a view). | Rewrite within the [grammar](/docs/reference/query-space#what-a-statement-may-contain). |
+| `relation_not_allowed` | 422 | A table, view or schema outside `memory_v1`, or a CTE name defined twice. | Use the [views](/docs/reference/query-space#views). |
 | `function_not_allowed` | 422 | A function not on the allowlist (including `now()`), a qualified function outside `memory_v1`/`pg_catalog`, a table function, an XML expression or a session keyword. | Use an [allowed function](/docs/reference/query-space#built-in-functions); pass times as parameters. |
 | `function_placement_not_allowed` | 422 | A public function outside a top-level `FROM` item, packed with others in `ROWS FROM`, or given a computed argument. | Follow the [placement rules](/docs/reference/query-space#public-function-placement). |
 | `operator_not_allowed` | 422 | An operator or cast type outside the allowlist. | Use an allowed operator or cast. |
 | `invalid_parameter` | 422 | Wrong parameter count, non-contiguous placeholders, too many or too large parameters, SQL text over 65,536 bytes, a bad filter, `k` below 1, a graph function without `$1` as this deployment's id, or a graph call with only one clock. | Fix the parameters. |
 | `unbounded_recursion` | 422 | A recursive CTE that does not follow the template, or more than one. | Follow the [recursion template](/docs/reference/query-space#recursion). |
 | `schema_version_mismatch` | 409 | The database's `memory_v1` views do not match the server's manifest. | An operator must finish the upgrade (migrations). |
-| `quota_exceeded` | 409 | More than 3 function calls of one category, the statement's 200-candidate search budget is spent, the per-minute statement-time budget is spent, or the operator has disabled SQL queries. | Simplify the statement or wait a minute. |
+| `quota_exceeded` | 409 | More than 16 view references, more than 3 function calls of one category, the statement's 200-candidate search budget is spent, the per-minute statement-time budget is spent, or the operator has disabled SQL queries. | Simplify the statement or wait a minute. |
 | `concurrency_exceeded` | 409 | Too many statements running for this caller (2) or deployment (8). | Retry after the others finish. |
 | `saved_query_not_found` | 404 | No saved query or version by that name, or the deployment has no registry. | Check `GET /query/saved`. |
 | `saved_query_disabled` | 409 | The saved query is disabled, or the version is a draft, deprecated or broken. | Run an active version. |
