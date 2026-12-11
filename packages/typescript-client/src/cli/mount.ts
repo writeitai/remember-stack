@@ -118,7 +118,7 @@ async function session(a: Arguments, http: HttpTransport, life: Lifecycle): Prom
   const sessions = `${base}/v1/orgs/${encodeURIComponent(claims.org)}/mount-sessions`;
   const projectId = project && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(project) ? project.toLowerCase()
     : (await resolveProject({ key: secret, claims, project, http })).project;
-  if (life.interrupted) throw interrupted(); // Interrupted before any session exists.
+  if (life.signal) throw interrupted(); // Interrupted before any session exists.
   return bounded({ timeoutMs: 30000, work: async signal => {
     const response = await http.request({
       method: 'POST', url: sessions, signal,
@@ -195,11 +195,11 @@ function childEnvironment(): NodeJS.ProcessEnv {
 }
 
 /** What ends a mount early; run() sets stop() while mountable runs. */
-interface Lifecycle { interrupted: boolean; outputClosed: boolean; stop: (signal?: NodeJS.Signals) => void }
+interface Lifecycle { signal?: 'SIGINT' | 'SIGTERM'; outputClosed: boolean; stop: (signal?: NodeJS.Signals) => void }
 
 let stopMountChild: (() => void) | undefined;
 
-/** From the session request until its close, record Ctrl-C and let mountable unmount first. */
+/** From the session request until its close, record Ctrl-C (and SIGTERM) and let mountable unmount first. */
 export function interruptMount(): boolean {
   if (!stopMountChild) return false;
   stopMountChild();
@@ -210,13 +210,18 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
   warnIfExpiring();
   const launcher = await mountable();
   const directory = await localPath(a.get('directory'));
-  const life: Lifecycle = { interrupted: false, outputClosed: false, stop: () => undefined };
-  stopMountChild = () => {
-    life.interrupted = true;
-    // mountable takes this copy of a terminal's Ctrl-C as the same request. On
-    // Windows the console delivers Ctrl-C itself, and kill() would end mountable at once.
-    life.stop(process.platform === 'win32' ? undefined : 'SIGINT');
+  const life: Lifecycle = { outputClosed: false, stop: () => undefined };
+  const received = (signal: 'SIGINT' | 'SIGTERM'): void => {
+    life.signal ??= signal;
+    // mountable takes this copy of a signal that also reached it, such as a
+    // terminal's Ctrl-C, as the same request. On Windows the console delivers
+    // Ctrl-C itself, and kill() would end mountable at once.
+    life.stop(process.platform === 'win32' ? undefined : signal);
   };
+  stopMountChild = () => received('SIGINT');
+  // A supervisor's SIGTERM also ends the mount through the session close.
+  const terminate = (): void => received('SIGTERM');
+  process.on('SIGTERM', terminate);
   // A closed output reader (EPIPE) ends the mount instead of the process.
   const outputError = (): void => {
     life.outputClosed = true;
@@ -230,17 +235,19 @@ async function mount(a: Arguments, http: HttpTransport): Promise<void> {
     const started = await session(a, http, life);
     try {
       // Interrupted while requesting: close the session without mounting.
-      if (!life.interrupted) await run(launcher, directory, started, life);
+      if (!life.signal) await run(launcher, directory, started, life);
     } finally {
       // The remote session ends with the mount, so a failed mount leaves none open.
       await closeSession(started, http);
     }
   } finally {
     stopMountChild = undefined;
+    process.off('SIGTERM', terminate);
     process.stdout.off('error', outputError);
     process.stderr.off('error', diagnosticError);
-    // A recorded Ctrl-C decides the exit status, even after another failure.
-    if (life.interrupted) throw interrupted();
+    // A recorded signal decides the exit status, even after another failure.
+    if (life.signal === 'SIGINT') throw interrupted();
+    if (life.signal === 'SIGTERM') throw failure('terminated', 'Command terminated.', "Check the operation's outcome before rerunning it.", 143);
   }
 }
 
@@ -291,7 +298,7 @@ async function run({ executable, prefix }: Launcher, directory: string, started:
       if (!life.outputClosed) process.stdout.write(safeLine(JSON.stringify(event), ticket) + '\n');
     }
     const code = await exited;
-    if (life.interrupted) return;
+    if (life.signal) return;
     if (life.outputClosed) throw failure('mount_failed', 'The output reader closed, so the mount was stopped.', 'Keep reading the command output until the mount ends.');
     if (code) throw failure('mount_failed', `mountable exited with status ${code}.`, 'Check the mount diagnostics and local mountpoint before retrying.', code);
     if (!mounted) throw failure('mount_failed', `mountable exited without a mounted event for ${directory}.`, 'Check the local mountpoint and mount diagnostics before retrying.');

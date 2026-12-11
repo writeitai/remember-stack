@@ -204,12 +204,13 @@ def _close_session(*, url: str, session_id: str, key: str, http: httpx.Client) -
     with suppress(Exception):
         if _within(_CLOSE_SECONDS, close):
             return
-    print(
-        f"remember: could not close mount session {session_id}; "
-        f"run `remember mount-sessions close {session_id}`",
-        file=sys.stderr,
-        flush=True,
-    )
+    with suppress(OSError, ValueError):  # Even with stderr's reader gone.
+        print(
+            f"remember: could not close mount session {session_id}; "
+            f"run `remember mount-sessions close {session_id}`",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def _safe_line(line: str, ticket: str) -> str:
@@ -283,34 +284,50 @@ def _stop(process: subprocess.Popen[str]) -> None:
 
 
 class _Interrupts:
-    """Record Ctrl-C from the session request until its close, then raise it.
+    """Record Ctrl-C and SIGTERM from the session request until its close.
 
-    A terminal's Ctrl-C reaches mountable too, which then unmounts on its own
-    and aborts on a second signal, so the wrapper sends none. It keeps
-    forwarding mountable's events, stops a mountable still running after the
-    grace period, and closes the session; leaving the block then raises
-    ``KeyboardInterrupt``, which takes precedence over any other failure.
+    A terminal's Ctrl-C, or a supervisor's SIGTERM to the process group,
+    reaches mountable too, which then unmounts on its own and aborts on a
+    different second signal, so the wrapper sends none. It keeps forwarding
+    mountable's events, stops a mountable still running after the grace
+    period, and closes the session. Leaving the block then reports the first
+    signal, ahead of any other failure: ``KeyboardInterrupt`` (exit 130) for
+    Ctrl-C, ``terminated`` (exit 143) for SIGTERM.
     """
 
     def __init__(self) -> None:
-        self.received = False
+        self.signal: int | None = None
         self._process: subprocess.Popen[str] | None = None
         self._timer: Timer | None = None
-        self._restore: Callable[[], object] | None = None
+        self._restore: list[Callable[[], object]] = []
+
+    @property
+    def received(self) -> bool:
+        return self.signal is not None
 
     def __enter__(self) -> _Interrupts:
         with suppress(ValueError):  # Only the main thread receives signals.
-            previous = signal.signal(signal.SIGINT, self._interrupt)
-            self._restore = lambda: signal.signal(
-                signal.SIGINT, signal.SIG_DFL if previous is None else previous
-            )
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                previous = signal.signal(signum, self._interrupt)
+                self._restore.append(
+                    lambda signum=signum, previous=previous: signal.signal(
+                        signum, signal.SIG_DFL if previous is None else previous
+                    )
+                )
         return self
 
     def __exit__(self, *_: object) -> None:
         if self._timer is not None:
             self._timer.cancel()
-        if self._restore is not None:
-            self._restore()
+        for restore in self._restore:
+            restore()
+        if self.signal == signal.SIGTERM:
+            raise failure(
+                code="terminated",
+                detail="Command terminated.",
+                action="Check the operation's outcome before rerunning it.",
+                exit_code=143,
+            )
         if self.received:
             raise KeyboardInterrupt
 
@@ -319,8 +336,9 @@ class _Interrupts:
         if self.received:
             self._arm()
 
-    def _interrupt(self, _signum: int, _frame: FrameType | None) -> None:
-        self.received = True
+    def _interrupt(self, signum: int, _frame: FrameType | None) -> None:
+        if self.signal is None:
+            self.signal = signum
         self._arm()
 
     def _arm(self) -> None:

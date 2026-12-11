@@ -589,7 +589,7 @@ if [ "$1" != mount ] || [ "$2" != --ticket-stdin ] || [ "$3" != --json ]; then e
 IFS= read -r ticket
 if [ "$ticket" != fixture-private-ticket ]; then exit 91; fi
 if [ -n "$REMEMBER_API_KEY" ]; then exit 92; fi
-trap 'printf "fixture mount cleanup finished\\n" >&2; exit 0' INT
+trap 'printf "fixture mount cleanup finished\\n" >&2; exit 0' INT TERM
 printf '{"event":"mounted","path":"%s","echo":"%s"}\n' "$4" "$ticket"
 printf '%s\\n' '{"diagnostic":"fixture-private-\\u0074icket"}' >&2
 if [ "$REMEMBER_TEST_MOUNT_INTERRUPT" = yes ]; then
@@ -776,13 +776,17 @@ fi
         # A terminal's Ctrl-C reaches the whole process group; Node also
         # forwards a Ctrl-C that reached only itself.
         env["REMEMBER_TEST_MOUNT_INTERRUPT"] = "yes"
-        for command, group in [
-            (commands[0], True),
-            (commands[1], True),
-            (commands[1], False),
-        ]:
+        cases = [
+            (commands[0], True, signal.SIGINT),
+            (commands[1], True, signal.SIGINT),
+            (commands[1], False, signal.SIGINT),
+            # A supervisor's SIGTERM to the group also ends with a close.
+            (commands[0], True, signal.SIGTERM),
+            (commands[1], True, signal.SIGTERM),
+        ]
+        for command, group, signum in cases:
             before = len(closes())
-            interrupt_case(command, directory, env, group=group)
+            interrupt_case(command, directory, env, group=group, signum=signum)
             assert closes()[before:] == [session_path], closes()
     print(
         "Mount and unmount parity passed with ticket redaction and foreground interrupt cleanup."
@@ -790,7 +794,12 @@ fi
 
 
 def interrupt_case(
-    command: list[str], directory: Path, env: dict[str, str], *, group: bool
+    command: list[str],
+    directory: Path,
+    env: dict[str, str],
+    *,
+    group: bool,
+    signum: signal.Signals,
 ) -> None:
     """Interrupt a foreground mount; the fixture mountable cleans up on SIGINT."""
     with subprocess.Popen(
@@ -807,13 +816,16 @@ def interrupt_case(
             assert select.select([process.stdout], [], [], 10)[0], "no mounted event"
             assert json.loads(process.stdout.readline())["event"] == "mounted"
             if group:
-                os.killpg(process.pid, signal.SIGINT)
+                os.killpg(process.pid, signum)
             else:
-                process.send_signal(signal.SIGINT)
+                process.send_signal(signum)
             stdout, stderr = process.communicate(timeout=10)
-            assert process.returncode == 130 and not stdout
+            code, status = (
+                ("interrupted", 130) if signum == signal.SIGINT else ("terminated", 143)
+            )
+            assert process.returncode == status and not stdout, stderr
             assert "fixture mount cleanup finished" in stderr
-            assert json.loads(stderr.splitlines()[-1])["error"]["code"] == "interrupted"
+            assert json.loads(stderr.splitlines()[-1])["error"]["code"] == code
         finally:
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)

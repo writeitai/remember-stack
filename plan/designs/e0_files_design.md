@@ -790,10 +790,12 @@ delivers Ctrl-C to mountable itself and Node's `kill()` would end mountable at
 once. A mountable still running after the grace is stopped: Python terminates
 it and kills it ten seconds later if needed, and Node kills it. The wrappers
 then close the session and exit with status 130, even when another failure
-occurred.
+occurred. SIGTERM, as a supervisor sends it to the process group, follows the
+same path: Node forwards SIGTERM rather than SIGINT, and the exit status is 143
+(`terminated`).
 
 After mountable exits, the wrappers read its remaining output for at most two
-seconds, because a descendant that outlived it, such as the binary behind a
+seconds (Python's stdout and stderr readers wait two seconds each), because a descendant that outlived it, such as the binary behind a
 killed npm launcher, can keep the pipes open. If the reader of the wrapper's
 stdout goes away, the wrapper notices at its next write, stops mountable,
 closes the session and fails. A closed stderr reader only loses diagnostics;

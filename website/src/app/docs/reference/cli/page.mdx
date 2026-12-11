@@ -1124,7 +1124,8 @@ mountable on stdin. It stays in the foreground until the mount ends. Stdout
 carries mountable's JSON events; the `mounted` event includes the
 `session_id`. To stop, press Ctrl-C or run `remember unmount DIR` in another
 terminal. After Ctrl-C, mountable tries to unmount, the command tries to
-close the session, and it exits with status 130. `remember unmount` needs no key and
+close the session, and it exits with status 130. SIGTERM to the process group
+ends the mount the same way, with status 143. `remember unmount` needs no key and
 creates no session.
 
 When mountable exits, for any reason, `remember mount` tries to close the

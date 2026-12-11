@@ -46,6 +46,7 @@ class _Cloud:
         self.on_session: Callable[[], None] = lambda: None
         self.on_discovery: Callable[[], None] = lambda: None
         self.account = f"{ISSUER}/api"
+        self.project_endpoint = f"{ISSUER}/api/v1/keys/self/project"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -56,7 +57,7 @@ class _Cloud:
                 json={
                     "issuer": ISSUER,
                     "remember_account_endpoint": self.account,
-                    "remember_project_endpoint": f"{ISSUER}/api/v1/keys/self/project",
+                    "remember_project_endpoint": self.project_endpoint,
                 },
             )
         assert request.headers["Authorization"] == f"Bearer {self.key}"
@@ -421,6 +422,20 @@ def test_account_endpoint_on_another_origin_gets_no_key(
     assert cloud.sessions() == [] and cloud.closes() == []
 
 
+def test_project_endpoint_on_another_origin_gets_no_key(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence = mountable("")
+    monkeypatch.delenv("REMEMBER_PROJECT")  # The default project needs a lookup.
+    cloud.project_endpoint = "https://elsewhere.test/api/v1/keys/self/project"
+    assert cli.main(["mount", str(tmp_path)]) == 1
+    assert not evidence.exists()
+    assert [r.url.host for r in cloud.requests] == ["issuer.test"]
+
+
 def test_ticketless_replay_is_closed_without_mounting(
     cloud: _Cloud,
     mountable: Callable[[str], Path],
@@ -664,6 +679,30 @@ def test_interrupt_lets_mountable_finish_its_own_unmount(
     assert len(cloud.closes()) == 1
     assert "interrupted" in err
     assert _TICKET not in out + err
+
+
+def test_sigterm_lets_mountable_finish_and_closes_the_session(
+    cloud: _Cloud,
+    mountable: Callable[[str], Path],
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    # A supervisor's SIGTERM to the process group reaches both processes.
+    terminated = tmp_path / "terminated"
+    mountable(
+        "import signal, time\n"
+        f"signal.signal(signal.SIGTERM, lambda *_: (Path({str(terminated)!r}).touch(), sys.exit(143)))\n"
+        "emit(event='mounted', path=directory)\n"
+        "os.kill(os.getppid(), signal.SIGTERM)\n"
+        "time.sleep(0.5)\n"
+        "emit(event='unmounted', reason='signal', detail='')\n"
+    )
+    assert cli.main(["mount", str(tmp_path)]) == 143
+    out, err = capfd.readouterr()
+    assert '"reason": "signal"' in out
+    assert not terminated.exists()
+    assert len(cloud.closes()) == 1
+    assert "terminated" in err
 
 
 def test_interrupt_terminates_mountable_that_keeps_running(
