@@ -64,13 +64,13 @@ def resolve_roles(
         text(
             """
             SELECT relation_id, predicate FROM relations
-            WHERE deployment_id = :d AND subject_entity_id = :hub
+            WHERE subject_entity_id = :hub
               AND invalidated_at IS NULL AND predicate IS NOT NULL
             ORDER BY ingested_at DESC, relation_id DESC
             LIMIT 1
             """
         ),
-        {"d": deployment_id, "hub": hub},
+        {"hub": hub},
     ).one()
     version_id = connection.execute(
         text("SELECT current_version_id FROM documents WHERE doc_id = :doc"),
@@ -90,12 +90,11 @@ def resolve_roles(
         text(
             """
             SELECT forget_id FROM forgets
-            WHERE deployment_id = :d AND status = 'erasing'
+            WHERE status = 'erasing'
             ORDER BY requested_at, forget_id
             LIMIT 1
             """
-        ),
-        {"d": deployment_id},
+        )
     ).scalar_one()
     return {
         "deployment": str(deployment_id),
@@ -196,12 +195,11 @@ _ROLE_CHECKS = (
         "heaviest_document",
         f"""
         SELECT (SELECT count(*) FROM claims
-                WHERE deployment_id = CAST(:deployment AS uuid)
-                  AND doc_id = CAST(:heaviest_document AS uuid)
+                WHERE doc_id = CAST(:heaviest_document AS uuid)
                   AND is_current_testimony) = {HEAVIEST_CLAIMS}
            AND NOT EXISTS (
                SELECT 1 FROM claims
-               WHERE deployment_id = CAST(:deployment AS uuid) AND is_current_testimony
+               WHERE is_current_testimony
                  AND doc_id <> CAST(:heaviest_document AS uuid)
                GROUP BY doc_id HAVING count(*) >= {HEAVIEST_CLAIMS})
            AND EXISTS (SELECT 1 FROM documents d
@@ -213,8 +211,7 @@ _ROLE_CHECKS = (
         "typical_document",
         f"""
         SELECT (SELECT count(*) FROM claims
-                WHERE deployment_id = CAST(:deployment AS uuid)
-                  AND doc_id = CAST(:typical_document AS uuid)
+                WHERE doc_id = CAST(:typical_document AS uuid)
                   AND is_current_testimony) = {TYPICAL_CLAIMS}
            AND EXISTS (SELECT 1 FROM documents d
                        WHERE d.doc_id = CAST(:typical_document AS uuid)
@@ -228,8 +225,7 @@ _ROLE_CHECKS = (
                 FROM resolution_decisions rd
                 JOIN mentions m ON m.mention_id = rd.mention_id
                 JOIN documents d ON d.doc_id = m.doc_id
-                WHERE rd.deployment_id = CAST(:deployment AS uuid)
-                  AND rd.entity_id = CAST(:hub_entity AS uuid)
+                WHERE rd.entity_id = CAST(:hub_entity AS uuid)
                   AND rd.superseded_by IS NULL AND {_LIVE_DOCUMENT}) * 4 >= :size
            AND EXISTS (SELECT 1 FROM entities
                        WHERE entity_id = CAST(:hub_entity AS uuid)
@@ -243,8 +239,7 @@ _ROLE_CHECKS = (
         SELECT (SELECT count(DISTINCT m.doc_id)
                 FROM resolution_decisions rd
                 JOIN mentions m ON m.mention_id = rd.mention_id
-                WHERE rd.deployment_id = CAST(:deployment AS uuid)
-                  AND rd.entity_id IN (
+                WHERE rd.entity_id IN (
                       SELECT entity_id FROM entities
                       WHERE entity_id = CAST(:typical_entity AS uuid)
                          OR merged_into = CAST(:typical_entity AS uuid))
@@ -310,8 +305,7 @@ _ROLE_CHECKS = (
         "predicate",
         f"""
         SELECT :predicate = '{ROLE_PREDICATE}'
-           AND (SELECT count(*) FROM predicates
-                WHERE deployment_id = CAST(:deployment AS uuid)) >= {PREDICATE_COUNT}
+           AND (SELECT count(*) FROM predicates) >= {PREDICATE_COUNT}
         """,
     ),
     (
@@ -321,8 +315,7 @@ _ROLE_CHECKS = (
                 WHERE tag_id = ANY(CAST(:tag_ids AS uuid[]))) = 2
            AND (SELECT name FROM tags WHERE tag_id = CAST(:first_tag AS uuid))
                = '{FIRST_TAG_NAME}'
-           AND (SELECT count(*) FROM tags
-                WHERE deployment_id = CAST(:deployment AS uuid)) = {TAG_COUNT}
+           AND (SELECT count(*) FROM tags) = {TAG_COUNT}
         """,
     ),
     (
@@ -335,8 +328,7 @@ _ROLE_CHECKS = (
                          AND c.is_current_testimony
                          AND c.char_start = (
                              SELECT min(char_start) FROM claims
-                             WHERE deployment_id = CAST(:deployment AS uuid)
-                               AND doc_id = CAST(:heaviest_document AS uuid)
+                             WHERE doc_id = CAST(:heaviest_document AS uuid)
                                AND is_current_testimony))
         """,
     ),
@@ -398,21 +390,19 @@ _ROLE_CHECKS = (
         """
         WITH sample AS (
             SELECT d.doc_id FROM documents d
-            WHERE d.deployment_id = CAST(:deployment AS uuid) AND d.deleted_at IS NULL
+            WHERE d.deleted_at IS NULL
               AND d.archived_at IS NULL
             ORDER BY d.first_seen_at, d.doc_id
             LIMIT :term_sample
         )
         SELECT 2 * count(*) FILTER (WHERE EXISTS (
                    SELECT 1 FROM claims c
-                   WHERE c.deployment_id = CAST(:deployment AS uuid)
-                     AND c.doc_id = s.doc_id AND c.is_current_testimony
+                   WHERE c.doc_id = s.doc_id AND c.is_current_testimony
                      AND c.claim_text ~* :term_pattern)) > count(*)
            AND 2 * count(*) FILTER (WHERE EXISTS (
                    SELECT 1 FROM chunks ch
                    JOIN chunk_search cs ON cs.chunk_id = ch.chunk_id
-                   WHERE ch.deployment_id = CAST(:deployment AS uuid)
-                     AND ch.doc_id = s.doc_id
+                   WHERE ch.doc_id = s.doc_id
                      AND cs.search_text ~* :term_pattern)) > count(*)
         FROM sample s
         """,
@@ -458,7 +448,7 @@ _FLOOR_COUNTS = (
         FLOOR,
         """
         SELECT count(*) FROM relations
-        WHERE deployment_id = CAST(:deployment AS uuid) AND predicate = :predicate
+        WHERE predicate = :predicate
           AND invalidated_at IS NULL
         """,
     ),
@@ -467,7 +457,7 @@ _FLOOR_COUNTS = (
         FLOOR,
         """
         SELECT count(*) FROM relations
-        WHERE deployment_id = CAST(:deployment AS uuid) AND invalidated_at IS NULL
+        WHERE invalidated_at IS NULL
           AND CAST(:hub_entity AS uuid) IN (subject_entity_id, object_entity_id)
         """,
     ),
@@ -538,7 +528,6 @@ _FLOOR_COUNTS = (
         SMALL_PAGE_FLOOR,
         """
         SELECT count(*) FROM merge_events
-        WHERE deployment_id = CAST(:deployment AS uuid)
         """,
     ),
     (
@@ -546,8 +535,7 @@ _FLOOR_COUNTS = (
         FLOOR,
         """
         SELECT count(*) FROM relations
-        WHERE deployment_id = CAST(:deployment AS uuid)
-          AND subject_entity_id = CAST(:hub_entity AS uuid)
+        WHERE subject_entity_id = CAST(:hub_entity AS uuid)
           AND predicate = :predicate AND invalidated_at IS NULL
           AND coalesce(valid_until, 'infinity') > CAST(:today AS timestamptz)
         """,
@@ -557,8 +545,7 @@ _FLOOR_COUNTS = (
         FLOOR,
         f"""
         SELECT count(*) FROM relations r
-        WHERE r.deployment_id = CAST(:deployment AS uuid)
-          AND r.subject_entity_id = CAST(:hub_entity AS uuid) AND {_VALID_IN_JUNE}
+        WHERE r.subject_entity_id = CAST(:hub_entity AS uuid) AND {_VALID_IN_JUNE}
         """,
     ),
     (
@@ -569,8 +556,7 @@ _FLOOR_COUNTS = (
             SELECT 1 FROM relations r
             JOIN relation_evidence e ON e.relation_id = r.relation_id
             JOIN claims c ON c.claim_id = e.claim_id
-            WHERE r.deployment_id = CAST(:deployment AS uuid)
-              AND r.subject_entity_id = CAST(:hub_entity AS uuid) AND {_VALID_IN_JUNE}
+            WHERE r.subject_entity_id = CAST(:hub_entity AS uuid) AND {_VALID_IN_JUNE}
               AND c.claim_text ~* :term_pattern
             LIMIT 1) x
         """,
@@ -634,8 +620,7 @@ _FLOOR_COUNTS = (
         """
         SELECT count(*) FROM (
             SELECT 1 FROM relations
-            WHERE deployment_id = CAST(:deployment AS uuid)
-              AND fact_label ~~* '%invoice exporter%' AND evidence_count > 0
+            WHERE fact_label ~~* '%invoice exporter%' AND evidence_count > 0
               AND invalidated_at IS NULL
             LIMIT 1) x
         """,
@@ -690,7 +675,7 @@ _FLOOR_COUNTS = (
         f"""
         SELECT count(*) FROM (
             SELECT 1 FROM entities
-            WHERE deployment_id = CAST(:deployment AS uuid) AND status = 'active'
+            WHERE status = 'active'
               AND canonical_name ILIKE '%e%'
             LIMIT {SMALL_PAGE_FLOOR}) x
         """,

@@ -156,25 +156,19 @@ def generate(
             drop_indexes(connection=connection, indexes=deferred)
         with _timed(phases=phases, name="lineages"), connection.begin():
             write_plan(connection=connection, counts=plan_counts(size=size))
-            write_lineages(connection=connection, deployment_id=DEPLOYMENT_ID)
+            write_lineages(connection=connection)
         with _timed(phases=phases, name="graph"), connection.begin():
-            write_tags(connection=connection, deployment_id=DEPLOYMENT_ID)
-            write_entities(connection=connection, deployment_id=DEPLOYMENT_ID)
-            write_facts(
-                connection=connection,
-                deployment_id=DEPLOYMENT_ID,
-                predicates=predicate_names(),
-            )
-            write_citations(connection=connection, deployment_id=DEPLOYMENT_ID)
+            write_tags(connection=connection)
+            write_entities(connection=connection)
+            write_facts(connection=connection, predicates=predicate_names())
+            write_citations(connection=connection)
         with _timed(phases=phases, name="counts_and_labels"), connection.begin():
-            derive_counts_and_labels(connection=connection, deployment_id=DEPLOYMENT_ID)
+            derive_counts_and_labels(connection=connection)
         with _timed(phases=phases, name="lifecycle"), connection.begin():
             derive_lifecycle(connection=connection, deployment_id=DEPLOYMENT_ID)
         with _timed(phases=phases, name="search_projections"), connection.begin():
             derive_search_projections(
-                connection=connection,
-                deployment_id=DEPLOYMENT_ID,
-                embedding_model=embedding_model,
+                connection=connection, embedding_model=embedding_model
             )
         with _timed(phases=phases, name="indexes"), connection.begin():
             build_indexes(
@@ -184,7 +178,6 @@ def generate(
         with _timed(phases=phases, name="embeddings"), connection.begin():
             embedded = derive_embeddings(
                 connection=connection,
-                deployment_id=DEPLOYMENT_ID,
                 embedding_model=embedding_model,
                 vectors_per_target=vectors_per_target,
             )
@@ -197,7 +190,7 @@ def generate(
         with _timed(phases=phases, name="channels_and_roles"):
             PostgresP1Index(
                 engine=engine, embedding_model=embedding_model
-            ).configure_channels(deployment_id=DEPLOYMENT_ID, include_entity=True)
+            ).configure_channels(include_entity=True)
             with connection.begin():
                 roles = resolve_roles(
                     connection=connection, deployment_id=DEPLOYMENT_ID
@@ -212,7 +205,7 @@ def generate(
             validate_views(connection=connection, roles=roles)
             validate_roles(connection=connection, roles=roles, size=size)
             validate_floors(connection=connection, roles=roles)
-            validate_parity(connection=connection, deployment_id=DEPLOYMENT_ID)
+            validate_parity(connection=connection)
         with _timed(phases=phases, name="checksums"):
             tables = table_checksums(connection=connection)
         recorded = {
@@ -261,20 +254,14 @@ def _set_up_deployment(*, engine: Engine) -> None:
             raw_bucket="s3://read-growth-raw",
             artifacts_bucket="s3://read-growth-artifacts",
             corpusfs_bucket="s3://read-growth-corpusfs",
-        ),
-        sole_deployment=True,
+        )
     )
-    seed_canonical_operations(
-        registry=AssuredOperationRegistry(engine=engine), deployment_id=DEPLOYMENT_ID
-    )
+    seed_canonical_operations(registry=AssuredOperationRegistry(engine=engine))
     manifest_hash = surface_manifest_hash(build_hash_members())
     with engine.connect() as connection:
         raw = cast("psycopg.Connection", connection.connection.dbapi_connection)
         publish_surface_hash(
-            connection=raw,
-            deployment_id=DEPLOYMENT_ID,
-            manifest_hash=manifest_hash,
-            actor="selfhost-setup",
+            connection=raw, manifest_hash=manifest_hash, actor="selfhost-setup"
         )
         seed_shipped_examples(
             connection=raw, deployment_id=DEPLOYMENT_ID, manifest_hash=manifest_hash

@@ -61,6 +61,7 @@ jobs:
       - name: Start PostgreSQL 18 with the measurement libraries
         env:
           RS_POSTGRES_EXTRA_PRELOAD: pg_stat_statements,auto_explain
+          RS_POSTGRES_SHM_SIZE: 2g
         run: .github/ci/start-postgres.sh
       - uses: astral-sh/setup-uv@v5
         with:

@@ -1681,11 +1681,8 @@
   {
     "id": "example.guide_sql_graph_neighborhood",
     "kind": "sql",
-    "sql": "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops",
+    "sql": "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, 2) ORDER BY hops",
     "parameters": [
-      {
-        "role": "deployment"
-      },
       {
         "role": "hub_entity"
       }
@@ -1803,11 +1800,8 @@
   {
     "id": "example.query_space_graph_neighborhood",
     "kind": "sql",
-    "sql": "SELECT hops, relation_ids, node_ids\nFROM graph_neighborhood($1::uuid, $2::uuid, 2)\nORDER BY hops, relation_ids",
+    "sql": "SELECT hops, relation_ids, node_ids\nFROM graph_neighborhood($1::uuid, 2)\nORDER BY hops, relation_ids",
     "parameters": [
-      {
-        "role": "deployment"
-      },
       {
         "role": "hub_entity"
       }
@@ -1827,11 +1821,8 @@
   {
     "id": "example.query_space_versions_in_scope",
     "kind": "sql",
-    "sql": "SELECT doc_id, version_id, effective_from, effective_until\nFROM versions_in_scope($1::uuid, 'at', $2::timestamptz)\nORDER BY doc_id, effective_from",
+    "sql": "SELECT doc_id, version_id, effective_from, effective_until\nFROM versions_in_scope('at', $1::timestamptz)\nORDER BY doc_id, effective_from",
     "parameters": [
-      {
-        "role": "deployment"
-      },
       {
         "role": "today"
       }
@@ -1847,7 +1838,7 @@
   {
     "id": "example.query_space_fact_in_scope_support",
     "kind": "sql",
-    "sql": "SELECT fact_kind, fact_id, statement\nFROM facts_current AS f\nWHERE fact_in_scope_support(f.deployment_id, f.fact_kind, f.fact_id, 'current')\nLIMIT 50",
+    "sql": "SELECT fact_kind, fact_id, statement\nFROM facts_current AS f\nWHERE fact_in_scope_support(f.fact_kind, f.fact_id, 'current')\nLIMIT 50",
     "parameters": [],
     "expect": "rows",
     "source": [
@@ -2023,9 +2014,6 @@
     "saved_query": "examples.multi_hop_context",
     "parameters": [
       {
-        "role": "deployment"
-      },
-      {
         "role": "hub_entity"
       },
       {
@@ -2062,9 +2050,6 @@
     "saved_query": "examples.graph_neighborhood",
     "parameters": [
       {
-        "role": "deployment"
-      },
-      {
         "role": "hub_entity"
       }
     ],
@@ -2082,9 +2067,6 @@
     "kind": "saved_query",
     "saved_query": "examples.graph_path",
     "parameters": [
-      {
-        "role": "deployment"
-      },
       {
         "role": "hub_entity"
       },
@@ -2105,9 +2087,6 @@
     "kind": "saved_query",
     "saved_query": "examples.graph_citation_path",
     "parameters": [
-      {
-        "role": "deployment"
-      },
       {
         "role": "heaviest_document"
       },

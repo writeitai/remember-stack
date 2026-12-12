@@ -3,7 +3,6 @@
 import json
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -139,7 +138,7 @@ def write_expected(*, expected_path: Path, actual: dict[str, Any]) -> None:
     expected_path.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
 
 
-def validate_parity(*, connection: Connection, deployment_id: UUID) -> None:
+def validate_parity(*, connection: Connection) -> None:
     """Prove the SQL-derived values equal the engine's own functions' output.
 
     On a sample: each chunk's D80 stamp against ``render_embedding_input``
@@ -161,11 +160,10 @@ def validate_parity(*, connection: Connection, deployment_id: UUID) -> None:
             JOIN documents d ON d.doc_id = c.doc_id
             JOIN document_sections s ON s.section_id = c.section_id
             JOIN chunk_search search ON search.chunk_id = c.chunk_id
-            WHERE c.deployment_id = :d
             ORDER BY c.chunk_id LIMIT :limit
             """
         ),
-        {"d": deployment_id, "limit": _PARITY_SAMPLE},
+        {"limit": _PARITY_SAMPLE},
     ).mappings()
     for chunk in chunks:
         facts = LocationFacts(
@@ -206,11 +204,10 @@ def validate_parity(*, connection: Connection, deployment_id: UUID) -> None:
             FROM relations r
             JOIN entities s ON s.entity_id = r.subject_entity_id
             JOIN entities o ON o.entity_id = r.object_entity_id
-            WHERE r.deployment_id = :d
             ORDER BY r.relation_id LIMIT :limit
             """
         ),
-        {"d": deployment_id, "limit": _PARITY_SAMPLE},
+        {"limit": _PARITY_SAMPLE},
     ).all()
     for relation_id, subject, predicate, object_name, label in relations:
         expected = deterministic_fact_label(
@@ -225,19 +222,18 @@ def validate_parity(*, connection: Connection, deployment_id: UUID) -> None:
             FROM claims cl
             JOIN chunks c ON c.chunk_id = cl.chunk_id
             JOIN chunk_search s ON s.chunk_id = cl.chunk_id
-            WHERE cl.deployment_id = :d
-              AND substr(s.search_text, cl.char_start - c.char_start + 1, :length)
+            WHERE substr(s.search_text, cl.char_start - c.char_start + 1, :length)
                   <> cl.claim_text
             """
         ),
-        {"d": deployment_id, "length": CLAIM_LENGTH},
+        {"length": CLAIM_LENGTH},
     ).scalar_one()
     if misplaced:
         raise FixtureCheckError(f"{misplaced} claims are not at their offsets")
-    _validate_reconciled(connection=connection, deployment_id=deployment_id)
+    _validate_reconciled(connection=connection)
 
 
-def _validate_reconciled(*, connection: Connection, deployment_id: UUID) -> None:
+def _validate_reconciled(*, connection: Connection) -> None:
     """The engine's own stale-testimony queries find nothing left to retire."""
     catalog = LifecycleCatalog.on_connection(connection=connection)
     removed = connection.execute(
@@ -250,35 +246,30 @@ def _validate_reconciled(*, connection: Connection, deployment_id: UUID) -> None
                            ORDER BY (SELECT count(*) FROM claims c
                                      WHERE c.doc_id = d.doc_id), d.doc_id) AS rank
                 FROM documents d
-                WHERE d.deployment_id = :d
-                  AND (d.archived_at IS NOT NULL OR d.deleted_at IS NOT NULL)
+                WHERE (d.archived_at IS NOT NULL OR d.deleted_at IS NOT NULL)
             ) ranked
             WHERE rank <= :limit ORDER BY doc_id
             """
         ),
-        {"d": deployment_id, "limit": _RECONCILED_SAMPLE},
+        {"limit": _RECONCILED_SAMPLE},
     ).scalars()
     for doc_id in removed:
-        if catalog.stale_for_lineage_removal(
-            deployment_id=deployment_id, doc_id=doc_id
-        ):
+        if catalog.stale_for_lineage_removal(doc_id=doc_id):
             raise FixtureCheckError(f"document {doc_id} keeps uncarried testimony")
     superseded = connection.execute(
         text(
             """
             SELECT d.doc_id, d.current_version_id FROM documents d
-            WHERE d.deployment_id = :d AND EXISTS (
+            WHERE EXISTS (
                 SELECT 1 FROM document_versions v
                 WHERE v.doc_id = d.doc_id AND v.superseded_at IS NOT NULL)
             ORDER BY d.doc_id LIMIT :limit
             """
         ),
-        {"d": deployment_id, "limit": _PARITY_SAMPLE},
+        {"limit": _PARITY_SAMPLE},
     ).all()
     for doc_id, current_version_id in superseded:
         if catalog.stale_for_supersession(
-            deployment_id=deployment_id,
-            doc_id=doc_id,
-            current_version_id=current_version_id,
+            doc_id=doc_id, current_version_id=current_version_id
         ):
             raise FixtureCheckError(f"document {doc_id} keeps superseded testimony")

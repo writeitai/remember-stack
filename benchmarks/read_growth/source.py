@@ -8,7 +8,6 @@ numbers, so every character offset follows from arithmetic. Derived values
 """
 
 import json
-from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -264,7 +263,7 @@ def write_plan(*, connection: Connection, counts: PlanCounts) -> None:
     connection.exec_driver_sql("ANALYZE rg_ver")
 
 
-def write_lineages(*, connection: Connection, deployment_id: UUID) -> None:
+def write_lineages(*, connection: Connection) -> None:
     """Write documents, versions with their metadata and authors, representations,
     keyed sections, chunks and claims.
 
@@ -275,7 +274,6 @@ def write_lineages(*, connection: Connection, deployment_id: UUID) -> None:
     """
     mimes = [mime for _, mime in EXTENSIONS]
     params = {
-        "d": deployment_id,
         "mimes": mimes,
         "families": [family_for_mime(mime=mime) for mime in mimes],
         "mapping_version": INGEST_METADATA_MAPPING_VERSION,
@@ -373,7 +371,7 @@ def write_lineages(*, connection: Connection, deployment_id: UUID) -> None:
     connection.execute(text(_INSERT_CHUNK_CLAIMS), params)
 
 
-def write_tags(*, connection: Connection, deployment_id: UUID) -> None:
+def write_tags(*, connection: Connection) -> None:
     """Sixty tags; two assignments per document (the role set gets tags 1 and 2).
 
     The first role tag carries the documentation examples' tag name.
@@ -381,9 +379,9 @@ def write_tags(*, connection: Connection, deployment_id: UUID) -> None:
     connection.execute(
         text(
             """
-            INSERT INTO tags (deployment_id, tag_id, name, description,
+            INSERT INTO tags (tag_id, name, description,
                               created_at, updated_at)
-            SELECT :d, pg_temp.rg_id('tag', i::text),
+            SELECT pg_temp.rg_id('tag', i::text),
                    CASE WHEN i = 1 THEN :first_tag
                         ELSE 'Synthetic tag ' || lpad(i::text, 2, '0') || ' '
                              || pg_temp.rg_w(pg_temp.rg_hash('tag', i::text), 0)
@@ -392,18 +390,13 @@ def write_tags(*, connection: Connection, deployment_id: UUID) -> None:
             FROM generate_series(1, :tags) AS i
             """
         ),
-        {
-            "d": deployment_id,
-            "tags": TAG_COUNT,
-            "start": START,
-            "first_tag": FIRST_TAG_NAME,
-        },
+        {"tags": TAG_COUNT, "start": START, "first_tag": FIRST_TAG_NAME},
     )
     connection.execute(
         text(
             """
-            INSERT INTO document_tags (deployment_id, doc_id, tag_id, assigned_at)
-            SELECT :d, d.doc_id, pg_temp.rg_id('tag', tag::text),
+            INSERT INTO document_tags (doc_id, tag_id, assigned_at)
+            SELECT d.doc_id, pg_temp.rg_id('tag', tag::text),
                    d.t + interval '30 minutes'
             FROM rg_doc d
             CROSS JOIN LATERAL unnest(
@@ -413,11 +406,11 @@ def write_tags(*, connection: Connection, deployment_id: UUID) -> None:
             ) AS tag
             """
         ),
-        {"d": deployment_id, "tags": TAG_COUNT, "half": (TAG_COUNT - 2) // 2},
+        {"tags": TAG_COUNT, "half": (TAG_COUNT - 2) // 2},
     )
 
 
-def write_entities(*, connection: Connection, deployment_id: UUID) -> None:
+def write_entities(*, connection: Connection) -> None:
     """Mentions, resolution decisions, entities, aliases and merge events.
 
     Each current version mentions its own entities: survivors, then the
@@ -426,7 +419,6 @@ def write_entities(*, connection: Connection, deployment_id: UUID) -> None:
     The ``merged_entity`` chain merges into the hub before any document.
     """
     params = {
-        "d": deployment_id,
         "start": START,
         "hub_name": HUB_NAME,
         "chain_names": list(CHAIN_NAMES),
@@ -436,9 +428,7 @@ def write_entities(*, connection: Connection, deployment_id: UUID) -> None:
         connection.execute(text(statement), params)
 
 
-def write_facts(
-    *, connection: Connection, deployment_id: UUID, predicates: tuple[str, ...]
-) -> None:
+def write_facts(*, connection: Connection, predicates: tuple[str, ...]) -> None:
     """Register the predicates, then write relations, observations and evidence.
 
     Fact ``t`` of a document rests on claim ``t mod k`` of its current version
@@ -447,8 +437,7 @@ def write_facts(
     claim 0 of the hub-evidence documents.
     """
     connection.execute(
-        text(_INSERT_OTHER_PREDICATES),
-        {"d": deployment_id, "predicates": list(predicates), "start": START},
+        text(_INSERT_OTHER_PREDICATES), {"predicates": list(predicates), "start": START}
     )
     connection.exec_driver_sql(
         "CREATE TEMP TABLE rg_predicate (rank int PRIMARY KEY, predicate text, surface text)"
@@ -470,7 +459,6 @@ def write_facts(
         },
     )
     params = {
-        "d": deployment_id,
         "normalizer_version": FACT_NORMALIZER_VERSION,
         "role_predicate": ROLE_PREDICATE,
         "hub_statement": f"{HUB_NAME} is referenced across the synthetic corpus.",
@@ -479,7 +467,7 @@ def write_facts(
         connection.execute(text(statement), params)
 
 
-def write_citations(*, connection: Connection, deployment_id: UUID) -> None:
+def write_citations(*, connection: Connection) -> None:
     """One supplied reference, heaviest to typical document, and one compiled page.
 
     The reference sits in an active supplied generation of the heaviest
@@ -487,7 +475,6 @@ def write_citations(*, connection: Connection, deployment_id: UUID) -> None:
     chunk; the page cites the first hub documents.
     """
     params = {
-        "d": deployment_id,
         "page_summary": f"What the synthetic corpus says about {HUB_NAME}.",
         "compiled_at": PROJECTION_AT,
         "page_citations": PAGE_CITATIONS,
@@ -499,9 +486,9 @@ def write_citations(*, connection: Connection, deployment_id: UUID) -> None:
 _CITATION_STATEMENTS = (
     """
     INSERT INTO document_reference_generations (
-        generation_id, deployment_id, doc_id, version_id, origin, input_hash,
+        generation_id, doc_id, version_id, origin, input_hash,
         request_seq, artifact_uri, item_count, status, created_at, activated_at)
-    SELECT pg_temp.rg_id('reference-generation', '1'), :d, v.doc_id, v.version_id,
+    SELECT pg_temp.rg_id('reference-generation', '1'), v.doc_id, v.version_id,
            'supplied', pg_temp.rg_sha('references:' || v.version_id), 1,
            's3://read-growth-artifacts/' || v.version_id || '/references.ndjson', 1,
            'active', v.ingested_at + interval '20 minutes',
@@ -510,33 +497,33 @@ _CITATION_STATEMENTS = (
     """,
     """
     INSERT INTO document_crossrefs (
-        crossref_id, deployment_id, from_doc_id, from_version_id, generation_id,
+        crossref_id, from_doc_id, from_version_id, generation_id,
         from_section_key, kind, origin, to_source_kind, to_source_ref, binding,
         to_doc_id, resolved, raw_citation, context, created_at)
-    SELECT pg_temp.rg_id('crossref', '1'), :d, v.doc_id, v.version_id,
+    SELECT pg_temp.rg_id('crossref', '1'), v.doc_id, v.version_id,
            pg_temp.rg_id('reference-generation', '1'), s.section_key, 'refers_to',
            'supplied', t.source_kind, t.source_ref, 'floating', t.doc_id, true,
            t.title, 'See ' || t.title || '.', v.ingested_at + interval '20 minutes'
     FROM rg_ver v
     JOIN document_sections s
       ON s.section_id = pg_temp.rg_id('section', v.n || '.' || v.vno || '.0')
-    JOIN documents t ON t.deployment_id = :d AND t.doc_id = pg_temp.rg_id('doc', '2')
+    JOIN documents t ON t.doc_id = pg_temp.rg_id('doc', '2')
     WHERE v.n = 1 AND v.kind = 'current'
     """,
     """
-    INSERT INTO knowledge_artifacts (artifact_id, deployment_id, layer, page_kind,
+    INSERT INTO knowledge_artifacts (artifact_id, layer, page_kind,
                                      git_path, kind, page_summary, content_hash,
                                      inputs_hash, writer_version, last_compiled_at,
                                      status)
-    VALUES (pg_temp.rg_id('artifact', 'hub'), :d, 'K2', 'compiled',
+    VALUES (pg_temp.rg_id('artifact', 'hub'), 'K2', 'compiled',
             'entities/invoice-exporter.md', 'entity', :page_summary,
             pg_temp.rg_sha('page:hub'), pg_temp.rg_sha('inputs:hub'), 'synthetic-1',
             :compiled_at, 'active')
     """,
     """
-    INSERT INTO knowledge_artifact_evidence (evidence_link_id, deployment_id,
-                                             artifact_id, doc_id, role)
-    SELECT pg_temp.rg_id('page-evidence', n::text), :d,
+    INSERT INTO knowledge_artifact_evidence (evidence_link_id, artifact_id,
+                                             doc_id, role)
+    SELECT pg_temp.rg_id('page-evidence', n::text),
            pg_temp.rg_id('artifact', 'hub'), doc_id, 'cites'
     FROM rg_doc WHERE hub
     ORDER BY n
@@ -546,16 +533,16 @@ _CITATION_STATEMENTS = (
 
 _LINEAGE_STATEMENTS = (
     """
-    INSERT INTO content_objects (deployment_id, content_hash, mime, byte_size,
+    INSERT INTO content_objects (content_hash, mime, byte_size,
                                  raw_uri, first_seen_at)
-    SELECT :d, v.content_hash, d.mime, 4096 + v.n,
+    SELECT v.content_hash, d.mime, 4096 + v.n,
            's3://read-growth-raw/' || v.content_hash, v.ingested_at
     FROM rg_ver v JOIN rg_doc d USING (n)
     """,
     """
-    INSERT INTO documents (doc_id, deployment_id, source_kind, source_ref,
+    INSERT INTO documents (doc_id, source_kind, source_ref,
                            source_uri, title, first_seen_at)
-    SELECT d.doc_id, :d, 'upload', v.content_hash,
+    SELECT d.doc_id, 'upload', v.content_hash,
            'upload://read-growth/' || lpad(d.n::text, 7, '0') || d.ext,
            'Synthetic document ' || lpad(d.n::text, 7, '0') || ' '
              || initcap(pg_temp.rg_w(pg_temp.rg_hash('doc', d.n::text), 0)) || d.ext,
@@ -563,10 +550,10 @@ _LINEAGE_STATEMENTS = (
     FROM rg_doc d JOIN rg_ver v ON v.n = d.n AND v.vno = 1
     """,
     """
-    INSERT INTO document_versions (version_id, deployment_id, doc_id, content_hash,
+    INSERT INTO document_versions (version_id, doc_id, content_hash,
                                    version_no, published_at, source_modified_at,
                                    language, status, error, ingested_at, superseded_at)
-    SELECT v.version_id, :d, v.doc_id, v.content_hash, v.vno,
+    SELECT v.version_id, v.doc_id, v.content_hash, v.vno,
            date_trunc('day', v.ingested_at), v.ingested_at, 'en',
            CASE v.kind WHEN 'failed' THEN 'failed' WHEN 'converting' THEN 'converting'
                 ELSE 'ready' END::document_status,
@@ -576,9 +563,9 @@ _LINEAGE_STATEMENTS = (
     FROM rg_ver v
     """,
     """
-    INSERT INTO document_metadata (deployment_id, version_id, doc_id, family, file_name,
+    INSERT INTO document_metadata (version_id, doc_id, family, file_name,
                                    created_at, modified_at, metadata_mapping_version)
-    SELECT :d, v.version_id, v.doc_id, f.family, lpad(d.n::text, 7, '0') || d.ext,
+    SELECT v.version_id, v.doc_id, f.family, lpad(d.n::text, 7, '0') || d.ext,
            date_trunc('day', d.t), v.ingested_at, :mapping_version
     FROM rg_ver v
     JOIN rg_doc d ON d.n = v.n
@@ -588,10 +575,10 @@ _LINEAGE_STATEMENTS = (
     ORDER BY v.version_id
     """,
     """
-    INSERT INTO document_people (deployment_id, version_id, role, ordinal, display_name,
+    INSERT INTO document_people (version_id, role, ordinal, display_name,
                                  address, normalized_name, normalized_address,
                                  provenance)
-    SELECT :d, v.version_id, 'author', 0, a.display_name, a.address,
+    SELECT v.version_id, 'author', 0, a.display_name, a.address,
            a.normalized_name, a.normalized_address, 'source'
     FROM rg_ver v
     JOIN jsonb_to_recordset(CAST(:authors AS jsonb)) AS a(
@@ -601,12 +588,12 @@ _LINEAGE_STATEMENTS = (
     ORDER BY v.version_id
     """,
     """
-    INSERT INTO document_representations (representation_id, deployment_id, version_id,
+    INSERT INTO document_representations (representation_id, version_id,
                                           route, converter_name, converter_version,
                                           blockizer_version, structurer_name,
                                           structurer_version, markdown_uri, blocks_uri,
                                           status, created_at)
-    SELECT v.representation_id, :d, v.version_id, 'digital', 'read-growth', 'synthetic-1',
+    SELECT v.representation_id, v.version_id, 'digital', 'read-growth', 'synthetic-1',
            'synthetic-1', 'read-growth', 'synthetic-1',
            's3://read-growth-artifacts/' || v.version_id || '/document.md',
            's3://read-growth-artifacts/' || v.version_id || '/blocks.json',
@@ -615,22 +602,22 @@ _LINEAGE_STATEMENTS = (
     """,
     """
     INSERT INTO document_structure_generations (
-        structure_generation_id, deployment_id, doc_id, version_id, representation_id,
+        structure_generation_id, doc_id, version_id, representation_id,
         skeleton_version, skeleton_hash, skeleton_producer_family, roles_version,
         route_tag, candidate_skeleton_hash, stats_version, stats, created_at)
-    SELECT v.structure_id, :d, v.doc_id, v.version_id, v.representation_id,
+    SELECT v.structure_id, v.doc_id, v.version_id, v.representation_id,
            'synthetic-1', md5(v.structure_id::text), 'deterministic', 'synthetic-1',
            'parser', md5(v.structure_id::text), 'synthetic-1', '{}'::jsonb,
            v.ingested_at + interval '15 minutes'
     FROM rg_ver v WHERE v.structure_id IS NOT NULL
     """,
     """
-    INSERT INTO document_sections (section_id, deployment_id, doc_id, version_id,
+    INSERT INTO document_sections (section_id, doc_id, version_id,
                                    representation_id, node_path, block_start, block_end,
                                    role, char_start, char_end, ordinal,
                                    structure_generation_id, section_key,
                                    own_content_hash, subtree_content_hash)
-    SELECT c.section_id, :d, c.doc_id, c.version_id, v.representation_id, c.q::text,
+    SELECT c.section_id, c.doc_id, c.version_id, v.representation_id, c.q::text,
            min(c.i), max(c.i), 'body', min(c.char_start),
            max(c.char_start + length(c.body)), c.q, v.structure_id,
            'part-' || c.q, pg_temp.rg_sha('section:' || c.section_id),
@@ -665,11 +652,11 @@ _LINEAGE_STATEMENTS = (
 )
 
 _INSERT_CHUNKS = """
-    INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id, representation_id,
+    INSERT INTO chunks (chunk_id, doc_id, version_id, representation_id,
                         section_id, ordinal, block_start, block_end, chunk_content_hash,
                         extraction_input_hash, char_start, char_end, token_count,
                         chunker_version, created_at)
-    SELECT c.chunk_id, :d, c.doc_id, c.version_id, v.representation_id, c.section_id,
+    SELECT c.chunk_id, c.doc_id, c.version_id, v.representation_id, c.section_id,
            c.i, c.i, c.i, pg_temp.rg_sha(c.body), pg_temp.rg_sha('extract:' || c.body),
            c.char_start, c.char_start + length(c.body), (length(c.body) + 3) / 4,
            :chunker_version, c.created_at
@@ -678,12 +665,12 @@ _INSERT_CHUNKS = """
 """
 
 _INSERT_CLAIMS = """
-    INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id, section_id,
+    INSERT INTO claims (claim_id, doc_id, chunk_id, section_id,
                         claim_text, source_span, char_start, char_end, anchor_ok,
                         window_membership_ok, asserted_at, claim_valid_from,
                         claim_valid_until, claim_valid_precision, extractor_version,
                         ingested_at)
-    SELECT claim_id, :d, doc_id, chunk_id, section_id, claim_text, claim_text,
+    SELECT claim_id, doc_id, chunk_id, section_id, claim_text, claim_text,
            char_start, char_start + :claim_length, true, true, asserted_at,
            CASE validity WHEN 6 THEN NULL WHEN 10 THEN CAST(:start AS timestamptz)
                 ELSE date_trunc('day', asserted_at) END,
@@ -697,9 +684,9 @@ _INSERT_CLAIMS = """
 """
 
 _INSERT_CHUNK_CLAIMS = """
-    INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id, created_at,
+    INSERT INTO chunk_claims (chunk_id, claim_id, created_at,
                               evidence_spans)
-    SELECT :d, chunk_id, claim_id, ingested_at,
+    SELECT chunk_id, claim_id, ingested_at,
            jsonb_build_array(jsonb_build_object(
                'char_start', char_start, 'char_end', char_start + :claim_length))
     FROM rg_claim
@@ -725,17 +712,17 @@ _ENTITY_STATEMENTS = (
     CROSS JOIN LATERAL (SELECT (q * d.k) / d.m AS j, q % (d.es + d.ea) AS idx) x
     """,
     """
-    INSERT INTO mentions (mention_id, deployment_id, surface_form, normalized_lemma,
+    INSERT INTO mentions (mention_id, surface_form, normalized_lemma,
                           canonical_name_form, claim_id, chunk_id, doc_id, language,
                           created_at)
-    SELECT mention_id, :d, name, lower(name), name, claim_id, chunk_id, doc_id, 'en', at
+    SELECT mention_id, name, lower(name), name, claim_id, chunk_id, doc_id, 'en', at
     FROM rg_mention
     ORDER BY mention_id
     """,
     """
-    INSERT INTO resolution_decisions (decision_id, deployment_id, mention_id, entity_id,
+    INSERT INTO resolution_decisions (decision_id, mention_id, entity_id,
                                       method, confidence, resolver_version, decided_at)
-    SELECT pg_temp.rg_id('decision', n || '.' || q), :d, mention_id, entity_id, 'T0',
+    SELECT pg_temp.rg_id('decision', n || '.' || q), mention_id, entity_id, 'T0',
            1.0, :resolver_version, at
     FROM rg_mention
     ORDER BY 1
@@ -774,9 +761,9 @@ _ENTITY_STATEMENTS = (
     """,
     "ALTER TABLE rg_entity ADD PRIMARY KEY (entity_id)",
     """
-    INSERT INTO entities (entity_id, deployment_id, canonical_name, normalized_name,
+    INSERT INTO entities (entity_id, canonical_name, normalized_name,
                           status, merged_into, created_at, updated_at)
-    SELECT e.entity_id, :d, e.name, lower(e.name),
+    SELECT e.entity_id, e.name, lower(e.name),
            CASE WHEN e.survivor_id IS NULL THEN 'active' ELSE 'merged'
            END::entity_status,
            e.survivor_id, coalesce(first.at, :start), coalesce(first.at, :start)
@@ -786,10 +773,10 @@ _ENTITY_STATEMENTS = (
     ORDER BY e.entity_id
     """,
     """
-    INSERT INTO aliases (alias_id, deployment_id, entity_id, alias_text,
+    INSERT INTO aliases (alias_id, entity_id, alias_text,
                          normalized_lemma, provenance, first_seen, last_seen)
     SELECT pg_temp.rg_id('alias', e.entity_id || ':' || a.provenance || ':' || a.alias),
-           :d, e.entity_id, a.alias, lower(a.alias), a.provenance::alias_provenance,
+           e.entity_id, a.alias, lower(a.alias), a.provenance::alias_provenance,
            x.created_at, x.created_at
     FROM rg_entity e
     JOIN entities x ON x.entity_id = e.entity_id
@@ -801,7 +788,7 @@ _ENTITY_STATEMENTS = (
     ORDER BY 1
     """,
     """
-    INSERT INTO merge_events (merge_id, deployment_id, survivor_id, absorbed_id,
+    INSERT INTO merge_events (merge_id, survivor_id, absorbed_id,
                               trigger_lemmas, evidence, blast_radius,
                               pre_merge_membership_snapshot, decided_by, decided_at)
     WITH pairs AS (
@@ -819,11 +806,11 @@ _ENTITY_STATEMENTS = (
                  AS mentions
         FROM pairs p
         LEFT JOIN resolution_decisions rd
-          ON rd.deployment_id = :d AND rd.entity_id = p.entity_id
+          ON rd.entity_id = p.entity_id
          AND rd.superseded_by IS NULL AND rd.decided_at < p.merged_at
         GROUP BY p.merge_id, p.entity_id
     )
-    SELECT e.merge_id, :d, e.survivor_id, e.entity_id, ARRAY[lower(e.name)],
+    SELECT e.merge_id, e.survivor_id, e.entity_id, ARRAY[lower(e.name)],
            jsonb_build_object('source', 'read-growth'), 1,
            jsonb_build_object('mentions_by_entity', jsonb_build_object(
                e.survivor_id::text, survivor.mentions,
@@ -842,14 +829,14 @@ _ENTITY_STATEMENTS = (
 _INSERT_OTHER_PREDICATES = """
     -- fact_catalog._INSERT_OTHER_PREDICATE's row, for every planned predicate
     -- the deployment's core manifest does not already hold
-    INSERT INTO predicates (deployment_id, predicate, parent_predicate, description,
+    INSERT INTO predicates (predicate, parent_predicate, description,
                             tier, created_at)
-    SELECT :d, p.predicate, 'related_to',
+    SELECT p.predicate, 'related_to',
            'normalizer-emitted other: escape value (D5 funnel; promote on demand)',
            'other', :start
     FROM unnest(CAST(:predicates AS text[])) AS p(predicate)
     WHERE NOT EXISTS (SELECT 1 FROM predicates x
-                      WHERE x.deployment_id = :d AND x.predicate = p.predicate)
+                      WHERE x.predicate = p.predicate)
 """
 
 _FACT_STATEMENTS = (
@@ -893,11 +880,11 @@ _FACT_STATEMENTS = (
     ) x
     """,
     """
-    INSERT INTO relations (relation_id, deployment_id, subject_entity_id, predicate,
+    INSERT INTO relations (relation_id, subject_entity_id, predicate,
                            object_entity_id, valid_from, valid_until, valid_precision,
                            window_claim_ids, ingested_at, normalizer_version,
                            created_at, updated_at)
-    SELECT f.fact_id, :d, f.subject_id, f.predicate, f.object_id,
+    SELECT f.fact_id, f.subject_id, f.predicate, f.object_id,
            c.claim_valid_from, c.claim_valid_until, c.claim_valid_precision,
            CASE WHEN c.claim_valid_precision = 'unknown' THEN '{}'::uuid[]
                 ELSE ARRAY[c.claim_id] END,
@@ -910,11 +897,11 @@ _FACT_STATEMENTS = (
     ORDER BY f.fact_id
     """,
     """
-    INSERT INTO observations (observation_id, deployment_id, subject_entity_id,
+    INSERT INTO observations (observation_id, subject_entity_id,
                               statement, valid_from, valid_until, valid_precision,
                               window_claim_ids, ingested_at, normalizer_version,
                               created_at, updated_at)
-    SELECT f.fact_id, :d, f.subject_id, f.statement,
+    SELECT f.fact_id, f.subject_id, f.statement,
            c.claim_valid_from, c.claim_valid_until, c.claim_valid_precision,
            CASE WHEN c.claim_valid_precision = 'unknown' THEN '{}'::uuid[]
                 ELSE ARRAY[c.claim_id] END,
@@ -927,9 +914,9 @@ _FACT_STATEMENTS = (
     ORDER BY f.fact_id
     """,
     """
-    INSERT INTO relation_evidence (deployment_id, relation_id, claim_id, doc_id,
+    INSERT INTO relation_evidence (relation_id, claim_id, doc_id,
                                    stance, normalizer_version, created_at)
-    SELECT :d, f.fact_id, pg_temp.rg_id('claim', f.n || '.' || f.vno || '.' || f.j),
+    SELECT f.fact_id, pg_temp.rg_id('claim', f.n || '.' || f.vno || '.' || f.j),
            f.doc_id, 'supports', :normalizer_version, f.ingested_at + interval '2 hours'
     FROM rg_fact f WHERE f.kind = 'relation'
     ORDER BY 2, 3
@@ -937,9 +924,9 @@ _FACT_STATEMENTS = (
     """
     -- one current relation of the typical document is contradicted by the
     -- newest live document's first claim, its newest testimony
-    INSERT INTO relation_evidence (deployment_id, relation_id, claim_id, doc_id,
+    INSERT INTO relation_evidence (relation_id, claim_id, doc_id,
                                    stance, normalizer_version, created_at)
-    SELECT :d, pg_temp.rg_id('relation', '2.4'),
+    SELECT pg_temp.rg_id('relation', '2.4'),
            pg_temp.rg_id('claim', v.n || '.' || v.vno || '.0'), v.doc_id,
            'contradicts', :normalizer_version, v.ingested_at + interval '2 hours'
     FROM rg_ver v JOIN rg_doc d ON d.n = v.n
@@ -948,9 +935,9 @@ _FACT_STATEMENTS = (
     LIMIT 1
     """,
     """
-    INSERT INTO observation_evidence (deployment_id, observation_id, claim_id, doc_id,
+    INSERT INTO observation_evidence (observation_id, claim_id, doc_id,
                                       stance, normalizer_version, created_at)
-    SELECT :d, f.fact_id, pg_temp.rg_id('claim', f.n || '.' || f.vno || '.' || f.j),
+    SELECT f.fact_id, pg_temp.rg_id('claim', f.n || '.' || f.vno || '.' || f.j),
            f.doc_id, 'supports', :normalizer_version, f.ingested_at + interval '2 hours'
     FROM rg_fact f WHERE f.kind = 'observation'
     ORDER BY 2, 3
@@ -963,11 +950,11 @@ _FACT_STATEMENTS = (
     WHERE d.hub_evidence
     """,
     """
-    INSERT INTO observations (observation_id, deployment_id, subject_entity_id,
+    INSERT INTO observations (observation_id, subject_entity_id,
                               statement, valid_from, valid_until, valid_precision,
                               window_claim_ids, ingested_at, normalizer_version,
                               created_at, updated_at)
-    SELECT pg_temp.rg_id('observation', 'hub'), :d, pg_temp.rg_id('entity', 'hub'),
+    SELECT pg_temp.rg_id('observation', 'hub'), pg_temp.rg_id('entity', 'hub'),
            :hub_statement, c.claim_valid_from, c.claim_valid_until,
            c.claim_valid_precision, ARRAY[c.claim_id],
            e.ingested_at + interval '2 hours', :normalizer_version,
@@ -976,9 +963,9 @@ _FACT_STATEMENTS = (
     JOIN claims c ON c.claim_id = e.claim_id
     """,
     """
-    INSERT INTO observation_evidence (deployment_id, observation_id, claim_id, doc_id,
+    INSERT INTO observation_evidence (observation_id, claim_id, doc_id,
                                       stance, normalizer_version, created_at)
-    SELECT :d, pg_temp.rg_id('observation', 'hub'), e.claim_id, e.doc_id, 'supports',
+    SELECT pg_temp.rg_id('observation', 'hub'), e.claim_id, e.doc_id, 'supports',
            :normalizer_version, e.ingested_at + interval '2 hours'
     FROM rg_hub_evidence e
     """,

@@ -26,12 +26,18 @@ fi
 # RS_POSTGRES_EXTRA_PRELOAD adds libraries, such as the read-growth jobs'
 # pg_stat_statements and auto_explain, to the engine's own.
 preload="pg_textsearch,pg_partman_bgw${RS_POSTGRES_EXTRA_PRELOAD:+,${RS_POSTGRES_EXTRA_PRELOAD}}"
+# RS_POSTGRES_SHM_SIZE raises Docker's 64 MB /dev/shm, which parallel query
+# workers outgrow on the read-growth fixtures.
+shm=()
+if [[ -n "${RS_POSTGRES_SHM_SIZE:-}" ]]; then
+  shm=(--shm-size "$RS_POSTGRES_SHM_SIZE")
+fi
 network=(--network bridge)
 if [[ -n "${RS_CI_NETWORK:-}" ]]; then
   network=(--network "$RS_CI_NETWORK" --network-alias postgres)
 fi
 docker run --detach --name "$container_name" "${rs_docker_labels[@]}" "${network[@]}" \
-  --mount "$storage" \
+  --mount "$storage" ${shm[@]+"${shm[@]}"} \
   --env POSTGRES_USER=rememberstack \
   --env POSTGRES_PASSWORD=rememberstack_test \
   --env POSTGRES_DB=rememberstack_test \

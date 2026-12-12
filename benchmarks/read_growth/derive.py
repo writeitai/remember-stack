@@ -30,12 +30,10 @@ from rememberstack.workers.reconcile import _derived_run_id
 _PROFILE_BATCH = 500
 
 
-def derive_counts_and_labels(*, connection: Connection, deployment_id: UUID) -> None:
+def derive_counts_and_labels(*, connection: Connection) -> None:
     """D54 evidence counts, registry and mention counters, P1 fact labels."""
     for statement in _COUNT_AND_LABEL_STATEMENTS:
-        connection.execute(
-            text(statement), {"d": deployment_id, "label_version": FACT_LABEL_VERSION}
-        )
+        connection.execute(text(statement), {"label_version": FACT_LABEL_VERSION})
 
 
 def derive_lifecycle(*, connection: Connection, deployment_id: UUID) -> None:
@@ -107,12 +105,10 @@ def derive_lifecycle(*, connection: Connection, deployment_id: UUID) -> None:
             },
         )
     for statement in _LIFECYCLE_STATEMENTS:
-        connection.execute(text(statement), {"d": deployment_id})
+        connection.execute(text(statement))
 
 
-def derive_search_projections(
-    *, connection: Connection, deployment_id: UUID, embedding_model: str
-) -> None:
+def derive_search_projections(*, connection: Connection, embedding_model: str) -> None:
     """The E1 D80 stamp on every chunk and its P1 lexical row.
 
     Every synthetic chunk renders in body-only mode (a titled document, an
@@ -169,20 +165,15 @@ def derive_search_projections(
         text(
             """
             -- adapters.postgres_p1.upsert_chunks: the lexical row (no vector yet)
-            INSERT INTO chunk_search (deployment_id, chunk_id, search_text)
-            SELECT :d, chunk_id, body FROM rg_chunk ORDER BY chunk_id
+            INSERT INTO chunk_search (chunk_id, search_text)
+            SELECT chunk_id, body FROM rg_chunk ORDER BY chunk_id
             """
-        ),
-        {"d": deployment_id},
+        )
     )
 
 
 def derive_embeddings(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    embedding_model: str,
-    vectors_per_target: int,
+    *, connection: Connection, embedding_model: str, vectors_per_target: int
 ) -> dict[str, int]:
     """Give a uniform sample of each embedded target its fixture vector.
 
@@ -190,7 +181,6 @@ def derive_embeddings(
     the sampled row count per target.
     """
     params = {
-        "d": deployment_id,
         "v": vectors_per_target,
         "model": embedding_model,
         "claim_policy": CLAIM_INPUT_POLICY,
@@ -202,7 +192,6 @@ def derive_embeddings(
         counts[target] = result.scalar_one() if result.returns_rows else result.rowcount
     counts["entities"] = _embed_profiles(
         connection=connection,
-        deployment_id=deployment_id,
         embedding_model=embedding_model,
         vectors_per_target=vectors_per_target,
     )
@@ -210,11 +199,7 @@ def derive_embeddings(
 
 
 def _embed_profiles(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    embedding_model: str,
-    vectors_per_target: int,
+    *, connection: Connection, embedding_model: str, vectors_per_target: int
 ) -> int:
     """Publish profiles for a uniform sample of the entities that can have one.
 
@@ -228,26 +213,23 @@ def _embed_profiles(
             """
             WITH RECURSIVE members(root_id, member_id) AS (
                 SELECT entity_id, entity_id FROM entities
-                WHERE deployment_id = :d AND status = 'active'
+                WHERE status = 'active'
                 UNION ALL
                 SELECT m.root_id, child.entity_id
                 FROM members m
                 JOIN entities child
-                  ON child.deployment_id = :d AND child.merged_into = m.member_id
+                  ON child.merged_into = m.member_id
                  AND child.status = 'merged'
             ), supported AS (
                 -- entities holding a fact the salient-fact query can return
                 SELECT subject_entity_id AS entity_id FROM observations
-                WHERE deployment_id = :d
-                  AND invalidated_at IS NULL AND evidence_count > 0
+                WHERE invalidated_at IS NULL AND evidence_count > 0
                 UNION
                 SELECT subject_entity_id FROM relations
-                WHERE deployment_id = :d
-                  AND invalidated_at IS NULL AND evidence_count > 0
+                WHERE invalidated_at IS NULL AND evidence_count > 0
                 UNION
                 SELECT object_entity_id FROM relations
-                WHERE deployment_id = :d
-                  AND invalidated_at IS NULL AND evidence_count > 0
+                WHERE invalidated_at IS NULL AND evidence_count > 0
             ), eligible AS (
                 SELECT DISTINCT m.root_id
                 FROM members m JOIN supported s ON s.entity_id = m.member_id
@@ -262,7 +244,7 @@ def _embed_profiles(
             ORDER BY r
             """
         ),
-        {"d": deployment_id, "v": vectors_per_target},
+        {"v": vectors_per_target},
     ).all()
     for start in range(0, len(picked), _PROFILE_BATCH):
         batch = picked[start : start + _PROFILE_BATCH]
@@ -277,9 +259,7 @@ def _embed_profiles(
             )
         }
         facts = load_salient_fact_rows_many(
-            connection=connection,
-            deployment_id=deployment_id,
-            entity_ids=tuple(row.entity_id for row in batch),
+            connection=connection, entity_ids=tuple(row.entity_id for row in batch)
         )
         summaries: list[str] = []
         hashes: list[str] = []
@@ -312,13 +292,11 @@ def _embed_profiles(
                 FROM unnest(CAST(:ids AS uuid[]), CAST(:summaries AS text[]),
                             CAST(:vectors AS bigint[]), CAST(:hashes AS text[]))
                   AS payload(entity_id, profile_summary, vector_n, text_hash)
-                WHERE entities.deployment_id = :d
-                  AND entities.entity_id = payload.entity_id
+                WHERE entities.entity_id = payload.entity_id
                   AND entities.status = 'active'
                 """
             ),
             {
-                "d": deployment_id,
                 "model": embedding_model,
                 "policy": ENTITY_INPUT_POLICY,
                 "at": PROJECTION_AT,
@@ -370,10 +348,9 @@ _COUNT_AND_LABEL_STATEMENTS = (
                  count(DISTINCT e.doc_id) FILTER (
                      WHERE e.stance = 'contradicts' AND c.is_current_testimony)
                    AS contradicts
-          FROM relation_evidence e JOIN claims c USING (deployment_id, claim_id)
-          WHERE e.deployment_id = :d
+          FROM relation_evidence e JOIN claims c USING (claim_id)
           GROUP BY e.relation_id) x, entities s, entities o, rg_predicate p
-    WHERE f.deployment_id = :d AND f.relation_id = x.relation_id
+    WHERE f.relation_id = x.relation_id
       AND s.entity_id = f.subject_entity_id AND o.entity_id = f.object_entity_id
       AND p.predicate = f.predicate
     """,
@@ -390,31 +367,29 @@ _COUNT_AND_LABEL_STATEMENTS = (
                      WHERE e.stance = 'contradicts' AND c.is_current_testimony)
                    AS contradicts,
                  max(e.created_at) AS at
-          FROM observation_evidence e JOIN claims c USING (deployment_id, claim_id)
-          WHERE e.deployment_id = :d
+          FROM observation_evidence e JOIN claims c USING (claim_id)
           GROUP BY e.observation_id) x
-    WHERE f.deployment_id = :d AND f.observation_id = x.observation_id
+    WHERE f.observation_id = x.observation_id
     """,
     # apply_fact_decision: usage_count counts relation identities per predicate
     """
     UPDATE predicates p SET usage_count = p.usage_count + x.relations
-    FROM (SELECT predicate, count(*) AS relations FROM relations
-          WHERE deployment_id = :d GROUP BY predicate) x
-    WHERE p.deployment_id = :d AND p.predicate = x.predicate
+    FROM (SELECT predicate, count(*) AS relations FROM relations GROUP BY predicate) x
+    WHERE p.predicate = x.predicate
     """,
     # resolver._BUMP_MENTION_COUNT, once per resolution decision
     """
     UPDATE entities e
     SET mention_count = e.mention_count + x.decisions, updated_at = x.last_decided_at
     FROM (SELECT entity_id, count(*) AS decisions, max(decided_at) AS last_decided_at
-          FROM resolution_decisions WHERE deployment_id = :d GROUP BY entity_id) x
-    WHERE e.deployment_id = :d AND e.entity_id = x.entity_id
+          FROM resolution_decisions GROUP BY entity_id) x
+    WHERE e.entity_id = x.entity_id
     """,
     # identity_merges._REDIRECT_ABSORBED stamps the absorbed row at the merge
     """
     UPDATE entities e SET updated_at = m.decided_at
     FROM merge_events m
-    WHERE m.deployment_id = :d AND e.entity_id = m.absorbed_id
+    WHERE e.entity_id = m.absorbed_id
     """,
 )
 
@@ -430,7 +405,7 @@ _LIFECYCLE_STATEMENTS = (
            'version_archived'::text AS reason, ev.reconciliation_id, ev.at,
            ev.kind = 'archive' AS archive
     FROM rg_event ev
-    JOIN claims cl ON cl.deployment_id = :d AND cl.doc_id = ev.doc_id
+    JOIN claims cl ON cl.doc_id = ev.doc_id
     JOIN chunks c ON c.chunk_id = cl.chunk_id
     WHERE ev.kind IN ('archive', 'forget') AND cl.is_current_testimony
       AND NOT EXISTS (
@@ -455,7 +430,7 @@ _LIFECYCLE_STATEMENTS = (
     SELECT cl.claim_id, cl.doc_id, c.version_id, 'version_superseded',
            ev.reconciliation_id, ev.at, false
     FROM rg_event ev
-    JOIN claims cl ON cl.deployment_id = :d AND cl.doc_id = ev.doc_id
+    JOIN claims cl ON cl.doc_id = ev.doc_id
     JOIN chunks c ON c.chunk_id = cl.chunk_id
     WHERE ev.kind = 'supersede' AND cl.is_current_testimony
       AND c.version_id <> ev.current_version_id
@@ -467,9 +442,9 @@ _LIFECYCLE_STATEMENTS = (
     # lifecycle._INSERT_CURRENCY_EVENTS and _UPDATE_CURRENCY_CACHES
     """
     INSERT INTO testimony_currency_events (
-        event_id, deployment_id, claim_id, doc_id, reconciliation_id, became_current,
+        event_id, claim_id, doc_id, reconciliation_id, became_current,
         reason, from_extractor_version, from_version_id, occurred_at)
-    SELECT pg_temp.rg_id('currency', claim_id::text), :d, claim_id, doc_id,
+    SELECT pg_temp.rg_id('currency', claim_id::text), claim_id, doc_id,
            reconciliation_id, false, CAST(reason AS currency_reason), NULL,
            from_version_id, at + interval '1 second'
     FROM rg_transition
@@ -544,15 +519,15 @@ _LIFECYCLE_STATEMENTS = (
         SET invalidated_at = touched.at + interval '3 seconds',
             updated_at = touched.at + interval '3 seconds'
         FROM touched
-        WHERE r.deployment_id = :d AND r.relation_id = touched.relation_id
+        WHERE r.relation_id = touched.relation_id
           AND r.evidence_count = 0 AND r.invalidated_at IS NULL
         RETURNING r.relation_id, r.invalidated_at, touched.reconciliation_id,
                   touched.archive
     )
-    INSERT INTO relation_adjudications (adjudication_id, deployment_id, relation_id,
+    INSERT INTO relation_adjudications (adjudication_id, relation_id,
                                         outcome, method, features,
                                         adjudicator_version, decided_at)
-    SELECT pg_temp.rg_id('adjudication', relation_id::text), :d, relation_id,
+    SELECT pg_temp.rg_id('adjudication', relation_id::text), relation_id,
            'retracted_source_removal', 'exact',
            CASE WHEN archive
                 THEN jsonb_build_object('reconciliation_id', reconciliation_id::text,
@@ -574,15 +549,15 @@ _LIFECYCLE_STATEMENTS = (
         UPDATE observations o
         SET invalidated_at = touched.at + interval '3 seconds'
         FROM touched
-        WHERE o.deployment_id = :d AND o.observation_id = touched.observation_id
+        WHERE o.observation_id = touched.observation_id
           AND o.evidence_count = 0 AND o.invalidated_at IS NULL
         RETURNING o.observation_id, o.invalidated_at, touched.reconciliation_id,
                   touched.archive
     )
-    INSERT INTO observation_adjudications (adjudication_id, deployment_id,
-                                           observation_id, outcome, method, features,
+    INSERT INTO observation_adjudications (adjudication_id, observation_id,
+                                           outcome, method, features,
                                            adjudicator_version, decided_at)
-    SELECT pg_temp.rg_id('adjudication', observation_id::text), :d, observation_id,
+    SELECT pg_temp.rg_id('adjudication', observation_id::text), observation_id,
            'retracted_source_removal', 'exact',
            CASE WHEN archive
                 THEN jsonb_build_object('reconciliation_id', reconciliation_id::text,
@@ -594,13 +569,13 @@ _LIFECYCLE_STATEMENTS = (
     """,
     # spine.forget._INSERT_RECORD for each forgotten lineage
     """
-    INSERT INTO forgets (forget_id, deployment_id, doc_id, version_ids, content_hashes,
+    INSERT INTO forgets (forget_id, doc_id, version_ids, content_hashes,
                          source_identity_hash, requested_at)
-    SELECT pg_temp.rg_id('forget', ev.doc_id::text), :d, ev.doc_id,
+    SELECT pg_temp.rg_id('forget', ev.doc_id::text), ev.doc_id,
            ARRAY(SELECT version_id FROM document_versions
-                 WHERE deployment_id = :d AND doc_id = ev.doc_id ORDER BY version_id),
+                 WHERE doc_id = ev.doc_id ORDER BY version_id),
            ARRAY(SELECT DISTINCT content_hash FROM document_versions
-                 WHERE deployment_id = :d AND doc_id = ev.doc_id ORDER BY content_hash),
+                 WHERE doc_id = ev.doc_id ORDER BY content_hash),
            ev.identity_hash, ev.at
     FROM rg_event ev WHERE ev.kind = 'forget'
     """,
@@ -621,11 +596,7 @@ _SAMPLE = """
 _EMBEDDING_STATEMENTS = (
     (
         "claims",
-        _SAMPLE.format(
-            key="claim_id",
-            order="ingested_at, claim_id",
-            source="claims WHERE deployment_id = :d",
-        )
+        _SAMPLE.format(key="claim_id", order="ingested_at, claim_id", source="claims")
         + """
         -- adapters.postgres_p1.upsert_claims
         UPDATE claims c SET
@@ -638,11 +609,7 @@ _EMBEDDING_STATEMENTS = (
     ),
     (
         "chunks",
-        _SAMPLE.format(
-            key="chunk_id",
-            order="created_at, chunk_id",
-            source="chunks WHERE deployment_id = :d",
-        )
+        _SAMPLE.format(key="chunk_id", order="created_at, chunk_id", source="chunks")
         + """
         -- adapters.postgres_p1.upsert_chunks with the E1 stamp's attestation
         UPDATE chunk_search s SET
@@ -651,7 +618,7 @@ _EMBEDDING_STATEMENTS = (
           embedding_input_policy_version = c.policy_generation,
           embedding_text_hash = c.embedding_text_hash
         FROM picked JOIN chunks c ON c.chunk_id = picked.id
-        WHERE s.deployment_id = :d AND s.chunk_id = picked.id
+        WHERE s.chunk_id = picked.id
         """,
     ),
     (
@@ -660,10 +627,8 @@ _EMBEDDING_STATEMENTS = (
             key="fact_id",
             order="ingested_at, fact_id",
             source="""(SELECT relation_id AS fact_id, ingested_at FROM relations
-                       WHERE deployment_id = :d
                        UNION ALL
-                       SELECT observation_id, ingested_at FROM observations
-                       WHERE deployment_id = :d) facts""",
+                       SELECT observation_id, ingested_at FROM observations) facts""",
         )
         + """
         , relation_rows AS (
