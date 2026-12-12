@@ -661,6 +661,13 @@ The third revision switches the readers:
    conservative: a write transaction anywhere on the server that was
    running at the cutoff holds back the xmin of the snapshots taken while
    it runs, so the drain also waits for it to end and for those snapshots.
+   PostgreSQL samples each session's `backend_xmin` in turn, not under one
+   lock, so a snapshot that one session imports and its exporter releases
+   within a single pass can still escape. Closing that window would need a
+   check on every read, as PostgreSQL's own `indcheckxmin` does for an index
+   built concurrently; this design does not add one, because nothing in the
+   engine or `pg_dump` hands a snapshot to a session that outlives its
+   exporter, and the drain rereads the activity every 20 ms.
    Background processes such as autovacuum have no login and read no view,
    and are not waited for. A `READ COMMITTED` transaction shows no
    `backend_xmin` between statements and takes a new snapshot for its next
