@@ -58,29 +58,11 @@ sources](/docs/concepts/documents-and-sources) now says how soon a forgotten
 document's derived rows are erased, and what a crafted `/query` statement
 from the same deployment can learn until then.
 
-**Action needed (self-hosted upgrades).** This release adds migrations
-`p9_76_0097` (an index built concurrently) and `p9_77_0098` to `p9_79_0100`
-(stored entity survivors). Follow [Stored entity
-survivors](/docs/self-hosting/upgrades#stored-entity-survivors):
-- Run this release's `alembic upgrade head` while the previous release
-  serves, drain the previous release's readers, then run this release's
-  `setup`.
-- `p9_79_0100` needs PostgreSQL 18.7 or later, as this release's PostgreSQL
-  image is, and a migrating role that owns `alembic_version` or has
-  `MAINTAIN` on it. It waits for transactions holding snapshots from before
-  its backfill.
-- `setup` publishes a new SQL surface and moves active saved queries to
-  pending revalidation; revalidate them to resume them.
-- Once `setup` has seeded the new stage, the previous release's
-  `remember ops inspect` fails on it until those processes are replaced.
-- To go back to 0.22.31, stop this release's API and workers, run
-  `alembic downgrade p9_75_0096` with this release, then run 0.22.31's
-  `setup` and revalidate saved queries.
-
-**Native storage capture operators.** Pause new captures and drain in-flight
-captures before migrating in either direction. The schema head moves to
-`p9_79_0100`. Install the target release's guard and catalog helpers and
-register its capture profile before resuming.
+**Self-hosting upgrade.** Migrations run to `p9_79_0100`, which needs
+PostgreSQL 18.7 or later, as this release's PostgreSQL image is, and a
+migrating role that owns `alembic_version` or has `MAINTAIN` on it. To roll
+back, run `alembic downgrade p9_75_0096` with this release. See [Stored entity
+survivors](/docs/self-hosting/upgrades#stored-entity-survivors).
 
 `@rememberdev/client` 0.1.3 accompanies this release and runs
 `remember==0.22.32` for `setup`, `doctor` and `mcp`.
