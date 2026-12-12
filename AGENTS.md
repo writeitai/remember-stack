@@ -4,6 +4,16 @@ Read and follow [CLAUDE.md](CLAUDE.md). It is the single working agreement for
 this repository, for every agent and reviewer (Claude Code, Codex, Antigravity,
 Cursor and others).
 
+## No manual migrations
+
+Every release upgrades through the normal automatic path: `setup` runs the
+migrations, and remember.dev's managed cloud applies each release through its
+automatic pin flow. No release may require manual migration or rollout steps,
+such as hand-run `alembic` commands, a drain-then-setup order, or a held or
+"coordinated" pin. A migration that needs ordering, such as waiting for older
+snapshots, a backfill or a view switch, does it itself inside the migration.
+Refuse review findings that ask for manual rollout gates.
+
 ## Standing approvals
 
 Autoboard decision D54 gives standing approval to maintainers authorized to
