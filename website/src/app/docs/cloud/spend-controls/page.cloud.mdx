@@ -123,12 +123,23 @@ project is parked:
 - no new work starts: new documents wait unprocessed, and nothing fails;
 - every memory read stops too, including the document list, with `423`;
   only readiness, deployment information and `/healthz` still answer;
-- your data, keys and hostname are kept.
+- your data, keys and hostname are kept, unless the organisation stays
+  without credits (see below).
 
 When a purchase or a higher limit makes the next hold possible, the project
 becomes active again on the same hostname with the same memory and the same
 keys, and reads and processing resume together. That can take a few minutes
 after the purchase; until then reads get `dispatch_parked:PROJECT_PARKED`.
+
+**An organisation that stays without credits.** When an organisation has no
+credits left, purchased or promotional, and chargeable use pauses, it is
+unfunded. If it is still unfunded 14 days later, remember.dev emails its
+owners with a deletion date at least 14 days after that email. Buying
+credits before that date cancels the deletion. If the organisation is still
+unfunded on that date, remember.dev may delete its projects with their
+memory and files. The account and the organisation remain. Keep your own
+copies of your source files. This is section 10.7A of the
+[Terms](https://remember.dev/terms).
 
 **Storage growth.** Each new document version also places a small hold for
 the storage it will add. If a project's daily storage measurement is
