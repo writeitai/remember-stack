@@ -13252,8 +13252,8 @@ run the previous release's `setup` before restarting its API, and
 revalidate saved queries under the restored surface. This also works after
 an interrupted upgrade, and an interrupted downgrade can be run again or
 reversed with `alembic upgrade head`. Pause and drain managed storage captures before
-migrating in either direction, and install the target release's capture
-helpers before resuming them.
+migrating in either direction. Install the target release's capture
+helpers and register its capture profile before resuming them.
 
 ## Several deployments on one PostgreSQL server
 
