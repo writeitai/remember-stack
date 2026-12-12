@@ -148,7 +148,7 @@ Two access paths compute the same intervals:
     periodised     boolean NOT NULL,
     selectable     boolean NOT NULL,         -- ready with a ready current representation, not deleted
     PRIMARY KEY (version_id),
-    FOREIGN KEY (doc_id, version_id) REFERENCES document_versions (doc_id, version_id)
+    FOREIGN KEY (doc_id, version_id) REFERENCES document_versions (doc_id, version_id) ON DELETE CASCADE
   );
   CREATE INDEX ix_version_scope_in_force ON document_version_scope USING gist (in_force) WHERE selectable;
   ```

@@ -471,8 +471,10 @@ silently added to an assured response.
 
 `memory_v1` is the only schema on the query role's `search_path` besides
 `pg_catalog`. The relation set below is exhaustive for v1. Every row has a
-non-null key; every identifier join uses the identifier alone (D182: a
-database holds one deployment, so no row repeats its ID);
+non-null key; joins drop only the deployment equality (D182: a database
+holds one deployment, so no row repeats its ID) and keep every coordinate and
+visibility predicate, such as a claim's chunk matching on both `chunk_id` and
+`doc_id` (D48);
 UUIDs use `uuid`, instants use `timestamptz`, counts use non-negative `bigint`,
 structured open fields use `jsonb`, and finite vocabularies use manifest-bound
 text enums. Summaries, profiles, location headers, and page summaries are

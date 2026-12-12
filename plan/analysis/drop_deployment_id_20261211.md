@@ -170,7 +170,8 @@ One Alembic revision on top of the head at merge time, in one transaction:
    against writes until commit. Refuse when `deployments` has more than one
    row, or when any row of a table being changed carries a `deployment_id`
    other than that row's (not every table has a foreign key to
-   `deployments`); then add
+   `deployments`); with no `deployments` row, every such table must be
+   empty. Then add
    `CREATE UNIQUE INDEX deployments_one_row ON deployments ((true))`.
 2. Record the owner and grants of every view and of every function that will
    be rewritten, then drop the views (dependents first) and the functions
@@ -190,7 +191,8 @@ One Alembic revision on top of the head at merge time, in one transaction:
    recreated.
 7. Recreate each foreign key without the column, referencing the matching
    key; foreign keys that only pointed at `deployments` are not recreated.
-   A key that was `NOT VALID` stays `NOT VALID`.
+   A key that was `NOT VALID` stays `NOT VALID`, and each keeps its
+   `ON DELETE` / `ON UPDATE` actions.
 8. Recreate each index without the column. An index that indexed only
    `deployment_id` under a predicate (for example
    `ix_documents_live ON documents (deployment_id) WHERE deleted_at IS NULL`)
