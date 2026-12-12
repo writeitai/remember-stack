@@ -58,6 +58,8 @@ RememberStack requires **PostgreSQL 18**, the sole supported server major.
 digest for both architectures. Each release selects the newest PostgreSQL
 18 minor and image that have been available for at least two weeks. See the
 [changelog](/docs/project/changelog) for the version bundled in a release.
+The stored entity survivor migration (`p9_79_0100`) needs PostgreSQL 18.7
+or later, because it relies on 18.7's snapshot handling.
 
 Entity neighbourhoods and paths run live as ordinary SQL over the database
 that holds the facts. They need no separate graph store and no prerelease

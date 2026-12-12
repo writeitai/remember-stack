@@ -5,6 +5,26 @@
 PostgreSQL 18 as the sole reference server. Graph reads use ordinary joins
 and bounded traversal; SQL/PGQ no longer justifies a prerelease dependency.
 
+## PostgreSQL 18.7 rebuild for v0.22.32 (2026-12-12)
+
+Both stages use the official `postgres:18.7-trixie` index
+`sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328`,
+Docker Library's Debian rebuild of 18.7. Its children were built on
+2026-11-24, 18 days before this release, and carry the same server package,
+`18.7-1.pgdg13+5`, as the v0.22.15 base. D157 selects the newest image at
+least two weeks old, so this release moves to it.
+
+| Platform | Official base child digest | Built |
+|---|---|---|
+| linux/amd64 | `sha256:32f5fdbf4d27ebe0d4552313126a593400f40b21bff207e43617b2305838bce3` | 2026-11-24 |
+| linux/arm64 | `sha256:a86f3436d25922261becd750696f3d8212ee14164b87793f408c85011cad3b5a` | 2026-11-24 |
+
+The release pull request's CI qualifies it on both architectures: the native
+arm64 job builds the image, which runs the upstream pg_textsearch regression
+suite, and the amd64 integration jobs build it and run the engine, migration,
+graph and capture suites against it. The v0.22.32 GitHub release includes
+`postgres-image-digests.json` with both published image coordinates.
+
 ## PostgreSQL 18.7 base for v0.22.15 (2026-12-04)
 
 Both stages use the official `postgres:18.7-trixie` index
