@@ -21,6 +21,7 @@ from datetime import datetime
 from datetime import UTC
 import json
 from pathlib import Path
+import re
 from typing import Any
 from uuid import UUID
 from uuid import uuid4
@@ -3989,6 +3990,91 @@ def test_mention_count_plan_keys_survivor_walk(corpus: _Corpus) -> None:
     assert survivor_lookups
     for conditions in survivor_lookups:
         assert "stored.member_entity_id = rd.entity_id" in conditions
+
+
+def _keyed_plan(
+    *, corpus: _Corpus, sql: str, **parameters: Any
+) -> list[dict[str, Any]]:
+    """Plan one read with whole-set strategies disabled, as the sandbox tests do.
+
+    On a corpus this small a full scan is always cheapest, so the plan would not
+    show whether a key can reach a scan at all. Disabling the whole-set
+    strategies leaves a keyed path where one exists.
+    """
+    with corpus.engine.begin() as connection:
+        for setting in (
+            "jit = off",
+            "enable_seqscan = off",
+            "enable_hashjoin = off",
+            "enable_mergejoin = off",
+            "enable_material = off",
+        ):
+            connection.exec_driver_sql(f"SET LOCAL {setting}")
+        plan = connection.execute(
+            text("EXPLAIN (FORMAT JSON) " + sql), parameters
+        ).scalar_one()[0]["Plan"]
+    return list(_plan_nodes(node=plan))
+
+
+_EVIDENCE_KEY = re.compile(r"claim_id = evidence(?:_\d+)?\.claim_id")
+
+
+def test_one_facts_evidence_reads_only_its_own_claims(corpus: _Corpus) -> None:
+    """D180 (p9_81_0102): the evidence row's key reaches each claim arm.
+
+    Before, the claim side was a union of joins that no key could enter, so one
+    fact's evidence built the claim set of the whole deployment first.
+    """
+    for view in ("fact_claim_evidence_live", "evidence_lineage"):
+        nodes = _keyed_plan(
+            corpus=corpus,
+            sql=f"SELECT * FROM memory_v1.{view}"
+            " WHERE fact_kind = 'relation' AND fact_id = :fact",
+            fact=corpus.fact["current"],
+        )
+        claim_scans = [node for node in nodes if node.get("Relation Name") == "claims"]
+        assert claim_scans, view
+        # On a corpus this small the planner may apply the key as a filter on
+        # another index; either way the scan reads the evidence row's claim.
+        assert any(
+            _EVIDENCE_KEY.search(
+                f"{node.get('Index Cond', '')} {node.get('Filter', '')}"
+            )
+            for node in claim_scans
+        ), view
+
+
+def test_one_documents_lineage_starts_from_its_evidence(corpus: _Corpus) -> None:
+    """D180 (p9_81_0102): a document filter reaches the evidence scans, and each
+    lineage row checks its own fact instead of joining every visible fact."""
+    nodes = _keyed_plan(
+        corpus=corpus,
+        sql="SELECT * FROM memory_v1.evidence_lineage WHERE doc_id = :doc",
+        doc=corpus.doc["primary"],
+    )
+    used = {str(node.get("Index Name", "")) for node in nodes}
+    for index in ("ix_relation_evidence_doc", "ix_observation_evidence_doc"):
+        with corpus.engine.connect() as connection:
+            leaves = set(
+                connection.execute(
+                    text(
+                        "SELECT c.relname FROM pg_inherits i"
+                        " JOIN pg_class c ON c.oid = i.inhrelid"
+                        " WHERE i.inhparent = CAST(:index AS regclass)"
+                    ),
+                    {"index": f"public.{index}"},
+                ).scalars()
+            )
+        assert used & leaves, index
+    for table, key in (
+        ("relations", "relation_id"),
+        ("observations", "observation_id"),
+    ):
+        scans = [node for node in nodes if node.get("Relation Name") == table]
+        assert scans, table
+        for node in scans:
+            condition = f"{node.get('Index Cond', '')} {node.get('Filter', '')}"
+            assert f"{key} = " in condition, (table, condition)
 
 
 def test_fact_identity_reads_skip_unrequested_evidence_counts(corpus: _Corpus) -> None:
