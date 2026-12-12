@@ -490,7 +490,9 @@ def test_past_cut_and_borrowed_transaction_refuse(capture_scope: _Scope) -> None
     assert borrowed.closed
 
 
-@pytest.mark.parametrize("stamp", ["p9_79_0100", "p9_78_0099", "p9_76_0097"])
+@pytest.mark.parametrize(
+    "stamp", ["p9_80_0101", "p9_79_0100", "p9_78_0099", "p9_76_0097"]
+)
 def test_reader_refuses_any_other_schema_head(
     capture_scope: _Scope, stamp: str
 ) -> None:

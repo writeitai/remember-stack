@@ -13234,94 +13234,11 @@
                       "relpersistence": "p"
                     },
                     "quals": {
-                      "@": "BoolExpr",
-                      "args": [
-                        {
-                          "@": "A_Expr",
-                          "kind": {
-                            "#": "A_Expr_Kind",
-                            "name": "AEXPR_OP"
-                          },
-                          "lexpr": {
-                            "@": "ColumnRef",
-                            "fields": [
-                              {
-                                "@": "String",
-                                "sval": "claim"
-                              },
-                              {
-                                "@": "String",
-                                "sval": "claim_id"
-                              }
-                            ]
-                          },
-                          "name": [
-                            {
-                              "@": "String",
-                              "sval": "="
-                            }
-                          ],
-                          "rexpr": {
-                            "@": "ColumnRef",
-                            "fields": [
-                              {
-                                "@": "String",
-                                "sval": "evidence"
-                              },
-                              {
-                                "@": "String",
-                                "sval": "claim_id"
-                              }
-                            ]
-                          },
-                          "rexpr_list_end": 0,
-                          "rexpr_list_start": 0
-                        },
-                        {
-                          "@": "A_Expr",
-                          "kind": {
-                            "#": "A_Expr_Kind",
-                            "name": "AEXPR_OP"
-                          },
-                          "lexpr": {
-                            "@": "ColumnRef",
-                            "fields": [
-                              {
-                                "@": "String",
-                                "sval": "claim"
-                              },
-                              {
-                                "@": "String",
-                                "sval": "doc_id"
-                              }
-                            ]
-                          },
-                          "name": [
-                            {
-                              "@": "String",
-                              "sval": "="
-                            }
-                          ],
-                          "rexpr": {
-                            "@": "ColumnRef",
-                            "fields": [
-                              {
-                                "@": "String",
-                                "sval": "evidence"
-                              },
-                              {
-                                "@": "String",
-                                "sval": "doc_id"
-                              }
-                            ]
-                          },
-                          "rexpr_list_end": 0,
-                          "rexpr_list_start": 0
-                        }
-                      ],
-                      "boolop": {
-                        "#": "BoolExprType",
-                        "name": "AND_EXPR"
+                      "@": "A_Const",
+                      "isnull": false,
+                      "val": {
+                        "@": "Boolean",
+                        "boolval": true
                       }
                     },
                     "rarg": {
@@ -13330,7 +13247,7 @@
                         "@": "Alias",
                         "aliasname": "claim"
                       },
-                      "lateral": false,
+                      "lateral": true,
                       "subquery": {
                         "@": "SelectStmt",
                         "all": true,
@@ -13341,6 +13258,10 @@
                           "fromClause": [
                             {
                               "@": "RangeVar",
+                              "alias": {
+                                "@": "Alias",
+                                "aliasname": "live"
+                              },
                               "inh": true,
                               "relname": "claims_live",
                               "relpersistence": "p",
@@ -13364,39 +13285,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
-                                  },
-                                  {
-                                    "@": "String",
-                                    "sval": "claim_id"
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "@": "ResTarget",
-                              "val": {
-                                "@": "ColumnRef",
-                                "fields": [
-                                  {
-                                    "@": "String",
-                                    "sval": "claims_live"
-                                  },
-                                  {
-                                    "@": "String",
-                                    "sval": "doc_id"
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "@": "ResTarget",
-                              "val": {
-                                "@": "ColumnRef",
-                                "fields": [
-                                  {
-                                    "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -13412,7 +13301,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -13428,7 +13317,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -13444,7 +13333,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -13460,7 +13349,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -13476,7 +13365,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -13492,7 +13381,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -13501,7 +13390,98 @@
                                 ]
                               }
                             }
-                          ]
+                          ],
+                          "whereClause": {
+                            "@": "BoolExpr",
+                            "args": [
+                              {
+                                "@": "A_Expr",
+                                "kind": {
+                                  "#": "A_Expr_Kind",
+                                  "name": "AEXPR_OP"
+                                },
+                                "lexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "live"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "claim_id"
+                                    }
+                                  ]
+                                },
+                                "name": [
+                                  {
+                                    "@": "String",
+                                    "sval": "="
+                                  }
+                                ],
+                                "rexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "evidence"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "claim_id"
+                                    }
+                                  ]
+                                },
+                                "rexpr_list_end": 0,
+                                "rexpr_list_start": 0
+                              },
+                              {
+                                "@": "A_Expr",
+                                "kind": {
+                                  "#": "A_Expr_Kind",
+                                  "name": "AEXPR_OP"
+                                },
+                                "lexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "live"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "doc_id"
+                                    }
+                                  ]
+                                },
+                                "name": [
+                                  {
+                                    "@": "String",
+                                    "sval": "="
+                                  }
+                                ],
+                                "rexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "evidence"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "doc_id"
+                                    }
+                                  ]
+                                },
+                                "rexpr_list_end": 0,
+                                "rexpr_list_start": 0
+                              }
+                            ],
+                            "boolop": {
+                              "#": "BoolExprType",
+                              "name": "AND_EXPR"
+                            }
+                          }
                         },
                         "limitOption": {
                           "#": "LimitOption",
@@ -13517,6 +13497,10 @@
                           "fromClause": [
                             {
                               "@": "RangeVar",
+                              "alias": {
+                                "@": "Alias",
+                                "aliasname": "carried"
+                              },
                               "inh": true,
                               "relname": "v_memory_claim_carried_periodised",
                               "relpersistence": "p"
@@ -13539,39 +13523,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
-                                  },
-                                  {
-                                    "@": "String",
-                                    "sval": "claim_id"
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "@": "ResTarget",
-                              "val": {
-                                "@": "ColumnRef",
-                                "fields": [
-                                  {
-                                    "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
-                                  },
-                                  {
-                                    "@": "String",
-                                    "sval": "doc_id"
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "@": "ResTarget",
-                              "val": {
-                                "@": "ColumnRef",
-                                "fields": [
-                                  {
-                                    "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -13587,7 +13539,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -13603,7 +13555,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -13619,7 +13571,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -13635,7 +13587,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -13651,7 +13603,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -13667,7 +13619,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -13676,7 +13628,98 @@
                                 ]
                               }
                             }
-                          ]
+                          ],
+                          "whereClause": {
+                            "@": "BoolExpr",
+                            "args": [
+                              {
+                                "@": "A_Expr",
+                                "kind": {
+                                  "#": "A_Expr_Kind",
+                                  "name": "AEXPR_OP"
+                                },
+                                "lexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "carried"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "claim_id"
+                                    }
+                                  ]
+                                },
+                                "name": [
+                                  {
+                                    "@": "String",
+                                    "sval": "="
+                                  }
+                                ],
+                                "rexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "evidence"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "claim_id"
+                                    }
+                                  ]
+                                },
+                                "rexpr_list_end": 0,
+                                "rexpr_list_start": 0
+                              },
+                              {
+                                "@": "A_Expr",
+                                "kind": {
+                                  "#": "A_Expr_Kind",
+                                  "name": "AEXPR_OP"
+                                },
+                                "lexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "carried"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "doc_id"
+                                    }
+                                  ]
+                                },
+                                "name": [
+                                  {
+                                    "@": "String",
+                                    "sval": "="
+                                  }
+                                ],
+                                "rexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "evidence"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "doc_id"
+                                    }
+                                  ]
+                                },
+                                "rexpr_list_end": 0,
+                                "rexpr_list_start": 0
+                              }
+                            ],
+                            "boolop": {
+                              "#": "BoolExprType",
+                              "name": "AND_EXPR"
+                            }
+                          }
                         }
                       }
                     },
@@ -13792,7 +13835,7 @@
                       "fields": [
                         {
                           "@": "String",
-                          "sval": "claim"
+                          "sval": "evidence"
                         },
                         {
                           "@": "String",
@@ -13962,94 +14005,11 @@
                       "relpersistence": "p"
                     },
                     "quals": {
-                      "@": "BoolExpr",
-                      "args": [
-                        {
-                          "@": "A_Expr",
-                          "kind": {
-                            "#": "A_Expr_Kind",
-                            "name": "AEXPR_OP"
-                          },
-                          "lexpr": {
-                            "@": "ColumnRef",
-                            "fields": [
-                              {
-                                "@": "String",
-                                "sval": "claim"
-                              },
-                              {
-                                "@": "String",
-                                "sval": "claim_id"
-                              }
-                            ]
-                          },
-                          "name": [
-                            {
-                              "@": "String",
-                              "sval": "="
-                            }
-                          ],
-                          "rexpr": {
-                            "@": "ColumnRef",
-                            "fields": [
-                              {
-                                "@": "String",
-                                "sval": "evidence"
-                              },
-                              {
-                                "@": "String",
-                                "sval": "claim_id"
-                              }
-                            ]
-                          },
-                          "rexpr_list_end": 0,
-                          "rexpr_list_start": 0
-                        },
-                        {
-                          "@": "A_Expr",
-                          "kind": {
-                            "#": "A_Expr_Kind",
-                            "name": "AEXPR_OP"
-                          },
-                          "lexpr": {
-                            "@": "ColumnRef",
-                            "fields": [
-                              {
-                                "@": "String",
-                                "sval": "claim"
-                              },
-                              {
-                                "@": "String",
-                                "sval": "doc_id"
-                              }
-                            ]
-                          },
-                          "name": [
-                            {
-                              "@": "String",
-                              "sval": "="
-                            }
-                          ],
-                          "rexpr": {
-                            "@": "ColumnRef",
-                            "fields": [
-                              {
-                                "@": "String",
-                                "sval": "evidence"
-                              },
-                              {
-                                "@": "String",
-                                "sval": "doc_id"
-                              }
-                            ]
-                          },
-                          "rexpr_list_end": 0,
-                          "rexpr_list_start": 0
-                        }
-                      ],
-                      "boolop": {
-                        "#": "BoolExprType",
-                        "name": "AND_EXPR"
+                      "@": "A_Const",
+                      "isnull": false,
+                      "val": {
+                        "@": "Boolean",
+                        "boolval": true
                       }
                     },
                     "rarg": {
@@ -14058,7 +14018,7 @@
                         "@": "Alias",
                         "aliasname": "claim"
                       },
-                      "lateral": false,
+                      "lateral": true,
                       "subquery": {
                         "@": "SelectStmt",
                         "all": true,
@@ -14069,6 +14029,10 @@
                           "fromClause": [
                             {
                               "@": "RangeVar",
+                              "alias": {
+                                "@": "Alias",
+                                "aliasname": "live"
+                              },
                               "inh": true,
                               "relname": "claims_live",
                               "relpersistence": "p",
@@ -14092,39 +14056,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
-                                  },
-                                  {
-                                    "@": "String",
-                                    "sval": "claim_id"
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "@": "ResTarget",
-                              "val": {
-                                "@": "ColumnRef",
-                                "fields": [
-                                  {
-                                    "@": "String",
-                                    "sval": "claims_live"
-                                  },
-                                  {
-                                    "@": "String",
-                                    "sval": "doc_id"
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "@": "ResTarget",
-                              "val": {
-                                "@": "ColumnRef",
-                                "fields": [
-                                  {
-                                    "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -14140,7 +14072,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -14156,7 +14088,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -14172,7 +14104,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -14188,7 +14120,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -14204,7 +14136,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -14220,7 +14152,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "claims_live"
+                                    "sval": "live"
                                   },
                                   {
                                     "@": "String",
@@ -14229,7 +14161,98 @@
                                 ]
                               }
                             }
-                          ]
+                          ],
+                          "whereClause": {
+                            "@": "BoolExpr",
+                            "args": [
+                              {
+                                "@": "A_Expr",
+                                "kind": {
+                                  "#": "A_Expr_Kind",
+                                  "name": "AEXPR_OP"
+                                },
+                                "lexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "live"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "claim_id"
+                                    }
+                                  ]
+                                },
+                                "name": [
+                                  {
+                                    "@": "String",
+                                    "sval": "="
+                                  }
+                                ],
+                                "rexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "evidence"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "claim_id"
+                                    }
+                                  ]
+                                },
+                                "rexpr_list_end": 0,
+                                "rexpr_list_start": 0
+                              },
+                              {
+                                "@": "A_Expr",
+                                "kind": {
+                                  "#": "A_Expr_Kind",
+                                  "name": "AEXPR_OP"
+                                },
+                                "lexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "live"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "doc_id"
+                                    }
+                                  ]
+                                },
+                                "name": [
+                                  {
+                                    "@": "String",
+                                    "sval": "="
+                                  }
+                                ],
+                                "rexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "evidence"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "doc_id"
+                                    }
+                                  ]
+                                },
+                                "rexpr_list_end": 0,
+                                "rexpr_list_start": 0
+                              }
+                            ],
+                            "boolop": {
+                              "#": "BoolExprType",
+                              "name": "AND_EXPR"
+                            }
+                          }
                         },
                         "limitOption": {
                           "#": "LimitOption",
@@ -14245,6 +14268,10 @@
                           "fromClause": [
                             {
                               "@": "RangeVar",
+                              "alias": {
+                                "@": "Alias",
+                                "aliasname": "carried"
+                              },
                               "inh": true,
                               "relname": "v_memory_claim_carried_periodised",
                               "relpersistence": "p"
@@ -14267,39 +14294,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
-                                  },
-                                  {
-                                    "@": "String",
-                                    "sval": "claim_id"
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "@": "ResTarget",
-                              "val": {
-                                "@": "ColumnRef",
-                                "fields": [
-                                  {
-                                    "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
-                                  },
-                                  {
-                                    "@": "String",
-                                    "sval": "doc_id"
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "@": "ResTarget",
-                              "val": {
-                                "@": "ColumnRef",
-                                "fields": [
-                                  {
-                                    "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -14315,7 +14310,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -14331,7 +14326,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -14347,7 +14342,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -14363,7 +14358,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -14379,7 +14374,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -14395,7 +14390,7 @@
                                 "fields": [
                                   {
                                     "@": "String",
-                                    "sval": "v_memory_claim_carried_periodised"
+                                    "sval": "carried"
                                   },
                                   {
                                     "@": "String",
@@ -14404,7 +14399,98 @@
                                 ]
                               }
                             }
-                          ]
+                          ],
+                          "whereClause": {
+                            "@": "BoolExpr",
+                            "args": [
+                              {
+                                "@": "A_Expr",
+                                "kind": {
+                                  "#": "A_Expr_Kind",
+                                  "name": "AEXPR_OP"
+                                },
+                                "lexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "carried"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "claim_id"
+                                    }
+                                  ]
+                                },
+                                "name": [
+                                  {
+                                    "@": "String",
+                                    "sval": "="
+                                  }
+                                ],
+                                "rexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "evidence"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "claim_id"
+                                    }
+                                  ]
+                                },
+                                "rexpr_list_end": 0,
+                                "rexpr_list_start": 0
+                              },
+                              {
+                                "@": "A_Expr",
+                                "kind": {
+                                  "#": "A_Expr_Kind",
+                                  "name": "AEXPR_OP"
+                                },
+                                "lexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "carried"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "doc_id"
+                                    }
+                                  ]
+                                },
+                                "name": [
+                                  {
+                                    "@": "String",
+                                    "sval": "="
+                                  }
+                                ],
+                                "rexpr": {
+                                  "@": "ColumnRef",
+                                  "fields": [
+                                    {
+                                      "@": "String",
+                                      "sval": "evidence"
+                                    },
+                                    {
+                                      "@": "String",
+                                      "sval": "doc_id"
+                                    }
+                                  ]
+                                },
+                                "rexpr_list_end": 0,
+                                "rexpr_list_start": 0
+                              }
+                            ],
+                            "boolop": {
+                              "#": "BoolExprType",
+                              "name": "AND_EXPR"
+                            }
+                          }
                         }
                       }
                     },
@@ -14520,7 +14606,7 @@
                       "fields": [
                         {
                           "@": "String",
-                          "sval": "claim"
+                          "sval": "evidence"
                         },
                         {
                           "@": "String",
@@ -14661,7 +14747,7 @@
                 ]
               }
             },
-            "replace": false,
+            "replace": true,
             "view": {
               "@": "RangeVar",
               "inh": true,
@@ -15261,94 +15347,11 @@
                                   "relpersistence": "p"
                                 },
                                 "quals": {
-                                  "@": "BoolExpr",
-                                  "args": [
-                                    {
-                                      "@": "A_Expr",
-                                      "kind": {
-                                        "#": "A_Expr_Kind",
-                                        "name": "AEXPR_OP"
-                                      },
-                                      "lexpr": {
-                                        "@": "ColumnRef",
-                                        "fields": [
-                                          {
-                                            "@": "String",
-                                            "sval": "claim"
-                                          },
-                                          {
-                                            "@": "String",
-                                            "sval": "claim_id"
-                                          }
-                                        ]
-                                      },
-                                      "name": [
-                                        {
-                                          "@": "String",
-                                          "sval": "="
-                                        }
-                                      ],
-                                      "rexpr": {
-                                        "@": "ColumnRef",
-                                        "fields": [
-                                          {
-                                            "@": "String",
-                                            "sval": "evidence"
-                                          },
-                                          {
-                                            "@": "String",
-                                            "sval": "claim_id"
-                                          }
-                                        ]
-                                      },
-                                      "rexpr_list_end": 0,
-                                      "rexpr_list_start": 0
-                                    },
-                                    {
-                                      "@": "A_Expr",
-                                      "kind": {
-                                        "#": "A_Expr_Kind",
-                                        "name": "AEXPR_OP"
-                                      },
-                                      "lexpr": {
-                                        "@": "ColumnRef",
-                                        "fields": [
-                                          {
-                                            "@": "String",
-                                            "sval": "claim"
-                                          },
-                                          {
-                                            "@": "String",
-                                            "sval": "doc_id"
-                                          }
-                                        ]
-                                      },
-                                      "name": [
-                                        {
-                                          "@": "String",
-                                          "sval": "="
-                                        }
-                                      ],
-                                      "rexpr": {
-                                        "@": "ColumnRef",
-                                        "fields": [
-                                          {
-                                            "@": "String",
-                                            "sval": "evidence"
-                                          },
-                                          {
-                                            "@": "String",
-                                            "sval": "doc_id"
-                                          }
-                                        ]
-                                      },
-                                      "rexpr_list_end": 0,
-                                      "rexpr_list_start": 0
-                                    }
-                                  ],
-                                  "boolop": {
-                                    "#": "BoolExprType",
-                                    "name": "AND_EXPR"
+                                  "@": "A_Const",
+                                  "isnull": false,
+                                  "val": {
+                                    "@": "Boolean",
+                                    "boolval": true
                                   }
                                 },
                                 "rarg": {
@@ -15357,7 +15360,7 @@
                                     "@": "Alias",
                                     "aliasname": "claim"
                                   },
-                                  "lateral": false,
+                                  "lateral": true,
                                   "subquery": {
                                     "@": "SelectStmt",
                                     "all": true,
@@ -15368,6 +15371,10 @@
                                       "fromClause": [
                                         {
                                           "@": "RangeVar",
+                                          "alias": {
+                                            "@": "Alias",
+                                            "aliasname": "origin"
+                                          },
                                           "inh": true,
                                           "relname": "claims_visible_history",
                                           "relpersistence": "p",
@@ -15391,7 +15398,7 @@
                                             "fields": [
                                               {
                                                 "@": "String",
-                                                "sval": "claims_visible_history"
+                                                "sval": "origin"
                                               },
                                               {
                                                 "@": "String",
@@ -15399,24 +15406,99 @@
                                               }
                                             ]
                                           }
-                                        },
-                                        {
-                                          "@": "ResTarget",
-                                          "val": {
-                                            "@": "ColumnRef",
-                                            "fields": [
-                                              {
-                                                "@": "String",
-                                                "sval": "claims_visible_history"
-                                              },
-                                              {
-                                                "@": "String",
-                                                "sval": "doc_id"
-                                              }
-                                            ]
-                                          }
                                         }
-                                      ]
+                                      ],
+                                      "whereClause": {
+                                        "@": "BoolExpr",
+                                        "args": [
+                                          {
+                                            "@": "A_Expr",
+                                            "kind": {
+                                              "#": "A_Expr_Kind",
+                                              "name": "AEXPR_OP"
+                                            },
+                                            "lexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "origin"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "claim_id"
+                                                }
+                                              ]
+                                            },
+                                            "name": [
+                                              {
+                                                "@": "String",
+                                                "sval": "="
+                                              }
+                                            ],
+                                            "rexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "evidence"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "claim_id"
+                                                }
+                                              ]
+                                            },
+                                            "rexpr_list_end": 0,
+                                            "rexpr_list_start": 0
+                                          },
+                                          {
+                                            "@": "A_Expr",
+                                            "kind": {
+                                              "#": "A_Expr_Kind",
+                                              "name": "AEXPR_OP"
+                                            },
+                                            "lexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "origin"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "doc_id"
+                                                }
+                                              ]
+                                            },
+                                            "name": [
+                                              {
+                                                "@": "String",
+                                                "sval": "="
+                                              }
+                                            ],
+                                            "rexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "evidence"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "doc_id"
+                                                }
+                                              ]
+                                            },
+                                            "rexpr_list_end": 0,
+                                            "rexpr_list_start": 0
+                                          }
+                                        ],
+                                        "boolop": {
+                                          "#": "BoolExprType",
+                                          "name": "AND_EXPR"
+                                        }
+                                      }
                                     },
                                     "limitOption": {
                                       "#": "LimitOption",
@@ -15432,6 +15514,10 @@
                                       "fromClause": [
                                         {
                                           "@": "RangeVar",
+                                          "alias": {
+                                            "@": "Alias",
+                                            "aliasname": "carried"
+                                          },
                                           "inh": true,
                                           "relname": "v_memory_claim_carried_periodised",
                                           "relpersistence": "p"
@@ -15454,7 +15540,7 @@
                                             "fields": [
                                               {
                                                 "@": "String",
-                                                "sval": "v_memory_claim_carried_periodised"
+                                                "sval": "carried"
                                               },
                                               {
                                                 "@": "String",
@@ -15462,24 +15548,99 @@
                                               }
                                             ]
                                           }
-                                        },
-                                        {
-                                          "@": "ResTarget",
-                                          "val": {
-                                            "@": "ColumnRef",
-                                            "fields": [
-                                              {
-                                                "@": "String",
-                                                "sval": "v_memory_claim_carried_periodised"
-                                              },
-                                              {
-                                                "@": "String",
-                                                "sval": "doc_id"
-                                              }
-                                            ]
-                                          }
                                         }
-                                      ]
+                                      ],
+                                      "whereClause": {
+                                        "@": "BoolExpr",
+                                        "args": [
+                                          {
+                                            "@": "A_Expr",
+                                            "kind": {
+                                              "#": "A_Expr_Kind",
+                                              "name": "AEXPR_OP"
+                                            },
+                                            "lexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "carried"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "claim_id"
+                                                }
+                                              ]
+                                            },
+                                            "name": [
+                                              {
+                                                "@": "String",
+                                                "sval": "="
+                                              }
+                                            ],
+                                            "rexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "evidence"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "claim_id"
+                                                }
+                                              ]
+                                            },
+                                            "rexpr_list_end": 0,
+                                            "rexpr_list_start": 0
+                                          },
+                                          {
+                                            "@": "A_Expr",
+                                            "kind": {
+                                              "#": "A_Expr_Kind",
+                                              "name": "AEXPR_OP"
+                                            },
+                                            "lexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "carried"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "doc_id"
+                                                }
+                                              ]
+                                            },
+                                            "name": [
+                                              {
+                                                "@": "String",
+                                                "sval": "="
+                                              }
+                                            ],
+                                            "rexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "evidence"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "doc_id"
+                                                }
+                                              ]
+                                            },
+                                            "rexpr_list_end": 0,
+                                            "rexpr_list_start": 0
+                                          }
+                                        ],
+                                        "boolop": {
+                                          "#": "BoolExprType",
+                                          "name": "AND_EXPR"
+                                        }
+                                      }
                                     }
                                   }
                                 },
@@ -15939,94 +16100,11 @@
                                   "relpersistence": "p"
                                 },
                                 "quals": {
-                                  "@": "BoolExpr",
-                                  "args": [
-                                    {
-                                      "@": "A_Expr",
-                                      "kind": {
-                                        "#": "A_Expr_Kind",
-                                        "name": "AEXPR_OP"
-                                      },
-                                      "lexpr": {
-                                        "@": "ColumnRef",
-                                        "fields": [
-                                          {
-                                            "@": "String",
-                                            "sval": "claim"
-                                          },
-                                          {
-                                            "@": "String",
-                                            "sval": "claim_id"
-                                          }
-                                        ]
-                                      },
-                                      "name": [
-                                        {
-                                          "@": "String",
-                                          "sval": "="
-                                        }
-                                      ],
-                                      "rexpr": {
-                                        "@": "ColumnRef",
-                                        "fields": [
-                                          {
-                                            "@": "String",
-                                            "sval": "evidence"
-                                          },
-                                          {
-                                            "@": "String",
-                                            "sval": "claim_id"
-                                          }
-                                        ]
-                                      },
-                                      "rexpr_list_end": 0,
-                                      "rexpr_list_start": 0
-                                    },
-                                    {
-                                      "@": "A_Expr",
-                                      "kind": {
-                                        "#": "A_Expr_Kind",
-                                        "name": "AEXPR_OP"
-                                      },
-                                      "lexpr": {
-                                        "@": "ColumnRef",
-                                        "fields": [
-                                          {
-                                            "@": "String",
-                                            "sval": "claim"
-                                          },
-                                          {
-                                            "@": "String",
-                                            "sval": "doc_id"
-                                          }
-                                        ]
-                                      },
-                                      "name": [
-                                        {
-                                          "@": "String",
-                                          "sval": "="
-                                        }
-                                      ],
-                                      "rexpr": {
-                                        "@": "ColumnRef",
-                                        "fields": [
-                                          {
-                                            "@": "String",
-                                            "sval": "evidence"
-                                          },
-                                          {
-                                            "@": "String",
-                                            "sval": "doc_id"
-                                          }
-                                        ]
-                                      },
-                                      "rexpr_list_end": 0,
-                                      "rexpr_list_start": 0
-                                    }
-                                  ],
-                                  "boolop": {
-                                    "#": "BoolExprType",
-                                    "name": "AND_EXPR"
+                                  "@": "A_Const",
+                                  "isnull": false,
+                                  "val": {
+                                    "@": "Boolean",
+                                    "boolval": true
                                   }
                                 },
                                 "rarg": {
@@ -16035,7 +16113,7 @@
                                     "@": "Alias",
                                     "aliasname": "claim"
                                   },
-                                  "lateral": false,
+                                  "lateral": true,
                                   "subquery": {
                                     "@": "SelectStmt",
                                     "all": true,
@@ -16046,6 +16124,10 @@
                                       "fromClause": [
                                         {
                                           "@": "RangeVar",
+                                          "alias": {
+                                            "@": "Alias",
+                                            "aliasname": "origin"
+                                          },
                                           "inh": true,
                                           "relname": "claims_visible_history",
                                           "relpersistence": "p",
@@ -16069,7 +16151,7 @@
                                             "fields": [
                                               {
                                                 "@": "String",
-                                                "sval": "claims_visible_history"
+                                                "sval": "origin"
                                               },
                                               {
                                                 "@": "String",
@@ -16077,24 +16159,99 @@
                                               }
                                             ]
                                           }
-                                        },
-                                        {
-                                          "@": "ResTarget",
-                                          "val": {
-                                            "@": "ColumnRef",
-                                            "fields": [
-                                              {
-                                                "@": "String",
-                                                "sval": "claims_visible_history"
-                                              },
-                                              {
-                                                "@": "String",
-                                                "sval": "doc_id"
-                                              }
-                                            ]
-                                          }
                                         }
-                                      ]
+                                      ],
+                                      "whereClause": {
+                                        "@": "BoolExpr",
+                                        "args": [
+                                          {
+                                            "@": "A_Expr",
+                                            "kind": {
+                                              "#": "A_Expr_Kind",
+                                              "name": "AEXPR_OP"
+                                            },
+                                            "lexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "origin"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "claim_id"
+                                                }
+                                              ]
+                                            },
+                                            "name": [
+                                              {
+                                                "@": "String",
+                                                "sval": "="
+                                              }
+                                            ],
+                                            "rexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "evidence"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "claim_id"
+                                                }
+                                              ]
+                                            },
+                                            "rexpr_list_end": 0,
+                                            "rexpr_list_start": 0
+                                          },
+                                          {
+                                            "@": "A_Expr",
+                                            "kind": {
+                                              "#": "A_Expr_Kind",
+                                              "name": "AEXPR_OP"
+                                            },
+                                            "lexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "origin"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "doc_id"
+                                                }
+                                              ]
+                                            },
+                                            "name": [
+                                              {
+                                                "@": "String",
+                                                "sval": "="
+                                              }
+                                            ],
+                                            "rexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "evidence"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "doc_id"
+                                                }
+                                              ]
+                                            },
+                                            "rexpr_list_end": 0,
+                                            "rexpr_list_start": 0
+                                          }
+                                        ],
+                                        "boolop": {
+                                          "#": "BoolExprType",
+                                          "name": "AND_EXPR"
+                                        }
+                                      }
                                     },
                                     "limitOption": {
                                       "#": "LimitOption",
@@ -16110,6 +16267,10 @@
                                       "fromClause": [
                                         {
                                           "@": "RangeVar",
+                                          "alias": {
+                                            "@": "Alias",
+                                            "aliasname": "carried"
+                                          },
                                           "inh": true,
                                           "relname": "v_memory_claim_carried_periodised",
                                           "relpersistence": "p"
@@ -16132,7 +16293,7 @@
                                             "fields": [
                                               {
                                                 "@": "String",
-                                                "sval": "v_memory_claim_carried_periodised"
+                                                "sval": "carried"
                                               },
                                               {
                                                 "@": "String",
@@ -16140,24 +16301,99 @@
                                               }
                                             ]
                                           }
-                                        },
-                                        {
-                                          "@": "ResTarget",
-                                          "val": {
-                                            "@": "ColumnRef",
-                                            "fields": [
-                                              {
-                                                "@": "String",
-                                                "sval": "v_memory_claim_carried_periodised"
-                                              },
-                                              {
-                                                "@": "String",
-                                                "sval": "doc_id"
-                                              }
-                                            ]
-                                          }
                                         }
-                                      ]
+                                      ],
+                                      "whereClause": {
+                                        "@": "BoolExpr",
+                                        "args": [
+                                          {
+                                            "@": "A_Expr",
+                                            "kind": {
+                                              "#": "A_Expr_Kind",
+                                              "name": "AEXPR_OP"
+                                            },
+                                            "lexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "carried"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "claim_id"
+                                                }
+                                              ]
+                                            },
+                                            "name": [
+                                              {
+                                                "@": "String",
+                                                "sval": "="
+                                              }
+                                            ],
+                                            "rexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "evidence"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "claim_id"
+                                                }
+                                              ]
+                                            },
+                                            "rexpr_list_end": 0,
+                                            "rexpr_list_start": 0
+                                          },
+                                          {
+                                            "@": "A_Expr",
+                                            "kind": {
+                                              "#": "A_Expr_Kind",
+                                              "name": "AEXPR_OP"
+                                            },
+                                            "lexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "carried"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "doc_id"
+                                                }
+                                              ]
+                                            },
+                                            "name": [
+                                              {
+                                                "@": "String",
+                                                "sval": "="
+                                              }
+                                            ],
+                                            "rexpr": {
+                                              "@": "ColumnRef",
+                                              "fields": [
+                                                {
+                                                  "@": "String",
+                                                  "sval": "evidence"
+                                                },
+                                                {
+                                                  "@": "String",
+                                                  "sval": "doc_id"
+                                                }
+                                              ]
+                                            },
+                                            "rexpr_list_end": 0,
+                                            "rexpr_list_start": 0
+                                          }
+                                        ],
+                                        "boolop": {
+                                          "#": "BoolExprType",
+                                          "name": "AND_EXPR"
+                                        }
+                                      }
                                     }
                                   }
                                 },
@@ -16946,8 +17182,8 @@
                                         }
                                       }
                                     ],
-                                    "list_end": 995,
-                                    "list_start": 943
+                                    "list_end": 1006,
+                                    "list_start": 954
                                   },
                                   "rexpr_list_end": 0,
                                   "rexpr_list_start": 0
@@ -17440,7 +17676,7 @@
                 }
               ]
             },
-            "replace": false,
+            "replace": true,
             "view": {
               "@": "RangeVar",
               "inh": true,
@@ -37684,106 +37920,150 @@
                     "relname": "v_memory_evidence_lineage_live",
                     "relpersistence": "p"
                   },
-                  "quals": {
-                    "@": "BoolExpr",
-                    "args": [
-                      {
-                        "@": "A_Expr",
-                        "kind": {
-                          "#": "A_Expr_Kind",
-                          "name": "AEXPR_OP"
-                        },
-                        "lexpr": {
-                          "@": "ColumnRef",
-                          "fields": [
-                            {
-                              "@": "String",
-                              "sval": "fact"
-                            },
-                            {
-                              "@": "String",
-                              "sval": "fact_kind"
-                            }
-                          ]
-                        },
-                        "name": [
-                          {
-                            "@": "String",
-                            "sval": "="
-                          }
-                        ],
-                        "rexpr": {
-                          "@": "ColumnRef",
-                          "fields": [
-                            {
-                              "@": "String",
-                              "sval": "lineage"
-                            },
-                            {
-                              "@": "String",
-                              "sval": "fact_kind"
-                            }
-                          ]
-                        },
-                        "rexpr_list_end": 0,
-                        "rexpr_list_start": 0
-                      },
-                      {
-                        "@": "A_Expr",
-                        "kind": {
-                          "#": "A_Expr_Kind",
-                          "name": "AEXPR_OP"
-                        },
-                        "lexpr": {
-                          "@": "ColumnRef",
-                          "fields": [
-                            {
-                              "@": "String",
-                              "sval": "fact"
-                            },
-                            {
-                              "@": "String",
-                              "sval": "fact_id"
-                            }
-                          ]
-                        },
-                        "name": [
-                          {
-                            "@": "String",
-                            "sval": "="
-                          }
-                        ],
-                        "rexpr": {
-                          "@": "ColumnRef",
-                          "fields": [
-                            {
-                              "@": "String",
-                              "sval": "lineage"
-                            },
-                            {
-                              "@": "String",
-                              "sval": "fact_id"
-                            }
-                          ]
-                        },
-                        "rexpr_list_end": 0,
-                        "rexpr_list_start": 0
-                      }
-                    ],
-                    "boolop": {
-                      "#": "BoolExprType",
-                      "name": "AND_EXPR"
-                    }
-                  },
                   "rarg": {
-                    "@": "RangeVar",
+                    "@": "RangeSubselect",
                     "alias": {
                       "@": "Alias",
                       "aliasname": "fact"
                     },
-                    "inh": true,
-                    "relname": "v_memory_fact_visible",
-                    "relpersistence": "p"
+                    "lateral": true,
+                    "subquery": {
+                      "@": "SelectStmt",
+                      "all": false,
+                      "fromClause": [
+                        {
+                          "@": "RangeVar",
+                          "alias": {
+                            "@": "Alias",
+                            "aliasname": "fact"
+                          },
+                          "inh": true,
+                          "relname": "v_memory_fact_visible",
+                          "relpersistence": "p"
+                        }
+                      ],
+                      "groupDistinct": false,
+                      "limitOffset": {
+                        "@": "A_Const",
+                        "isnull": false,
+                        "val": {
+                          "@": "Integer",
+                          "ival": 0
+                        }
+                      },
+                      "limitOption": {
+                        "#": "LimitOption",
+                        "name": "LIMIT_OPTION_COUNT"
+                      },
+                      "op": {
+                        "#": "SetOperation",
+                        "name": "SETOP_NONE"
+                      },
+                      "targetList": [
+                        {
+                          "@": "ResTarget",
+                          "val": {
+                            "@": "A_Const",
+                            "isnull": false,
+                            "val": {
+                              "@": "Integer",
+                              "ival": 1
+                            }
+                          }
+                        }
+                      ],
+                      "whereClause": {
+                        "@": "BoolExpr",
+                        "args": [
+                          {
+                            "@": "A_Expr",
+                            "kind": {
+                              "#": "A_Expr_Kind",
+                              "name": "AEXPR_OP"
+                            },
+                            "lexpr": {
+                              "@": "ColumnRef",
+                              "fields": [
+                                {
+                                  "@": "String",
+                                  "sval": "fact"
+                                },
+                                {
+                                  "@": "String",
+                                  "sval": "fact_kind"
+                                }
+                              ]
+                            },
+                            "name": [
+                              {
+                                "@": "String",
+                                "sval": "="
+                              }
+                            ],
+                            "rexpr": {
+                              "@": "ColumnRef",
+                              "fields": [
+                                {
+                                  "@": "String",
+                                  "sval": "lineage"
+                                },
+                                {
+                                  "@": "String",
+                                  "sval": "fact_kind"
+                                }
+                              ]
+                            },
+                            "rexpr_list_end": 0,
+                            "rexpr_list_start": 0
+                          },
+                          {
+                            "@": "A_Expr",
+                            "kind": {
+                              "#": "A_Expr_Kind",
+                              "name": "AEXPR_OP"
+                            },
+                            "lexpr": {
+                              "@": "ColumnRef",
+                              "fields": [
+                                {
+                                  "@": "String",
+                                  "sval": "fact"
+                                },
+                                {
+                                  "@": "String",
+                                  "sval": "fact_id"
+                                }
+                              ]
+                            },
+                            "name": [
+                              {
+                                "@": "String",
+                                "sval": "="
+                              }
+                            ],
+                            "rexpr": {
+                              "@": "ColumnRef",
+                              "fields": [
+                                {
+                                  "@": "String",
+                                  "sval": "lineage"
+                                },
+                                {
+                                  "@": "String",
+                                  "sval": "fact_id"
+                                }
+                              ]
+                            },
+                            "rexpr_list_end": 0,
+                            "rexpr_list_start": 0
+                          }
+                        ],
+                        "boolop": {
+                          "#": "BoolExprType",
+                          "name": "AND_EXPR"
+                        }
+                      }
+                    }
                   },
                   "rtindex": 0
                 }
@@ -37960,7 +38240,7 @@
                 }
               ]
             },
-            "replace": false,
+            "replace": true,
             "view": {
               "@": "RangeVar",
               "inh": true,
@@ -47294,5 +47574,5 @@
     }
   },
   "manifest_contract": "memory_v1.manifest/2",
-  "surface_manifest_hash": "cea62f70f0a087118ec0c15c08e3e99afe265aae33017d2170630b85bf2fd475"
+  "surface_manifest_hash": "011acbd4183bb21f02660eeb1a32b5f66d1bf066a13a2baa73e4b07f8d1b1691"
 }

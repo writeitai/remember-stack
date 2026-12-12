@@ -162,7 +162,7 @@ def test_the_upgrade_keeps_rows_and_grants_and_the_column_only_on_deployments(
         for statement in _WIDE_DEFAULTS:
             connection.execute(text(statement.format(verb="GRANT", direction="TO")))
     try:
-        command.upgrade(config=config, revision="head")
+        command.upgrade(config=config, revision=_HEAD)
     finally:
         with engine.begin() as connection:
             for statement in _WIDE_DEFAULTS:
@@ -288,7 +288,7 @@ def test_the_upgrade_refuses_a_second_deployment_and_foreign_rows(
 
     with engine.begin() as connection:
         connection.execute(text("DELETE FROM tags WHERE deployment_id = :d"), other)
-    command.upgrade(config=config, revision="head")
+    command.upgrade(config=config, revision=_HEAD)
     assert _revision(engine) == _HEAD
 
     with pytest.raises(IntegrityError, match="deployments_one_row"):
