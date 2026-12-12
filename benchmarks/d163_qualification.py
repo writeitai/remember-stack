@@ -247,13 +247,12 @@ def _attested_ids(
     return list(
         connection.execute(
             text(
-                f"SELECT {kind}_id::text FROM {kind}s AS fact WHERE deployment_id=:deployment "
-                f"AND embedding IS NOT NULL AND vector_norm(embedding)>0 "
+                f"SELECT {kind}_id::text FROM {kind}s AS fact "
+                f"WHERE embedding IS NOT NULL AND vector_norm(embedding)>0 "
                 f"AND embedding_model=:model AND embedding_input_policy_version=:policy "
                 f"{keyed} ORDER BY fact.{kind}_id LIMIT :limit"
             ),
             {
-                "deployment": case.deployment_id,
                 "model": case.embedding_model,
                 "policy": FACT_INPUT_POLICY,
                 "ids": ids,
@@ -292,7 +291,6 @@ def _confirmation(
     return Statement(
         _CONFIRM_FACTS_CONTEXT_BY_KIND[kind],
         {
-            "deployment_id": case.deployment_id,
             "fact_ids": ids,
             "entity_ids": list(case.entity_ids) if scoped else [],
             "ranking_entity_ids": list(case.ranking_entity_ids) if scoped else [],
@@ -328,7 +326,6 @@ def _fixed_batch(
 
 def _arguments(case: Case, *, timeout: float) -> dict[str, Any]:
     return {
-        "deployment_id": str(case.deployment_id),
         "vector": case.vector,
         "k": case.k,
         "kind": None,
@@ -487,14 +484,10 @@ def capture(engine: Engine, case: Case, *, timeout: float) -> dict[str, Any]:
                     Statement(
                         text(
                             f"SELECT fact_kind, fact_id FROM memory_v1.facts_visible_history AS fact "
-                            f"WHERE deployment_id=:deployment_id AND fact_kind='{kind}' "
+                            f"WHERE fact_kind='{kind}' "
                             f"AND fact_id=ANY(CAST(:ids AS uuid[])) AND {pinned}"
                         ),
-                        {
-                            "deployment_id": case.deployment_id,
-                            "ids": ids,
-                            **scope.parameters(),
-                        },
+                        {"ids": ids, **scope.parameters()},
                     ),
                 )
         return record
@@ -814,13 +807,10 @@ def _latency_scale(
     connection: Connection, *, case: Case, stratum: str
 ) -> dict[str, Any]:
     expected_chunks, expected_leaves = LATENCY_SCALES[stratum]
-    chunks = connection.execute(
-        text("SELECT count(*) FROM public.chunks WHERE deployment_id=:deployment"),
-        {"deployment": case.deployment_id},
-    ).scalar_one()
+    chunks = connection.execute(text("SELECT count(*) FROM public.chunks")).scalar_one()
     if expected_chunks is not None and chunks != expected_chunks:
         raise AssertionError(
-            f"{stratum} requires {expected_chunks:,} chunks for the case deployment. "
+            f"{stratum} requires {expected_chunks:,} chunks in the case deployment. "
             f"Found {chunks:,}."
         )
     leaf_counts = {}
@@ -872,10 +862,10 @@ def _validate_batch(
     control = connection.execute(
         text(
             f"SELECT {kind}_id::text FROM public.{kind}_evidence "
-            f"WHERE deployment_id=:deployment AND {kind}_id=ANY(CAST(:eligible AS uuid[])) "
+            f"WHERE {kind}_id=ANY(CAST(:eligible AS uuid[])) "
             f"AND stance='supports' ORDER BY {kind}_id LIMIT 1"
         ),
-        {"deployment": case.deployment_id, "eligible": [row[0] for row in eligible]},
+        {"eligible": [row[0] for row in eligible]},
     ).scalar_one_or_none()
     if control is None:
         raise AssertionError(
@@ -893,7 +883,7 @@ def _batch_evidence_sha256(
             WITH links AS MATERIALIZED (
                 SELECT {kind}_id AS fact_id, claim_id, doc_id, stance
                 FROM public.{kind}_evidence
-                WHERE deployment_id=:deployment AND {kind}_id=ANY(CAST(:ids AS uuid[]))
+                WHERE {kind}_id=ANY(CAST(:ids AS uuid[]))
             ), evidence AS (
                 SELECT jsonb_build_array(fact_id, claim_id, doc_id, stance) AS item
                 FROM links
@@ -903,14 +893,14 @@ def _batch_evidence_sha256(
                 FROM (SELECT DISTINCT claim_id FROM links) AS linked
                 CROSS JOIN LATERAL (
                     SELECT chunk_id, created_at FROM public.chunk_claims
-                    WHERE deployment_id=:deployment AND claim_id=linked.claim_id OFFSET 0
+                    WHERE claim_id=linked.claim_id OFFSET 0
                 ) AS occurrence
             )
             SELECT encode(sha256(convert_to(
                 coalesce(string_agg(item::text, E'\\n' ORDER BY item), ''), 'UTF8'
             )), 'hex') FROM evidence
         """),
-        {"deployment": case.deployment_id, "ids": ids},
+        {"ids": ids},
     ).scalar_one()
 
 
@@ -1075,10 +1065,7 @@ def _scope_gate(engine: Engine, case: Case, *, expect_boundary: bool) -> dict[st
     candidates = _fact_candidates_sql(
         required=("relations", "observations"), entity_scoped=True, keyed=False
     )
-    parameters = {
-        "deployment_id": case.deployment_id,
-        "entity_ids": list(case.entity_ids),
-    }
+    parameters = {"entity_ids": list(case.entity_ids)}
     with index._ranked_connection(
         deadline=monotonic() + DEFAULT_RETRIEVAL_DATABASE_BUDGET_SECONDS
     ) as connection:
@@ -1148,7 +1135,6 @@ def _native_read(
     k: int = DEFAULT_CONTEXT_K,
 ) -> Envelope:
     return query.facts_context(
-        deployment_id=case.deployment_id,
         query="fixed stored vector",
         entity_ids=tuple(UUID(entity) for entity in entities),
         k=k,

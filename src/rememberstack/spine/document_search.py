@@ -130,7 +130,12 @@ class DocumentSearch:
     def search_documents(
         self, *, deployment_id: UUID, request: DocumentSearchRequest
     ) -> DocumentSearchPage:
-        """Run one search; raises ``ValueError`` for a malformed cursor."""
+        """Run one search; raises ``ValueError`` for a malformed cursor.
+
+        ``deployment_id`` binds the cursor to this deployment (D154) and names
+        the D140 belief guard a first page pins its instant under; no SQL binds
+        it.
+        """
         scope_hash = _request_scope_hash(request=request, deployment_id=deployment_id)
         cursor = _decode_cursor(cursor=request.cursor, scope_hash=scope_hash)
         ranked = request.query is not None
@@ -145,9 +150,7 @@ class DocumentSearch:
             request = request.model_copy(
                 update={
                     "filters": resolve_filter_tags_on(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        filters=request.filters,
+                        connection=connection, filters=request.filters
                     )
                 }
             )
@@ -168,7 +171,6 @@ class DocumentSearch:
                 believed_at=None if ranked else as_of,
             )
             scope = _Scope(
-                deployment_id=deployment_id,
                 filters=request.filters,
                 judging=(
                     "all"
@@ -201,11 +203,7 @@ class DocumentSearch:
                 picks = ranked_picks[: request.k]
                 next_cursor = None
                 touched, pending_complete = _touched_pending(
-                    connection=connection,
-                    scope=scope,
-                    deployment_id=deployment_id,
-                    request=request,
-                    as_of=as_of,
+                    connection=connection, scope=scope, request=request, as_of=as_of
                 )
                 examined = tuple(pick.doc_id for pick in picks) + touched
             documents = _describe(
@@ -271,7 +269,6 @@ class _Scope:
     def __init__(
         self,
         *,
-        deployment_id: UUID,
         filters: DocumentSearchFilters,
         judging: Judging,
         as_of: datetime,
@@ -281,7 +278,6 @@ class _Scope:
         self.time_scope = time_scope
         self.judging = judging
         self.parameters: dict[str, Any] = {
-            "deployment_id": deployment_id,
             "as_of": as_of,
             "include_archived": filters.include_archived,
             **time_scope.parameters(),
@@ -311,8 +307,7 @@ class _Scope:
             else """(
         SELECT DISTINCT ON (c.doc_id) c.doc_id, c.version_id, c.edition_start
         FROM candidates c
-        JOIN document_versions cv
-          ON cv.deployment_id = :deployment_id AND cv.version_id = c.version_id
+        JOIN document_versions cv ON cv.version_id = c.version_id
         ORDER BY c.doc_id, c.edition_start DESC NULLS LAST, cv.version_no DESC
       )"""
         )
@@ -325,10 +320,8 @@ class _Scope:
       SELECT d.doc_id, v.version_id, v.version_no, v.ingested_at,
              NULL::timestamptz AS edition_start
       FROM documents d
-      JOIN document_versions v
-        ON v.deployment_id = d.deployment_id AND v.doc_id = d.doc_id
-      WHERE d.deployment_id = :deployment_id
-        AND d.doc_id = ANY(CAST(:probe_doc_ids AS uuid[]))
+      JOIN document_versions v ON v.doc_id = d.doc_id
+      WHERE d.doc_id = ANY(CAST(:probe_doc_ids AS uuid[]))
         AND d.deleted_at IS NULL{_ARCHIVED_HIDDEN}
         AND v.deleted_at IS NULL
         AND v.ingested_at <= :as_of{_CURRENT_VERSION}
@@ -336,8 +329,7 @@ class _Scope:
     matching AS (
       SELECT j.doc_id, j.version_id, j.version_no, j.ingested_at, j.edition_start
       FROM judged j
-      JOIN document_metadata m
-        ON m.deployment_id = :deployment_id AND m.version_id = j.version_id
+      JOIN document_metadata m ON m.version_id = j.version_id
       WHERE TRUE{where}
     )
 """
@@ -347,8 +339,7 @@ class _Scope:
       SELECT s.doc_id, s.version_id, max(lower(interval_range)) AS edition_start
       FROM document_version_scope s
       CROSS JOIN LATERAL unnest(s.in_force) AS interval_range
-      WHERE s.deployment_id = :deployment_id
-        AND s.periodised
+      WHERE s.periodised
         AND s.selectable
         AND s.in_force && {WINDOW_SQL}
         AND interval_range && {WINDOW_SQL}
@@ -358,25 +349,19 @@ class _Scope:
       SELECT d.doc_id, v.version_id, v.version_no, v.ingested_at,
              NULL::timestamptz AS edition_start
       FROM documents d
-      JOIN document_versions v
-        ON v.deployment_id = d.deployment_id AND v.doc_id = d.doc_id
-      WHERE d.deployment_id = :deployment_id
-        AND d.deleted_at IS NULL{_ARCHIVED_HIDDEN}
+      JOIN document_versions v ON v.doc_id = d.doc_id
+      WHERE d.deleted_at IS NULL{_ARCHIVED_HIDDEN}
         AND v.deleted_at IS NULL
         AND v.ingested_at <= :as_of{judged}
         AND NOT EXISTS (
           SELECT 1 FROM document_version_scope p
-          WHERE p.deployment_id = d.deployment_id
-            AND p.doc_id = d.doc_id
-            AND p.periodised
+          WHERE p.doc_id = d.doc_id AND p.periodised
         )
       UNION ALL
       SELECT d.doc_id, v.version_id, v.version_no, v.ingested_at, e.edition_start
       FROM {editions} e
-      JOIN documents d
-        ON d.deployment_id = :deployment_id AND d.doc_id = e.doc_id
-      JOIN document_versions v
-        ON v.deployment_id = d.deployment_id AND v.version_id = e.version_id
+      JOIN documents d ON d.doc_id = e.doc_id
+      JOIN document_versions v ON v.version_id = e.version_id
       WHERE d.deleted_at IS NULL{_ARCHIVED_HIDDEN}
         AND v.deleted_at IS NULL
         AND v.ingested_at <= :as_of
@@ -384,8 +369,7 @@ class _Scope:
     matching AS (
       SELECT j.doc_id, j.version_id, j.version_no, j.ingested_at, j.edition_start
       FROM judged j
-      JOIN document_metadata m
-        ON m.deployment_id = :deployment_id AND m.version_id = j.version_id
+      JOIN document_metadata m ON m.version_id = j.version_id
       WHERE TRUE{where}
     )
 """
@@ -397,8 +381,7 @@ _ARCHIVED_HIDDEN: Final = """
 
 _NEWEST_LIVE: Final = """
           (SELECT nv.version_id FROM document_versions nv
-           WHERE nv.deployment_id = d.deployment_id
-             AND nv.doc_id = d.doc_id
+           WHERE nv.doc_id = d.doc_id
              AND nv.deleted_at IS NULL
              AND nv.ingested_at <= :as_of
            ORDER BY nv.version_no DESC
@@ -409,8 +392,7 @@ _NEWEST_LIVE: Final = """
 _CURRENT_VERSION: Final = f"""
         AND v.version_id = COALESCE(
           (SELECT cv.version_id FROM document_versions cv
-           WHERE cv.deployment_id = d.deployment_id
-             AND cv.version_id = d.current_version_id
+           WHERE cv.version_id = d.current_version_id
              AND cv.deleted_at IS NULL
              AND cv.ingested_at <= :as_of),{_NEWEST_LIVE}
         )"""
@@ -435,7 +417,6 @@ def _filtered_page(
     Returns the page, its ``next_cursor`` and every lineage the page examined.
     """
     as_of: datetime = scope.parameters["as_of"]
-    deployment_id = scope.parameters["deployment_id"]
     cap = PAGE_SCAN_FACTOR * limit
     position = None if cursor is None else (cursor.ingested_at, cursor.doc_id)
     picks: list[tuple[_Pick, tuple[datetime, UUID]]] = []
@@ -445,7 +426,6 @@ def _filtered_page(
         batch_limit = min(limit + 1, cap - len(examined))
         batch = _walk(
             connection=connection,
-            deployment_id=deployment_id,
             as_of=as_of,
             after=position,
             limit=batch_limit,
@@ -486,7 +466,6 @@ def _filtered_page(
         # another lineage exists past it. Empty page + non-null cursor is legal.
         peek = _walk(
             connection=connection,
-            deployment_id=deployment_id,
             as_of=as_of,
             after=position,
             limit=1,
@@ -506,7 +485,6 @@ def _filtered_page(
 def _walk(
     *,
     connection: Connection,
-    deployment_id: UUID,
     as_of: datetime,
     after: tuple[datetime, UUID] | None,
     limit: int,
@@ -515,7 +493,6 @@ def _walk(
     """The next lineages in the belief-independent walk order (§3.6)."""
     keyset = "TRUE"
     parameters: dict[str, Any] = {
-        "deployment_id": deployment_id,
         "as_of": as_of,
         "limit": limit,
         "include_archived": include_archived,
@@ -535,14 +512,12 @@ def _walk(
       -- move its lineage in the walk
       SELECT d.doc_id,
              (SELECT nv.ingested_at FROM document_versions nv
-              WHERE nv.deployment_id = d.deployment_id
-                AND nv.doc_id = d.doc_id
+              WHERE nv.doc_id = d.doc_id
                 AND nv.ingested_at <= :as_of
               ORDER BY nv.version_no DESC
               LIMIT 1) AS walk_at
       FROM documents d
-      WHERE d.deployment_id = :deployment_id
-        AND d.deleted_at IS NULL{_ARCHIVED_HIDDEN}
+      WHERE d.deleted_at IS NULL{_ARCHIVED_HIDDEN}
     )
     SELECT w.doc_id, w.walk_at
     FROM walk w
@@ -623,11 +598,8 @@ def _judge_batch(
                 text(
                     # ``j`` is the judged version, as in the shared CTEs.
                     "SELECT j.version_id FROM document_versions j"
-                    " JOIN document_metadata m"
-                    "   ON m.deployment_id = j.deployment_id"
-                    "  AND m.version_id = j.version_id"
-                    " WHERE j.deployment_id = :deployment_id"
-                    " AND j.version_id = ANY(CAST(:judged AS uuid[]))"
+                    " JOIN document_metadata m ON m.version_id = j.version_id"
+                    " WHERE j.version_id = ANY(CAST(:judged AS uuid[]))"
                     f"{scope.metadata_where}"  # noqa: S608 -- bound predicates
                 ),
                 {**parameters, "judged": judged_ids},
@@ -658,8 +630,7 @@ _PERIODISED_AT: Final = text(
            coalesce((
              SELECT e.event = 'declared'
              FROM document_effective_time_events e
-             WHERE e.deployment_id = :deployment_id
-               AND e.doc_id = b.doc_id
+             WHERE e.doc_id = b.doc_id
                AND e.event_at <= CAST(:scope_believed_at AS timestamptz)
              ORDER BY e.event_at DESC
              LIMIT 1
@@ -672,9 +643,8 @@ _LIVE_VERSIONS: Final = text(
     """
     SELECT v.doc_id, v.version_id, v.version_no
     FROM document_versions v
-    JOIN documents d ON d.deployment_id = v.deployment_id AND d.doc_id = v.doc_id
-    WHERE v.deployment_id = :deployment_id
-      AND v.doc_id = ANY(CAST(:batch AS uuid[]))
+    JOIN documents d ON d.doc_id = v.doc_id
+    WHERE v.doc_id = ANY(CAST(:batch AS uuid[]))
       AND v.deleted_at IS NULL
       AND d.deleted_at IS NULL
       AND v.ingested_at <= :as_of
@@ -685,7 +655,7 @@ _VERSIONS_IN_SCOPE: Final = text(
     """
     SELECT s.doc_id, s.version_id, s.effective_from
     FROM memory_v1.versions_in_scope(
-      CAST(:deployment_id AS uuid), CAST(:scope_mode AS text),
+      CAST(:scope_mode AS text),
       CAST(:scope_at AS timestamptz), CAST(:scope_range_start AS timestamptz),
       CAST(:scope_range_end AS timestamptz),
       CAST(:scope_evaluated_at AS timestamptz),
@@ -700,7 +670,6 @@ def _touched_pending(
     *,
     connection: Connection,
     scope: _Scope,
-    deployment_id: UUID,
     request: DocumentSearchRequest,
     as_of: datetime,
 ) -> tuple[tuple[UUID, ...], bool]:
@@ -732,7 +701,6 @@ def _touched_pending(
     if not candidates or request.query is None:
         return (), complete
     probe = _Scope(
-        deployment_id=deployment_id,
         filters=request.filters,
         judging="current",
         as_of=as_of,
@@ -757,8 +725,7 @@ _PENDING_IN_FORCE: Final = text(
     f"""
     SELECT DISTINCT s.doc_id
     FROM document_version_scope s
-    WHERE s.deployment_id = :deployment_id
-      AND NOT s.selectable
+    WHERE NOT s.selectable
       AND s.in_force && {WINDOW_SQL}
       AND (CAST(:pending_doc_ids AS uuid[]) IS NULL
            OR s.doc_id = ANY(CAST(:pending_doc_ids AS uuid[])))
@@ -843,8 +810,7 @@ def _ranked(
 NAMES_BM25: Final = """
     SELECT mt.doc_id
     FROM matching mt
-    JOIN document_names n
-      ON n.deployment_id = :deployment_id AND n.version_id = mt.version_id
+    JOIN document_names n ON n.version_id = mt.version_id
     WHERE n.observed_at <= :as_of
       AND n.name_text <@> to_bm25query(:query, 'ix_document_names_bm25') < 0
     GROUP BY mt.doc_id
@@ -858,8 +824,7 @@ NAMES_BM25: Final = """
 NAMES_TRIGRAM: Final = """
     SELECT mt.doc_id
     FROM matching mt
-    JOIN document_names n
-      ON n.deployment_id = :deployment_id AND n.version_id = mt.version_id
+    JOIN document_names n ON n.version_id = mt.version_id
     WHERE n.observed_at <= :as_of
       AND n.name_text %> :query
     GROUP BY mt.doc_id
@@ -870,14 +835,11 @@ NAMES_TRIGRAM: Final = """
 CONTENT_BM25: Final = """
     SELECT mt.doc_id
     FROM matching mt
-    JOIN document_versions v
-      ON v.deployment_id = :deployment_id AND v.version_id = mt.version_id
+    JOIN document_versions v ON v.version_id = mt.version_id
     JOIN chunks c
-      ON c.deployment_id = :deployment_id
-     AND c.version_id = mt.version_id
+      ON c.version_id = mt.version_id
      AND c.representation_id = v.current_representation_id
-    JOIN chunk_search s
-      ON s.deployment_id = :deployment_id AND s.chunk_id = c.chunk_id
+    JOIN chunk_search s ON s.chunk_id = c.chunk_id
     WHERE s.search_text <@> to_bm25query(:query, 'ix_chunk_search_bm25') < 0
     GROUP BY mt.doc_id
     ORDER BY min(s.search_text <@> to_bm25query(:query, 'ix_chunk_search_bm25')),
@@ -896,8 +858,7 @@ _MATCHING_VERSIONS: Final = """
       AND (
         EXISTS (
           SELECT 1 FROM document_names n
-          WHERE n.deployment_id = :deployment_id
-            AND n.version_id = mt.version_id
+          WHERE n.version_id = mt.version_id
             AND n.observed_at <= :as_of
             AND (n.name_text <@> to_bm25query(:query, 'ix_document_names_bm25') < 0
                  OR n.name_text %> :query)
@@ -906,13 +867,10 @@ _MATCHING_VERSIONS: Final = """
           SELECT 1
           FROM document_versions v
           JOIN chunks c
-            ON c.deployment_id = v.deployment_id
-           AND c.version_id = v.version_id
+            ON c.version_id = v.version_id
            AND c.representation_id = v.current_representation_id
-          JOIN chunk_search s
-            ON s.deployment_id = c.deployment_id AND s.chunk_id = c.chunk_id
-          WHERE v.deployment_id = :deployment_id
-            AND v.version_id = mt.version_id
+          JOIN chunk_search s ON s.chunk_id = c.chunk_id
+          WHERE v.version_id = mt.version_id
             AND s.search_text <@> to_bm25query(:query, 'ix_chunk_search_bm25') < 0
         )
       )
@@ -926,18 +884,13 @@ def _describe(
     """Load each returned version's metadata, people, status and overview."""
     if not picks:
         return ()
-    parameters = {
-        "deployment_id": scope.parameters["deployment_id"],
-        "version_ids": [str(pick.version_id) for pick in picks],
-    }
+    parameters = {"version_ids": [str(pick.version_id) for pick in picks]}
     rows = {
         row["version_id"]: row
         for row in connection.execute(_DETAILS, parameters).mappings()
     }
     corpus = served_corpus_documents_on(
-        connection=connection,
-        deployment_id=scope.parameters["deployment_id"],
-        doc_ids=tuple(pick.doc_id for pick in picks),
+        connection=connection, doc_ids=tuple(pick.doc_id for pick in picks)
     )
     people: dict[UUID, dict[str, list[DocumentSearchPerson]]] = {}
     for row in connection.execute(_PEOPLE, parameters).mappings():
@@ -956,16 +909,11 @@ def _describe(
         editions = {
             row["version_id"]: row
             for row in connection.execute(
-                _EDITIONS,
-                {
-                    "deployment_id": scope.parameters["deployment_id"],
-                    "version_ids": edition_ids,
-                },
+                _EDITIONS, {"version_ids": edition_ids}
             ).mappings()
         }
         effective = _effective(
             connection=connection,
-            deployment_id=scope.parameters["deployment_id"],
             doc_ids=tuple(pick.doc_id for pick in periodised),
             believed_at=scope.time_scope.believed_at,
         )
@@ -1051,11 +999,7 @@ def _edition_order(edition: MatchingEdition) -> tuple[bool, datetime, int]:
 
 
 def _effective(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    doc_ids: tuple[UUID, ...],
-    believed_at: datetime | None,
+    *, connection: Connection, doc_ids: tuple[UUID, ...], believed_at: datetime | None
 ) -> dict[UUID, tuple[EffectiveInterval, ...]]:
     """Each version's declared in-force intervals as known at ``believed_at``.
 
@@ -1065,11 +1009,7 @@ def _effective(
     by_version: dict[UUID, list[EffectiveInterval]] = {}
     for row in connection.execute(
         _EFFECTIVE_INTERVALS,
-        {
-            "deployment_id": deployment_id,
-            "doc_ids": [str(doc_id) for doc_id in doc_ids],
-            "believed_at": believed_at,
-        },
+        {"doc_ids": [str(doc_id) for doc_id in doc_ids], "believed_at": believed_at},
     ).mappings():
         by_version.setdefault(row["version_id"], []).append(
             EffectiveInterval.model_validate(
@@ -1118,8 +1058,7 @@ _EDITIONS: Final = text(
     """
     SELECT version_id, version_no, version_key, current_representation_id
     FROM document_versions
-    WHERE deployment_id = :deployment_id
-      AND version_id = ANY(CAST(:version_ids AS uuid[]))
+    WHERE version_id = ANY(CAST(:version_ids AS uuid[]))
     """
 )
 
@@ -1127,7 +1066,7 @@ _EFFECTIVE_INTERVALS: Final = text(
     """
     SELECT i.version_id, i.effective_from, i.effective_until, i.until_declared
     FROM memory_v1.effective_intervals(
-      CAST(:deployment_id AS uuid), CAST(:doc_ids AS uuid[]),
+      CAST(:doc_ids AS uuid[]),
       coalesce(CAST(:believed_at AS timestamptz), 'infinity'::timestamptz)
     ) AS i
     ORDER BY i.version_id, i.effective_from
@@ -1138,12 +1077,9 @@ _SCOPE_PENDING_AT: Final = text(
     f"""
     SELECT DISTINCT i.doc_id
     FROM memory_v1.effective_intervals(
-      CAST(:deployment_id AS uuid), CAST(:doc_ids AS uuid[]),
-      CAST(:scope_believed_at AS timestamptz)
+      CAST(:doc_ids AS uuid[]), CAST(:scope_believed_at AS timestamptz)
     ) AS i
-    JOIN document_version_scope s
-      ON s.deployment_id = :deployment_id
-     AND s.version_id = i.version_id
+    JOIN document_version_scope s ON s.version_id = i.version_id
     WHERE NOT s.selectable
       AND tstzrange(i.effective_from, i.effective_until, '[)') && {WINDOW_SQL}
     ORDER BY i.doc_id
@@ -1157,8 +1093,7 @@ _SCOPE_PENDING: Final = text(
     f"""
     SELECT DISTINCT s.doc_id
     FROM document_version_scope s
-    WHERE s.deployment_id = :deployment_id
-      AND s.doc_id = ANY(CAST(:doc_ids AS uuid[]))
+    WHERE s.doc_id = ANY(CAST(:doc_ids AS uuid[]))
       AND NOT s.selectable
       AND s.in_force && {WINDOW_SQL}
     ORDER BY s.doc_id
@@ -1178,18 +1113,14 @@ _DETAILS: Final = text(
            (SELECT s.summary
             FROM document_representations r
             JOIN document_sections s
-              ON s.deployment_id = r.deployment_id
-             AND s.structure_generation_id = r.current_structure_generation_id
+              ON s.structure_generation_id = r.current_structure_generation_id
              AND s.node_path = '0'
-            WHERE r.deployment_id = v.deployment_id
-              AND r.representation_id = v.current_representation_id
+            WHERE r.representation_id = v.current_representation_id
             LIMIT 1) AS overview
     FROM document_metadata m
-    JOIN document_versions v
-      ON v.deployment_id = m.deployment_id AND v.version_id = m.version_id
-    JOIN documents d ON d.deployment_id = v.deployment_id AND d.doc_id = v.doc_id
-    WHERE m.deployment_id = :deployment_id
-      AND m.version_id = ANY(CAST(:version_ids AS uuid[]))
+    JOIN document_versions v ON v.version_id = m.version_id
+    JOIN documents d ON d.doc_id = v.doc_id
+    WHERE m.version_id = ANY(CAST(:version_ids AS uuid[]))
     """  # noqa: S608 -- interpolated fragment is a module constant
 )
 
@@ -1197,8 +1128,7 @@ _PEOPLE: Final = text(
     """
     SELECT version_id, role, display_name, address
     FROM document_people
-    WHERE deployment_id = :deployment_id
-      AND version_id = ANY(CAST(:version_ids AS uuid[]))
+    WHERE version_id = ANY(CAST(:version_ids AS uuid[]))
     ORDER BY version_id, role, ordinal
     """
 )
@@ -1232,8 +1162,7 @@ def _people_matched(
     SELECT p.role, min(p.display_name) AS name, min(p.address) AS address,
            count(DISTINCT mt.doc_id) AS documents
     FROM matching mt
-    JOIN document_people p
-      ON p.deployment_id = :deployment_id AND p.version_id = mt.version_id
+    JOIN document_people p ON p.version_id = mt.version_id
     WHERE {" OR ".join(arms)}
     GROUP BY p.role, p.normalized_name, p.normalized_address
     ORDER BY documents DESC, p.role, min(p.display_name), min(p.address)

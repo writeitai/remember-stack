@@ -37,7 +37,6 @@ def _work(*, attempt: int = 1) -> ClaimedWork:
     """One claimed structure attempt."""
     return ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=DEPLOYMENT,
         target_kind=ProcessingTarget.DOCUMENT_VERSION,
         target_id=uuid4(),
         stage=PipelineStage.STRUCTURE,
@@ -124,6 +123,7 @@ def _worker(
     return Worker(
         ledger=cast(WorkLedger, ledger),
         registry=registry,
+        deployment_id=DEPLOYMENT,
         queue=queue,  # type: ignore[arg-type]
     )
 
@@ -227,7 +227,7 @@ def test_reaper_codes_each_lease_and_survives_a_failed_wake(
     queue = _Queue()
     worker = _worker(ledger=_Ledger(expired=(*requeued, dead)), queue=queue)
     with caplog.at_level("WARNING", logger="rememberstack"):
-        assert len(worker.reap_expired_leases(deployment_id=DEPLOYMENT)) == 3
+        assert len(worker.reap_expired_leases()) == 3
     assert queue.announced == [None, requeued[1].work.processing_id]
     assert _coded(caplog) == [
         ("WARNING", "worker_lease_expired_retry"),

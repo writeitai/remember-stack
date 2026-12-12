@@ -21,7 +21,6 @@ from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
 
 _ROOT = Path(__file__).resolve().parents[3]
-_DEPLOYMENT_ID = UUID("82000000-0000-0000-0000-000000000001")
 _DOC_ID = UUID("82000000-0000-0000-0000-000000000002")
 _CHUNK_ID = UUID("82000000-0000-0000-0000-000000000003")
 
@@ -84,18 +83,17 @@ def test_loss_ledger_rows_insert_and_read_back(database_engine: Engine) -> None:
         connection.execute(
             text(
                 "INSERT INTO claim_extraction_decisions ("
-                " decision_id, deployment_id, doc_id, chunk_id, claim_id,"
+                " decision_id, doc_id, chunk_id, claim_id,"
                 " decision_type, source_span, reason, edit_detail,"
                 " protected_class, extractor_version"
                 ") VALUES ("
-                " :id, :d, :doc, :chunk, NULL,"
+                " :id, :doc, :chunk, NULL,"
                 " 'claimify_omitted', :span, NULL, NULL,"
                 " 'date', 'e2-extract-2026.07e:loss-ledger-1'"
                 ")"
             ),
             {
                 "id": omitted_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": _DOC_ID,
                 "chunk": _CHUNK_ID,
                 "span": "I applied to adoption agencies!",
@@ -104,11 +102,11 @@ def test_loss_ledger_rows_insert_and_read_back(database_engine: Engine) -> None:
         connection.execute(
             text(
                 "INSERT INTO claim_extraction_decisions ("
-                " decision_id, deployment_id, doc_id, chunk_id, claim_id,"
+                " decision_id, doc_id, chunk_id, claim_id,"
                 " decision_type, source_span, reason, edit_detail,"
                 " protected_class, extractor_version"
                 ") VALUES ("
-                " :id, :d, :doc, :chunk, NULL,"
+                " :id, :doc, :chunk, NULL,"
                 " 'grounding_rejected', :span, NULL,"
                 " CAST(:detail AS jsonb),"
                 " NULL, 'e2-extract-2026.07e:loss-ledger-1'"
@@ -116,7 +114,6 @@ def test_loss_ledger_rows_insert_and_read_back(database_engine: Engine) -> None:
             ),
             {
                 "id": rejected_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": _DOC_ID,
                 "chunk": _CHUNK_ID,
                 "span": "Atlas was cancelled in March",

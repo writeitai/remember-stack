@@ -117,11 +117,9 @@ def test_a_budget_failure_reading_bodies_is_a_statement_timeout(
         def chunk_texts(self, **_: object) -> dict[str, object]:
             raise failure
 
-    settings = MagicMock(deployment_id=_DEPLOYMENT)
     with pytest.raises(bridge.SandboxRejection) as caught:
         bridge._chunk_texts(  # noqa: SLF001
             search=_Bodies(),
-            settings=settings,
             chunk_ids=[str(uuid4())],
             policy_generation=None,
             embedder_generation=None,

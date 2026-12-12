@@ -96,7 +96,6 @@ def render_knowledge_writer_bundle(*, bundle: KnowledgeWriterBundle) -> str:
     """Render only offered evidence into stable JSON with citation IDs inline."""
     payload = {
         "artifact_id": str(bundle.fact_sheet.artifact_id),
-        "deployment_id": str(bundle.fact_sheet.deployment_id),
         "evidence_as_of": bundle.fact_sheet.evidence_as_of.isoformat(),
         "facts": [item.model_dump(mode="json") for item in bundle.fact_sheet.facts],
         "claim_groups": [item.model_dump(mode="json") for item in bundle.claim_groups],

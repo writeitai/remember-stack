@@ -2,7 +2,6 @@
 
 from datetime import datetime
 from datetime import UTC
-from uuid import UUID
 
 from pydantic import ValidationError
 import pytest
@@ -15,10 +14,8 @@ from rememberstack.model import PipelineComponent
 from rememberstack.model import RegisterComponentVersionInput
 from rememberstack.model import RegisterComponentVersionResult
 
-_DEPLOYMENT_ID = UUID("30000000-0000-0000-0000-000000000001")
 _PROMPT_HASH = "a" * 64
 _INPUT_VALUES: dict[str, object] = {
-    "deployment_id": _DEPLOYMENT_ID,
     "component": PipelineComponent.EMBEDDER,
     "version": "embedder-v1",
     "model_name": "text-embedding-3-large",
@@ -30,7 +27,7 @@ _INPUT_VALUES: dict[str, object] = {
 
 
 def test_input_has_exact_immutable_extra_forbidden_shape() -> None:
-    """Expose exactly eight explicit fields and preserve supplied text verbatim."""
+    """Expose exactly seven explicit fields and preserve supplied text verbatim."""
     component_input = RegisterComponentVersionInput.model_validate(
         {**_INPUT_VALUES, "version": "  Embedder-V1  ", "notes": "  exact notes  "}
     )
@@ -48,7 +45,7 @@ def test_input_has_exact_immutable_extra_forbidden_shape() -> None:
 
 def test_input_requires_explicit_identity_and_rejects_empty_version() -> None:
     """Reject missing key fields and the only required non-empty string."""
-    for field in ("deployment_id", "component", "version"):
+    for field in ("component", "version"):
         values = dict(_INPUT_VALUES)
         del values[field]
         with pytest.raises(ValidationError):
@@ -90,7 +87,6 @@ def test_pipeline_component_is_the_exact_closed_twenty_three_member_enum() -> No
     for component in expected:
         parsed = RegisterComponentVersionInput.model_validate(
             {
-                "deployment_id": _DEPLOYMENT_ID,
                 "component": component,
                 "version": f"{component}-v1",
                 "embedding_dim": 1536 if component == "embedder" else None,
@@ -132,14 +128,10 @@ def test_embedding_dimension_is_embedder_only() -> None:
 def test_params_default_is_an_independent_empty_mapping() -> None:
     """Default each registration to its own empty semantic JSON object."""
     first = RegisterComponentVersionInput(
-        deployment_id=_DEPLOYMENT_ID,
-        component=PipelineComponent.INGESTER,
-        version="ingester-v1",
+        component=PipelineComponent.INGESTER, version="ingester-v1"
     )
     second = RegisterComponentVersionInput(
-        deployment_id=_DEPLOYMENT_ID,
-        component=PipelineComponent.INGESTER,
-        version="ingester-v2",
+        component=PipelineComponent.INGESTER, version="ingester-v2"
     )
 
     assert dict(first.params) == {}
@@ -148,25 +140,20 @@ def test_params_default_is_an_independent_empty_mapping() -> None:
 
 
 def test_result_and_record_have_exact_immutable_shapes() -> None:
-    """Expose exactly the settled four result and nine resolved-record fields."""
+    """Expose exactly the settled three result and eight resolved-record fields."""
     result = RegisterComponentVersionResult(
-        deployment_id=_DEPLOYMENT_ID,
-        component=PipelineComponent.EXTRACTOR,
-        version="extractor-v1",
-        created=True,
+        component=PipelineComponent.EXTRACTOR, version="extractor-v1", created=True
     )
     record = ComponentVersionRecord.model_validate(
         {**_INPUT_VALUES, "configured_at": datetime(2026, 7, 18, tzinfo=UTC)}
     )
 
     assert tuple(RegisterComponentVersionResult.model_fields) == (
-        "deployment_id",
         "component",
         "version",
         "created",
     )
     assert tuple(ComponentVersionRecord.model_fields) == (
-        "deployment_id",
         "component",
         "version",
         "model_name",

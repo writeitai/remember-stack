@@ -21,13 +21,14 @@ from rememberstack.spine.fact_application_inputs import application_snapshot
 from rememberstack.spine.fact_applications import application_block
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.fact_application_support import WriterCase
 
 _ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.fixture(scope="module")
-def database_engine() -> Iterator[Engine]:
+def migrated_engine() -> Iterator[Engine]:
     """Use the isolated D122 integration database at the real schema head."""
     try:
         url = load_database_settings().sqlalchemy_url()
@@ -44,14 +45,25 @@ def database_engine() -> Iterator[Engine]:
         engine.dispose()
 
 
-def _tournament(*, engine: Engine, case: WriterCase) -> UUID:
+@pytest.fixture()
+def database_engine(migrated_engine: Engine) -> Engine:
+    """Empty the data so each proof's ``WriterCase`` bootstraps the one deployment.
+
+    Since D182 a database holds at most one deployment.
+    """
+    with migrated_engine.begin() as connection:
+        truncate_data(connection=connection)
+    return migrated_engine
+
+
+def _tournament(*, engine: Engine) -> UUID:
     """A third entity used only as source-backed context, never the subject."""
     entity_id = uuid4()
     with engine.begin() as connection:
         connection.execute(
-            text("""INSERT INTO entities(entity_id,deployment_id,canonical_name,normalized_name)
-            VALUES(:entity,:dep,'Riverside Cup','riverside cup')"""),
-            {"entity": entity_id, "dep": case.dep},
+            text("""INSERT INTO entities(entity_id,canonical_name,normalized_name)
+            VALUES(:entity,'Riverside Cup','riverside cup')"""),
+            {"entity": entity_id},
         )
     return entity_id
 
@@ -60,9 +72,7 @@ def _snapshot(*, engine: Engine, case: WriterCase, app: UUID) -> dict[str, Any]:
     """Re-read nomination inputs under the ordinary application lock."""
     with engine.begin() as connection:
         with application_block(
-            connection=connection,
-            deployment_id=case.dep,
-            subject_entity_id=case.subject,
+            connection=connection, subject_entity_id=case.subject
         ) as (root, members):
             application = (
                 connection.execute(
@@ -74,7 +84,6 @@ def _snapshot(*, engine: Engine, case: WriterCase, app: UUID) -> dict[str, Any]:
             )
             return application_snapshot(
                 connection=connection,
-                deployment_id=case.dep,
                 root=root,
                 members=members,
                 application=dict(application),
@@ -102,7 +111,7 @@ def test_complete_bindings_are_written_with_the_application(
 ) -> None:
     """Publishing the application and its junction rows is the complete set."""
     case = WriterCase(engine=database_engine)
-    tournament = _tournament(engine=database_engine, case=case)
+    tournament = _tournament(engine=database_engine)
     _, app = case.stage(day=10, context_entities=(tournament,))
     with database_engine.connect() as connection:
         columns = {
@@ -141,7 +150,7 @@ def test_complete_bindings_are_written_with_the_application(
 def test_invented_resolver_decision_is_rejected(database_engine: Engine) -> None:
     """Staging validates the live claim/entity decision, not an unverified UUID."""
     case = WriterCase(engine=database_engine)
-    tournament = _tournament(engine=database_engine, case=case)
+    tournament = _tournament(engine=database_engine)
     with pytest.raises(ValueError, match="live resolver decision"):
         case.stage(day=10, context_bindings=((0, tournament, uuid4()),))
 
@@ -151,7 +160,7 @@ def test_duplicate_resolved_entity_keeps_the_first_ordinal(
 ) -> None:
     """Two aliases of one entity do not abort the assertion."""
     case = WriterCase(engine=database_engine)
-    tournament = _tournament(engine=database_engine, case=case)
+    tournament = _tournament(engine=database_engine)
     _, app = case.stage(day=10, context_entities=(tournament, tournament))
     with database_engine.connect() as connection:
         bindings = connection.execute(
@@ -192,13 +201,13 @@ def test_canonical_membership_changes_the_context_fingerprint(
 ) -> None:
     """A merge that changes context reverse-closure must change validation."""
     case = WriterCase(engine=database_engine)
-    tournament = _tournament(engine=database_engine, case=case)
+    tournament = _tournament(engine=database_engine)
     alias = uuid4()
     with database_engine.begin() as connection:
         connection.execute(
-            text("""INSERT INTO entities(entity_id,deployment_id,canonical_name,normalized_name)
-            VALUES(:entity,:dep,'Riverside Final','riverside final')"""),
-            {"entity": alias, "dep": case.dep},
+            text("""INSERT INTO entities(entity_id,canonical_name,normalized_name)
+            VALUES(:entity,'Riverside Final','riverside final')"""),
+            {"entity": alias},
         )
     _, app = case.stage(day=10, context_entities=(alias,))
     before = _snapshot(engine=database_engine, case=case, app=app)
@@ -220,7 +229,7 @@ def test_context_extra_does_not_displace_baseline_targets(
 ) -> None:
     """The additional eight cannot push out a fact the baseline 20 would include."""
     case = WriterCase(engine=database_engine)
-    tournament = _tournament(engine=database_engine, case=case)
+    tournament = _tournament(engine=database_engine)
     _, win_app = case.stage(
         day=10, statement="Nate took first place in May", context_entities=(tournament,)
     )
@@ -266,7 +275,7 @@ def test_context_names_are_frozen_and_invalidate_a_prepared_presentation(
     from rememberstack.spine.fact_applications import snapshot_hash
 
     case = WriterCase(engine=database_engine)
-    tournament = _tournament(engine=database_engine, case=case)
+    tournament = _tournament(engine=database_engine)
     _, app = case.stage(day=10, context_entities=(tournament,))
     before = _snapshot(engine=database_engine, case=case, app=app)
     presentation, mapping = project_concise_inputs(snapshot=before)

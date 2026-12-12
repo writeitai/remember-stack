@@ -17,7 +17,6 @@ OPERATIONAL_SCALE_VERSION: Final = "operational-scale-2026.07"
 def record_operational_scale_report(
     *,
     engine: Engine,
-    deployment_id: UUID,
     report: OperationalScaleReport,
     component_version: str = OPERATIONAL_SCALE_VERSION,
 ) -> UUID:
@@ -28,7 +27,6 @@ def record_operational_scale_report(
             _INSERT_RUN,
             {
                 "eval_run_id": eval_run_id,
-                "deployment_id": deployment_id,
                 "component_version": component_version,
                 "metrics": report.model_dump(mode="json"),
                 "passed": report.passed,
@@ -40,10 +38,9 @@ def record_operational_scale_report(
 _INSERT_RUN = text(
     """
     INSERT INTO eval_runs (
-        eval_run_id, deployment_id, suite, component_version, metrics, passed
+        eval_run_id, suite, component_version, metrics, passed
     ) VALUES (
-        :eval_run_id, :deployment_id, 'operational', :component_version,
-        :metrics, :passed
+        :eval_run_id, 'operational', :component_version, :metrics, :passed
     )
     """
 ).bindparams(bindparam("metrics", type_=JSON))

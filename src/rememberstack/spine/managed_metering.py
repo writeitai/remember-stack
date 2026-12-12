@@ -87,11 +87,15 @@ def record_managed_measurement_on(
     convert_component_version: str,
     lane: str,
 ) -> None:
-    """Persist a version's one immutable measurement; a repeat changes nothing."""
+    """Persist a version's one immutable measurement; a repeat changes nothing.
+
+    ``deployment_id`` is the serving deployment's identity from its settings:
+    the receipt sent to the control plane names it and the opaque identities
+    are derived under it, while the stored row does not carry it (D182).
+    """
     identity_key = draft.identity_key.get_secret_value().encode("utf-8")
     values = {
         "measurement_id": draft.measurement_id,
-        "deployment_id": deployment_id,
         "doc_id": doc_id,
         "version_id": version_id,
         "ingest_attempt_id": draft.ingest_attempt_id,
@@ -141,6 +145,7 @@ def record_managed_measurement_on(
                     for key, value in values.items()
                     if key in ManagedIngestMeasurementV4.model_fields
                 },
+                "deployment_id": deployment_id,
             }
         )
         values["v4_measurement"] = measurement.model_dump_json(exclude_none=True)
@@ -205,12 +210,19 @@ class ManagedMeterCatalog:
         self,
         *,
         engine: Engine,
+        deployment_id: UUID,
         receipts: MeterReceiptPort,
         readiness: PipelineReadinessCatalog,
         deliver_provider_cost: Callable[[ProviderCostAttestation], None] | None = None,
     ) -> None:
-        """Bind the spine, control-plane adapter, and exact profile readiness."""
+        """Bind the spine, control-plane adapter, and exact profile readiness.
+
+        ``deployment_id`` is the serving deployment's identity from its
+        settings; a replayed v3 receipt names it, because the stored
+        measurement row does not (D182).
+        """
         self._engine = engine
+        self._deployment_id = deployment_id
         self._receipts = receipts
         self._readiness = readiness
         self._deliver_cost = deliver_provider_cost
@@ -242,7 +254,9 @@ class ManagedMeterCatalog:
         accepted = 0
         parked = 0
         for row in rows:
-            receipt = _measurement_from_row(row=dict(row))
+            receipt = _measurement_from_row(
+                deployment_id=self._deployment_id, row=dict(row)
+            )
             attempts = row["delivery_attempts"]
             try:
                 if isinstance(receipt, ManagedIngestMeasurementV4):
@@ -397,9 +411,7 @@ class ManagedMeterCatalog:
                     accepted += 1
                     continue
                 release_admission_on(
-                    connection=connection,
-                    deployment_id=current["deployment_id"],
-                    version_id=current["version_id"],
+                    connection=connection, version_id=current["version_id"]
                 )
                 connection.execute(_ACCEPT_MEASUREMENT, acceptance)
             accepted += 1
@@ -523,7 +535,6 @@ class ManagedMeterCatalog:
             )
         created = 0
         for row in rows:
-            deployment_id = UUID(str(row["deployment_id"]))
             version_id = UUID(str(row["version_id"]))
             recheck_normalization = False
             projection_failure_component = None
@@ -543,7 +554,6 @@ class ManagedMeterCatalog:
                     processing_profile_id=str(row["processing_profile_id"])
                 )
                 report = self._readiness.inspect(
-                    deployment_id=deployment_id,
                     version_ids=(version_id,),
                     require=ReadinessRequirements(
                         pipeline=True, p1=False, live_graph=False, p3=False
@@ -558,9 +568,7 @@ class ManagedMeterCatalog:
                     stage for stage in version.stages if stage.status == "dead_letter"
                 ]
                 profile_changed = self._profile_unreachable(
-                    deployment_id=deployment_id,
-                    version_id=version_id,
-                    measured_layers=measured_layers,
+                    version_id=version_id, measured_layers=measured_layers
                 )
                 if profile_changed:
                     outcome = "failed"
@@ -607,9 +615,7 @@ class ManagedMeterCatalog:
                 if (
                     recheck_normalization
                     and not self._readiness.normalization_failed_on(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        version_id=version_id,
+                        connection=connection, version_id=version_id
                     )
                 ):
                     continue
@@ -634,11 +640,7 @@ class ManagedMeterCatalog:
         return created
 
     def _profile_unreachable(
-        self,
-        *,
-        deployment_id: UUID,
-        version_id: UUID,
-        measured_layers: frozenset[ProcessingLayer],
+        self, *, version_id: UUID, measured_layers: frozenset[ProcessingLayer]
     ) -> bool:
         """Whether the version can no longer complete its measured profile.
 
@@ -647,12 +649,9 @@ class ManagedMeterCatalog:
         to completion. Success is certified separately, from stages that ran.
         """
         with self._engine.connect() as connection:
-            configuration = layer_configuration_on(
-                connection=connection, deployment_id=deployment_id
-            )
+            configuration = layer_configuration_on(connection=connection)
             for row in connection.execute(
-                _VERSION_GAPS,
-                {"deployment_id": deployment_id, "version_id": version_id},
+                _VERSION_GAPS, {"version_id": version_id}
             ).mappings():
                 layer = ProcessingLayer(str(row["layer"]))
                 if layer not in measured_layers:
@@ -866,9 +865,7 @@ def persist_managed_terminal_on(
     )
     if outcome == "succeeded":
         status = lock_source_status_on(
-            connection=connection,
-            deployment_id=proof["deployment_id"],
-            version_id=UUID(version_id),
+            connection=connection, version_id=UUID(version_id)
         )
         if status is None:
             return 0
@@ -884,21 +881,15 @@ def persist_managed_terminal_on(
     if proof["provider_cost_tariffs"] is not None and (
         outcome == "succeeded" or projection_failure_component is not None
     ):
-        deployment_id = proof["deployment_id"]
-        lock_projection_dependencies_on(
-            connection=connection, deployment_id=deployment_id
-        )
+        lock_projection_dependencies_on(connection=connection)
     if projection_failure_component is not None:
         projection = managed_projection_statuses_on(
-            connection=connection,
-            deployment_id=proof["deployment_id"],
-            version_ids=(UUID(version_id),),
+            connection=connection, version_ids=(UUID(version_id),)
         ).get(UUID(version_id))
         if (projection is None or projection["status"] != "dead_letter") and not (
             connection.execute(
                 _TERMINAL_VERSION_LABEL,
                 {
-                    "deployment_id": proof["deployment_id"],
                     "version_id": version_id,
                     "component_version": projection_failure_component,
                 },
@@ -907,9 +898,7 @@ def persist_managed_terminal_on(
             return 0
     if outcome == "succeeded" and proof["provider_cost_tariffs"] is not None:
         projection_status, projection_finished = provider_projections_on(
-            connection=connection,
-            deployment_id=proof["deployment_id"],
-            measurement_id=measurement_id,
+            connection=connection, measurement_id=measurement_id
         )
         if projection_status != "complete":
             return 0
@@ -982,8 +971,14 @@ def persist_managed_terminal_on(
     return inserted
 
 
-def _measurement_from_row(*, row: dict[str, Any]) -> MeasurementReceipt:
-    """Reconstruct the exact immutable wire receipt from local columns."""
+def _measurement_from_row(
+    *, deployment_id: UUID, row: dict[str, Any]
+) -> MeasurementReceipt:
+    """Reconstruct the exact immutable wire receipt from local columns.
+
+    The v3 receipt names the deployment; the row does not, so the caller
+    supplies the serving deployment's identity.
+    """
     if row.get("v4_measurement") is not None:
         return ManagedIngestMeasurementV4.model_validate(row["v4_measurement"])
     return ManagedIngestMeasurement.model_validate(
@@ -992,7 +987,7 @@ def _measurement_from_row(*, row: dict[str, Any]) -> MeasurementReceipt:
             "ingest_attempt_id": row["ingest_attempt_id"],
             "org_id": row["org_id"],
             "project_id": row["project_id"],
-            "deployment_id": row["deployment_id"],
+            "deployment_id": deployment_id,
             "opaque_lineage_id": row["opaque_lineage_id"],
             "opaque_source_version_id": row["opaque_source_version_id"],
             "format_family": row["format_family"],
@@ -1028,14 +1023,14 @@ def _outcome_from_row(*, row: dict[str, Any]) -> OutcomeReceipt:
 _INSERT_MEASUREMENT = text(
     """
     INSERT INTO managed_ingest_measurements (
-      measurement_id, deployment_id, doc_id, version_id, ingest_attempt_id,
+      measurement_id, doc_id, version_id, ingest_attempt_id,
       org_id, project_id, opaque_lineage_id, opaque_source_version_id,
       format_family, cost_class, native_quantity, unit, canonical_source_bytes,
       classifier_version, measurement_algorithm_version, processing_profile_id,
       measured_at, convert_component_version, lane, v4_measurement, provider_cost_tariffs,
       provider_dispatch_profile
     ) VALUES (
-      :measurement_id, :deployment_id, :doc_id, :version_id, :ingest_attempt_id,
+      :measurement_id, :doc_id, :version_id, :ingest_attempt_id,
       :org_id, :project_id, :opaque_lineage_id, :opaque_source_version_id,
       :format_family, :cost_class, :native_quantity, :unit,
       :canonical_source_bytes, :classifier_version,
@@ -1043,7 +1038,7 @@ _INSERT_MEASUREMENT = text(
       :convert_component_version, CAST(:lane AS processing_lane), CAST(:v4_measurement AS jsonb),
       CAST(:provider_cost_tariffs AS jsonb), :provider_dispatch_profile
     )
-    ON CONFLICT (deployment_id, version_id) DO NOTHING
+    ON CONFLICT (version_id) DO NOTHING
     """
 )
 
@@ -1089,7 +1084,7 @@ _INSERT_OUTCOME = text(
 
 _DUE_MEASUREMENTS = text(
     """
-    SELECT measurement_id, ingest_attempt_id, org_id, project_id, deployment_id,
+    SELECT measurement_id, ingest_attempt_id, org_id, project_id,
            opaque_lineage_id, opaque_source_version_id, format_family,
            cost_class, native_quantity, unit, canonical_source_bytes,
            classifier_version, measurement_algorithm_version,
@@ -1108,8 +1103,8 @@ _V4_ADMISSION_STILL_LIVE = text(
     SELECT EXISTS (
       SELECT 1
       FROM managed_ingest_measurements m
-      JOIN document_versions v USING (deployment_id, doc_id, version_id)
-      JOIN documents d USING (deployment_id, doc_id)
+      JOIN document_versions v USING (doc_id, version_id)
+      JOIN documents d USING (doc_id)
       JOIN processing_state c ON {MEASURED_CONVERT_MATCH}
       WHERE m.measurement_id = :measurement_id
         AND m.delivery_state IN ('pending', 'parked')
@@ -1138,7 +1133,7 @@ _LOCK_MEASUREMENT = text(
            -- version UUID as billing metadata and reports it deleted.
            COALESCE((SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
                                  THEN 'deleted' ELSE v.status::text END
-                     FROM document_versions v JOIN documents lineage USING (deployment_id, doc_id)
+                     FROM document_versions v JOIN documents lineage USING (doc_id)
                      WHERE v.version_id = m.version_id FOR UPDATE OF v),
                     'deleted') AS version_status
     FROM managed_ingest_measurements m
@@ -1235,12 +1230,12 @@ _QUARANTINE_MEASUREMENT = text(
 
 _AWAITING_OUTCOMES = text(
     f"""
-    SELECT m.measurement_id, m.deployment_id, m.version_id,
+    SELECT m.measurement_id, m.version_id,
            m.processing_profile_id, m.provider_cost_tariffs IS NOT NULL AS cost_scoped,
            state.version_status, m.delivery_state
     FROM managed_ingest_measurements m
-    LEFT JOIN document_versions v USING (deployment_id, version_id)
-    LEFT JOIN documents lineage ON lineage.deployment_id=v.deployment_id AND lineage.doc_id=v.doc_id
+    LEFT JOIN document_versions v USING (version_id)
+    LEFT JOIN documents lineage ON lineage.doc_id = v.doc_id
     LEFT JOIN processing_state c ON {MEASURED_CONVERT_MATCH}
     LEFT JOIN managed_ingest_outcomes o ON o.measurement_id = m.measurement_id
     CROSS JOIN LATERAL (
@@ -1281,7 +1276,7 @@ _CANCEL_UNADMITTED = text(
 
 _TERMINAL_MEASUREMENT_PROOF = text(
     """
-    SELECT deployment_id, v4_measurement, v4_final_tokens, v4_completed_pages,
+    SELECT v4_measurement, v4_final_tokens, v4_completed_pages,
            v4_dispatch_authorization, provider_cost_tariffs
     FROM managed_ingest_measurements WHERE measurement_id = :measurement_id
     FOR NO KEY UPDATE
@@ -1291,8 +1286,7 @@ _TERMINAL_MEASUREMENT_PROOF = text(
 _TERMINAL_VERSION_LABEL = text("""
     SELECT EXISTS (
         SELECT 1 FROM processing_state
-        WHERE deployment_id=:deployment_id AND target_kind='document_version'
-          AND target_id=:version_id AND stage='label_relation'
+        WHERE target_kind='document_version' AND target_id=:version_id AND stage='label_relation'
           AND component_version=:component_version AND status='dead_letter'
     )
 """)
@@ -1301,7 +1295,7 @@ _VERSION_GAPS = text(
     """
     SELECT layer, entered_at, discharged_at
     FROM processing_layer_gaps
-    WHERE deployment_id = :deployment_id AND version_id = :version_id
+    WHERE version_id = :version_id
     """
 )
 

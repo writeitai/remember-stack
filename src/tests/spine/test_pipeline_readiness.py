@@ -29,6 +29,7 @@ from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("59000000-0000-0000-0000-000000000001")
@@ -74,7 +75,7 @@ def database_engine() -> Iterator[Engine]:
 def ready_rows(database_engine: Engine) -> tuple[Engine, UUID]:
     """One version with two exact succeeded generations and a fresh P3."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -92,16 +93,15 @@ def ready_rows(database_engine: Engine) -> tuple[Engine, UUID]:
         for stage, component in (("convert", "convert-v1"), ("structure", "struct-v1")):
             connection.execute(
                 text(
-                    "INSERT INTO processing_state (processing_id, deployment_id,"
+                    "INSERT INTO processing_state (processing_id,"
                     " target_kind, target_id, stage, component_version, content_hash,"
                     " lane, status, attempts, finished_at)"
-                    " VALUES (:p, :d, 'document_version', :v,"
+                    " VALUES (:p, 'document_version', :v,"
                     " CAST(:s AS pipeline_stage), :c, 'hash', 'steady',"
                     " 'succeeded', 1, :finished)"
                 ),
                 {
                     "p": uuid4(),
-                    "d": _DEPLOYMENT_ID,
                     "v": version_id,
                     "s": stage,
                     "c": component,
@@ -122,11 +122,7 @@ def test_terminal_stages_need_separate_document_publication(
             PipelineStage.STRUCTURE: "struct-v1",
         },
         model_bindings={"claim_extraction": "model-v1"},
-    ).inspect(
-        deployment_id=_DEPLOYMENT_ID,
-        version_ids=(version_id,),
-        require=_requirements(p3=True),
-    )
+    ).inspect(version_ids=(version_id,), require=_requirements(p3=True))
 
     assert report.ready is False
     assert report.versions[0].ready is True
@@ -149,11 +145,7 @@ def test_live_graph_readiness_executes_exact_catalog_as_query_role(
             PipelineStage.CONVERT: "convert-v1",
             PipelineStage.STRUCTURE: "struct-v1",
         },
-    ).inspect(
-        deployment_id=_DEPLOYMENT_ID,
-        version_ids=(version_id,),
-        require=_requirements(live_graph=True),
-    )
+    ).inspect(version_ids=(version_id,), require=_requirements(live_graph=True))
 
     assert report.capabilities["live_graph"].required is True
     assert report.capabilities["live_graph"].ready is True
@@ -185,7 +177,7 @@ def test_graph_catalog_ensure_repairs_missing_replayable_metadata(
             connection.execute(
                 text(
                     "SELECT prosrc FROM pg_proc WHERE oid ="
-                    " 'memory_v1.graph_citation_path(uuid, uuid, uuid, integer,"
+                    " 'memory_v1.graph_citation_path(uuid, uuid, integer,"
                     " integer, integer, integer, integer)'::regprocedure"
                 )
             ).scalar_one()
@@ -222,13 +214,25 @@ def test_graph_catalog_detects_and_repairs_the_per_reference_citation_helper(
     from rememberstack.spine.migrations.versions.p9_40_0061_citation_path_projection import (
         _replaceable,
     )
-    from rememberstack.spine.migrations.versions.p9_40_0061_citation_path_projection import (
-        citation_path_helper_body,
+    from rememberstack.spine.migrations.versions.p9_80_0101_drop_deployment_id import (
+        D182_FUNCTION_DDL,
     )
 
+    # The p9_17 per-reference helper, given the D182 identity (no deployment).
+    per_reference = _replaceable(sql=graph._CITATION_PATH_HELPER)
+    for old, new in (
+        ("  deployment_id uuid,\n", ""),
+        (
+            "WHERE x.deployment_id = graph_citation_path.deployment_id\n"
+            "          AND x.from_doc_id = head_id",
+            "WHERE x.from_doc_id = head_id",
+        ),
+    ):
+        assert per_reference.count(old) == 1
+        per_reference = per_reference.replace(old, new)
     engine, _version_id = ready_rows
     with engine.begin() as connection:
-        connection.exec_driver_sql(_replaceable(sql=graph._CITATION_PATH_HELPER))
+        connection.exec_driver_sql(per_reference)
 
     result = ensure_graph_catalog(engine=engine)
 
@@ -242,11 +246,14 @@ def test_graph_catalog_detects_and_repairs_the_per_reference_citation_helper(
         helper = connection.execute(
             text(
                 "SELECT prosrc FROM pg_proc WHERE oid ="
-                " 'memory_v1.graph_citation_path(uuid, uuid, uuid, integer,"
+                " 'memory_v1.graph_citation_path(uuid, uuid, integer,"
                 " integer, integer, integer, integer)'::regprocedure"
             )
         ).scalar_one()
-    assert helper == citation_path_helper_body()
+    authored = D182_FUNCTION_DDL.split(
+        "CREATE OR REPLACE FUNCTION memory_v1.graph_citation_path(", maxsplit=1
+    )[1]
+    assert helper == authored.split("$function$")[1]
 
 
 def test_graph_catalog_ensure_repairs_graph_role_limits_and_helper_acl(
@@ -263,12 +270,12 @@ def test_graph_catalog_ensure_repairs_graph_role_limits_and_helper_acl(
         connection.exec_driver_sql(f"ALTER ROLE {graph_role} SET work_mem = '32768kB'")
         connection.exec_driver_sql(
             "REVOKE EXECUTE ON FUNCTION memory_v1.graph_neighborhood("
-            "uuid, uuid, integer, text[], timestamptz, timestamptz, integer, "
+            "uuid, integer, text[], timestamptz, timestamptz, integer, "
             f"integer, integer, integer) FROM {graph_role}"
         )
         connection.exec_driver_sql(
             "GRANT EXECUTE ON FUNCTION memory_v1.graph_path("
-            "uuid, uuid, uuid, integer, text[], timestamptz, timestamptz, "
+            "uuid, uuid, integer, text[], timestamptz, timestamptz, "
             "integer, integer, integer, integer) TO PUBLIC"
         )
 
@@ -303,12 +310,12 @@ def test_graph_catalog_ensure_repairs_helper_planner_settings(
     with engine.begin() as connection:
         connection.exec_driver_sql(
             "ALTER FUNCTION memory_v1.graph_neighborhood("
-            "uuid, uuid, integer, text[], timestamptz, timestamptz, integer, "
+            "uuid, integer, text[], timestamptz, timestamptz, integer, "
             "integer, integer, integer) RESET enable_seqscan"
         )
         connection.exec_driver_sql(
             "ALTER FUNCTION memory_v1.graph_path("
-            "uuid, uuid, uuid, integer, text[], timestamptz, timestamptz, "
+            "uuid, uuid, integer, text[], timestamptz, timestamptz, "
             "integer, integer, integer, integer) RESET enable_seqscan"
         )
 
@@ -341,6 +348,107 @@ def test_graph_catalog_ensure_repairs_helper_planner_settings(
     }
 
 
+_GRAPH_CATALOG = """
+SELECT 'schema' AS kind, n.nspname::text AS name, NULL AS definition,
+       pg_get_userbyid(n.nspowner)::text AS owner, n.nspacl::text AS acl,
+       NULL AS config, obj_description(n.oid, 'pg_namespace') AS comment
+FROM pg_namespace AS n
+WHERE n.nspname = 'rememberstack_graph_internal'
+UNION ALL
+SELECT 'relation', c.oid::regclass::text, c.relkind::text || ' ' || pg_get_viewdef(c.oid, true),
+       pg_get_userbyid(c.relowner)::text, c.relacl::text, NULL,
+       obj_description(c.oid, 'pg_class')
+FROM pg_class AS c
+JOIN pg_namespace AS n ON n.oid = c.relnamespace
+WHERE n.nspname = 'rememberstack_graph_internal'
+UNION ALL
+SELECT 'column', format('%s.%I', a.attrelid::regclass, a.attname),
+       format_type(a.atttypid, a.atttypmod), NULL, a.attacl::text, NULL,
+       col_description(a.attrelid, a.attnum)
+FROM pg_attribute AS a
+JOIN pg_class AS c ON c.oid = a.attrelid
+JOIN pg_namespace AS n ON n.oid = c.relnamespace
+WHERE a.attnum > 0 AND NOT a.attisdropped
+  AND (n.nspname = 'rememberstack_graph_internal'
+       OR c.oid IN ('public.relations'::regclass,
+                    'public.v_memory_entity_survivor'::regclass))
+UNION ALL
+SELECT 'function', p.oid::regprocedure::text, pg_get_functiondef(p.oid),
+       pg_get_userbyid(p.proowner)::text, p.proacl::text, p.proconfig::text,
+       obj_description(p.oid, 'pg_proc')
+FROM pg_proc AS p
+JOIN pg_namespace AS n ON n.oid = p.pronamespace
+WHERE n.nspname = 'rememberstack_graph_internal'
+   OR (n.nspname = 'memory_v1'
+       AND p.proname IN ('graph_neighborhood', 'graph_path', 'graph_citation_path'))
+UNION ALL
+SELECT 'role', r.rolname::text,
+       format('login=%s inherit=%s query_member=%s', r.rolcanlogin, r.rolinherit,
+              pg_has_role(r.rolname, 'rememberstack_query_' || current_database(),
+                          'MEMBER')),
+       NULL, NULL, r.rolconfig::text, NULL
+FROM pg_roles AS r
+WHERE r.rolname IN ('rememberstack_query_' || current_database(),
+                    'rememberstack_graph_' || current_database())
+ORDER BY 1, 2
+"""
+"""The graph catalog a repair owns: definitions, owners, grants (with their
+grantors), planner settings and comments, keyed by name."""
+
+
+def test_graph_catalog_repair_from_nothing_equals_the_migrated_catalog(
+    database_engine: Engine,
+) -> None:
+    """At head (D182) a repair rebuilds exactly what the migrations created.
+
+    From a freshly migrated database the whole graph schema, the three
+    helpers, the graph role's column grants and both roles' limits are
+    removed; the repair must restore every definition, owner, grant, setting
+    and comment as the migrations left them.
+    """
+    config = Config(str(_ROOT / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", load_database_settings().sqlalchemy_url())
+    reset_database(config=config)
+    command.upgrade(config=config, revision="head")
+    database_engine.dispose()
+    with database_engine.connect() as connection:
+        migrated = connection.execute(text(_GRAPH_CATALOG)).all()
+    assert [row.kind for row in migrated].count("relation") == 5
+    assert [row.kind for row in migrated].count("function") == 5
+
+    with database_engine.begin() as connection:
+        query_role, graph_role = connection.execute(
+            text(
+                "SELECT quote_ident('rememberstack_query_' || current_database()),"
+                " quote_ident('rememberstack_graph_' || current_database())"
+            )
+        ).one()
+        for helper in (
+            "graph_neighborhood(uuid, integer, text[], timestamptz, timestamptz,"
+            " integer, integer, integer, integer)",
+            "graph_path(uuid, uuid, integer, text[], timestamptz, timestamptz,"
+            " integer, integer, integer, integer)",
+            "graph_citation_path(uuid, uuid, integer, integer, integer, integer,"
+            " integer)",
+        ):
+            connection.exec_driver_sql(f"DROP FUNCTION memory_v1.{helper}")
+        connection.exec_driver_sql("DROP SCHEMA rememberstack_graph_internal CASCADE")
+        connection.exec_driver_sql(
+            "REVOKE SELECT ON public.relations, public.v_memory_entity_survivor"
+            f" FROM {graph_role}"
+        )
+        connection.exec_driver_sql(f"ALTER ROLE {query_role} RESET ALL")
+        connection.exec_driver_sql(f"ALTER ROLE {graph_role} RESET ALL")
+
+    result = ensure_graph_catalog(engine=database_engine)
+
+    assert result.changed is True
+    assert result.problems_after == ()
+    with database_engine.connect() as connection:
+        repaired = connection.execute(text(_GRAPH_CATALOG)).all()
+    assert repaired == migrated
+
+
 def test_a_missing_exact_generation_is_not_ready(
     ready_rows: tuple[Engine, UUID],
 ) -> None:
@@ -351,11 +459,7 @@ def test_a_missing_exact_generation_is_not_ready(
             PipelineStage.CONVERT: "convert-v1",
             PipelineStage.STRUCTURE: "different-generation",
         },
-    ).inspect(
-        deployment_id=_DEPLOYMENT_ID,
-        version_ids=(version_id,),
-        require=_requirements(p3=True),
-    )
+    ).inspect(version_ids=(version_id,), require=_requirements(p3=True))
 
     assert report.ready is False
     assert report.versions[0].stages[1].status == "missing"
@@ -372,11 +476,7 @@ def test_completed_pipeline_without_publication_is_not_p3_ready(
             PipelineStage.CONVERT: "convert-v1",
             PipelineStage.STRUCTURE: "struct-v1",
         },
-    ).inspect(
-        deployment_id=_DEPLOYMENT_ID,
-        version_ids=(version_id,),
-        require=_requirements(p3=True),
-    )
+    ).inspect(version_ids=(version_id,), require=_requirements(p3=True))
 
     assert report.ready is False
     assert report.capabilities["p3"].ready is False
@@ -391,10 +491,10 @@ def test_terminal_status_without_a_completion_timestamp_fails_closed(
         connection.execute(
             text(
                 "UPDATE processing_state SET finished_at = NULL"
-                " WHERE deployment_id = :deployment_id"
-                " AND target_id = :version_id AND stage = 'structure'"
+                " WHERE"
+                " target_id = :version_id AND stage = 'structure'"
             ),
-            {"deployment_id": _DEPLOYMENT_ID, "version_id": version_id},
+            {"version_id": version_id},
         )
 
     report = PipelineReadinessCatalog(
@@ -403,11 +503,7 @@ def test_terminal_status_without_a_completion_timestamp_fails_closed(
             PipelineStage.CONVERT: "convert-v1",
             PipelineStage.STRUCTURE: "struct-v1",
         },
-    ).inspect(
-        deployment_id=_DEPLOYMENT_ID,
-        version_ids=(version_id,),
-        require=_requirements(p3=True),
-    )
+    ).inspect(version_ids=(version_id,), require=_requirements(p3=True))
 
     assert report.ready is False
     assert report.versions[0].ready is False
@@ -422,30 +518,25 @@ def _seed_document_version(engine: Engine, *, version_id: UUID) -> UUID:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                " source_ref, title) VALUES (:doc, :d, 'upload', :ref, 'Readiness')"
+                "INSERT INTO documents (doc_id, source_kind,"
+                " source_ref, title) VALUES (:doc, 'upload', :ref, 'Readiness')"
             ),
-            {"doc": doc_id, "d": _DEPLOYMENT_ID, "ref": content_hash},
+            {"doc": doc_id, "ref": content_hash},
         )
         connection.execute(
             text(
-                "INSERT INTO content_objects (deployment_id, content_hash, mime,"
-                " raw_uri) VALUES (:d, :hash, 'text/plain', :uri)"
+                "INSERT INTO content_objects (content_hash, mime,"
+                " raw_uri) VALUES (:hash, 'text/plain', :uri)"
             ),
-            {"d": _DEPLOYMENT_ID, "hash": content_hash, "uri": f"mem://{content_hash}"},
+            {"hash": content_hash, "uri": f"mem://{content_hash}"},
         )
         connection.execute(
             text(
-                "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+                "INSERT INTO document_versions (version_id, doc_id,"
                 " content_hash, version_no, status)"
-                " VALUES (:version, :d, :doc, :hash, 1, 'ready')"
+                " VALUES (:version, :doc, :hash, 1, 'ready')"
             ),
-            {
-                "version": version_id,
-                "d": _DEPLOYMENT_ID,
-                "doc": doc_id,
-                "hash": content_hash,
-            },
+            {"version": version_id, "doc": doc_id, "hash": content_hash},
         )
     return doc_id
 
@@ -466,35 +557,30 @@ def _seed_version_representation(
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, status)"
-                " VALUES (:representation, :d, :version, 'passthrough', 'ready')"
+                " version_id, route, status)"
+                " VALUES (:representation, :version, 'passthrough', 'ready')"
             ),
-            {
-                "representation": representation_id,
-                "d": _DEPLOYMENT_ID,
-                "version": version_id,
-            },
+            {"representation": representation_id, "version": version_id},
         )
         connection.execute(
             text(
                 "UPDATE document_versions SET current_representation_id = :rep"
-                " WHERE deployment_id = :d AND version_id = :version"
+                " WHERE version_id = :version"
             ),
-            {"rep": representation_id, "d": _DEPLOYMENT_ID, "version": version_id},
+            {"rep": representation_id, "version": version_id},
         )
         if chunker_version is not None:
             connection.execute(
                 text(
-                    "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                    "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                     " representation_id, ordinal, block_start, block_end,"
                     " chunk_content_hash, extraction_input_hash, char_start, char_end,"
                     " chunker_version)"
-                    " VALUES (:chunk, :d, :doc, :version, :representation, 0, 0, 0,"
+                    " VALUES (:chunk, :doc, :version, :representation, 0, 0, 0,"
                     " :hash, :hash, 0, 8, :chunker)"
                 ),
                 {
                     "chunk": uuid4(),
-                    "d": _DEPLOYMENT_ID,
                     "doc": doc_id,
                     "version": version_id,
                     "representation": representation_id,
@@ -517,16 +603,15 @@ def _seed_embed_succeeded(
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO processing_state (processing_id, deployment_id,"
+                "INSERT INTO processing_state (processing_id,"
                 " target_kind, target_id, stage, component_version, content_hash,"
                 " lane, status, attempts, finished_at)"
-                " VALUES (:p, :d, 'document_version', :v,"
+                " VALUES (:p, 'document_version', :v,"
                 " CAST('embed_chunk' AS pipeline_stage), :c, 'hash', 'steady',"
                 " 'succeeded', 1, :finished)"
             ),
             {
                 "p": uuid4(),
-                "d": _DEPLOYMENT_ID,
                 "v": version_id,
                 "c": _EMBEDDER_VERSION,
                 "finished": finished_at,
@@ -546,23 +631,22 @@ def _seed_chunk_extract_dead_letter(
     with engine.begin() as connection:
         chunk_id = connection.execute(
             text(
-                "SELECT chunk_id FROM chunks WHERE deployment_id = :d"
-                " AND version_id = :v AND chunker_version = :chunker"
+                "SELECT chunk_id FROM chunks WHERE"
+                " version_id = :v AND chunker_version = :chunker"
             ),
-            {"d": _DEPLOYMENT_ID, "v": version_id, "chunker": _DEFAULT_CHUNKER_VERSION},
+            {"v": version_id, "chunker": _DEFAULT_CHUNKER_VERSION},
         ).scalar_one()
         connection.execute(
             text(
-                "INSERT INTO processing_state (processing_id, deployment_id,"
+                "INSERT INTO processing_state (processing_id,"
                 " target_kind, target_id, stage, component_version, content_hash,"
                 " lane, status, attempts, finished_at)"
-                " VALUES (:p, :d, 'chunk', :t,"
+                " VALUES (:p, 'chunk', :t,"
                 " CAST(:stage AS pipeline_stage), :c, 'hash', 'steady',"
                 " 'dead_letter', 1, :finished)"
             ),
             {
                 "p": processing_id,
-                "d": _DEPLOYMENT_ID,
                 "t": chunk_id,
                 "c": _EXTRACTOR_VERSION,
                 "stage": stage.value,
@@ -579,16 +663,15 @@ def _seed_coordinator_extract_succeeded(
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO processing_state (processing_id, deployment_id,"
+                "INSERT INTO processing_state (processing_id,"
                 " target_kind, target_id, stage, component_version, content_hash,"
                 " lane, status, attempts, finished_at)"
-                " VALUES (:p, :d, 'document_version', :v,"
+                " VALUES (:p, 'document_version', :v,"
                 " CAST('extract_claims' AS pipeline_stage), :c, 'hash', 'steady',"
                 " 'succeeded', 1, :finished)"
             ),
             {
                 "p": uuid4(),
-                "d": _DEPLOYMENT_ID,
                 "v": version_id,
                 "c": _EXTRACTOR_VERSION,
                 "finished": finished_at,
@@ -603,9 +686,7 @@ def _extract_stage_status(
     report = PipelineReadinessCatalog(
         engine=engine,
         expected_components={PipelineStage.EXTRACT_CLAIMS: _EXTRACTOR_VERSION},
-    ).inspect(
-        deployment_id=_DEPLOYMENT_ID, version_ids=(version_id,), require=_requirements()
-    )
+    ).inspect(version_ids=(version_id,), require=_requirements())
     stages = report.versions[0].stages
     assert len(stages) == 1
     assert stages[0].stage == PipelineStage.EXTRACT_CLAIMS.value
@@ -737,10 +818,7 @@ def test_grounding_dead_letter_explains_unscheduled_stages_until_replay(
     expected_layers = frozenset(layers)
 
     default_report = catalog.inspect(
-        deployment_id=_DEPLOYMENT_ID,
-        version_ids=(version_id,),
-        require=_requirements(),
-        layers=expected_layers,
+        version_ids=(version_id,), require=_requirements(), layers=expected_layers
     )
     assert default_report.capabilities["pipeline"].reason == "stage_incomplete"
     assert default_report.ready is False
@@ -750,7 +828,6 @@ def test_grounding_dead_letter_explains_unscheduled_stages_until_replay(
         assert default_stages["normalize_relations"].status == "succeeded"
 
     report = catalog.inspect(
-        deployment_id=_DEPLOYMENT_ID,
         version_ids=(version_id, other_version_id),
         require=_requirements(),
         layers=expected_layers,
@@ -779,10 +856,9 @@ def test_grounding_dead_letter_explains_unscheduled_stages_until_replay(
     assert all(stage.blocked_by is None for stage in report.versions[1].stages)
 
     WorkLedger(engine=engine, settings=WorkLedgerSettings()).replay_dead_letter(
-        deployment_id=_DEPLOYMENT_ID, processing_id=processing_id
+        processing_id=processing_id
     )
     after_replay = catalog.inspect(
-        deployment_id=_DEPLOYMENT_ID,
         version_ids=(version_id,),
         require=_requirements(),
         layers=expected_layers,
@@ -800,13 +876,13 @@ def test_supersession_dead_letter_only_blocks_its_own_branch(
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO processing_state (processing_id, deployment_id,"
+                "INSERT INTO processing_state (processing_id,"
                 " target_kind, target_id, stage, component_version, content_hash,"
                 " lane, status, attempts, finished_at)"
-                " VALUES (:p, :d, 'document_version', :v, 'adjudicate_supersession',"
+                " VALUES (:p, 'document_version', :v, 'adjudicate_supersession',"
                 " 'supersede-v1', 'hash', 'steady', 'dead_letter', 3, now())"
             ),
-            {"p": uuid4(), "d": _DEPLOYMENT_ID, "v": version_id},
+            {"p": uuid4(), "v": version_id},
         )
     report = PipelineReadinessCatalog(
         engine=engine,
@@ -816,12 +892,7 @@ def test_supersession_dead_letter_only_blocks_its_own_branch(
             PipelineStage.RECONCILE: "reconcile-v1",
             PipelineStage.ADJUDICATE_SUPERSESSION: "supersede-v1",
         },
-    ).inspect(
-        deployment_id=_DEPLOYMENT_ID,
-        version_ids=(version_id,),
-        require=_requirements(),
-        include_blockers=True,
-    )
+    ).inspect(version_ids=(version_id,), require=_requirements(), include_blockers=True)
     stages = {stage.stage: stage for stage in report.versions[0].stages}
     assert stages["embed_claim"].status == "missing"
     assert stages["embed_claim"].blocked_by is None
@@ -945,24 +1016,21 @@ def test_selection_success_does_not_hide_pending_claimify(
             connection.execute(
                 text("""
                 INSERT INTO processing_state
-                  (processing_id,deployment_id,target_kind,target_id,stage,
+                  (processing_id,target_kind,target_id,stage,
                    component_version,content_hash,lane,status,attempts,finished_at)
-                VALUES (:id,:d,'chunk',:chunk,CAST(:stage AS pipeline_stage),
+                VALUES (:id,'chunk',:chunk,CAST(:stage AS pipeline_stage),
                         :component,'hash','steady',CAST(:status AS processing_status),1,
                         CASE WHEN :status='succeeded' THEN now() ELSE NULL END)
                 """),
                 {
                     "id": uuid4(),
-                    "d": _DEPLOYMENT_ID,
                     "chunk": chunk_id,
                     "stage": stage,
                     "component": _EXTRACTOR_VERSION,
                     "status": status,
                 },
             )
-    report = catalog.inspect(
-        deployment_id=_DEPLOYMENT_ID, version_ids=(version_id,), require=_requirements()
-    )
+    report = catalog.inspect(version_ids=(version_id,), require=_requirements())
     assert report.ready is False
     statuses = {stage.stage: stage.status for stage in report.versions[0].stages}
     assert statuses[PipelineStage.EXTRACT_CLAIMS] == "succeeded"
@@ -975,11 +1043,7 @@ def test_selection_success_does_not_hide_pending_claimify(
             {"chunk": chunk_id},
         )
     assert (
-        catalog.inspect(
-            deployment_id=_DEPLOYMENT_ID,
-            version_ids=(version_id,),
-            require=_requirements(),
-        ).ready
+        catalog.inspect(version_ids=(version_id,), require=_requirements()).ready
         is True
     )
 
@@ -1003,9 +1067,7 @@ def test_parked_version_stage_reports_why_it_waits(
             PipelineStage.CONVERT: "convert-v1",
             PipelineStage.STRUCTURE: "struct-v1",
         },
-    ).inspect(
-        deployment_id=_DEPLOYMENT_ID, version_ids=(version_id,), require=_requirements()
-    )
+    ).inspect(version_ids=(version_id,), require=_requirements())
     stages = {stage.stage: stage for stage in report.versions[0].stages}
     assert stages[PipelineStage.CONVERT].status == "pending"
     assert stages[PipelineStage.CONVERT].defer_reason == "no_route"
@@ -1027,24 +1089,17 @@ def test_parked_chunk_stage_reports_why_it_waits(
         connection.execute(
             text("""
             INSERT INTO processing_state
-              (processing_id,deployment_id,target_kind,target_id,stage,
+              (processing_id,target_kind,target_id,stage,
                component_version,content_hash,lane,status,attempts,defer_reason)
-            VALUES (:id,:d,'chunk',:chunk,'extract_claims',:component,'hash',
+            VALUES (:id,'chunk',:chunk,'extract_claims',:component,'hash',
                     'steady','pending',0,'budget')
             """),
-            {
-                "id": uuid4(),
-                "d": _DEPLOYMENT_ID,
-                "chunk": chunk_id,
-                "component": _EXTRACTOR_VERSION,
-            },
+            {"id": uuid4(), "chunk": chunk_id, "component": _EXTRACTOR_VERSION},
         )
     report = PipelineReadinessCatalog(
         engine=engine,
         expected_components={PipelineStage.EXTRACT_CLAIMS: _EXTRACTOR_VERSION},
-    ).inspect(
-        deployment_id=_DEPLOYMENT_ID, version_ids=(version_id,), require=_requirements()
-    )
+    ).inspect(version_ids=(version_id,), require=_requirements())
     (stage,) = report.versions[0].stages
     assert stage.status == "pending"
     assert stage.defer_reason == "budget"

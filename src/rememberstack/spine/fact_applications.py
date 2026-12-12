@@ -42,19 +42,16 @@ _LIVE_MANAGED_APPLICATION_MEMBERSHIP = """
 _MANAGED_APPLICATION_ELIGIBLE = f"""
     (EXISTS (
       SELECT 1 FROM normalize_observation_staging staged
-      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+      WHERE staged.application_id=a.application_id
     ) AND NOT EXISTS (
       SELECT 1
       FROM normalize_observation_staging staged
       LEFT JOIN managed_ingest_measurements measurement
-        ON measurement.deployment_id=staged.deployment_id
-       AND measurement.version_id=staged.version_id
+        ON measurement.version_id=staged.version_id
       LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
-      LEFT JOIN document_versions version
-        ON version.deployment_id=staged.deployment_id AND version.version_id=staged.version_id
-      LEFT JOIN documents lineage
-        ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
-      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+      LEFT JOIN document_versions version ON version.version_id=staged.version_id
+      LEFT JOIN documents lineage ON lineage.doc_id=version.doc_id
+      WHERE staged.application_id=a.application_id
         AND {_LIVE_MANAGED_APPLICATION_MEMBERSHIP} IS NOT TRUE
     ))
 """
@@ -64,8 +61,8 @@ _UNSCOPED_APPLICATION_ELIGIBLE = """
     NOT EXISTS (
       SELECT 1
       FROM normalize_observation_staging staged
-      JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
-      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+      JOIN managed_ingest_measurements measurement USING (version_id)
+      WHERE staged.application_id=a.application_id
         AND measurement.provider_cost_tariffs IS NOT NULL
     )
 """
@@ -73,23 +70,23 @@ _STREAM_APPLICATION_ELIGIBLE = f"""
     ({_UNSCOPED_APPLICATION_ELIGIBLE} OR EXISTS (
       SELECT 1
       FROM normalize_observation_staging staged
-      JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
+      JOIN managed_ingest_measurements measurement USING (version_id)
       LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
-      JOIN document_versions version USING (deployment_id, version_id)
-      JOIN documents lineage ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
-      WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+      JOIN document_versions version USING (version_id)
+      JOIN documents lineage ON lineage.doc_id=version.doc_id
+      WHERE staged.application_id=a.application_id
         AND {_LIVE_MANAGED_APPLICATION_MEMBERSHIP}
     ))
 """
 _RETIRED_MANAGED_MEMBERSHIP = """
     SELECT staged.application_id, staged.version_id
     FROM normalize_observation_staging staged
-    JOIN fact_applications a USING (deployment_id, application_id)
-    JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
-    JOIN document_versions version USING (deployment_id, version_id)
-    JOIN documents lineage ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
+    JOIN fact_applications a USING (application_id)
+    JOIN managed_ingest_measurements measurement USING (version_id)
+    JOIN document_versions version USING (version_id)
+    JOIN documents lineage ON lineage.doc_id=version.doc_id
     LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
-    WHERE a.deployment_id=:deployment_id AND a.subject_entity_id=ANY(:members)
+    WHERE a.subject_entity_id=ANY(:members)
       AND a.applied_at IS NULL
       AND (
         version.status IN ('failed', 'deleted') OR version.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
@@ -140,67 +137,57 @@ def canonical_json(value: object) -> str:
     )
 
 
-def canonical_entity(
-    *, connection: Connection, deployment_id: UUID, entity_id: UUID
-) -> UUID:
+def canonical_entity(*, connection: Connection, entity_id: UUID) -> UUID:
     """Follow redirects under the identity lock and reject a broken/cyclic chain."""
     row = connection.execute(
         text("""
         WITH RECURSIVE chain AS (
           SELECT entity_id, merged_into, ARRAY[entity_id] AS path FROM entities
-          WHERE deployment_id=:deployment_id AND entity_id=:entity_id
+          WHERE entity_id=:entity_id
           UNION ALL
           SELECT e.entity_id,e.merged_into,c.path || e.entity_id
           FROM entities e JOIN chain c ON e.entity_id=c.merged_into
-          WHERE e.deployment_id=:deployment_id AND NOT e.entity_id=ANY(c.path)
+          WHERE NOT e.entity_id=ANY(c.path)
         ) SELECT entity_id FROM chain WHERE merged_into IS NULL
         """),
-        {"deployment_id": deployment_id, "entity_id": entity_id},
+        {"entity_id": entity_id},
     ).scalar_one_or_none()
     if row is None:
         raise ApplicationInputChanged("entity redirect has no surviving canonical root")
     return UUID(str(row))
 
 
-def entity_members(
-    *, connection: Connection, deployment_id: UUID, root: UUID
-) -> list[UUID]:
+def entity_members(*, connection: Connection, root: UUID) -> list[UUID]:
     """Return the reverse redirect closure, without changing stored assertion IDs."""
     return list(
         connection.execute(
             text("""
         WITH RECURSIVE members AS (
-          SELECT entity_id FROM entities WHERE deployment_id=:deployment_id AND entity_id=:root
+          SELECT entity_id FROM entities WHERE entity_id=:root
           UNION
           SELECT e.entity_id FROM entities e JOIN members m ON e.merged_into=m.entity_id
-          WHERE e.deployment_id=:deployment_id
         ) SELECT entity_id FROM members ORDER BY entity_id
         """),
-            {"deployment_id": deployment_id, "root": root},
+            {"root": root},
         ).scalars()
     )
 
 
 @contextmanager
 def application_block(
-    *, connection: Connection, deployment_id: UUID, subject_entity_id: UUID
+    *, connection: Connection, subject_entity_id: UUID
 ) -> Iterator[tuple[UUID, list[UUID]]]:
     """Acquire the identity, then the canonical entity lock in their global order."""
     connection.execute(
         text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key,0))"),
-        {"key": f"{deployment_id}:identity-epoch"},
+        {"key": "identity-epoch"},
     )
-    root = canonical_entity(
-        connection=connection, deployment_id=deployment_id, entity_id=subject_entity_id
-    )
+    root = canonical_entity(connection=connection, entity_id=subject_entity_id)
     connection.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
-        {"key": f"{deployment_id}:obs:{root}"},
+        {"key": f"obs:{root}"},
     )
-    yield (
-        root,
-        entity_members(connection=connection, deployment_id=deployment_id, root=root),
-    )
+    yield (root, entity_members(connection=connection, root=root))
 
 
 @dataclass(frozen=True)
@@ -224,7 +211,7 @@ class FactApplicationCatalog:
         self._engine = engine
 
     def normalization(
-        self, *, deployment_id: UUID, claim_id: UUID, normalizer_version: str
+        self, *, claim_id: UUID, normalizer_version: str
     ) -> PublishedNormalization | None:
         """Read the first complete response and its frozen original-array ordinals."""
         with self._engine.connect() as connection:
@@ -232,14 +219,9 @@ class FactApplicationCatalog:
                 connection.execute(
                     text("""
               SELECT output,accepted_outputs,created_at FROM normalization_outputs
-              WHERE deployment_id=:deployment_id AND claim_id=:claim_id
-                AND normalizer_version=:normalizer_version
+              WHERE claim_id=:claim_id AND normalizer_version=:normalizer_version
             """),
-                    {
-                        "deployment_id": deployment_id,
-                        "claim_id": claim_id,
-                        "normalizer_version": normalizer_version,
-                    },
+                    {"claim_id": claim_id, "normalizer_version": normalizer_version},
                 )
                 .mappings()
                 .one_or_none()
@@ -260,7 +242,6 @@ class FactApplicationCatalog:
     def publish_normalization(
         self,
         *,
-        deployment_id: UUID,
         claim_id: UUID,
         normalizer_version: str,
         output: NormalizationResponse,
@@ -278,7 +259,6 @@ class FactApplicationCatalog:
             ):
                 raise ValueError("accepted ordinal must address the original response")
         params = {
-            "deployment_id": deployment_id,
             "claim_id": claim_id,
             "normalizer_version": normalizer_version,
             "output": output.model_dump_json(),
@@ -292,8 +272,8 @@ class FactApplicationCatalog:
         with self._engine.begin() as connection:
             connection.execute(
                 text("""
-              INSERT INTO normalization_outputs(deployment_id,claim_id,normalizer_version,output,accepted_outputs)
-              VALUES (:deployment_id,:claim_id,:normalizer_version,CAST(:output AS jsonb),CAST(:accepted AS jsonb))
+              INSERT INTO normalization_outputs(claim_id,normalizer_version,output,accepted_outputs)
+              VALUES (:claim_id,:normalizer_version,CAST(:output AS jsonb),CAST(:accepted AS jsonb))
               ON CONFLICT DO NOTHING
             """),
                 params,
@@ -302,7 +282,7 @@ class FactApplicationCatalog:
                 connection.execute(
                     text("""
               SELECT output,accepted_outputs,created_at FROM normalization_outputs
-              WHERE deployment_id=:deployment_id AND claim_id=:claim_id AND normalizer_version=:normalizer_version
+              WHERE claim_id=:claim_id AND normalizer_version=:normalizer_version
             """),
                     params,
                 )
@@ -314,7 +294,6 @@ class FactApplicationCatalog:
     def stage(
         self,
         *,
-        deployment_id: UUID,
         claim_id: UUID,
         normalizer_version: str,
         kind: AssertionKind,
@@ -334,7 +313,6 @@ class FactApplicationCatalog:
         if len(set(ordinals)) != len(ordinals):
             raise ValueError("context binding ordinals cannot repeat")
         params = {
-            "deployment_id": deployment_id,
             "claim_id": claim_id,
             "normalizer_version": normalizer_version,
             "kind": kind,
@@ -347,12 +325,12 @@ class FactApplicationCatalog:
         with self._engine.begin() as connection:
             inserted = connection.execute(
                 text("""
-              INSERT INTO fact_applications(application_id,deployment_id,claim_id,normalizer_version,
+              INSERT INTO fact_applications(application_id,claim_id,normalizer_version,
                 output_kind,output_ordinal,adjudicator_version,subject_entity_id,object_entity_id)
-              SELECT :application_id,:deployment_id,:claim_id,:normalizer_version,:kind,:ordinal,
+              SELECT :application_id,:claim_id,:normalizer_version,:kind,:ordinal,
                      :adjudicator_version,:subject,:object
-              FROM normalization_outputs n WHERE n.deployment_id=:deployment_id
-                AND n.claim_id=:claim_id AND n.normalizer_version=:normalizer_version
+              FROM normalization_outputs n
+              WHERE n.claim_id=:claim_id AND n.normalizer_version=:normalizer_version
                 AND EXISTS (SELECT 1 FROM jsonb_array_elements(n.accepted_outputs) x
                             WHERE x->>'kind'=:kind AND (x->>'ordinal')::int=:ordinal)
               ON CONFLICT DO NOTHING
@@ -363,7 +341,7 @@ class FactApplicationCatalog:
             app = (
                 connection.execute(
                     text("""
-              SELECT * FROM fact_applications WHERE deployment_id=:deployment_id AND claim_id=:claim_id
+              SELECT * FROM fact_applications WHERE claim_id=:claim_id
                 AND normalizer_version=:normalizer_version AND output_kind=:kind
                 AND output_ordinal=:ordinal AND adjudicator_version=:adjudicator_version
             """),
@@ -388,14 +366,12 @@ class FactApplicationCatalog:
                     valid = connection.execute(
                         text("""
                       SELECT 1 FROM resolution_decisions d
-                      WHERE d.deployment_id=:deployment_id
-                        AND d.decision_id=:decision_id
+                      WHERE d.decision_id=:decision_id
                         AND d.entity_id=:entity_id
                         AND d.superseded_by IS NULL
                         AND EXISTS (
                           SELECT 1 FROM mentions m
                           WHERE m.mention_id=d.mention_id
-                            AND m.deployment_id=:deployment_id
                             AND m.claim_id=:claim_id
                         )
                     """),
@@ -409,10 +385,8 @@ class FactApplicationCatalog:
                     connection.execute(
                         text("""
                       INSERT INTO application_context_bindings(
-                        deployment_id, application_id, ordinal, entity_id,
-                        resolver_decision_id)
-                      VALUES (:deployment_id, :application_id, :ordinal, :entity_id,
-                              :decision_id)
+                        application_id, ordinal, entity_id, resolver_decision_id)
+                      VALUES (:application_id, :ordinal, :entity_id, :decision_id)
                       ON CONFLICT DO NOTHING
                     """),
                         bind_params,
@@ -422,15 +396,15 @@ class FactApplicationCatalog:
             for version_id in sorted(set(version_ids)):
                 connection.execute(
                     text("""
-                  INSERT INTO normalize_observation_staging(deployment_id,version_id,claim_id,
+                  INSERT INTO normalize_observation_staging(version_id,claim_id,
                     subject_entity_id,statement,doc_id,normalizer_version,application_id)
-                  SELECT a.deployment_id,:version_id,a.claim_id,a.subject_entity_id,
+                  SELECT :version_id,a.claim_id,a.subject_entity_id,
                          CASE WHEN a.output_kind='observation' THEN
                            n.output->'observations'->a.output_ordinal->>'statement' END,
                          c.doc_id,a.normalizer_version,a.application_id
-                  FROM fact_applications a JOIN claims c USING(deployment_id,claim_id)
-                  JOIN normalization_outputs n USING(deployment_id,claim_id,normalizer_version)
-                  WHERE a.application_id=:application_id AND a.deployment_id=:deployment_id
+                  FROM fact_applications a JOIN claims c USING(claim_id)
+                  JOIN normalization_outputs n USING(claim_id,normalizer_version)
+                  WHERE a.application_id=:application_id
                   ON CONFLICT DO NOTHING
                 """),
                     {**params, "version_id": version_id},
@@ -441,7 +415,6 @@ class FactApplicationCatalog:
     def admit_head(
         *,
         connection: Connection,
-        deployment_id: UUID,
         members: list[UUID],
         normalizer_version: str,
         adjudicator_versions: tuple[str, str],
@@ -449,7 +422,6 @@ class FactApplicationCatalog:
     ) -> Mapping[str, Any] | None:
         """Admit a finite eligible set, then return only the canonical stream's head."""
         params = {
-            "deployment_id": deployment_id,
             "members": members,
             "normalizer_version": normalizer_version,
             "adjudicator_versions": list(adjudicator_versions),
@@ -466,16 +438,14 @@ class FactApplicationCatalog:
         ):
             # A historical worker can be the only runnable worker on this
             # stream when a sibling quote never admitted the facts layer.
-            lock_managed_application_stream_on(
-                connection=connection, deployment_id=deployment_id
-            )
+            lock_managed_application_stream_on(connection=connection)
             # The application FK serializes new membership against removal of
             # an expired source. Keep its immutable claim and application.
             retired_apps = (
                 connection.execute(
                     text(f"""
                   SELECT a.application_id FROM fact_applications a
-                  WHERE a.deployment_id=:deployment_id AND a.application_id IN (
+                  WHERE a.application_id IN (
                     SELECT application_id FROM ({_RETIRED_MANAGED_MEMBERSHIP}) retired
                   )
                   ORDER BY a.application_id FOR UPDATE
@@ -504,7 +474,6 @@ class FactApplicationCatalog:
                 for retired in retired_sources:
                     retire_managed_application_memberships_on(
                         connection=connection,
-                        deployment_id=deployment_id,
                         version_id=retired["version_id"],
                         application_ids=retired["application_ids"],
                         component_version=component_version,
@@ -512,18 +481,18 @@ class FactApplicationCatalog:
         rows = (
             connection.execute(
                 text(f"""
-          SELECT a.application_id FROM fact_applications a JOIN claims c USING(deployment_id,claim_id)
-          WHERE a.deployment_id=:deployment_id AND a.subject_entity_id=ANY(:members)
+          SELECT a.application_id FROM fact_applications a JOIN claims c USING(claim_id)
+          WHERE a.subject_entity_id=ANY(:members)
             AND a.normalizer_version=:normalizer_version AND a.adjudicator_version=ANY(:adjudicator_versions)
             AND a.applied_at IS NULL AND a.admission_sequence IS NULL
             AND {_STREAM_APPLICATION_ELIGIBLE}
             AND EXISTS (
               SELECT 1 FROM normalize_observation_staging s JOIN obs_flush_entity_units u
-                ON u.deployment_id=s.deployment_id AND u.version_id=s.version_id
+                ON u.version_id=s.version_id
                AND u.normalizer_version=s.normalizer_version AND u.subject_entity_id=s.subject_entity_id
-              WHERE s.deployment_id=a.deployment_id AND s.application_id=a.application_id
-                AND NOT EXISTS (SELECT 1 FROM processing_state p WHERE p.deployment_id=u.deployment_id
-                  AND p.target_kind='entity' AND p.target_id=u.unit_id AND p.stage='adjudicate_observations'
+              WHERE s.application_id=a.application_id
+                AND NOT EXISTS (SELECT 1 FROM processing_state p
+                  WHERE p.target_kind='entity' AND p.target_id=u.unit_id AND p.stage='adjudicate_observations'
                   AND p.status='dead_letter'))
           ORDER BY c.asserted_at NULLS LAST,c.claim_id,a.output_kind,a.output_ordinal,a.application_id LIMIT 128
         """),
@@ -544,10 +513,10 @@ class FactApplicationCatalog:
         connection.execute(
             text("""
           DELETE FROM normalize_observation_staging s USING fact_applications a
-          WHERE s.deployment_id=:deployment_id AND s.application_id=a.application_id
+          WHERE s.application_id=a.application_id
             AND a.subject_entity_id=ANY(:members) AND a.applied_at IS NOT NULL
-            AND EXISTS (SELECT 1 FROM obs_flush_entity_units u WHERE u.deployment_id=s.deployment_id
-              AND u.version_id=s.version_id AND u.normalizer_version=s.normalizer_version
+            AND EXISTS (SELECT 1 FROM obs_flush_entity_units u
+              WHERE u.version_id=s.version_id AND u.normalizer_version=s.normalizer_version
               AND u.subject_entity_id=s.subject_entity_id)
         """),
             params,
@@ -556,13 +525,13 @@ class FactApplicationCatalog:
             connection.execute(
                 text(f"""
           SELECT a.*, ({worker_eligibility}) AS worker_eligible
-          FROM fact_applications a WHERE a.deployment_id=:deployment_id
-            AND a.subject_entity_id=ANY(:members) AND a.applied_at IS NULL
+          FROM fact_applications a
+          WHERE a.subject_entity_id=ANY(:members) AND a.applied_at IS NULL
             AND a.admission_sequence IS NOT NULL
             AND {_STREAM_APPLICATION_ELIGIBLE}
             AND EXISTS (
               SELECT 1 FROM normalize_observation_staging staged
-              WHERE staged.deployment_id=a.deployment_id AND staged.application_id=a.application_id
+              WHERE staged.application_id=a.application_id
             )
           ORDER BY a.admission_sequence LIMIT 1
         """),
@@ -580,26 +549,21 @@ class FactApplicationCatalog:
         return None
 
     def publish_decision(
-        self,
-        *,
-        deployment_id: UUID,
-        prepared: PreparedApplication,
-        decision: FactApplicationDecision,
+        self, *, prepared: PreparedApplication, decision: FactApplicationDecision
     ) -> bool:
         """CAS the first complete answer; late replies cannot replace another attempt."""
         with self._engine.begin() as connection:
             result = connection.execute(
                 text("""
               UPDATE fact_applications a SET decision=CAST(:decision AS jsonb)
-              WHERE deployment_id=:deployment_id AND application_id=:application_id
+              WHERE application_id=:application_id
                 AND attempt_id=:attempt_id AND input_hash=:input_hash
                 AND decision IS NULL AND applied_at IS NULL
                 AND NOT EXISTS (SELECT 1 FROM unnest(a.input_claim_ids) id
-                  WHERE NOT EXISTS (SELECT 1 FROM claims c WHERE c.deployment_id=a.deployment_id AND c.claim_id=id))
+                  WHERE NOT EXISTS (SELECT 1 FROM claims c WHERE c.claim_id=id))
               RETURNING application_id
             """),
                 {
-                    "deployment_id": deployment_id,
                     "application_id": prepared.application_id,
                     "attempt_id": prepared.attempt_id,
                     "input_hash": prepared.input_hash,
@@ -608,9 +572,7 @@ class FactApplicationCatalog:
             )
             return result.scalar_one_or_none() is not None
 
-    def attempt_replaced(
-        self, *, deployment_id: UUID, prepared: PreparedApplication
-    ) -> bool:
+    def attempt_replaced(self, *, prepared: PreparedApplication) -> bool:
         """Check a lost publish CAS for changed inputs on the still-pending head."""
         with self._engine.connect() as connection:
             return bool(
@@ -618,14 +580,13 @@ class FactApplicationCatalog:
                     text("""
                     SELECT EXISTS (
                       SELECT 1 FROM fact_applications
-                      WHERE deployment_id=:deployment_id AND application_id=:application_id
+                      WHERE application_id=:application_id
                         AND applied_at IS NULL
                         AND (attempt_id IS DISTINCT FROM :attempt_id
                              OR input_hash IS DISTINCT FROM :input_hash)
                     )
                     """),
                     {
-                        "deployment_id": deployment_id,
                         "application_id": prepared.application_id,
                         "attempt_id": prepared.attempt_id,
                         "input_hash": prepared.input_hash,
@@ -654,18 +615,17 @@ _VERSION_APPLICATIONS = """
 WITH version_claims AS (
  SELECT DISTINCT cl.claim_id,cl.doc_id FROM claims cl JOIN chunk_claims cc ON cc.claim_id=cl.claim_id
  JOIN chunks ch ON ch.chunk_id=cc.chunk_id
- WHERE cl.deployment_id=:deployment_id AND ch.deployment_id=:deployment_id
-   AND ch.version_id=:version_id
+ WHERE ch.version_id=:version_id
    AND ch.representation_id=:representation_id
    AND ch.chunker_version=:chunker_version AND cl.extractor_version=:extractor_version
 ), expected AS (
  SELECT cl.*,n.normalizer_version AS receipt,x->>'kind' AS kind,(x->>'ordinal')::int AS ordinal
- FROM version_claims cl LEFT JOIN normalization_outputs n ON n.deployment_id=:deployment_id
-   AND n.claim_id=cl.claim_id AND n.normalizer_version=:normalizer_version
+ FROM version_claims cl LEFT JOIN normalization_outputs n
+   ON n.claim_id=cl.claim_id AND n.normalizer_version=:normalizer_version
  LEFT JOIN LATERAL jsonb_array_elements(n.accepted_outputs) x ON true
 ), applications AS (
  SELECT e.*,a.application_id,a.applied_at,a.subject_entity_id FROM expected e
- LEFT JOIN fact_applications a ON a.deployment_id=:deployment_id AND a.claim_id=e.claim_id
+ LEFT JOIN fact_applications a ON a.claim_id=e.claim_id
    AND a.normalizer_version=:normalizer_version AND a.output_kind=e.kind AND a.output_ordinal=e.ordinal
    AND a.adjudicator_version=CASE WHEN e.kind='relation' THEN :relation_version ELSE :observation_version END
 )
@@ -693,12 +653,12 @@ def register_version_applications_on(
         text(
             _VERSION_APPLICATIONS
             + """
-      INSERT INTO normalize_observation_staging(deployment_id,version_id,application_id,claim_id,
+      INSERT INTO normalize_observation_staging(version_id,application_id,claim_id,
         subject_entity_id,statement,doc_id,normalizer_version)
-      SELECT :deployment_id,:version_id,a.application_id,a.claim_id,a.subject_entity_id,
+      SELECT :version_id,a.application_id,a.claim_id,a.subject_entity_id,
              CASE WHEN a.kind='observation' THEN n.output->'observations'->a.ordinal->>'statement' END,
              a.doc_id,:normalizer_version FROM applications a
-      JOIN normalization_outputs n ON n.deployment_id=:deployment_id AND n.claim_id=a.claim_id
+      JOIN normalization_outputs n ON n.claim_id=a.claim_id
         AND n.normalizer_version=:normalizer_version
       WHERE a.application_id IS NOT NULL ON CONFLICT DO NOTHING
     """

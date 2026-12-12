@@ -360,9 +360,8 @@ class _Layers:
     def __init__(self, *, facts: ProcessingLayerState) -> None:
         self._states = ProcessingLayerStates(claims="enabled", facts=facts)
 
-    def states(self, *, deployment_id: UUID) -> ProcessingLayerStates:
+    def states(self) -> ProcessingLayerStates:
         """The fixed states."""
-        assert deployment_id == _DEPLOYMENT_ID
         return self._states
 
 

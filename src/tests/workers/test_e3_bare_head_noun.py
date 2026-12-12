@@ -124,10 +124,7 @@ def test_normalize_drops_game_relation_without_resolve() -> None:
     facts = RecordingFacts(predicates={"related_to": None})
     handler = _handler(provider=provider, resolver=resolver, facts=facts)
     handler._normalize_claim(
-        deployment_id=uuid4(),
-        claim=_claim(),
-        version_ids=(uuid4(),),
-        meter=NoopCostMeter(),
+        claim=_claim(), version_ids=(uuid4(),), meter=NoopCostMeter()
     )
     assert resolver.calls == []
     assert facts.upserts == []
@@ -149,7 +146,6 @@ def test_normalize_resolves_fifa_23() -> None:
     facts = RecordingFacts(predicates={"related_to": None})
     handler = _handler(provider=provider, resolver=resolver, facts=facts)
     handler._normalize_claim(
-        deployment_id=uuid4(),
         claim=_claim_with(claim_text="James played FIFA 23 after dinner."),
         version_ids=(uuid4(),),
         meter=NoopCostMeter(),
@@ -169,10 +165,7 @@ def test_normalize_drops_game_observation_without_resolve() -> None:
     facts = RecordingFacts(predicates={"related_to": None})
     handler = _handler(provider=provider, resolver=resolver, facts=facts)
     handler._normalize_claim(
-        deployment_id=uuid4(),
-        claim=_claim(),
-        version_ids=(uuid4(),),
-        meter=NoopCostMeter(),
+        claim=_claim(), version_ids=(uuid4(),), meter=NoopCostMeter()
     )
     assert resolver.calls == []
 
@@ -193,7 +186,6 @@ def test_works_for_between_people_is_not_dropped() -> None:
     facts = RecordingFacts(predicates={"works_for": None})
     handler = _handler(provider=provider, resolver=resolver, facts=facts)
     handler._normalize_claim(
-        deployment_id=uuid4(),
         claim=_claim_with(claim_text="Alice works for me."),
         version_ids=(uuid4(),),
         meter=NoopCostMeter(),
@@ -221,7 +213,6 @@ def test_normalize_passes_source_surface_to_resolve() -> None:
     facts = RecordingFacts(predicates={"related_to": None})
     handler = _handler(provider=provider, resolver=resolver, facts=facts)
     handler._normalize_claim(
-        deployment_id=uuid4(),
         claim=_claim_with(claim_text="James opened the App after dinner."),
         version_ids=(uuid4(),),
         meter=NoopCostMeter(),

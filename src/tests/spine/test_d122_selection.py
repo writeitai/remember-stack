@@ -23,7 +23,6 @@ from rememberstack.workers.base import SelectionChunkBarrier
 from rememberstack.workers.e1 import E2_EXTRACTOR_VERSION
 from rememberstack.workers.e3 import E3_NORMALIZER_VERSION
 from tests.workers.test_d119_versions import _bootstrap
-from tests.workers.test_d119_versions import _DEPLOYMENT_ID
 from tests.workers.test_d119_versions import _PARAMS
 from tests.workers.test_d119_versions import _VersionRig
 from tests.workers.test_d119_versions import database_engine as database_engine
@@ -58,7 +57,6 @@ def _freeze(
             .one()
         )
     return SelectionCatalog(engine=engine).freeze(
-        deployment_id=_DEPLOYMENT_ID,
         representation_id=row["representation_id"],
         chunk_id=chunk_id,
         extractor_version=E2_EXTRACTOR_VERSION,
@@ -111,9 +109,7 @@ def test_no_claimify_work_before_every_selection_is_committed_and_succeeded(
     work = []
     while True:
         claimed = ledger.claim_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.EXTRACT_CLAIMS,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
         )
         if claimed is None:
             break
@@ -128,7 +124,6 @@ def test_no_claimify_work_before_every_selection_is_committed_and_succeeded(
             selection=SelectionResponse(candidates=()),
         )
         barrier = SelectionChunkBarrier(
-            deployment_id=claimed.deployment_id,
             version_id=UUID(str(claimed.payload["version_id"])),
             representation_id=UUID(str(claimed.payload["representation_id"])),
             chunker_version=chunker_version(params=_PARAMS),
@@ -173,7 +168,6 @@ def test_late_selection_cannot_republish_a_removed_source(
         )
     with pytest.raises(LookupError, match="source disappeared"):
         SelectionCatalog(engine=database_engine).freeze(
-            deployment_id=_DEPLOYMENT_ID,
             representation_id=row["representation_id"],
             chunk_id=row["chunk_id"],
             extractor_version=E2_EXTRACTOR_VERSION,

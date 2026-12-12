@@ -32,6 +32,7 @@ from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine.document_catalog import DocumentCatalog
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.surfaces.http_api import build_api
+from tests.database_reset import truncate_data
 
 _DEPLOYMENT_ID = UUID("00000000-0000-0000-0000-0000000000a1")
 _ROOT = Path(__file__).parents[3]
@@ -406,9 +407,9 @@ def _database_url() -> str:
 def catalog() -> Iterator[DocumentCatalog]:
     """A migrated database with one bootstrapped deployment, fresh per test.
 
-    The earlier version of this fixture only ran migrations. Every catalog
-    insert then failed `documents_deployment_id_fkey`, so all three proofs
-    errored before any principal SQL ran — they proved nothing.
+    The earlier version of this fixture only ran migrations, so there was no
+    deployment for the catalog inserts and all three proofs errored before any
+    principal SQL ran — they proved nothing.
     """
     url = _database_url()
     config = Config(str(_ROOT / "alembic.ini"))
@@ -417,7 +418,7 @@ def catalog() -> Iterator[DocumentCatalog]:
     engine = create_engine(url)
     try:
         with engine.begin() as connection:
-            connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+            truncate_data(connection)
         DeploymentBootstrapper(engine=engine).bootstrap_deployment(
             deployment_input=DeploymentBootstrapInput(
                 deployment_id=_DEPLOYMENT_ID,
@@ -437,7 +438,6 @@ def catalog() -> Iterator[DocumentCatalog]:
 def _record(*, content_hash: str, principal: IngestPrincipal | None) -> UploadRecord:
     """Build an upload record for a fixed lineage."""
     return UploadRecord(
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=UUID("00000000-0000-0000-0000-0000000000d1"),
         source_kind="upload",
         source_ref="rcpt-1",
@@ -457,17 +457,13 @@ def test_new_version_records_its_principal_and_reads_back(
     """A created version stores the principal; the catalog can return it."""
     principal = IngestPrincipal(kind=IngestPrincipalKind.USER, external_ref="user:jiri")
     landed = catalog.record_upload(
+        deployment_id=_DEPLOYMENT_ID,
         record=_record(content_hash="a" * 64, principal=principal),
         convert_component_version="toy",
         lane=ProcessingLane.STEADY,
     )
     assert landed.created is True
-    assert (
-        catalog.version_principal(
-            deployment_id=_DEPLOYMENT_ID, version_id=landed.version_id
-        )
-        == principal
-    )
+    assert catalog.version_principal(version_id=landed.version_id) == principal
 
 
 def test_identical_bytes_do_not_reattribute_the_version(
@@ -477,25 +473,23 @@ def test_identical_bytes_do_not_reattribute_the_version(
     first = IngestPrincipal(kind=IngestPrincipalKind.USER, external_ref="user:one")
     second = IngestPrincipal(kind=IngestPrincipalKind.USER, external_ref="user:two")
     landed = catalog.record_upload(
+        deployment_id=_DEPLOYMENT_ID,
         record=_record(content_hash="b" * 64, principal=first),
         convert_component_version="toy",
     )
     again = catalog.record_upload(
+        deployment_id=_DEPLOYMENT_ID,
         record=_record(content_hash="b" * 64, principal=second),
         convert_component_version="toy",
     )
     assert again.created is False
-    assert (
-        catalog.version_principal(
-            deployment_id=_DEPLOYMENT_ID, version_id=landed.version_id
-        )
-        == first
-    )
+    assert catalog.version_principal(version_id=landed.version_id) == first
 
 
 def test_erasing_a_principal_keeps_the_document(catalog: DocumentCatalog) -> None:
     """Removing a person nulls attribution; it never destroys the version."""
     landed = catalog.record_upload(
+        deployment_id=_DEPLOYMENT_ID,
         record=_record(
             content_hash="c" * 64,
             principal=IngestPrincipal(
@@ -506,11 +500,8 @@ def test_erasing_a_principal_keeps_the_document(catalog: DocumentCatalog) -> Non
     )
     with catalog._engine.begin() as connection:  # noqa: SLF001
         connection.execute(
-            text(
-                "DELETE FROM ingest_principals WHERE deployment_id = :d"
-                " AND external_ref = :r"
-            ),
-            {"d": _DEPLOYMENT_ID, "r": "user:erase-me"},
+            text("DELETE FROM ingest_principals WHERE external_ref = :r"),
+            {"r": "user:erase-me"},
         )
         surviving = connection.execute(
             text(
@@ -520,9 +511,4 @@ def test_erasing_a_principal_keeps_the_document(catalog: DocumentCatalog) -> Non
             {"v": landed.version_id},
         ).one()
     assert surviving[0] is None
-    assert (
-        catalog.version_principal(
-            deployment_id=_DEPLOYMENT_ID, version_id=landed.version_id
-        )
-        is None
-    )
+    assert catalog.version_principal(version_id=landed.version_id) is None

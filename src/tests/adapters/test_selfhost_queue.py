@@ -72,7 +72,19 @@ def database_engine(database_url: str) -> Iterator[Engine]:
 def bootstrapped_deployment(database_engine: Engine) -> None:
     """Give every proof a fresh deployment."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        # No foreign key reaches deployments any more (D182): empty every
+        # table the schema owns, keeping the revision and extension tables.
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+                " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+                " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+                " WHERE d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables} CASCADE"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -103,7 +115,6 @@ def _psycopg_url(database_url: str) -> str:
 def _work(*, target_id: UUID | None = None) -> EnqueueWork:
     """One plane-E unit of work with a stable default shape."""
     return EnqueueWork(
-        deployment_id=_DEPLOYMENT_ID,
         target_kind=ProcessingTarget.CHUNK,
         target_id=target_id or uuid4(),
         stage=PipelineStage.EXTRACT_CLAIMS,
@@ -130,17 +141,12 @@ def test_wake_is_transactional_commit_delivers_rollback_does_not(
             with database_engine.begin() as connection:
                 connection.execute(
                     text(
-                        "INSERT INTO processing_state (processing_id, deployment_id,"
+                        "INSERT INTO processing_state (processing_id,"
                         " target_kind, target_id, stage, component_version,"
-                        " content_hash, lane) VALUES (:pid, :dep, 'chunk', :tid,"
+                        " content_hash, lane) VALUES (:pid, 'chunk', :tid,"
                         " 'extract_claims', :ver, 'sha256:test', 'steady')"
                     ),
-                    {
-                        "pid": uuid4(),
-                        "dep": _DEPLOYMENT_ID,
-                        "tid": uuid4(),
-                        "ver": _VERSION,
-                    },
+                    {"pid": uuid4(), "tid": uuid4(), "ver": _VERSION},
                 )
                 raise RuntimeError("deliberate crash before commit")
         assert _drain_notifications(listener) == []
@@ -161,9 +167,7 @@ def test_announce_reannounces_an_existing_row(
     with psycopg.connect(_psycopg_url(database_url), autocommit=True) as listener:
         listener.execute("LISTEN queue_wake")
         claimed = ledger.claim_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.EXTRACT_CLAIMS,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
         )
         assert isinstance(claimed, ClaimedWork)
         ledger.fail(
@@ -196,9 +200,8 @@ def test_demo_chain_runs_on_selfhost_shell_with_zero_gcp_deps(
     registry = HandlerRegistry()
     registry.register(stage=PipelineStage.EXTRACT_CLAIMS, handler=_NoOpHandler())
     loop = SelfHostWorkerLoop(
-        worker=Worker(ledger=ledger, registry=registry),
+        worker=Worker(ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID),
         ledger=ledger,
-        deployment_id=_DEPLOYMENT_ID,
         stages=(PipelineStage.EXTRACT_CLAIMS,),
         bucket=TokenBucket(rate_per_s=100.0, capacity=10.0),
         database_url=_psycopg_url(database_url),

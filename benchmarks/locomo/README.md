@@ -399,7 +399,7 @@ that the harness prints and `psql` runs in the PostgreSQL container:
 
 ```bash
 uv run --extra benchmark python -m benchmarks.locomo identity-report-sql \
-  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" > identity-report.sql
+  > identity-report.sql
 snapshot() {
   docker compose exec -T postgres sh -c 'psql --username "$POSTGRES_USER" \
     --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --quiet \

@@ -31,7 +31,7 @@ _OTHER_DEPLOYMENT = UUID("99999999-9999-9999-9999-999999999999")
 
 @pytest.fixture(scope="module")
 def database_engine() -> Iterator[Engine]:
-    """Migrate once per module; tests truncate their own deployment rows."""
+    """Migrate once per module; tests empty every table before they bootstrap."""
     try:
         database_url = load_database_settings().sqlalchemy_url()
     except ValidationError:
@@ -53,9 +53,20 @@ def _database_now(engine: Engine) -> datetime:
 
 
 def _bootstrap(engine: Engine) -> None:
-    """Create one deployment for export proofs."""
+    """Create one deployment for export proofs on otherwise empty tables.
+
+    Since D182 nothing references ``deployments``, so emptying it cascades to
+    nothing: every table is truncated instead.
+    """
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')"
+                " FROM pg_tables WHERE schemaname = 'public'"
+                " AND tablename <> 'alembic_version'"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables}"))
     DeploymentBootstrapper(engine=engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -83,18 +94,17 @@ def _insert_surface(
             text(
                 """
                 INSERT INTO surface_cost_ledger (
-                    cost_id, deployment_id, request_id, surface, call_site, ordinal,
+                    cost_id, request_id, surface, call_site, ordinal,
                     outcome, model_name, tokens_in, tokens_out, cost_usd, latency_ms,
                     occurred_at
                 ) VALUES (
-                    :cost_id, :deployment_id, :request_id, 'search', 'search_claims', 1,
+                    :cost_id, :request_id, 'search', 'search_claims', 1,
                     'ok', 'toy', 3, 0, :cost_usd, 4, :occurred_at
                 )
                 """
             ),
             {
                 "cost_id": cost_id,
-                "deployment_id": _DEPLOYMENT_ID,
                 "request_id": request_id or uuid4(),
                 "cost_usd": cost_usd,
                 "occurred_at": occurred_at,
@@ -116,30 +126,26 @@ def _insert_worker(
             text(
                 """
                 INSERT INTO processing_state (
-                    processing_id, deployment_id, target_kind, target_id, stage,
+                    processing_id, target_kind, target_id, stage,
                     component_version, content_hash, lane, status, attempts
                 ) VALUES (
-                    :processing_id, :deployment_id, 'document_version', :target,
+                    :processing_id, 'document_version', :target,
                     CAST('convert' AS pipeline_stage), 'convert-v1', 'hash', 'steady',
                     'succeeded', 1
                 )
                 """
             ),
-            {
-                "processing_id": processing_id,
-                "deployment_id": _DEPLOYMENT_ID,
-                "target": uuid4(),
-            },
+            {"processing_id": processing_id, "target": uuid4()},
         )
         connection.execute(
             text(
                 """
                 INSERT INTO cost_ledger (
-                    cost_id, deployment_id, processing_id, stage, lane, target_kind,
+                    cost_id, processing_id, stage, lane, target_kind,
                     target_id, component_version, attempt, call_key, model_name, tier,
                     tokens_in, tokens_out, cost_usd, latency_ms, outcome, occurred_at
                 ) VALUES (
-                    :cost_id, :deployment_id, :processing_id,
+                    :cost_id, :processing_id,
                     CAST('convert' AS pipeline_stage), 'steady', 'document_version',
                     :target, 'convert-v1', 1, 'embed', 'toy', 'T4-small',
                     10, 2, :cost_usd, 8, CAST('ok' AS surface_cost_outcome),
@@ -149,7 +155,6 @@ def _insert_worker(
             ),
             {
                 "cost_id": cost_id,
-                "deployment_id": _DEPLOYMENT_ID,
                 "processing_id": processing_id,
                 "target": uuid4(),
                 "cost_usd": cost_usd,
@@ -215,11 +220,10 @@ def test_persist_failures_appear_on_the_page(database_engine: Engine) -> None:
             text(
                 """
                 INSERT INTO surface_cost_meter_state (
-                    deployment_id, persist_failures, scope_missing
-                ) VALUES (:d, 4, 2)
+                    persist_failures, scope_missing
+                ) VALUES (4, 2)
                 """
-            ),
-            {"d": _DEPLOYMENT_ID},
+            )
         )
     reader = SqlCostExportReader(
         engine=database_engine, safety_lag=timedelta(seconds=0)
@@ -277,15 +281,15 @@ def test_idle_after_insert_aborts_and_is_not_exported(database_engine: Engine) -
             cursor.execute(
                 """
                 INSERT INTO surface_cost_ledger (
-                    cost_id, deployment_id, request_id, surface, call_site, ordinal,
+                    cost_id, request_id, surface, call_site, ordinal,
                     outcome, model_name, tokens_in, tokens_out, cost_usd, latency_ms,
                     occurred_at
                 ) VALUES (
-                    %s, %s, %s, 'search', 'search_claims', 1,
+                    %s, %s, 'search', 'search_claims', 1,
                     'ok', 'toy', 3, 0, 0.000000001, 4, %s
                 )
                 """,
-                (str(cost_id), str(_DEPLOYMENT_ID), str(request_id), stamp),
+                (str(cost_id), str(request_id), stamp),
             )
             import time
 

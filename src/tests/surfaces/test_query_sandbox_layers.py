@@ -38,9 +38,8 @@ class _Layers:
     ) -> None:
         self._states = ProcessingLayerStates(claims=claims, facts=facts)
 
-    def states(self, *, deployment_id: UUID) -> ProcessingLayerStates:
+    def states(self) -> ProcessingLayerStates:
         """The fixed states."""
-        assert deployment_id == _DEPLOYMENT
         return self._states
 
 

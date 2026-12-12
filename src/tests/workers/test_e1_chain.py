@@ -55,6 +55,7 @@ from rememberstack.workers import StructureHandler
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("70000000-0000-0000-0000-000000000001")
@@ -89,10 +90,9 @@ def database_engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def bootstrapped_deployment(database_engine: Engine) -> None:
-    """Give every proof a fresh deployment (all E-plane rows FK onto it)."""
+    """Give every proof a fresh deployment over empty tables."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
-        connection.execute(statement=text("TRUNCATE TABLE chunks"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -145,6 +145,7 @@ class _E1Rig:
                 router=ConversionRouter(
                     routes={"text/markdown": MarkdownPassthroughConverter()}
                 ),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -173,13 +174,13 @@ class _E1Rig:
                 params=_PARAMS,
             ),
         )
-        self.worker = Worker(ledger=ledger, registry=registry)
+        self.worker = Worker(
+            ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+        )
 
     def run(self, *, stage: PipelineStage) -> RunResultOutcome:
         """Run at most one unit of the stage on the steady lane."""
-        return self.worker.run_one(
-            deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
-        ).outcome
+        return self.worker.run_one(stage=stage, lane=ProcessingLane.STEADY).outcome
 
     def run_chain(self) -> None:
         """Drive one document through convert → structure → chunk → embed."""
@@ -289,7 +290,6 @@ def test_rerunning_the_chunk_stage_replays_the_stored_packing(
     replay = handler.handle(
         work=ClaimedWork(
             processing_id=ingested.version_id,
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT,
             target_id=ingested.doc_id,
             stage=PipelineStage.CHUNK,
@@ -372,7 +372,6 @@ def test_embed_retry_replays_stored_prefixes(rig: _E1Rig, tmp_path: Path) -> Non
     handler.handle(
         work=ClaimedWork(
             processing_id=ingested.version_id,
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT,
             target_id=ingested.doc_id,
             stage=PipelineStage.EMBED_CHUNK,
@@ -420,14 +419,14 @@ def _hosted_worker(
             hosted_embedding=hosted,
         ),
     )
-    return Worker(ledger=rig.worker._ledger, registry=registry)
+    return Worker(
+        ledger=rig.worker._ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+    )
 
 
 def _run_hosted(worker: Worker) -> RunResultOutcome:
     return worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EMBED_CHUNK,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EMBED_CHUNK, lane=ProcessingLane.STEADY
     ).outcome
 
 
@@ -456,7 +455,6 @@ def test_d162_above_ceiling_saved_grid_hits_typed_dead_letter(rig: _E1Rig) -> No
     ).handle(
         work=ClaimedWork(
             processing_id=version,
-            deployment_id=_DEPLOYMENT_ID,
             target_id=version,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             stage=PipelineStage.CHUNK,

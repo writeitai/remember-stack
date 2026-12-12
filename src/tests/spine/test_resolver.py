@@ -72,6 +72,7 @@ from rememberstack.spine.resolver import recognition_mention_id
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers.e3 import NormalizeRelationsHandler
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.t4_test_doubles import T4_WIRE_MODEL
 from tests.workers.e3_test_doubles import _handler
 from tests.workers.e3_test_doubles import _payload
@@ -130,11 +131,9 @@ def database_engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def bootstrapped_deployment(database_engine: Engine) -> None:
-    """A fresh deployment with one live document per proof."""
+    """An empty database with one fresh deployment and one live document per proof."""
     with database_engine.begin() as connection:
-        for table in ("mentions", "resolution_decisions", "aliases"):
-            connection.execute(statement=text(f"TRUNCATE TABLE {table} CASCADE"))
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     _CHUNKS.clear()
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
@@ -181,27 +180,27 @@ def _live_version(*, connection: Connection, doc_id: UUID) -> UUID:
     content_hash = f"resolver-{version_id}"
     connection.execute(
         text(
-            "INSERT INTO content_objects (deployment_id, content_hash, mime,"
-            " raw_uri) VALUES (:d, :hash, 'text/plain', :uri)"
+            "INSERT INTO content_objects (content_hash, mime,"
+            " raw_uri) VALUES (:hash, 'text/plain', :uri)"
         ),
-        {"d": _DEPLOYMENT_ID, "hash": content_hash, "uri": f"mem://{content_hash}"},
+        {"hash": content_hash, "uri": f"mem://{content_hash}"},
     )
     connection.execute(
         text(
-            "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
-            " content_hash, version_no, status) VALUES (:v, :d, :doc, :hash,"
+            "INSERT INTO document_versions (version_id, doc_id,"
+            " content_hash, version_no, status) VALUES (:v, :doc, :hash,"
             " (SELECT coalesce(max(version_no), 0) + 1 FROM document_versions"
             "  WHERE doc_id = :doc), 'ready')"
         ),
-        {"v": version_id, "d": _DEPLOYMENT_ID, "doc": doc_id, "hash": content_hash},
+        {"v": version_id, "doc": doc_id, "hash": content_hash},
     )
     connection.execute(
         text(
             "INSERT INTO document_representations (representation_id,"
-            " deployment_id, version_id, route, status)"
-            " VALUES (:r, :d, :v, 'passthrough', 'ready')"
+            " version_id, route, status)"
+            " VALUES (:r, :v, 'passthrough', 'ready')"
         ),
-        {"r": representation_id, "d": _DEPLOYMENT_ID, "v": version_id},
+        {"r": representation_id, "v": version_id},
     )
     connection.execute(
         text(
@@ -212,19 +211,13 @@ def _live_version(*, connection: Connection, doc_id: UUID) -> UUID:
     )
     connection.execute(
         text(
-            "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+            "INSERT INTO chunks (chunk_id, doc_id, version_id,"
             " representation_id, ordinal, block_start, block_end,"
             " chunk_content_hash, extraction_input_hash, char_start, char_end,"
-            " chunker_version) VALUES (:c, :d, :doc, :v, :r, 0, 0, 0, 'h', 'h',"
+            " chunker_version) VALUES (:c, :doc, :v, :r, 0, 0, 0, 'h', 'h',"
             " 0, 8, 'resolver-test')"
         ),
-        {
-            "c": chunk_id,
-            "d": _DEPLOYMENT_ID,
-            "doc": doc_id,
-            "v": version_id,
-            "r": representation_id,
-        },
+        {"c": chunk_id, "doc": doc_id, "v": version_id, "r": representation_id},
     )
     connection.execute(
         text("UPDATE documents SET current_version_id = :v WHERE doc_id = :doc"),
@@ -239,14 +232,10 @@ def _insert_document(*, engine: Engine, doc_id: UUID, source_ref: str) -> None:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind, source_ref)"
-                " VALUES (:doc_id, :deployment_id, 'test', :source_ref)"
+                "INSERT INTO documents (doc_id, source_kind, source_ref)"
+                " VALUES (:doc_id, 'test', :source_ref)"
             ),
-            {
-                "doc_id": doc_id,
-                "deployment_id": _DEPLOYMENT_ID,
-                "source_ref": source_ref,
-            },
+            {"doc_id": doc_id, "source_ref": source_ref},
         )
         _live_version(connection=connection, doc_id=doc_id)
 
@@ -267,23 +256,16 @@ def _claim(
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version)"
-                " VALUES (:c, :d, :doc, :chunk, :t, :t, 0, 1, true, true,"
+                " VALUES (:c, :doc, :chunk, :t, :t, 0, 1, true, true,"
                 " 'resolver-test')"
             ),
-            {
-                "c": claim_id,
-                "d": _DEPLOYMENT_ID,
-                "doc": doc_id,
-                "chunk": _CHUNKS[doc_id],
-                "t": body,
-            },
+            {"c": claim_id, "doc": doc_id, "chunk": _CHUNKS[doc_id], "t": body},
         )
     return ClaimForNormalization(
         claim_id=claim_id,
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=doc_id,
         chunk_id=_CHUNKS[doc_id],
         claim_text=body,
@@ -299,26 +281,20 @@ def _seed_entity(
     entity_id = uuid4()
     connection.execute(
         text(
-            "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-            " normalized_name) VALUES (:entity, :deployment, :name, :lemma)"
+            "INSERT INTO entities (entity_id, canonical_name,"
+            " normalized_name) VALUES (:entity, :name, :lemma)"
         ),
-        {
-            "entity": entity_id,
-            "deployment": _DEPLOYMENT_ID,
-            "name": name,
-            "lemma": normalized_lemma(surface=name),
-        },
+        {"entity": entity_id, "name": name, "lemma": normalized_lemma(surface=name)},
     )
     surface = alias_text or name
     connection.execute(
         text(
-            "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+            "INSERT INTO aliases (alias_id, entity_id,"
             " alias_text, normalized_lemma, provenance) VALUES"
-            " (:alias, :deployment, :entity, :text, :lemma, 'llm_canonical')"
+            " (:alias, :entity, :text, :lemma, 'llm_canonical')"
         ),
         {
             "alias": uuid4(),
-            "deployment": _DEPLOYMENT_ID,
             "entity": entity_id,
             "text": surface,
             "lemma": normalized_lemma(surface=surface),
@@ -342,17 +318,12 @@ def _seed_profiled_entity(
         )
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:observation, :deployment, :entity, :statement, 1,"
+                " VALUES (:observation, :entity, :statement, 1,"
                 " 'resolver-profile-test')"
             ),
-            {
-                "observation": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
-                "entity": entity_id,
-                "statement": statement,
-            },
+            {"observation": uuid4(), "entity": entity_id, "statement": statement},
         )
     EntityProfileRefresher(
         identity_interval_s=60.0,
@@ -551,11 +522,11 @@ def test_v1_history_replays_and_a_second_counted_row_uses_the_default(
         )
         connection.execute(
             text(
-                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+                "INSERT INTO document_entity_bindings (doc_id,"
                 " canonical_lemma, entity_id, recorded_contract)"
-                " VALUES (:d, :doc, 'alex', :entity, 'document-t0-v1')"
+                " VALUES (:doc, 'alex', :entity, 'document-t0-v1')"
             ),
-            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "entity": other},
+            {"doc": _DOC_ID, "entity": other},
         )
     replayed = _resolve(resolver, database_engine, "Alex")
     assert replayed.entity_id == anchored.entity_id and not replayed.created
@@ -588,14 +559,13 @@ def test_explicit_cannot_link_across_closures_refuses_replay(
         other = _seed_entity(connection=connection, name="Jan B", alias_text="Jan")
         connection.execute(
             text(
-                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
-                " canonical_lemma, entity_id) VALUES (:d, :doc, 'jan', :entity)"
+                "INSERT INTO document_entity_bindings (doc_id,"
+                " canonical_lemma, entity_id) VALUES (:doc, 'jan', :entity)"
             ),
-            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "entity": other},
+            {"doc": _DOC_ID, "entity": other},
         )
         apply_merge(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             survivor_id=survivor.entity_id,
             absorbed_id=absorbed,
             trigger_lemmas=["jan"],
@@ -607,7 +577,6 @@ def test_explicit_cannot_link_across_closures_refuses_replay(
     with database_engine.begin() as connection:
         upsert_explicit_cannot_link_on(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             entity_a=absorbed,
             entity_b=other,
             reason="keep_apart",
@@ -630,10 +599,10 @@ def test_explicit_separation_holds_for_a_sole_entity_without_a_valid_anchor(
         other = _seed_entity(connection=connection, name="Jan B", alias_text="Jan")
         connection.execute(
             text(
-                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
-                " canonical_lemma, entity_id) VALUES (:d, :doc, 'jan', :entity)"
+                "INSERT INTO document_entity_bindings (doc_id,"
+                " canonical_lemma, entity_id) VALUES (:doc, 'jan', :entity)"
             ),
-            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "entity": other},
+            {"doc": _DOC_ID, "entity": other},
         )
     replayed = _resolve(resolver, database_engine, "Jan")
     assert replayed.entity_id == anchored.entity_id and not replayed.created
@@ -641,7 +610,6 @@ def test_explicit_separation_holds_for_a_sole_entity_without_a_valid_anchor(
     with database_engine.begin() as connection:
         upsert_explicit_cannot_link_on(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             entity_a=anchored.entity_id,
             entity_b=other,
             reason="keep_apart",
@@ -856,11 +824,11 @@ def test_t4_hydrates_ranked_distinct_sources_only_when_asked(
         ).scalar_one()
         connection.execute(
             text("""
-            INSERT INTO observations(observation_id, deployment_id, subject_entity_id,
+            INSERT INTO observations(observation_id, subject_entity_id,
                                      statement, evidence_count, normalizer_version)
-            VALUES(:id, :dep, :entity, 'A review mentions D12.', 1, 'resolver-test')
+            VALUES(:id, :entity, 'A review mentions D12.', 1, 'resolver-test')
             """),
-            {"id": lower_fact, "dep": _DEPLOYMENT_ID, "entity": entity_id},
+            {"id": lower_fact, "entity": entity_id},
         )
         connection.execute(
             text("UPDATE observations SET evidence_count=20 WHERE observation_id=:id"),
@@ -871,16 +839,11 @@ def test_t4_hydrates_ranked_distinct_sources_only_when_asked(
         for fact, source in supports:
             connection.execute(
                 text("""
-                INSERT INTO observation_evidence(deployment_id, observation_id, claim_id,
+                INSERT INTO observation_evidence(observation_id, claim_id,
                     doc_id, stance, normalizer_version)
-                VALUES(:dep,:fact,:claim,:doc,'supports','resolver-test')
+                VALUES(:fact,:claim,:doc,'supports','resolver-test')
                 """),
-                {
-                    "dep": _DEPLOYMENT_ID,
-                    "fact": fact,
-                    "claim": source.claim_id,
-                    "doc": source.doc_id,
-                },
+                {"fact": fact, "claim": source.claim_id, "doc": source.doc_id},
             )
         connection.execute(
             text(
@@ -1225,14 +1188,13 @@ def test_t4_state_caps_distinct_aliases(database_engine: Engine) -> None:
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                "INSERT INTO aliases (alias_id, entity_id,"
                 " alias_text, normalized_lemma, provenance) VALUES"
-                " (:alias, :deployment, :entity, :text, :lemma, 'source')"
+                " (:alias, :entity, :text, :lemma, 'source')"
             ),
             [
                 {
                     "alias": uuid4(),
-                    "deployment": _DEPLOYMENT_ID,
                     "entity": entity,
                     "text": text_value,
                     "lemma": normalized_lemma(surface=text_value),
@@ -1510,7 +1472,7 @@ def test_a_waiter_sees_the_commit_it_waited_for_under_repeatable_read(
             with database_engine.begin() as gate:
                 gate.execute(
                     text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                    {"key": f"{_DEPLOYMENT_ID}:lemma:caroline"},
+                    {"key": "lemma:caroline"},
                 )
                 winner = pool.submit(resolve, database_engine)
                 waiting(1)
@@ -1548,7 +1510,7 @@ def test_t4_provider_call_does_not_hold_the_lemma_lock(database_engine: Engine) 
             lock_was_free = bool(
                 connection.execute(
                     text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
-                    {"key": f"{_DEPLOYMENT_ID}:lemma:caroline"},
+                    {"key": "lemma:caroline"},
                 ).scalar_one()
             )
         return _match_first(state)
@@ -1667,19 +1629,19 @@ def test_twenty_parallel_matches_survive_profile_and_alias_enrichment(
             with database_engine.begin() as connection:
                 connection.execute(
                     text("""
-                    INSERT INTO observations(observation_id,deployment_id,
+                    INSERT INTO observations(observation_id,
                       subject_entity_id,statement,evidence_count,normalizer_version)
-                    VALUES (:id,:deployment,:entity,'Caroline likes jazz',1,'test')
+                    VALUES (:id,:entity,'Caroline likes jazz',1,'test')
                     """),
-                    {"id": uuid4(), "deployment": _DEPLOYMENT_ID, "entity": caroline},
+                    {"id": uuid4(), "entity": caroline},
                 )
                 connection.execute(
                     text("""
-                    INSERT INTO aliases(alias_id,deployment_id,entity_id,alias_text,
+                    INSERT INTO aliases(alias_id,entity_id,alias_text,
                       normalized_lemma,provenance)
-                    VALUES (:id,:deployment,:entity,'Caro','caro','source')
+                    VALUES (:id,:entity,'Caro','caro','source')
                     """),
-                    {"id": uuid4(), "deployment": _DEPLOYMENT_ID, "entity": caroline},
+                    {"id": uuid4(), "entity": caroline},
                 )
             EntityProfileRefresher(
                 identity_interval_s=60.0,
@@ -1926,7 +1888,6 @@ def test_match_follows_merge_completed_during_inference(
             connection.execute(text("SET LOCAL statement_timeout = '3s'"))
             apply_merge(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 survivor_id=survivor,
                 absorbed_id=selected,
                 trigger_lemmas=["caroline"],
@@ -1960,7 +1921,6 @@ def test_document_entity_replays_to_its_merge_survivor(database_engine: Engine) 
         survivor = _seed_entity(connection=connection, name="Joanna")
         apply_merge(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             survivor_id=survivor,
             absorbed_id=absorbed.entity_id,
             trigger_lemmas=["caroline"],
@@ -2106,7 +2066,6 @@ def _suite(
         or RecordingSystemOne(script=_first_token_jev, served_model=_SERVED),
         t4_model="jev-1.14.0",
         t4_match_accept=0.9,
-        deployment_id=_DEPLOYMENT_ID,
         component_version=component_version,
     )
 
@@ -2119,9 +2078,7 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
     resolver = _resolver(engine=database_engine, provider=provider)
     # the judge's own config registers itself (immutable per version):
     seed_resolver_version(
-        engine=database_engine,
-        deployment_id=_DEPLOYMENT_ID,
-        config=ResolverConfig(resolver_version=RESOLVER_VERSION),
+        engine=database_engine, config=ResolverConfig(resolver_version=RESOLVER_VERSION)
     )
     seed_synthetic_golden_pairs(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
     jev = RecordingSystemOne(script=_first_token_jev, served_model=_SERVED)
@@ -2249,11 +2206,8 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
 
     with database_engine.connect() as connection:
         notes = connection.execute(
-            text(
-                "SELECT notes FROM resolver_versions"
-                " WHERE resolver_version = :v AND deployment_id = :d"
-            ),
-            {"v": RESOLVER_VERSION, "d": _DEPLOYMENT_ID},
+            text("SELECT notes FROM resolver_versions WHERE resolver_version = :v"),
+            {"v": RESOLVER_VERSION},
         ).scalar_one()
         recorded = connection.execute(
             text(
@@ -2295,15 +2249,15 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO golden_pairs (pair_id, deployment_id, surface_a,"
+                "INSERT INTO golden_pairs (pair_id, surface_a,"
                 " surface_b, context_a, context_b, label, hardness,"
                 " expected_blocking_tier, is_synthetic, adjudicated_by) VALUES"
-                " (:pair, :deployment, 'Known Entity', 'Known Entities',"
+                " (:pair, 'Known Entity', 'Known Entities',"
                 " 'Known Entity, the industrial supplier.',"
                 " 'Known Entities shipped the parts.', 'match',"
                 " 'easy', 'T1', true, 'dilution-proof')"
             ),
-            [{"pair": uuid4(), "deployment": _DEPLOYMENT_ID} for _ in range(100)],
+            [{"pair": uuid4()} for _ in range(100)],
         )
     diluted = _suite(
         engine=database_engine,
@@ -2323,10 +2277,8 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
         connection.execute(
             text(
                 "UPDATE golden_pairs SET expected_blocking_tier = NULL"
-                " WHERE deployment_id = :deployment"
-                " AND surface_a = 'John Smith' AND surface_b = 'John Smith'"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+                " WHERE surface_a = 'John Smith' AND surface_b = 'John Smith'"
+            )
         )
     misclassified = _suite(
         engine=database_engine,
@@ -2344,13 +2296,7 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
     # A one-class golden set cannot manufacture perfect precision: both match
     # and no-match labels, including a T0 negative canary, are mandatory.
     with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                "DELETE FROM golden_pairs"
-                " WHERE deployment_id = :deployment AND label = 'no_match'"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
-        )
+        connection.execute(text("DELETE FROM golden_pairs WHERE label = 'no_match'"))
     positive_only = _suite(engine=database_engine, resolver=resolver)
     assert positive_only["curve"]["precision"] == 1.0
     assert positive_only["curve"]["recall"] == 1.0
@@ -2370,10 +2316,8 @@ def test_resolution_suite_records_curves_and_blocks_on_regression(
         missing_runs = connection.execute(
             text(
                 "SELECT count(*) FROM eval_runs"
-                " WHERE deployment_id = :deployment"
-                " AND component_version = 'resolver-missing'"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+                " WHERE component_version = 'resolver-missing'"
+            )
         ).scalar_one()
     assert missing_runs == 0
 
@@ -2383,12 +2327,8 @@ def test_resolver_version_definitions_are_immutable(database_engine: Engine) -> 
     from rememberstack.spine.resolver import ResolverVersionConflictError
 
     config = ResolverConfig(resolver_version="resolver-immutable-test")
-    seed_resolver_version(
-        engine=database_engine, deployment_id=_DEPLOYMENT_ID, config=config
-    )
-    seed_resolver_version(
-        engine=database_engine, deployment_id=_DEPLOYMENT_ID, config=config
-    )
+    seed_resolver_version(engine=database_engine, config=config)
+    seed_resolver_version(engine=database_engine, config=config)
     with database_engine.connect() as connection:
         tier_config, thresholds = connection.execute(
             text(
@@ -2406,9 +2346,7 @@ def test_resolver_version_definitions_are_immutable(database_engine: Engine) -> 
         config.model_copy(update={"t4_release": "jev-1.15"}),
     ):
         with pytest.raises(ResolverVersionConflictError):
-            seed_resolver_version(
-                engine=database_engine, deployment_id=_DEPLOYMENT_ID, config=changed
-            )
+            seed_resolver_version(engine=database_engine, config=changed)
 
 
 def test_source_and_canonical_aliases_on_mint_and_replay(
@@ -2486,13 +2424,12 @@ def _seed_entity_with_alias(
     """Insert one active entity with adversarial tiebreak keys."""
     connection.execute(
         text(
-            "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+            "INSERT INTO entities (entity_id, canonical_name,"
             " normalized_name, created_at) VALUES"
-            " (:entity, :deployment, :name, :lemma, CAST(:created_at AS timestamptz))"
+            " (:entity, :name, :lemma, CAST(:created_at AS timestamptz))"
         ),
         {
             "entity": entity_id,
-            "deployment": _DEPLOYMENT_ID,
             "name": canonical_name,
             "lemma": normalized_lemma(surface=canonical_name),
             "created_at": created_at,
@@ -2500,13 +2437,12 @@ def _seed_entity_with_alias(
     )
     connection.execute(
         text(
-            "INSERT INTO aliases (alias_id, deployment_id, entity_id, alias_text,"
+            "INSERT INTO aliases (alias_id, entity_id, alias_text,"
             " normalized_lemma, provenance) VALUES"
-            " (:alias, :deployment, :entity, :text, :lemma, 'source')"
+            " (:alias, :entity, :text, :lemma, 'source')"
         ),
         {
             "alias": uuid4(),
-            "deployment": _DEPLOYMENT_ID,
             "entity": entity_id,
             "text": alias_text,
             "lemma": normalized_lemma(surface=alias_text),
@@ -2543,9 +2479,7 @@ def test_generic_alias_overflow_keeps_the_resembling_referent(
     assert max(crowd) < referent
     with database_engine.connect() as connection:
         snapshot = resolver._blocked_snapshot(  # noqa: SLF001 - pins SQL ordering
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            lemma=normalized_lemma(surface="Kleinn"),
+            connection=connection, lemma=normalized_lemma(surface="Kleinn")
         )
     assert not snapshot.search_complete
     assert len(snapshot.candidates) == 10
@@ -2574,9 +2508,7 @@ def test_identical_canonical_names_break_the_tie_by_age_not_by_uuid(
         )
     with database_engine.connect() as connection:
         snapshot = resolver._blocked_snapshot(  # noqa: SLF001 - pins SQL ordering
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            lemma=normalized_lemma(surface="Kleinn"),
+            connection=connection, lemma=normalized_lemma(surface="Kleinn")
         )
     assert tuple(c.entity_id for c in snapshot.candidates) == (oldest, middle, newest)
 
@@ -2598,7 +2530,6 @@ def _normalize_through_shipped_resolver(
     )
     handler._normalize_claim(  # noqa: SLF001 - one claim through the real cascade
         version_ids=(uuid4(),),
-        deployment_id=_DEPLOYMENT_ID,
         claim=_claim(database_engine, claim_text=claim_text),
         meter=NoopCostMeter(),
     )
@@ -2716,15 +2647,14 @@ def _redecide(
         )
         connection.execute(
             text(
-                "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+                "INSERT INTO resolution_decisions (decision_id,"
                 " mention_id, entity_id, method, confidence, is_new_entity,"
-                " features, resolver_version, decided_by) VALUES (:id, :d, :m, :e,"
+                " features, resolver_version, decided_by) VALUES (:id, :m, :e,"
                 " CAST(:method AS resolution_tier), 1.0, false,"
                 " CAST(:features AS jsonb), :rv, CAST(:by AS decision_actor))"
             ),
             {
                 "id": replacement,
-                "d": _DEPLOYMENT_ID,
                 "m": source["mention_id"],
                 "e": entity_id,
                 "method": method,
@@ -2809,9 +2739,7 @@ def test_trigger_and_both_rebuilds_derive_the_same_rows(
     with database_engine.begin() as connection:
         from rememberstack.spine.document_bindings import rebuild_document_bindings_on
 
-        rebuild_document_bindings_on(
-            connection=connection, deployment_id=_DEPLOYMENT_ID, doc_id=_DOC_ID
-        )
+        rebuild_document_bindings_on(connection=connection, doc_id=_DOC_ID)
     assert _binding_rows(database_engine) == written
 
     with database_engine.begin() as connection:
@@ -2820,8 +2748,8 @@ def test_trigger_and_both_rebuilds_derive_the_same_rows(
             text("UPDATE deployments SET document_binding_generation = NULL")
         )
     rebuilder = DocumentBindingRebuilder(engine=database_engine)
-    assert rebuilder.rebuild_if_needed(deployment_id=_DEPLOYMENT_ID) is True
-    assert rebuilder.rebuild_if_needed(deployment_id=_DEPLOYMENT_ID) is False
+    assert rebuilder.rebuild_if_needed() is True
+    assert rebuilder.rebuild_if_needed() is False
     assert _binding_rows(database_engine) == written
     assert _generation(database_engine) == "document-t0-v2"
 
@@ -2846,7 +2774,7 @@ def test_v1_cutover_records_explicit_rows_and_leaves_history_alone(
             )
         )
     rebuilder = DocumentBindingRebuilder(engine=database_engine)
-    assert rebuilder.rebuild_if_needed(deployment_id=_DEPLOYMENT_ID) is True
+    assert rebuilder.rebuild_if_needed() is True
     assert _generation(database_engine) == "document-t0-v2"
     rows = {
         (row[1], row[2]): (row[3], row[4]) for row in _binding_rows(database_engine)
@@ -2892,7 +2820,7 @@ def test_unarchive_restores_a_coordinate_less_explicit_conflict(
     lifecycle = LifecycleCatalog(engine=database_engine)
     lifecycle.set_archived(doc_id=_DOC_ID, archived_by="caller")
     assert _binding_rows(database_engine) == set()
-    lifecycle.clear_archived(deployment_id=_DEPLOYMENT_ID, doc_id=_DOC_ID)
+    lifecycle.clear_archived(doc_id=_DOC_ID)
     rows = {(row[1], row[2]): row[3] for row in _binding_rows(database_engine)}
     assert rows == {("petra", petra): "document-t0-v2", ("petra", other): "explicit"}
     result = _resolve(resolver, database_engine, "Petra")
@@ -2932,8 +2860,8 @@ def test_a_changed_upload_to_an_archived_lineage_restores_its_conflict(
     assert _binding_rows(database_engine) == set()
 
     upload = DocumentCatalog(engine=database_engine).record_upload(
+        deployment_id=_DEPLOYMENT_ID,
         record=UploadRecord(
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=_DOC_ID,
             source_kind="test",
             source_ref="resolver",
@@ -2985,11 +2913,7 @@ def test_a_committed_decision_lookup_skips_older_partitions(
         newest = {name for name, lower, _ in partitions if lower == normalized_at}
         plan = connection.execute(
             text("EXPLAIN (FORMAT JSON) " + _COMMITTED_DECISION.text),
-            {
-                "deployment_id": _DEPLOYMENT_ID,
-                "mention_id": uuid4(),
-                "normalized_at": normalized_at,
-            },
+            {"mention_id": uuid4(), "normalized_at": normalized_at},
         ).scalar_one()[0]["Plan"]
     probed: set[str] = set()
     stack = [plan]
@@ -3019,12 +2943,7 @@ def test_a_sole_binding_walks_no_closure(database_engine: Engine) -> None:
                 ),
                 {"survivor": petra, "absorbed": absorbed},
             )
-    parameters = {
-        "deployment_id": _DEPLOYMENT_ID,
-        "doc_id": _DOC_ID,
-        "lemma": "petra",
-        "anchored": petra,
-    }
+    parameters = {"doc_id": _DOC_ID, "lemma": "petra", "anchored": petra}
 
     def members_rows(connection: Connection) -> int:
         plan = connection.execute(
@@ -3050,11 +2969,11 @@ def test_a_sole_binding_walks_no_closure(database_engine: Engine) -> None:
         )
         connection.execute(
             text(
-                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+                "INSERT INTO document_entity_bindings (doc_id,"
                 " canonical_lemma, entity_id, recorded_contract)"
-                " VALUES (:d, :doc, 'petra', :other, 'document-t0-v1')"
+                " VALUES (:doc, 'petra', :other, 'document-t0-v1')"
             ),
-            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "other": other},
+            {"doc": _DOC_ID, "other": other},
         )
     with database_engine.connect() as connection:
         assert members_rows(connection) == 7  # Petra, its 5 absorbed, the other
@@ -3086,26 +3005,21 @@ def test_rule_two_joins_exclusions_by_endpoint(database_engine: Engine) -> None:
         low, high = sorted((petra, unrelated), key=lambda entity: entity.bytes)
         connection.execute(  # an explicit link, but not across the two closures
             text(
-                "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                "INSERT INTO resolution_exclusions (entity_id_low,"
                 " entity_id_high, created_by, basis, is_effective)"
-                " VALUES (:d, :low, :high, 'human', 'human', true)"
+                " VALUES (:low, :high, 'human', 'human', true)"
             ),
-            {"d": _DEPLOYMENT_ID, "low": low, "high": high},
+            {"low": low, "high": high},
         )
         connection.execute(
             text(
-                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+                "INSERT INTO document_entity_bindings (doc_id,"
                 " canonical_lemma, entity_id, recorded_contract)"
-                " VALUES (:d, :doc, 'petra', :other, 'document-t0-v1')"
+                " VALUES (:doc, 'petra', :other, 'document-t0-v1')"
             ),
-            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "other": other},
+            {"doc": _DOC_ID, "other": other},
         )
-    parameters = {
-        "deployment_id": _DEPLOYMENT_ID,
-        "doc_id": _DOC_ID,
-        "lemma": "petra",
-        "anchored": petra,
-    }
+    parameters = {"doc_id": _DOC_ID, "lemma": "petra", "anchored": petra}
     with database_engine.connect() as connection:
         assert (
             connection.execute(_EXPLICITLY_SEPARATED, parameters).scalar_one() is False
@@ -3134,8 +3048,8 @@ def test_rule_two_joins_exclusions_by_endpoint(database_engine: Engine) -> None:
         pairwise = members + (  # the earlier least/greatest form, as a control
             "SELECT EXISTS (SELECT 1 FROM members anchored_member"
             " JOIN members other_member ON other_member.root_id <> :anchored"
-            " JOIN resolution_exclusions x ON x.deployment_id = :deployment_id"
-            " AND x.entity_id_low = least(anchored_member.entity_id,"
+            " JOIN resolution_exclusions x"
+            " ON x.entity_id_low = least(anchored_member.entity_id,"
             " other_member.entity_id)"
             " AND x.entity_id_high = greatest(anchored_member.entity_id,"
             " other_member.entity_id)"
@@ -3151,8 +3065,8 @@ def test_verifiers_refuse_a_row_under_another_lemma(database_engine: Engine) -> 
     entity under a different lemma never stands in for a missing row."""
     _, jan, _ = _bindings_history(database_engine)
     rebuilder = DocumentBindingRebuilder(engine=database_engine)
-    assert rebuilder._verify_explicit(deployment_id=_DEPLOYMENT_ID)  # noqa: SLF001
-    assert rebuilder._verify_complete(deployment_id=_DEPLOYMENT_ID)  # noqa: SLF001
+    assert rebuilder._verify_explicit()  # noqa: SLF001
+    assert rebuilder._verify_complete()  # noqa: SLF001
     with database_engine.begin() as connection:
         connection.execute(
             text(
@@ -3161,8 +3075,8 @@ def test_verifiers_refuse_a_row_under_another_lemma(database_engine: Engine) -> 
             ),
             {"jan": jan},
         )
-    assert not rebuilder._verify_explicit(deployment_id=_DEPLOYMENT_ID)  # noqa: SLF001
-    assert not rebuilder._verify_complete(deployment_id=_DEPLOYMENT_ID)  # noqa: SLF001
+    assert not rebuilder._verify_explicit()  # noqa: SLF001
+    assert not rebuilder._verify_complete()  # noqa: SLF001
 
 
 def test_version_removal_rebuilds_bindings_and_keeps_the_conflict(
@@ -3360,11 +3274,11 @@ def _bind_explicitly(*, connection: Connection, lemma: str, entity_id: UUID) -> 
     """Give the test document an explicit binding row for ``lemma``."""
     connection.execute(
         text(
-            "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
+            "INSERT INTO document_entity_bindings (doc_id,"
             " canonical_lemma, entity_id, recorded_contract)"
-            " VALUES (:d, :doc, :lemma, :entity, 'explicit')"
+            " VALUES (:doc, :lemma, :entity, 'explicit')"
         ),
-        {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "lemma": lemma, "entity": entity_id},
+        {"doc": _DOC_ID, "lemma": lemma, "entity": entity_id},
     )
 
 
@@ -3374,7 +3288,6 @@ def _merge(
     """Merge ``absorbed`` into ``survivor`` as a reviewer would."""
     apply_merge(
         connection=connection,
-        deployment_id=_DEPLOYMENT_ID,
         survivor_id=survivor,
         absorbed_id=absorbed,
         trigger_lemmas=[lemma],
@@ -3455,10 +3368,10 @@ def test_an_unprofiled_default_keeps_the_profiled_entity_inside_the_cut(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:entity, :d, 'Alex Third', 'alex third')"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:entity, 'Alex Third', 'alex third')"
             ),
-            {"entity": unprofiled, "d": _DEPLOYMENT_ID},
+            {"entity": unprofiled},
         )
         _bind_explicitly(connection=connection, lemma="alex", entity_id=unprofiled)
     entities_before = _count(database_engine, "entities")
@@ -3570,14 +3483,13 @@ def test_a_separation_that_ends_during_t4_discards_the_outcome(
         )
         connection.execute(
             text(
-                "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
-                " canonical_lemma, entity_id) VALUES (:d, :doc, 'caroline', :entity)"
+                "INSERT INTO document_entity_bindings (doc_id,"
+                " canonical_lemma, entity_id) VALUES (:doc, 'caroline', :entity)"
             ),
-            {"d": _DEPLOYMENT_ID, "doc": _DOC_ID, "entity": other},
+            {"doc": _DOC_ID, "entity": other},
         )
         upsert_explicit_cannot_link_on(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             entity_a=caroline,
             entity_b=other,
             reason="keep_apart",

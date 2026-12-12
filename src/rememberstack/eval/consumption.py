@@ -54,7 +54,10 @@ S58_CANARIES: Final[tuple[dict[str, object], ...]] = (
 
 
 def seed_s58_canaries(*, engine: Engine, deployment_id: UUID) -> None:
-    """Insert or refresh the stable S58 retrieval canary for one deployment."""
+    """Insert or refresh the stable S58 retrieval canary for one deployment.
+
+    ``deployment_id`` only derives the canary ID, which keeps its stored value.
+    """
     with engine.begin() as connection:
         for canary in S58_CANARIES:
             connection.execute(
@@ -63,7 +66,6 @@ def seed_s58_canaries(*, engine: Engine, deployment_id: UUID) -> None:
                     "canary_id": uuid5(
                         _CANARY_NAMESPACE, f"{deployment_id}:{canary['description']}"
                     ),
-                    "deployment_id": deployment_id,
                     "description": canary["description"],
                     "input": canary["input"],
                     "expected": canary["expected"],
@@ -96,14 +98,13 @@ def make_s58_evaluator(
 def make_retrieval_evaluator(
     *,
     query_engine: QueryEngine,
-    deployment_id: UUID,
     model_provider: ModelProviderPort,
     model: str,
     skill: RenderedConsumptionSkill,
 ) -> CaseEvaluator:
     """Compose the walking-skeleton and S58 cases under one retrieval suite."""
     skeleton = make_skeleton_evaluator(
-        query_engine=query_engine, deployment_id=deployment_id
+        query_engine=query_engine, deployment_id=skill.deployment_id
     )
     s58 = make_s58_evaluator(model_provider=model_provider, model=model, skill=skill)
 
@@ -135,9 +136,9 @@ def _prompt(*, skill: RenderedConsumptionSkill, task: str) -> str:
 _INSERT_CANARY = text(
     """
     INSERT INTO canary_cases (
-        canary_id, deployment_id, suite, description, input, expected
+        canary_id, suite, description, input, expected
     ) VALUES (
-        :canary_id, :deployment_id, 'retrieval', :description, :input, :expected
+        :canary_id, 'retrieval', :description, :input, :expected
     )
     ON CONFLICT (canary_id) DO UPDATE
         SET description = EXCLUDED.description,

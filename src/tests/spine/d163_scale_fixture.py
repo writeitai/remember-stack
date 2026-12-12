@@ -65,15 +65,15 @@ def _expand_facts(
         connection.execute(
             text(f"""
                 WITH endpoints AS (
-                    INSERT INTO entities (entity_id, deployment_id, canonical_name, normalized_name)
-                    SELECT {endpoint}, seed.deployment_id, 'Scope target ' || n, 'scope target ' || n
+                    INSERT INTO entities (entity_id, canonical_name, normalized_name)
+                    SELECT {endpoint}, 'Scope target ' || n, 'scope target ' || n
                     FROM relations AS seed CROSS JOIN
                          generate_series(CAST(:first AS integer), CAST(:last AS integer)) AS series(n)
                     WHERE seed.relation_id=:seed
-                    RETURNING entity_id, deployment_id, canonical_name
+                    RETURNING entity_id, canonical_name
                 )
-                INSERT INTO documents (doc_id, deployment_id, source_kind, title, document_entity_id)
-                SELECT entity_id, deployment_id, 'upload', canonical_name, entity_id FROM endpoints
+                INSERT INTO documents (doc_id, source_kind, title, document_entity_id)
+                SELECT entity_id, 'upload', canonical_name, entity_id FROM endpoints
             """),
             bindings,
         )
@@ -124,13 +124,11 @@ def _expand_chunks(
         text("""
             SELECT ch.chunk_id
             FROM claims AS claim
-            JOIN chunk_claims AS occurrence
-              ON occurrence.deployment_id=claim.deployment_id AND occurrence.claim_id=claim.claim_id
+            JOIN chunk_claims AS occurrence ON occurrence.claim_id=claim.claim_id
             JOIN chunks AS ch
-              ON ch.deployment_id=occurrence.deployment_id AND ch.chunk_id=occurrence.chunk_id
-             AND ch.doc_id=claim.doc_id
+              ON ch.chunk_id=occurrence.chunk_id AND ch.doc_id=claim.doc_id
             JOIN document_versions AS version
-              ON version.deployment_id=ch.deployment_id AND version.version_id=ch.version_id
+              ON version.version_id=ch.version_id
              AND version.current_representation_id=ch.representation_id AND version.deleted_at IS NULL
             WHERE claim.claim_text=:claim_text
             ORDER BY ch.chunk_id LIMIT 1

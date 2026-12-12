@@ -311,6 +311,9 @@ class DocumentReferences:
         Raises ``DocumentNotFoundError`` for an absent or deleted lineage,
         ``ChunkNotFoundError`` for a chunk of no live version, and
         ``ValueError`` for a malformed cursor or one minted for another call.
+        ``deployment_id`` binds the cursor to this deployment (D154) and names
+        the D140 belief guard the first page pins its instant under; no row is
+        read by it.
         """
         scope_hash = _scope_hash(request=request, deployment_id=deployment_id)
         cursor = _decode_cursor(cursor=request.cursor, scope_hash=scope_hash)
@@ -328,7 +331,6 @@ class DocumentReferences:
         ) as connection:
             reader = _Reader(
                 connection=connection,
-                deployment_id=deployment_id,
                 believed_at=believed_at,
                 kinds=None if request.kinds is None else tuple(request.kinds),
             )
@@ -369,12 +371,10 @@ class _Reader:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         believed_at: datetime,
         kinds: tuple[str, ...] | None,
     ) -> None:
         self._connection = connection
-        self._deployment_id = deployment_id
         self._believed_at = believed_at
         self._kinds = None if kinds is None else list(kinds)
         self._scopes: dict[UUID, LineageScope] = {}
@@ -439,10 +439,7 @@ class _Reader:
         self, *, request: DocumentReferencesRequest, evaluated_at: datetime
     ) -> SourcePlan | DocumentReferencesTooBroad:
         chunk = (
-            self._connection.execute(
-                _SELECT_CHUNK,
-                {"deployment_id": self._deployment_id, "chunk_id": request.chunk_id},
-            )
+            self._connection.execute(_SELECT_CHUNK, {"chunk_id": request.chunk_id})
             .mappings()
             .first()
         )
@@ -479,11 +476,7 @@ class _Reader:
             if generation_id is None
             else self._connection.execute(
                 _SELECT_CHUNK_SECTION,
-                {
-                    "deployment_id": self._deployment_id,
-                    "generation_id": generation_id,
-                    "block": chunk["block_start"],
-                },
+                {"generation_id": generation_id, "block": chunk["block_start"]},
             )
             .mappings()
             .first()
@@ -494,11 +487,7 @@ class _Reader:
             sorted(
                 self._connection.execute(
                     _SELECT_SUBTREE_OF_SECTION,
-                    {
-                        "deployment_id": self._deployment_id,
-                        "generation_id": generation_id,
-                        "node_path": section["node_path"],
-                    },
+                    {"generation_id": generation_id, "node_path": section["node_path"]},
                 ).scalars()
             )
         )
@@ -516,11 +505,7 @@ class _Reader:
         return self._scopes
 
     def _load_scopes(self, *, doc_ids: Sequence[UUID]) -> dict[UUID, LineageScope]:
-        parameters = {
-            "deployment_id": self._deployment_id,
-            "doc_ids": list(doc_ids),
-            "believed_at": self._believed_at,
-        }
+        parameters = {"doc_ids": list(doc_ids), "believed_at": self._believed_at}
         lineages = {
             row["doc_id"]: row
             for row in self._connection.execute(_SELECT_LINEAGES, parameters).mappings()
@@ -583,11 +568,7 @@ class _Reader:
         found: dict[UUID, list[str]] = {}
         for row in self._connection.execute(
             _SELECT_SUBTREE_KEYS,
-            {
-                "deployment_id": self._deployment_id,
-                "generation_ids": generations,
-                "section_key": section_key,
-            },
+            {"generation_ids": generations, "section_key": section_key},
         ).mappings():
             found.setdefault(row["structure_generation_id"], []).append(
                 row["section_key"]
@@ -680,7 +661,6 @@ class _Reader:
             bound = tuple(UUID(part) for part in after.triple)
             inclusive = after.row is not None
         common = {
-            "deployment_id": self._deployment_id,
             "kinds": self._kinds,
             "after_doc": bound[0],
             "after_version": bound[1],
@@ -790,7 +770,6 @@ class _Reader:
         unindexed: frozenset[UUID] = frozenset()
         if probes:
             parameters = {
-                "deployment_id": self._deployment_id,
                 "generation_ids": [probe[0] for probe in probes],
                 "keys": [probe[1] for probe in probes],
             }
@@ -847,7 +826,6 @@ class _Reader:
         for row in self._connection.execute(
             _SELECT_FIRST_CHUNKS,
             {
-                "deployment_id": self._deployment_id,
                 "version_ids": [probe[0] for probe in ordered],
                 "representation_ids": [probe[1] for probe in ordered],
                 "blocks": [probe[2] for probe in ordered],
@@ -1167,8 +1145,7 @@ _SELECT_LINEAGES = text(
     SELECT doc_id, current_version_id, deleted_at IS NULL AS live,
            archived_at IS NOT NULL AS archived
     FROM documents
-    WHERE deployment_id = :deployment_id
-      AND doc_id = ANY(CAST(:doc_ids AS uuid[]))
+    WHERE doc_id = ANY(CAST(:doc_ids AS uuid[]))
     """
 )
 
@@ -1176,8 +1153,7 @@ _SELECT_MODES = text(
     """
     SELECT DISTINCT ON (doc_id) doc_id, event::text AS event
     FROM document_effective_time_events
-    WHERE deployment_id = :deployment_id
-      AND doc_id = ANY(CAST(:doc_ids AS uuid[]))
+    WHERE doc_id = ANY(CAST(:doc_ids AS uuid[]))
       AND event_at <= :believed_at
     ORDER BY doc_id, event_at DESC
     """
@@ -1195,8 +1171,7 @@ _SELECT_VERSIONS = text(
     FROM document_versions v
     LEFT JOIN document_representations r
       ON r.representation_id = v.current_representation_id
-    WHERE v.deployment_id = :deployment_id
-      AND v.doc_id = ANY(CAST(:doc_ids AS uuid[]))
+    WHERE v.doc_id = ANY(CAST(:doc_ids AS uuid[]))
       AND v.deleted_at IS NULL
       AND v.status::text <> 'deleted'
     """
@@ -1206,7 +1181,6 @@ _SELECT_INTERVALS = text(
     """
     SELECT doc_id, version_id, effective_from, effective_until, until_declared
     FROM memory_v1.effective_intervals(
-        CAST(:deployment_id AS uuid),
         CAST(:doc_ids AS uuid[]),
         CAST(:believed_at AS timestamptz)
     )
@@ -1222,21 +1196,17 @@ _SELECT_CHUNK = text(
     SELECT c.chunk_id, c.doc_id, c.version_id, c.block_start
     FROM chunks c
     JOIN document_versions v
-      ON v.deployment_id = c.deployment_id
-     AND v.version_id = c.version_id
+      ON v.version_id = c.version_id
      AND v.deleted_at IS NULL
      AND v.status = 'ready'
      AND v.current_representation_id = c.representation_id
     JOIN document_representations r
-      ON r.deployment_id = c.deployment_id
-     AND r.representation_id = c.representation_id
+      ON r.representation_id = c.representation_id
      AND r.status = 'ready'
     JOIN documents d
-      ON d.deployment_id = c.deployment_id
-     AND d.doc_id = c.doc_id
+      ON d.doc_id = c.doc_id
      AND d.deleted_at IS NULL
-    WHERE c.deployment_id = :deployment_id
-      AND c.chunk_id = :chunk_id
+    WHERE c.chunk_id = :chunk_id
     LIMIT 1
     """
 )
@@ -1245,8 +1215,7 @@ _SELECT_CHUNK_SECTION = text(
     """
     SELECT section_id, parent_section_id, node_path
     FROM document_sections
-    WHERE deployment_id = :deployment_id
-      AND structure_generation_id = :generation_id
+    WHERE structure_generation_id = :generation_id
       AND block_start <= :block
       AND block_end >= :block
     ORDER BY array_length(string_to_array(node_path, '.'), 1) DESC, node_path
@@ -1258,8 +1227,7 @@ _SELECT_SUBTREE_OF_SECTION = text(
     """
     SELECT section_key
     FROM document_sections
-    WHERE deployment_id = :deployment_id
-      AND structure_generation_id = :generation_id
+    WHERE structure_generation_id = :generation_id
       AND section_key IS NOT NULL
       AND (node_path = :node_path OR node_path LIKE :node_path || '.%')
     """
@@ -1270,12 +1238,10 @@ _SELECT_SUBTREE_KEYS = text(
     SELECT d.structure_generation_id, d.section_key
     FROM document_sections s
     JOIN document_sections d
-      ON d.deployment_id = s.deployment_id
-     AND d.structure_generation_id = s.structure_generation_id
+      ON d.structure_generation_id = s.structure_generation_id
      AND d.section_key IS NOT NULL
      AND (d.node_path = s.node_path OR d.node_path LIKE s.node_path || '.%')
-    WHERE s.deployment_id = :deployment_id
-      AND s.structure_generation_id = ANY(CAST(:generation_ids AS uuid[]))
+    WHERE s.structure_generation_id = ANY(CAST(:generation_ids AS uuid[]))
       AND s.section_key = :section_key
     """
 )
@@ -1288,8 +1254,7 @@ _CANDIDATE_COLUMNS = """
            x.to_source_ref, x.to_version_key, x.to_section_key, x.to_doc_id
     FROM document_crossrefs x
     JOIN document_reference_generations g
-      ON g.deployment_id = x.deployment_id
-     AND g.version_id = x.from_version_id
+      ON g.version_id = x.from_version_id
      AND g.generation_id = x.generation_id
      AND g.status = 'active'
 """
@@ -1302,8 +1267,7 @@ _KIND_FILTER = """
 _OUTGOING = (
     _CANDIDATE_COLUMNS
     + """
-    WHERE x.deployment_id = :deployment_id
-      AND x.from_version_id = ANY(CAST(:version_ids AS uuid[]))
+    WHERE x.from_version_id = ANY(CAST(:version_ids AS uuid[]))
       AND (NOT :keyed OR (x.from_version_id, x.from_section_key) IN (
           SELECT * FROM unnest(CAST(:key_versions AS uuid[]), CAST(:keys AS text[]))
       ))
@@ -1315,15 +1279,12 @@ _INCOMING = (
     _CANDIDATE_COLUMNS
     + """
     JOIN document_versions fv
-      ON fv.deployment_id = x.deployment_id
-     AND fv.version_id = x.from_version_id
+      ON fv.version_id = x.from_version_id
      AND fv.deleted_at IS NULL
     JOIN documents fd
-      ON fd.deployment_id = x.deployment_id
-     AND fd.doc_id = x.from_doc_id
+      ON fd.doc_id = x.from_doc_id
      AND fd.deleted_at IS NULL
-    WHERE x.deployment_id = :deployment_id
-      AND x.to_doc_id = :target_doc_id
+    WHERE x.to_doc_id = :target_doc_id
       AND (NOT :keyed OR x.to_section_key = ANY(CAST(:keys AS text[])))
 """
     + _KIND_FILTER
@@ -1353,8 +1314,7 @@ _SELECT_SECTIONS_BY_KEY = text(
     FROM unnest(CAST(:generation_ids AS uuid[]), CAST(:keys AS text[]))
         AS probe(structure_generation_id, section_key)
     JOIN document_sections s
-      ON s.deployment_id = :deployment_id
-     AND s.structure_generation_id = probe.structure_generation_id
+      ON s.structure_generation_id = probe.structure_generation_id
      AND s.section_key = probe.section_key
     """
 )
@@ -1363,8 +1323,7 @@ _SELECT_UNINDEXED = text(
     """
     SELECT DISTINCT structure_generation_id
     FROM document_sections
-    WHERE deployment_id = :deployment_id
-      AND structure_generation_id = ANY(CAST(:generation_ids AS uuid[]))
+    WHERE structure_generation_id = ANY(CAST(:generation_ids AS uuid[]))
       AND own_content_hash IS NULL
     """
 )
@@ -1384,7 +1343,6 @@ _SELECT_FIRST_CHUNKS = text(
         (c.span_kind = 'whole' AND c.block_start <= probe.block AND probe.block <= c.block_end)
         OR (c.span_kind = 'split' AND c.char_start <= probe.char_start AND probe.char_start < c.char_end)
      )
-    WHERE c.deployment_id = :deployment_id
     ORDER BY c.version_id, c.ordinal, c.chunk_id
     """
 )

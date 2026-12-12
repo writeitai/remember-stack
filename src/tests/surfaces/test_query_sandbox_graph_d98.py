@@ -1,7 +1,5 @@
 """Pure acceptance proofs for the D98 open-query graph boundary."""
 
-from uuid import UUID
-
 import pytest
 
 from rememberstack.surfaces.query_sandbox.errors import QueryErrorCode
@@ -10,16 +8,10 @@ from rememberstack.surfaces.query_sandbox.executor import _consume_graph_carrier
 from rememberstack.surfaces.query_sandbox.executor import (
     _effective_statement_timeout_ms,
 )
-from rememberstack.surfaces.query_sandbox.executor import (
-    _graph_deployment_binding_is_valid,
-)
 from rememberstack.surfaces.query_sandbox.executor import _graph_truncation_disclosure
 from rememberstack.surfaces.query_sandbox.executor import _is_graph_clock_error
 from rememberstack.surfaces.query_sandbox.grammar import validate_sql
 from rememberstack.surfaces.query_sandbox.result import ResultColumn
-
-_DEPLOYMENT = UUID("11111111-1111-1111-1111-111111111111")
-_OTHER = UUID("22222222-2222-2222-2222-222222222222")
 
 
 def _status(
@@ -74,9 +66,9 @@ def test_pg18_parser_gate_rejects_pg19_pgq_and_builtins(sql: str) -> None:
 def test_graph_rewrite_preserves_status_over_filtered_and_aggregate_results() -> None:
     """Every graph call carries terminal status outside caller relational shape."""
     for sql in (
-        "SELECT hops FROM graph_path($1::uuid, $2::uuid, $3::uuid, 4) WHERE false",
-        "SELECT count(*) FROM graph_path($1::uuid, $2::uuid, $3::uuid, 4)",
-        "SELECT p.hops FROM graph_path($1::uuid, $2::uuid, $3::uuid, 4) p "
+        "SELECT hops FROM graph_path($1::uuid, $2::uuid, 4) WHERE false",
+        "SELECT count(*) FROM graph_path($1::uuid, $2::uuid, 4)",
+        "SELECT p.hops FROM graph_path($1::uuid, $2::uuid, 4) p "
         "JOIN facts_current f ON false",
     ):
         validated = validate_sql(sql)
@@ -137,9 +129,9 @@ def test_graph_carrier_returns_status_only_and_rejects_invalid_reason() -> None:
 def test_multiple_graph_statuses_keep_ast_ordinals_and_individual_warnings() -> None:
     """Mixed SRFs retain graph ordinals and first-cap aggregate semantics."""
     validated = validate_sql(
-        "SELECT n.hops, p.hops FROM semantic_claims($2, 5) AS s "
-        "CROSS JOIN graph_neighborhood($1::uuid, $3::uuid, 2) AS n "
-        "CROSS JOIN graph_path($1::uuid, $3::uuid, $4::uuid, 4) AS p"
+        "SELECT n.hops, p.hops FROM semantic_claims($1, 5) AS s "
+        "CROSS JOIN graph_neighborhood($2::uuid, 2) AS n "
+        "CROSS JOIN graph_path($2::uuid, $3::uuid, 4) AS p"
     )
     assert tuple(binding[1] for binding in validated.srf_bindings) == (
         "graph_path",
@@ -178,20 +170,8 @@ def test_multiple_graph_statuses_keep_ast_ordinals_and_individual_warnings() -> 
     )
 
 
-def test_graph_binding_timeout_and_clock_error_are_exact() -> None:
-    """Deployment binding and error/timeout handling cannot widen by tier."""
-    validated = validate_sql(
-        "SELECT hops FROM graph_path($1::uuid, $2::uuid, $3::uuid, 4)"
-    )
-    parameters = (_DEPLOYMENT, _OTHER, UUID(int=3))
-    assert _graph_deployment_binding_is_valid(
-        bindings=validated.srf_bindings,
-        parameters=parameters,
-        deployment_id=_DEPLOYMENT,
-    )
-    assert not _graph_deployment_binding_is_valid(
-        bindings=validated.srf_bindings, parameters=parameters, deployment_id=_OTHER
-    )
+def test_graph_timeout_and_clock_error_are_exact() -> None:
+    """Graph error/timeout handling cannot widen by tier."""
     assert (
         _effective_statement_timeout_ms(
             uses_graph_helper=True, requested_timeout_ms=60_000

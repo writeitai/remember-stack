@@ -54,7 +54,6 @@ def test_fanout_and_barrier_pin_extractor_version() -> None:
         str(work_ledger._BARRIER_READY_CLAIMS),
     ):
         assert "cl.extractor_version = :extractor_version" in sql
-        assert "c.deployment_id = :deployment_id" in sql
         assert "c.version_id = :version_id" in sql
         # D56 occurrence map, not origin claims.chunk_id alone.
         assert "chunk_claims" in sql
@@ -82,7 +81,6 @@ def test_claim_normalize_requires_extractor_version_pin() -> None:
                 "claim_for_normalization": staticmethod(
                     lambda **kwargs: ClaimForNormalization(
                         claim_id=claim_id,
-                        deployment_id=uuid4(),
                         doc_id=uuid4(),
                         chunk_id=uuid4(),
                         claim_text="x",
@@ -107,10 +105,10 @@ def test_claim_normalize_requires_extractor_version_pin() -> None:
         model_provider=FakeModelProvider(generate_payload={}),
         settings=E3Settings(normalize_model="test"),
         chunker_version="test-chunker",
+        deployment_id=uuid4(),
     )
     work = ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=uuid4(),
         target_kind=ProcessingTarget.CLAIM,
         target_id=claim_id,
         stage=PipelineStage.NORMALIZE_RELATIONS,
@@ -175,12 +173,12 @@ def test_cycle_wait_blocks_on_missing_entity_obs_flush_units() -> None:
     assert "entity-fanout" in sql
     assert "w.status IS NULL OR w.status <> 'succeeded'" in sql
     # SQLAlchemy text() scans comments and quoted literals for :binds.
-    # Keep only the deployment_id parameter so cycles_ready_to_finalize works.
-    assert set(lifecycle._SELECT_READY_CYCLES._bindparams.keys()) == {"deployment_id"}
+    # Keep it parameter-free so cycles_ready_to_finalize works.
+    assert set(lifecycle._SELECT_READY_CYCLES._bindparams.keys()) == set()
 
 
 def test_claim_handler_rejects_coordinate_mismatches() -> None:
-    """Cross-tenant / wrong version / wrong extractor pins are non-retryable."""
+    """Wrong document / version / extractor pins are non-retryable."""
     from rememberstack.model import NonRetryableHandlerError
 
     claim_id = uuid4()
@@ -188,10 +186,8 @@ def test_claim_handler_rejects_coordinate_mismatches() -> None:
     representation_id = uuid4()
     doc_id = uuid4()
     chunk_id = uuid4()
-    deployment_id = uuid4()
     claim = ClaimForNormalization(
         claim_id=claim_id,
-        deployment_id=deployment_id,
         doc_id=doc_id,
         chunk_id=chunk_id,
         claim_text="x",
@@ -234,6 +230,7 @@ def test_claim_handler_rejects_coordinate_mismatches() -> None:
         model_provider=FakeModelProvider(generate_payload={}),
         settings=E3Settings(normalize_model="test"),
         chunker_version="test-chunker",
+        deployment_id=uuid4(),
     )
 
     def _work(**payload_overrides: object) -> ClaimedWork:
@@ -248,7 +245,6 @@ def test_claim_handler_rejects_coordinate_mismatches() -> None:
         payload.update(payload_overrides)
         return ClaimedWork(
             processing_id=uuid4(),
-            deployment_id=deployment_id,
             target_kind=ProcessingTarget.CLAIM,
             target_id=claim_id,
             stage=PipelineStage.NORMALIZE_RELATIONS,
@@ -301,11 +297,9 @@ def test_handle_claim_grain_returns_barrier() -> None:
     representation_id = uuid4()
     doc_id = uuid4()
     chunk_id = uuid4()
-    deployment_id = uuid4()
 
     claim = ClaimForNormalization(
         claim_id=claim_id,
-        deployment_id=deployment_id,
         doc_id=doc_id,
         chunk_id=chunk_id,
         claim_text="Acme hired Bob.",
@@ -404,10 +398,10 @@ def test_handle_claim_grain_returns_barrier() -> None:
         model_provider=provider,
         settings=E3Settings(normalize_model="test"),
         chunker_version="test-chunker",
+        deployment_id=uuid4(),
     )
     work = ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=deployment_id,
         target_kind=ProcessingTarget.CLAIM,
         target_id=claim_id,
         stage=PipelineStage.NORMALIZE_RELATIONS,

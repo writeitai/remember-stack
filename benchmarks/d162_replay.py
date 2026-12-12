@@ -119,7 +119,6 @@ def _replay_claim_embeddings(
         by_model[row["embedding_model"]].append(
             P1ClaimRow(
                 claim_id=row["claim_id"],
-                deployment_id=row["deployment_id"],
                 doc_id=row["doc_id"],
                 chunk_id=row["chunk_id"],
                 text=row["claim_text"],
@@ -283,7 +282,6 @@ def _work(
 ) -> ClaimedWork:
     return ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=source["deployment_id"],
         target_kind=ProcessingTarget.CHUNK
         if is_chunk
         else ProcessingTarget.DOCUMENT_VERSION,
@@ -320,7 +318,7 @@ def replay(
     current = _rows(
         baseline,
         """
-        SELECT DISTINCT r.representation_id, r.deployment_id, v.version_id, v.content_hash,
+        SELECT DISTINCT r.representation_id, v.version_id, v.content_hash,
                         v.ingested_at, v.version_no
         FROM chunks c JOIN document_representations r USING (representation_id)
         JOIN document_versions v ON v.version_id=r.version_id
@@ -371,7 +369,7 @@ def replay(
     claim_rows = _rows(
         baseline,
         """
-        SELECT claim_id, deployment_id, doc_id, chunk_id, char_start, char_end,
+        SELECT claim_id, doc_id, chunk_id, char_start, char_end,
                claim_text, is_current_testimony, is_attributed, embedding_model,
                embedding::text AS vector
         FROM claims WHERE chunk_id=ANY(:chunk_ids) ORDER BY claim_id
@@ -445,8 +443,8 @@ def replay(
         }
         connection.execute(
             text(f"""
-            DELETE FROM cost_ledger WHERE (deployment_id,processing_id) IN (
-                SELECT deployment_id,processing_id FROM processing_state {work_predicate}
+            DELETE FROM cost_ledger WHERE processing_id IN (
+                SELECT processing_id FROM processing_state {work_predicate}
             )
         """),
             work_params,

@@ -1914,13 +1914,11 @@ def test_answer_refuses_extra_live_documents_before_model_calls(
                 if document_checks <= 2
                 else [
                     [
-                        "57000000-0000-0000-0000-000000000001",
                         f"{DATASET_COMMIT}/conv-test/D1",
                         "57000000-0000-0000-0000-000000000002",
                         "57000000-0000-0000-0000-000000000003",
                     ],
                     [
-                        "57000000-0000-0000-0000-000000000001",
                         "unrelated/extra/document",
                         "57000000-0000-0000-0000-000000000004",
                         "57000000-0000-0000-0000-000000000005",
@@ -1980,7 +1978,6 @@ def test_ingest_attestation_uses_visible_version_before_readiness() -> None:
             json=_query_result_payload(
                 rows=[
                     [
-                        "57000000-0000-0000-0000-000000000001",
                         f"{DATASET_COMMIT}/conv-test/D1",
                         "57000000-0000-0000-0000-000000000002",
                         "57000000-0000-0000-0000-000000000003",
@@ -2016,7 +2013,7 @@ def test_ingest_attestation_uses_visible_version_before_readiness() -> None:
         raw_client.close()
 
     assert "JOIN document_versions_visible AS v" in captured_sql
-    assert "v.deployment_id = d.deployment_id" in captured_sql
+    assert "deployment_id" not in captured_sql
     assert "v.doc_id = d.doc_id" in captured_sql
     assert "current_version_id" not in captured_sql
 
@@ -2969,7 +2966,6 @@ def _run_transport(request: httpx.Request) -> httpx.Response:
             if body["max_rows"] == 1
             else [
                 [
-                    "57000000-0000-0000-0000-000000000001",
                     f"{DATASET_COMMIT}/conv-test/D1",
                     "57000000-0000-0000-0000-000000000002",
                     "57000000-0000-0000-0000-000000000003",
@@ -3133,7 +3129,7 @@ def test_partial_ingest_resumes_only_from_exact_checkpointed_versions(
             return httpx.Response(
                 200,
                 json=_query_result_payload(
-                    rows=sorted(live, key=lambda row: (row[1], row[2]))
+                    rows=sorted(live, key=lambda row: (row[0], row[1]))
                 ),
             )
         if request.method == "POST" and request.url.path == "/ingest":
@@ -3144,7 +3140,7 @@ def test_partial_ingest_resumes_only_from_exact_checkpointed_versions(
             doc_id = UUID(f"57000000-0000-0000-0000-{ordinal * 2:012d}")
             version_id = UUID(f"57000000-0000-0000-0000-{ordinal * 2 + 1:012d}")
             source_ref = request.url.params["source_ref"]
-            live.append([str(deployment_id), source_ref, str(doc_id), str(version_id)])
+            live.append([source_ref, str(doc_id), str(version_id)])
             return httpx.Response(
                 200,
                 json={
@@ -3474,7 +3470,6 @@ def test_answer_refuses_changed_version_under_the_same_source_ref(
                     json=_query_result_payload(
                         rows=[
                             [
-                                "57000000-0000-0000-0000-000000000001",
                                 f"{DATASET_COMMIT}/conv-test/D1",
                                 "57000000-0000-0000-0000-000000000002",
                                 "57000000-0000-0000-0000-000000000099",

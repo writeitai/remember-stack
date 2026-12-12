@@ -196,6 +196,8 @@ def seed_synthetic_golden_pairs(*, engine: Engine, deployment_id: UUID) -> None:
     These bootstrap the machinery and the Czech slice; real deployments grow
     the set through human adjudication (WP-0.6 tooling) — synthetic pairs
     stay marked `is_synthetic` so measured curves can be stratified.
+    ``deployment_id`` only derives the pair IDs, which keep their stored
+    values (D182).
     """
     with engine.begin() as connection:
         for pair in SYNTHETIC_GOLDEN_PAIRS:
@@ -206,7 +208,6 @@ def seed_synthetic_golden_pairs(*, engine: Engine, deployment_id: UUID) -> None:
                         _PAIR_NAMESPACE,
                         f"{deployment_id}:{pair['surface_a']}|{pair['surface_b']}",
                     ),
-                    "deployment_id": deployment_id,
                     **pair,
                 },
             )
@@ -219,7 +220,6 @@ def run_resolution_suite(
     system_one: SystemOnePort,
     t4_model: str,
     t4_match_accept: float,
-    deployment_id: UUID,
     component_version: str,
 ) -> ResolutionSuiteReport:
     """Judge every golden pair, record curves + the run, return the report.
@@ -235,11 +235,7 @@ def run_resolution_suite(
     for D22 and the run is recorded in eval_runs.
     """
     with engine.connect() as connection:
-        pairs = (
-            connection.execute(_SELECT_PAIRS, {"deployment_id": deployment_id})
-            .mappings()
-            .all()
-        )
+        pairs = connection.execute(_SELECT_PAIRS).mappings().all()
     global_counts = _empty_counts()
     same_lemma_negative_counts = _empty_counts()
     numbered_negative_counts = _empty_counts()
@@ -310,7 +306,6 @@ def run_resolution_suite(
             _RECORD_RUN,
             {
                 "eval_run_id": uuid4(),
-                "deployment_id": deployment_id,
                 "component_version": component_version,
                 "metrics": {
                     "t4_match_accept": t4_match_accept,
@@ -326,7 +321,6 @@ def run_resolution_suite(
         resolver_record = connection.execute(
             _RECORD_CURVES,
             {
-                "deployment_id": deployment_id,
                 "resolver_version": component_version,
                 "notes": {
                     "t4_match_accept": t4_match_accept,
@@ -340,8 +334,7 @@ def run_resolution_suite(
         if resolver_record.rowcount != 1:
             raise ResolutionSuiteRecordError(
                 "resolution suite result was not recorded: resolver version "
-                f"{component_version!r} is not registered for deployment "
-                f"{deployment_id}"
+                f"{component_version!r} is not registered"
             )
     return {
         "t4_match_accept": t4_match_accept,
@@ -427,11 +420,11 @@ def _ratio(numerator: int, denominator: int) -> float | None:
 _UPSERT_PAIR = text(
     """
     INSERT INTO golden_pairs (
-        pair_id, deployment_id, surface_a, surface_b,
+        pair_id, surface_a, surface_b,
         context_a, context_b, label, hardness, expected_blocking_tier,
         is_synthetic, adjudicated_by
     ) VALUES (
-        :pair_id, :deployment_id, :surface_a, :surface_b,
+        :pair_id, :surface_a, :surface_b,
         :context_a, :context_b, :label, :hardness, :expected_blocking_tier,
         true, 'synthetic-starter'
     )
@@ -449,7 +442,6 @@ _SELECT_PAIRS = text(
     SELECT surface_a, surface_b, context_a, context_b, label,
            expected_blocking_tier
     FROM golden_pairs
-    WHERE deployment_id = :deployment_id
     ORDER BY pair_id
     """
 )
@@ -457,10 +449,9 @@ _SELECT_PAIRS = text(
 _RECORD_RUN = text(
     """
     INSERT INTO eval_runs (
-        eval_run_id, deployment_id, suite, component_version, metrics, passed
+        eval_run_id, suite, component_version, metrics, passed
     ) VALUES (
-        :eval_run_id, :deployment_id, 'resolution', :component_version,
-        :metrics, :passed
+        :eval_run_id, 'resolution', :component_version, :metrics, :passed
     )
     """
 ).bindparams(bindparam("metrics", type_=JSON))
@@ -469,7 +460,6 @@ _RECORD_CURVES = text(
     """
     UPDATE resolver_versions
     SET notes = CAST(:notes AS jsonb)::text
-    WHERE deployment_id = :deployment_id
-      AND resolver_version = :resolver_version
+    WHERE resolver_version = :resolver_version
     """
 ).bindparams(bindparam("notes", type_=JSON))

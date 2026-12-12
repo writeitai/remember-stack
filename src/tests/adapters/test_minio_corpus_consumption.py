@@ -47,14 +47,9 @@ def _names(database, source):
     with database.begin() as connection:
         connection.execute(
             text("""INSERT INTO document_names
-            (deployment_id, version_id, observed_at, file_name, name_text, origin)
-            VALUES (:d, :v, clock_timestamp(), 'report.pdf', 'report.pdf', 'ingest')"""),
-            {
-                "id": uuid4(),
-                "d": source.deployment_id,
-                "doc": source.doc_id,
-                "v": source.version_id,
-            },
+            (version_id, observed_at, file_name, name_text, origin)
+            VALUES (:v, clock_timestamp(), 'report.pdf', 'report.pdf', 'ingest')"""),
+            {"id": uuid4(), "doc": source.doc_id, "v": source.version_id},
         )
 
 
@@ -68,7 +63,7 @@ def consumer(publication: Publication, tmp_path: Path):
     state = publication
     _names(state.engine, state.source)
     profile = SelfHostProfile(
-        settings=SelfHostSettings(deployment_id=state.source.deployment_id),
+        settings=SelfHostSettings(deployment_id=state.deployment_id),
         engine=state.engine,
         raw_store=state.raw,
         artifact_store=state.artifacts,
@@ -385,9 +380,7 @@ def test_navigation_to_originals_and_derivatives_and_suffix_moves(
     state = publication
     client, _ = consumer
     ProcessingLayerCatalog(engine=state.engine).reconcile_settings(
-        deployment_id=state.source.deployment_id,
-        claims_enabled=claims,
-        facts_enabled=facts,
+        claims_enabled=claims, facts_enabled=facts
     )
     state.publish()
     root = tmp_path / "mount"

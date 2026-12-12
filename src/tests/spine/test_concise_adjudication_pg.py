@@ -45,6 +45,24 @@ def database_engine() -> Iterator[Engine]:
         engine.dispose()
 
 
+@pytest.fixture(autouse=True)
+def empty_database(database_engine: Engine) -> None:
+    """Empty every table so each proof's ``WriterCase`` bootstraps the one deployment.
+
+    Since D182 a database holds at most one deployment.
+    """
+    with database_engine.begin() as connection:
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')"
+                " FROM pg_tables WHERE schemaname = 'public'"
+                " AND tablename NOT IN ('alembic_version',"
+                " 'part_config', 'part_config_sub')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables}"))
+
+
 def _writer(
     engine: Engine, answer: Callable[[Mapping[str, Any]], dict[str, Any]]
 ) -> FactAdjudicator:
@@ -100,7 +118,7 @@ def test_unknown_handle_retries_same_attempt(database_engine: Engine) -> None:
         return fact_choices(match="F99" if calls["n"] == 1 else "F1")
 
     writer = _writer(database_engine, answer)
-    prepared = writer.prepare(deployment_id=case.dep, subject_entity_id=case.subject)
+    prepared = writer.prepare(subject_entity_id=case.subject)
     assert prepared is not None and prepared.decision is None
     with pytest.raises(ProviderInvalidResponseError, match="unrecognized match handle"):
         writer.drain(
@@ -110,10 +128,7 @@ def test_unknown_handle_retries_same_attempt(database_engine: Engine) -> None:
             call_key="test",
         )
     assert calls["n"] == 1
-    assert (
-        writer.prepare(deployment_id=case.dep, subject_entity_id=case.subject)
-        == prepared
-    )
+    assert writer.prepare(subject_entity_id=case.subject) == prepared
     drained = writer.drain(
         deployment_id=case.dep,
         subject_entity_id=case.subject,
@@ -161,9 +176,7 @@ def test_support_move_uses_typed_names(database_engine: Engine) -> None:
     case.stage(day=12)
 
     # The canonical writer can apply an explicit multi-fact support move.
-    prepared = case.writer.prepare(
-        deployment_id=case.dep, subject_entity_id=case.subject
-    )
+    prepared = case.writer.prepare(subject_entity_id=case.subject)
     assert prepared is not None and prepared.decision is None
     payload, mapping = project_concise_inputs(snapshot=prepared.inputs)
     later_claim = max(
@@ -195,16 +208,11 @@ def test_support_move_uses_typed_names(database_engine: Engine) -> None:
         ),
         mapping=mapping,
     )
-    assert case.catalog.publish_decision(
-        deployment_id=case.dep, prepared=prepared, decision=decision
-    )
+    assert case.catalog.publish_decision(prepared=prepared, decision=decision)
     case.apply(app=prepared.application_id)
     with database_engine.connect() as connection:
         rows = connection.execute(
-            text(
-                "SELECT observation_id,evidence_count FROM observations WHERE deployment_id=:dep"
-            ),
-            {"dep": case.dep},
+            text("SELECT observation_id,evidence_count FROM observations")
         ).all()
     assert len(rows) == 3
     assert all(row[1] == 1 for row in rows)
@@ -217,9 +225,7 @@ def test_deleted_source_cannot_publish_translated_decision(
     case = WriterCase(engine=database_engine)
     case.first()
     claim, _app = case.stage(day=12)
-    prepared = case.writer.prepare(
-        deployment_id=case.dep, subject_entity_id=case.subject
-    )
+    prepared = case.writer.prepare(subject_entity_id=case.subject)
     assert prepared is not None and prepared.decision is None
     _presentation, mapping = project_concise_inputs(snapshot=prepared.inputs)
     decision = translate_prompt_decision(
@@ -230,9 +236,7 @@ def test_deleted_source_cannot_publish_translated_decision(
     )
     with database_engine.begin() as connection:
         connection.execute(text("DELETE FROM claims WHERE claim_id=:id"), {"id": claim})
-    assert not case.catalog.publish_decision(
-        deployment_id=case.dep, prepared=prepared, decision=decision
-    )
+    assert not case.catalog.publish_decision(prepared=prepared, decision=decision)
 
 
 def test_stale_attempt_is_rejected_by_cas_not_f1_spelling(
@@ -242,7 +246,7 @@ def test_stale_attempt_is_rejected_by_cas_not_f1_spelling(
     case = WriterCase(engine=database_engine)
     first_claim, _, fact = case.first()
     case.stage(day=12)
-    first = case.writer.prepare(deployment_id=case.dep, subject_entity_id=case.subject)
+    first = case.writer.prepare(subject_entity_id=case.subject)
     assert first is not None and first.decision is None
     _presentation, first_mapping = project_concise_inputs(snapshot=first.inputs)
     stale = translate_prompt_decision(
@@ -257,12 +261,10 @@ def test_stale_attempt_is_rejected_by_cas_not_f1_spelling(
             text("UPDATE claims SET is_current_testimony=false WHERE claim_id=:id"),
             {"id": first_claim},
         )
-    second = case.writer.prepare(deployment_id=case.dep, subject_entity_id=case.subject)
+    second = case.writer.prepare(subject_entity_id=case.subject)
     assert second is not None
     assert second.attempt_id != first.attempt_id
-    assert not case.catalog.publish_decision(
-        deployment_id=case.dep, prepared=first, decision=stale
-    )
+    assert not case.catalog.publish_decision(prepared=first, decision=stale)
     _presentation, second_mapping = project_concise_inputs(snapshot=second.inputs)
     later = translate_prompt_decision(
         response=PromptFactDecision.model_validate(
@@ -271,9 +273,7 @@ def test_stale_attempt_is_rejected_by_cas_not_f1_spelling(
         mapping=second_mapping,
     )
     assert later.target.fact_id == fact
-    assert case.catalog.publish_decision(
-        deployment_id=case.dep, prepared=second, decision=later
-    )
+    assert case.catalog.publish_decision(prepared=second, decision=later)
 
 
 def test_unhydrated_window_witness_is_named_but_not_citable(
@@ -292,9 +292,7 @@ def test_unhydrated_window_witness_is_named_but_not_citable(
             ),
             {"id": fact, "ghost": ghost},
         )
-    prepared = case.writer.prepare(
-        deployment_id=case.dep, subject_entity_id=case.subject
-    )
+    prepared = case.writer.prepare(subject_entity_id=case.subject)
     assert prepared is not None
     presentation, mapping = project_concise_inputs(snapshot=prepared.inputs)
     fact_row = presentation["facts"][0]

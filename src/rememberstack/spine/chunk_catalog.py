@@ -105,7 +105,6 @@ class ChunkCatalog:
         legacy_exactness: dict[UUID, bool] = {}
         if version_date is not None and not has_split and identities:
             params = _text_origin_params(
-                deployment_id=source.deployment_id,
                 doc_id=source.doc_id,
                 version_id=source.version_id,
                 reuse_identity_hashes=identities,
@@ -125,10 +124,7 @@ class ChunkCatalog:
 
             with read_committed(self._engine) as connection:
                 lock_chunk_lineage(
-                    connection=connection,
-                    deployment_id=source.deployment_id,
-                    doc_id=source.doc_id,
-                    exclusive=True,
+                    connection=connection, doc_id=source.doc_id, exclusive=True
                 )
                 if (
                     connection.execute(
@@ -213,7 +209,6 @@ class ChunkCatalog:
     def text_origin_matches(
         self,
         *,
-        deployment_id: UUID,
         doc_id: UUID,
         version_id: UUID,
         reuse_identity_hashes: tuple[str, ...],
@@ -232,7 +227,6 @@ class ChunkCatalog:
             matches, _ = _text_origin_matches_on(
                 connection=connection,
                 params=_text_origin_params(
-                    deployment_id=deployment_id,
                     doc_id=doc_id,
                     version_id=version_id,
                     reuse_identity_hashes=reuse_identity_hashes,
@@ -346,7 +340,6 @@ class ChunkCatalog:
             rows = connection.execute(
                 _SELECT_CITED_SPLIT_WINDOWS,
                 {
-                    "deployment_id": source.deployment_id,
                     "version_id": source.version_id,
                     "representation_id": source.representation_id,
                     "chunker_version": chunker_version,
@@ -369,16 +362,12 @@ class ChunkCatalog:
         active = candidates[0].update
         with read_committed(self._engine) as connection:
             lock_chunk_lineage(
-                connection=connection,
-                deployment_id=source.deployment_id,
-                doc_id=source.doc_id,
-                exclusive=False,
+                connection=connection, doc_id=source.doc_id, exclusive=False
             )
             complete = set(
                 connection.execute(
                     _SELECT_STAMPED_EMBEDDINGS,
                     {
-                        "deployment_id": source.deployment_id,
                         "policy_generation": active.policy_generation,
                         "embedding_version": active.embedding_version,
                         "chunk_ids": [item.update.chunk_id for item in candidates],
@@ -407,7 +396,6 @@ class ChunkCatalog:
                 inserted = connection.execute(
                     _COPY_EMBEDDING,
                     {
-                        "deployment_id": source.deployment_id,
                         "donor": donor,
                         "target": update.chunk_id,
                         "search_text": candidate.body,
@@ -436,7 +424,6 @@ class ChunkCatalog:
         rows = connection.execute(
             _SELECT_CARRY_FORWARD,
             {
-                "deployment_id": source.deployment_id,
                 "doc_id": source.doc_id,
                 "version_id": source.version_id,
                 "policy_generation": active.policy_generation,
@@ -475,7 +462,7 @@ def _normalize_chunk_embed_row(row: dict) -> dict:
 
 _SELECT_CHUNK_SOURCE = text(
     """
-    SELECT r.deployment_id, v.doc_id, r.version_id, r.representation_id,
+    SELECT v.doc_id, r.version_id, r.representation_id,
            r.markdown_uri, r.blocks_uri, r.conversion_uri, r.route, d.title,
            -- D134: the name and title recorded for THIS version (a rename
            -- is a new version with a new file name); the lineage title
@@ -488,8 +475,7 @@ _SELECT_CHUNK_SOURCE = text(
     FROM document_representations r
     JOIN document_versions v ON v.version_id = r.version_id
     JOIN documents d ON d.doc_id = v.doc_id
-    LEFT JOIN document_metadata m
-      ON m.deployment_id = v.deployment_id AND m.version_id = v.version_id
+    LEFT JOIN document_metadata m ON m.version_id = v.version_id
     WHERE r.representation_id = :representation_id
     """
 )
@@ -519,13 +505,13 @@ _SELECT_EXISTING_CHUNKS = text(
 _INSERT_CHUNK = text(
     """
     INSERT INTO chunks (
-        chunk_id, deployment_id, doc_id, version_id, representation_id,
+        chunk_id, doc_id, version_id, representation_id,
         section_id, ordinal, block_start, block_end, chunk_content_hash,
         extraction_input_hash, char_start, char_end, token_count,
         chunker_version, extraction_eligible, extraction_eligibility_version,
         reuse_identity_hash, text_origin_at, span_kind
     ) VALUES (
-        :chunk_id, :deployment_id, :doc_id, :version_id, :representation_id,
+        :chunk_id, :doc_id, :version_id, :representation_id,
         :section_id, :ordinal, :block_start, :block_end, :chunk_content_hash,
         :extraction_input_hash, :char_start, :char_end, :token_count,
         :chunker_version, :extraction_eligible, :extraction_eligibility_version,
@@ -538,14 +524,12 @@ _INSERT_CHUNK = text(
 
 def _text_origin_params(
     *,
-    deployment_id: UUID,
     doc_id: UUID,
     version_id: UUID,
     reuse_identity_hashes: tuple[str, ...],
     not_after: datetime,
 ) -> dict[str, object]:
     return {
-        "deployment_id": deployment_id,
         "doc_id": doc_id,
         "version_id": version_id,
         "hashes": list(dict.fromkeys(reuse_identity_hashes)),
@@ -600,8 +584,7 @@ _TEXT_ORIGIN_CANDIDATES = f"""
     FROM chunks c
     JOIN document_versions v ON v.version_id = c.version_id
     JOIN document_representations r ON r.representation_id = c.representation_id
-    WHERE c.deployment_id = :deployment_id
-      AND c.doc_id = :doc_id
+    WHERE c.doc_id = :doc_id
       AND c.reuse_identity_hash = ANY(:hashes)
       AND c.text_origin_at IS NOT NULL
       AND c.text_origin_at <= :not_after
@@ -755,9 +738,8 @@ _SELECT_STAMPED_EMBEDDINGS = text("""
     FROM unnest(CAST(:chunk_ids AS uuid[]), CAST(:input_hashes AS text[]))
          AS expected(chunk_id, embedding_text_hash)
     JOIN chunks c ON c.chunk_id = expected.chunk_id
-    JOIN chunk_search p ON p.deployment_id = c.deployment_id AND p.chunk_id = c.chunk_id
-    WHERE c.deployment_id = :deployment_id
-      AND c.embedding_ref NOT LIKE 'skip:%'
+    JOIN chunk_search p ON p.chunk_id = c.chunk_id
+    WHERE c.embedding_ref NOT LIKE 'skip:%'
       AND c.policy_generation = :policy_generation
       AND c.embedding_version = :embedding_version
       AND c.embedding_text_hash = expected.embedding_text_hash
@@ -778,7 +760,6 @@ _SELECT_CARRY_FORWARD = text(
       (c.chunk_content_hash, c.embedding_text_hash) IN (
         SELECT * FROM unnest(CAST(:content_hashes AS text[]), CAST(:input_hashes AS text[]))
       )
-      AND c.deployment_id = :deployment_id
       AND c.doc_id = :doc_id
       AND cv.version_no <= (SELECT version_no FROM document_versions
                            WHERE version_id = :version_id)
@@ -795,17 +776,17 @@ _SELECT_CARRY_FORWARD = text(
 
 _COPY_EMBEDDING = text("""
     INSERT INTO chunk_search (
-        deployment_id, chunk_id, search_text, embedding, embedding_model,
+        chunk_id, search_text, embedding, embedding_model,
         embedding_input_policy_version, embedding_text_hash
     )
-    SELECT deployment_id, :target, :search_text, embedding, embedding_model,
+    SELECT :target, :search_text, embedding, embedding_model,
            embedding_input_policy_version, embedding_text_hash
     FROM chunk_search
-    WHERE deployment_id=:deployment_id AND chunk_id=:donor AND embedding IS NOT NULL
+    WHERE chunk_id=:donor AND embedding IS NOT NULL
       AND (NOT :require_nonzero OR vector_norm(embedding) > 0)
       AND embedding_input_policy_version=:policy_generation
       AND embedding_model=:embedding_version AND embedding_text_hash=:embedding_text_hash
-    ON CONFLICT (deployment_id, chunk_id) DO UPDATE SET
+    ON CONFLICT (chunk_id) DO UPDATE SET
         search_text=EXCLUDED.search_text, embedding=EXCLUDED.embedding,
         embedding_model=EXCLUDED.embedding_model,
         embedding_input_policy_version=EXCLUDED.embedding_input_policy_version,
@@ -843,7 +824,7 @@ _SELECT_FOR_REFERENCE_WINDOW = text(
 _SELECT_CITED_SPLIT_WINDOWS = text("""
     SELECT c.char_start, c.char_end
     FROM chunks c
-    WHERE c.deployment_id = :deployment_id AND c.version_id = :version_id
+    WHERE c.version_id = :version_id
       AND c.representation_id = :representation_id
       AND c.chunker_version = :chunker_version AND c.span_kind = 'split'
       AND EXISTS (

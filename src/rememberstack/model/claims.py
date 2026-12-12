@@ -254,7 +254,6 @@ class ClaimRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     claim_id: UUID
-    deployment_id: UUID
     doc_id: UUID
     chunk_id: UUID
     section_id: UUID | None
@@ -309,7 +308,6 @@ class DecisionRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     decision_id: UUID
-    deployment_id: UUID
     doc_id: UUID
     chunk_id: UUID
     claim_id: UUID | None

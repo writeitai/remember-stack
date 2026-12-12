@@ -85,7 +85,7 @@ def test_the_body_form_runs_the_same_search(grain: str) -> None:
     assert kwargs["query"] == "quarterly revenue"
     assert kwargs["k"] == 25
     assert kwargs["channel"] == "bm25"
-    assert kwargs["deployment_id"] == _DEPLOYMENT_ID
+    assert "deployment_id" not in kwargs
 
 
 @pytest.mark.parametrize("grain", ["claims", "chunks"])

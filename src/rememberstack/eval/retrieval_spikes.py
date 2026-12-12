@@ -18,7 +18,6 @@ RETRIEVAL_SPIKE_VERSION: Final = "retrieval-spikes-2026.07b"
 def record_retrieval_spike_report(
     *,
     engine: Engine,
-    deployment_id: UUID,
     report: RetrievalSpikeReport,
     component_version: str = RETRIEVAL_SPIKE_VERSION,
 ) -> UUID:
@@ -29,7 +28,6 @@ def record_retrieval_spike_report(
             _INSERT_RUN,
             {
                 "eval_run_id": eval_run_id,
-                "deployment_id": deployment_id,
                 "component_version": component_version,
                 "metrics": report.model_dump(mode="json"),
                 "passed": report.passed,
@@ -41,10 +39,9 @@ def record_retrieval_spike_report(
 _INSERT_RUN = text(
     """
     INSERT INTO eval_runs (
-        eval_run_id, deployment_id, suite, component_version, metrics, passed
+        eval_run_id, suite, component_version, metrics, passed
     ) VALUES (
-        :eval_run_id, :deployment_id, 'retrieval', :component_version,
-        :metrics, :passed
+        :eval_run_id, 'retrieval', :component_version, :metrics, :passed
     )
     """
 ).bindparams(bindparam("metrics", type_=JSON))

@@ -115,8 +115,7 @@ def native_scope() -> Iterator[_Scope]:
                 raw_bucket="s3://synthetic-capture-raw",
                 artifacts_bucket="s3://synthetic-capture-artifacts",
                 corpusfs_bucket="s3://synthetic-capture-corpus",
-            ),
-            sole_deployment=True,
+            )
         )
     finally:
         engine.dispose()
@@ -483,7 +482,7 @@ def test_collector_temporary_catalog_cannot_execute_as_definer(
             )
 
 
-@pytest.mark.parametrize("stamp", ["p9_78_0099", "p9_77_0098", "p9_76_0097"])
+@pytest.mark.parametrize("stamp", ["p9_79_0100", "p9_78_0099", "p9_76_0097"])
 def test_guard_refuses_any_other_schema_head(native_scope: _Scope, stamp: str) -> None:
     """D181 §10.3: a half-migrated or previous schema never yields a sample."""
     with native_scope.connect(role=native_scope.admin_role) as admin:

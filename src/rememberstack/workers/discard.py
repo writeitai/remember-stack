@@ -71,9 +71,7 @@ class DiscardObjectHandler:
             raise NonRetryableHandlerError(
                 f"discard work {work.processing_id} has an invalid payload"
             )
-        if self._catalog.raw_object_registered(
-            deployment_id=work.deployment_id, key=key
-        ):
+        if self._catalog.raw_object_registered(key=key):
             # A discarded key is never kept by this release; a previous
             # release during a rolling upgrade (D160) could have kept it.
             _logger.error(
@@ -81,7 +79,6 @@ class DiscardObjectHandler:
                 extra={
                     "error_code": "discard_object_key_kept",
                     "processing_id": str(work.processing_id),
-                    "deployment_id": str(work.deployment_id),
                 },
             )
         else:

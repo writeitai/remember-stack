@@ -83,9 +83,8 @@ class _References:
         self.bodies: list[bytes] = []
 
     def set_references(
-        self, *, deployment_id: UUID, doc_id: UUID, version_id: UUID, body: bytes
+        self, *, doc_id: UUID, version_id: UUID, body: bytes
     ) -> ReferencesSet:
-        assert deployment_id == _DEPLOYMENT_ID
         if doc_id == _MISSING:
             raise DocumentNotFoundError(doc_id)
         if version_id == _MISSING:
@@ -100,9 +99,8 @@ class _References:
         )
 
     def reference_generations(
-        self, *, deployment_id: UUID, doc_id: UUID, version_id: UUID
+        self, *, doc_id: UUID, version_id: UUID
     ) -> ReferenceGenerations:
-        assert deployment_id == _DEPLOYMENT_ID
         if doc_id == _MISSING:
             raise DocumentNotFoundError(doc_id)
         return ReferenceGenerations(

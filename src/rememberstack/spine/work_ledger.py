@@ -1,8 +1,8 @@
 """Transactional operations on the D67 work ledger (processing_state + cost_ledger).
 
 The ledger is the sole work-truth (D12/D67): enqueue is idempotent on the
-(deployment, target, stage, component version) key; claiming uses SKIP LOCKED
-over the (deployment, stage, lane) route; attempts count handler executions that
+(target, stage, component version) key; claiming uses SKIP LOCKED over the
+(stage, lane) route; attempts count handler executions that
 actually began; failures keep the runner's diagnostic; the DLQ is
 status='dead_letter' rows; billed calls copy their attribution from the locked
 running row and callers can never supply it.
@@ -96,7 +96,7 @@ class WorkLedgerSettings(BaseSettings):
     @model_validator(mode="after")
     def require_unique_valid_budget_routes(self) -> Self:
         """Reject ambiguous ceilings and stage/lane pairs that cannot be queued."""
-        routes: set[tuple[UUID, PipelineStage, ProcessingLane | None]] = set()
+        routes: set[tuple[PipelineStage, ProcessingLane | None]] = set()
         for budget in self.budgets:
             if not lane_is_valid(
                 stage=budget.stage,
@@ -105,10 +105,10 @@ class WorkLedgerSettings(BaseSettings):
                 raise ValueError(
                     f"stage {budget.stage} does not accept budget lane {budget.lane!r}"
                 )
-            route = (budget.deployment_id, budget.stage, budget.lane)
+            route = (budget.stage, budget.lane)
             if route in routes:
                 raise ValueError(
-                    "only one cost budget may be configured per deployment, stage, and lane"
+                    "only one cost budget may be configured per stage and lane"
                 )
             routes.add(route)
         return self
@@ -134,7 +134,7 @@ class WorkLedger:
     def enqueue(self, *, work: EnqueueWork) -> EnqueueOutcome:
         """Insert one unit of work idempotently and return what happened.
 
-        A duplicate of an existing (deployment, target, stage, version) key never
+        A duplicate of an existing (target, stage, version) key never
         creates a second unit of work. A steady enqueue promotes a pending/failed
         backfill duplicate to the steady lane (live work keeps its freshness
         guarantee); a backfill enqueue can never demote steady work (D67).
@@ -146,7 +146,6 @@ class WorkLedger:
     def claim_one(
         self,
         *,
-        deployment_id: UUID,
         stage: PipelineStage,
         lane: ProcessingLane | None,
         processing_id: UUID | None = None,
@@ -169,13 +168,13 @@ class WorkLedger:
         _require_valid_lane(stage=stage, lane=lane)
         with self._engine.begin() as connection:
             if stage in _HELD_WHILE_FACTS_OFF and hold_window_reviews_on(
-                connection=connection, deployment_id=deployment_id
+                connection=connection
             ):
                 # D143 §4.4: lineage-level window reviews and D166 identity
                 # convergence wait while the facts layer is off; they run
                 # when it is switched back on.
                 return None
-            route = {"deployment_id": deployment_id, "stage": stage, "lane": lane}
+            route = {"stage": stage, "lane": lane}
             row = (
                 connection.execute(
                     _CLAIM_SELECT if processing_id is None else _CLAIM_SELECT_NAMED,
@@ -188,9 +187,7 @@ class WorkLedger:
             )
             if row is None:
                 return None
-            budget = self._budget_for(
-                deployment_id=deployment_id, stage=stage, lane=lane
-            )
+            budget = self._budget_for(stage=stage, lane=lane)
             if budget is not None:
                 spend = _budget_window_spend(connection=connection, budget=budget)
                 if spend.spent_usd >= budget.ceiling_usd:
@@ -300,12 +297,8 @@ class WorkLedger:
         for work in follow_up:
             _require_valid_lane(stage=work.stage, lane=work.lane)
         with self._engine.begin() as connection:
-            take_layer_fence_on(
-                connection=connection, deployment_id=boundary.deployment_id
-            )
-            configured = layer_configuration_on(
-                connection=connection, deployment_id=boundary.deployment_id
-            ).configured
+            take_layer_fence_on(connection=connection)
+            configured = layer_configuration_on(connection=connection).configured
             if not configured and empty is not None:
                 return _complete_empty_obs_flush_on(
                     connection=connection,
@@ -330,7 +323,6 @@ class WorkLedger:
             return tuple(
                 claims_boundary_on(
                     connection=connection,
-                    deployment_id=boundary.deployment_id,
                     version_id=boundary.version_id,
                     lane=boundary.lane,
                 )
@@ -357,11 +349,7 @@ class WorkLedger:
             chunk_id = connection.execute(
                 _SELECT_TARGET_ID, {"processing_id": processing_id}
             ).scalar_one()
-            require_extraction_sources_on(
-                connection=connection,
-                deployment_id=barrier.deployment_id,
-                chunk_ids=(chunk_id,),
-            )
+            require_extraction_sources_on(connection=connection, chunk_ids=(chunk_id,))
             connection.execute(
                 _ADVISORY_LOCK_REPRESENTATION,
                 {"representation_id": barrier.representation_id},
@@ -377,7 +365,6 @@ class WorkLedger:
                 enqueue_on(connection=connection, work=work) for work in follow_up
             ]
             params = {
-                "deployment_id": barrier.deployment_id,
                 "representation_id": barrier.representation_id,
                 "chunker_version": barrier.chunker_version,
                 "extractor_version": barrier.extractor_version,
@@ -399,7 +386,6 @@ class WorkLedger:
                     enqueue_on(
                         connection=connection,
                         work=EnqueueWork(
-                            deployment_id=barrier.deployment_id,
                             target_kind=ProcessingTarget.CHUNK,
                             target_id=target_id,
                             stage=PipelineStage.GROUND_CLAIMS,
@@ -442,9 +428,7 @@ class WorkLedger:
             _require_valid_lane(stage=work.stage, lane=work.lane)
         with self._engine.begin() as connection:
             # D143 §3.3: the layer fence comes before the barrier locks.
-            take_layer_fence_on(
-                connection=connection, deployment_id=barrier.deployment_id
-            )
+            take_layer_fence_on(connection=connection)
             # Serialize barrier evaluation for one representation (P1.1 dual-review).
             # PostgreSQL supports one bigint key or two integer keys, never two
             # bigint keys. Hash a namespaced UUID to one stable bigint, matching
@@ -465,19 +449,15 @@ class WorkLedger:
             ]
             if _extract_barrier_ready(
                 connection=connection,
-                deployment_id=barrier.deployment_id,
                 representation_id=barrier.representation_id,
                 chunker_version=barrier.chunker_version,
                 extractor_version=barrier.extractor_version,
             ):
-                if layer_configuration_on(
-                    connection=connection, deployment_id=barrier.deployment_id
-                ).configured:
+                if layer_configuration_on(connection=connection).configured:
                     # D143: the facts boundary of a configured deployment.
                     outcomes.extend(
                         facts_boundary_on(
                             connection=connection,
-                            deployment_id=barrier.deployment_id,
                             version_id=barrier.version_id,
                             lane=barrier.lane,
                         )
@@ -488,7 +468,6 @@ class WorkLedger:
                 outcomes.extend(
                     _enqueue_claim_normalize_fanout(
                         connection=connection,
-                        deployment_id=barrier.deployment_id,
                         version_id=barrier.version_id,
                         representation_id=barrier.representation_id,
                         chunker_version=barrier.chunker_version,
@@ -525,12 +504,8 @@ class WorkLedger:
             _require_valid_lane(stage=work.stage, lane=work.lane)
         with self._engine.begin() as connection:
             # D143 §3.3: the layer fence comes before the barrier locks.
-            take_layer_fence_on(
-                connection=connection, deployment_id=barrier.deployment_id
-            )
-            configured = layer_configuration_on(
-                connection=connection, deployment_id=barrier.deployment_id
-            ).configured
+            take_layer_fence_on(connection=connection)
+            configured = layer_configuration_on(connection=connection).configured
             claim_id = connection.execute(
                 _SELECT_TARGET_ID, {"processing_id": processing_id}
             ).scalar_one()
@@ -540,7 +515,6 @@ class WorkLedger:
             # concurrent multi-claim completes cannot deadlock.
             by_rep: dict[str, list[dict[str, object]]] = {}
             primary = {
-                "deployment_id": barrier.deployment_id,
                 "version_id": barrier.version_id,
                 "representation_id": barrier.representation_id,
                 "chunker_version": barrier.chunker_version,
@@ -549,11 +523,7 @@ class WorkLedger:
             by_rep[str(barrier.representation_id)] = [primary]
             for row in connection.execute(
                 _VERSIONS_WITH_CLAIM_OCCURRENCE,
-                {
-                    "claim_id": claim_id,
-                    "extractor_version": barrier.extractor_version,
-                    "deployment_id": barrier.deployment_id,
-                },
+                {"claim_id": claim_id, "extractor_version": barrier.extractor_version},
             ).mappings():
                 key = str(row["representation_id"])
                 if (
@@ -580,7 +550,6 @@ class WorkLedger:
             reused_projection_versions: list[UUID] = []
             for rep_key in sorted(by_rep):
                 for candidate in by_rep[rep_key]:
-                    deployment_id = UUID(str(candidate["deployment_id"]))
                     version_id = UUID(str(candidate["version_id"]))
                     representation_id = UUID(str(candidate["representation_id"]))
                     chunker_version = str(candidate["chunker_version"])
@@ -589,7 +558,6 @@ class WorkLedger:
                     # D56 attach can look like a complete normalize set.
                     if not _extract_barrier_ready(
                         connection=connection,
-                        deployment_id=deployment_id,
                         representation_id=representation_id,
                         chunker_version=chunker_version,
                         extractor_version=barrier.extractor_version,
@@ -597,7 +565,6 @@ class WorkLedger:
                         continue
                     if not _normalize_claim_barrier_ready(
                         connection=connection,
-                        deployment_id=deployment_id,
                         version_id=version_id,
                         representation_id=representation_id,
                         chunker_version=chunker_version,
@@ -609,15 +576,12 @@ class WorkLedger:
                     # once advance admitted it; entering facts later opens its
                     # flush itself when every claim is already normalised.
                     if configured and not facts_entered_on(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        version_id=version_id,
+                        connection=connection, version_id=version_id
                     ):
                         continue
                     outcomes.extend(
                         _enqueue_entity_obs_flush_fanout(
                             connection=connection,
-                            deployment_id=deployment_id,
                             version_id=version_id,
                             representation_id=representation_id,
                             chunker_version=chunker_version,
@@ -636,7 +600,6 @@ class WorkLedger:
                     )
             register_reused_projection_dependencies_on(
                 connection=connection,
-                deployment_id=barrier.deployment_id,
                 version_ids=reused_projection_versions,
                 normalizer_version=barrier.normalize_component_version,
             )
@@ -665,7 +628,6 @@ class WorkLedger:
                 connection.execute(
                     _RELATED_MANAGED_FLUSH_BARRIERS,
                     {
-                        "deployment_id": barrier.deployment_id,
                         "version_id": barrier.version_id,
                         "normalizer_version": barrier.normalizer_version,
                         "component_version": barrier.obs_flush_component_version,
@@ -709,7 +671,6 @@ class WorkLedger:
             for barrier in barriers:
                 if not _entity_obs_flush_barrier_ready(
                     connection=connection,
-                    deployment_id=barrier.deployment_id,
                     version_id=barrier.version_id,
                     normalizer_version=barrier.normalizer_version,
                     obs_flush_version=barrier.obs_flush_component_version,
@@ -735,7 +696,6 @@ class WorkLedger:
                 existing_status = connection.execute(
                     _SELECT_OBS_FLUSH_VERSION_STATE,
                     {
-                        "deployment_id": barrier.deployment_id,
                         "version_id": barrier.version_id,
                         "normalizer_version": barrier.normalizer_version,
                     },
@@ -747,7 +707,6 @@ class WorkLedger:
                 connection.execute(
                     _UPSERT_OBS_FLUSH_VERSION_STATE,
                     {
-                        "deployment_id": barrier.deployment_id,
                         "version_id": barrier.version_id,
                         "normalizer_version": barrier.normalizer_version,
                         "representation_id": barrier.representation_id,
@@ -762,7 +721,6 @@ class WorkLedger:
                     enqueue_on(
                         connection=connection,
                         work=EnqueueWork(
-                            deployment_id=barrier.deployment_id,
                             target_kind=ProcessingTarget.DOCUMENT_VERSION,
                             target_id=barrier.version_id,
                             stage=PipelineStage.ADJUDICATE_SUPERSESSION,
@@ -783,7 +741,6 @@ class WorkLedger:
                     enqueue_on(
                         connection=connection,
                         work=EnqueueWork(
-                            deployment_id=barrier.deployment_id,
                             target_kind=ProcessingTarget.DOCUMENT_VERSION,
                             target_id=barrier.version_id,
                             stage=PipelineStage.EMBED_CLAIM,
@@ -844,13 +801,10 @@ class WorkLedger:
         whose lease the reaper took back has nothing left to record.
         """
         with self._engine.begin() as connection:
-            managed_entity_deployment = connection.execute(
-                _OBS_FLUSH_DEPLOYMENT, {"processing_id": processing_id}
-            ).scalar_one_or_none()
-            if managed_entity_deployment is not None:
-                lock_managed_application_stream_on(
-                    connection=connection, deployment_id=managed_entity_deployment
-                )
+            if connection.execute(
+                _IS_ENTITY_OBS_FLUSH, {"processing_id": processing_id}
+            ).scalar_one():
+                lock_managed_application_stream_on(connection=connection)
             row = (
                 connection.execute(_SELECT_FOR_FAIL, {"processing_id": processing_id})
                 .mappings()
@@ -911,10 +865,7 @@ class WorkLedger:
             return None
 
     def due_routes(
-        self,
-        *,
-        deployment_id: UUID,
-        routes: Sequence[tuple[PipelineStage, ProcessingLane | None]],
+        self, *, routes: Sequence[tuple[PipelineStage, ProcessingLane | None]]
     ) -> tuple[tuple[PipelineStage, ProcessingLane | None], ...]:
         """Return, in the given order, the routes that have claimable work now.
 
@@ -930,7 +881,6 @@ class WorkLedger:
                 connection.execute(
                     _DUE_ROUTES,
                     {
-                        "deployment_id": deployment_id,
                         "stages": [stage.value for stage, _ in routes],
                         "lanes": [
                             lane.value if lane is not None else None
@@ -967,7 +917,7 @@ class WorkLedger:
             )
 
     def reap_expired_leases(
-        self, *, deployment_id: UUID, stages: Collection[PipelineStage] | None = None
+        self, *, stages: Collection[PipelineStage] | None = None
     ) -> tuple[ExpiredLease, ...]:
         """One sweep: take back running attempts whose lease expired.
 
@@ -987,17 +937,14 @@ class WorkLedger:
         """
         with self._engine.begin() as connection:
             if stages is None or PipelineStage.ADJUDICATE_OBSERVATIONS in stages:
-                lock_managed_application_stream_on(
-                    connection=connection, deployment_id=deployment_id
-                )
+                lock_managed_application_stream_on(connection=connection)
             rows = (
                 connection.execute(
                     _REAP_EXPIRED_LEASES,
                     {
-                        "deployment_id": deployment_id,
                         "stages": None
                         if stages is None
-                        else [stage.value for stage in stages],
+                        else [stage.value for stage in stages]
                     },
                 )
                 .mappings()
@@ -1119,9 +1066,7 @@ class WorkLedger:
                 )
             return resume_at
 
-    def resume_no_route(
-        self, *, deployment_id: UUID, routable_mimes: Collection[str]
-    ) -> tuple[UUID, ...]:
+    def resume_no_route(self, *, routable_mimes: Collection[str]) -> tuple[UUID, ...]:
         """Release only parked conversions whose stored MIME is now routable.
 
         Configuration is the caller's validated route table. The worker checks
@@ -1131,11 +1076,7 @@ class WorkLedger:
             released = tuple(
                 row["processing_id"]
                 for row in connection.execute(
-                    _RESUME_NO_ROUTE,
-                    {
-                        "deployment_id": deployment_id,
-                        "routable_mimes": list(routable_mimes),
-                    },
+                    _RESUME_NO_ROUTE, {"routable_mimes": list(routable_mimes)}
                 ).mappings()
             )
         for processing_id in released:
@@ -1156,13 +1097,12 @@ class WorkLedger:
     def replay_dead_letter(
         self,
         *,
-        deployment_id: UUID,
         processing_id: UUID,
         attempt_allowance: int = 1,
         lane: ProcessingLane | None = None,
         not_before: datetime | None = None,
     ) -> DeadLetterReplayResult:
-        """Reopen exactly one deployment-owned dead letter for explicit replay.
+        """Reopen exactly one dead letter for explicit replay.
 
         The transition preserves the attempts already consumed and the complete
         previous error. It grants only the requested additional attempt budget,
@@ -1178,16 +1118,14 @@ class WorkLedger:
         with self._engine.begin() as connection:
             existing = (
                 connection.execute(
-                    _SELECT_DEAD_LETTER_FOR_REPLAY,
-                    {"deployment_id": deployment_id, "processing_id": processing_id},
+                    _SELECT_DEAD_LETTER_FOR_REPLAY, {"processing_id": processing_id}
                 )
                 .mappings()
                 .one_or_none()
             )
             if existing is None:
                 raise WorkNotFoundError(
-                    f"processing row {processing_id} does not exist in deployment "
-                    f"{deployment_id}"
+                    f"processing row {processing_id} does not exist"
                 )
             if existing["status"] != "dead_letter":
                 raise WorkNotDeadLetterError(
@@ -1220,7 +1158,7 @@ class WorkLedger:
         return DeadLetterReplayResult(
             processing_id=processing_id,
             route=QueueRoute(
-                deployment_id=deployment_id, stage=stage, lane=replay_lane
+                deployment_id=replayed["deployment_id"], stage=stage, lane=replay_lane
             ),
             not_before=replayed["not_before"],
             attempts=int(replayed["attempts"]),
@@ -1263,7 +1201,6 @@ class WorkLedger:
                 _INSERT_COST,
                 {
                     "cost_id": uuid4(),
-                    "deployment_id": row["deployment_id"],
                     "processing_id": call.processing_id,
                     "stage": row["stage"],
                     "lane": row["lane"],
@@ -1284,16 +1221,14 @@ class WorkLedger:
             return inserted == 1
 
     def _budget_for(
-        self, *, deployment_id: UUID, stage: PipelineStage, lane: ProcessingLane | None
+        self, *, stage: PipelineStage, lane: ProcessingLane | None
     ) -> CostBudget | None:
         """Return the one validated ceiling for a route, if the operator configured it."""
         return next(
             (
                 budget
                 for budget in self._settings.budgets
-                if budget.deployment_id == deployment_id
-                and budget.stage == stage
-                and budget.lane == lane
+                if budget.stage == stage and budget.lane == lane
             ),
             None,
         )
@@ -1302,7 +1237,6 @@ class WorkLedger:
 def extract_barrier_ready_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     representation_id: UUID,
     chunker_version: str,
     extractor_version: str,
@@ -1310,7 +1244,6 @@ def extract_barrier_ready_on(
     """Whether every chunk of the grid finished extraction (public D84 barrier)."""
     return _extract_barrier_ready(
         connection=connection,
-        deployment_id=deployment_id,
         representation_id=representation_id,
         chunker_version=chunker_version,
         extractor_version=extractor_version,
@@ -1320,7 +1253,6 @@ def extract_barrier_ready_on(
 def enqueue_claim_normalize_fanout_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     version_id: UUID,
     representation_id: UUID,
     chunker_version: str,
@@ -1332,7 +1264,6 @@ def enqueue_claim_normalize_fanout_on(
     """Open the D88 claim normalize fan-out for a version (public entry, D143)."""
     return _enqueue_claim_normalize_fanout(
         connection=connection,
-        deployment_id=deployment_id,
         version_id=version_id,
         representation_id=representation_id,
         chunker_version=chunker_version,
@@ -1347,7 +1278,6 @@ def enqueue_claim_normalize_fanout_on(
 class _CompletingRow:
     """A completing work row whose success may move a D143 layer frontier."""
 
-    deployment_id: UUID
     version_id: UUID
     event: Literal["claims_frontier", "facts_frontier", "claims_reconciled"]
 
@@ -1386,10 +1316,8 @@ def _layer_frontier_of(
         event = "claims_reconciled"
     else:
         return None
-    take_layer_fence_on(connection=connection, deployment_id=row["deployment_id"])
-    return _CompletingRow(
-        deployment_id=row["deployment_id"], version_id=row["target_id"], event=event
-    )
+    take_layer_fence_on(connection=connection)
+    return _CompletingRow(version_id=row["target_id"], event=event)
 
 
 def _reach_layer_frontier(
@@ -1400,13 +1328,10 @@ def _reach_layer_frontier(
     from rememberstack.spine.processing_layers import frontier_reached_on
     from rememberstack.spine.processing_layers import layer_configuration_on
 
-    if not layer_configuration_on(
-        connection=connection, deployment_id=row.deployment_id
-    ).configured:
+    if not layer_configuration_on(connection=connection).configured:
         return []
     return frontier_reached_on(
         connection=connection,
-        deployment_id=row.deployment_id,
         version_id=row.version_id,
         layer=ProcessingLayer.FACTS
         if row.event != "claims_frontier"
@@ -1442,7 +1367,6 @@ def _complete_empty_obs_flush_on(
     existing = connection.execute(
         _SELECT_OBS_FLUSH_VERSION_STATE,
         {
-            "deployment_id": empty.deployment_id,
             "version_id": empty.version_id,
             "normalizer_version": empty.normalizer_version,
         },
@@ -1451,7 +1375,6 @@ def _complete_empty_obs_flush_on(
         connection.execute(
             _UPSERT_OBS_FLUSH_VERSION_STATE,
             {
-                "deployment_id": empty.deployment_id,
                 "version_id": empty.version_id,
                 "normalizer_version": empty.normalizer_version,
                 "representation_id": empty.representation_id,
@@ -1466,7 +1389,6 @@ def _complete_empty_obs_flush_on(
         enqueue_on(
             connection=connection,
             work=EnqueueWork(
-                deployment_id=empty.deployment_id,
                 target_kind=ProcessingTarget.DOCUMENT_VERSION,
                 target_id=empty.version_id,
                 stage=PipelineStage.ADJUDICATE_SUPERSESSION,
@@ -1487,7 +1409,6 @@ def _complete_empty_obs_flush_on(
         enqueue_on(
             connection=connection,
             work=EnqueueWork(
-                deployment_id=empty.deployment_id,
                 target_kind=ProcessingTarget.DOCUMENT_VERSION,
                 target_id=empty.version_id,
                 stage=PipelineStage.EMBED_CLAIM,
@@ -1507,7 +1428,6 @@ def _complete_empty_obs_flush_on(
 def _extract_barrier_ready(
     *,
     connection: Connection,
-    deployment_id: UUID,
     representation_id: UUID,
     chunker_version: str,
     extractor_version: str,
@@ -1522,7 +1442,6 @@ def _extract_barrier_ready(
     ready = connection.execute(
         _BARRIER_READY_CHUNKS,
         {
-            "deployment_id": deployment_id,
             "representation_id": representation_id,
             "chunker_version": chunker_version,
             "extractor_version": extractor_version,
@@ -1535,7 +1454,6 @@ def _extract_barrier_ready(
 def _enqueue_claim_normalize_fanout(
     *,
     connection: Connection,
-    deployment_id: UUID,
     version_id: UUID,
     representation_id: UUID,
     chunker_version: str,
@@ -1558,7 +1476,6 @@ def _enqueue_claim_normalize_fanout(
         connection.execute(
             _SELECT_CLAIMS_FOR_NORMALIZE_FANOUT,
             {
-                "deployment_id": deployment_id,
                 "version_id": version_id,
                 "representation_id": representation_id,
                 "chunker_version": chunker_version,
@@ -1572,7 +1489,6 @@ def _enqueue_claim_normalize_fanout(
         # Empty extract: skip claim grain; open empty obs-flush → super + embed.
         return _enqueue_entity_obs_flush_fanout(
             connection=connection,
-            deployment_id=deployment_id,
             version_id=version_id,
             representation_id=representation_id,
             chunker_version=chunker_version,
@@ -1591,7 +1507,6 @@ def _enqueue_claim_normalize_fanout(
             enqueue_on(
                 connection=connection,
                 work=EnqueueWork(
-                    deployment_id=deployment_id,
                     target_kind=ProcessingTarget.CLAIM,
                     target_id=row["claim_id"],
                     stage=PipelineStage.NORMALIZE_RELATIONS,
@@ -1613,7 +1528,6 @@ def _enqueue_claim_normalize_fanout(
     reused_projection_versions: list[UUID] = []
     if _normalize_claim_barrier_ready(
         connection=connection,
-        deployment_id=deployment_id,
         version_id=version_id,
         representation_id=representation_id,
         chunker_version=chunker_version,
@@ -1623,7 +1537,6 @@ def _enqueue_claim_normalize_fanout(
         outcomes.extend(
             _enqueue_entity_obs_flush_fanout(
                 connection=connection,
-                deployment_id=deployment_id,
                 version_id=version_id,
                 representation_id=representation_id,
                 chunker_version=chunker_version,
@@ -1638,7 +1551,6 @@ def _enqueue_claim_normalize_fanout(
         )
     register_reused_projection_dependencies_on(
         connection=connection,
-        deployment_id=deployment_id,
         version_ids=reused_projection_versions,
         normalizer_version=normalize_component_version,
     )
@@ -1648,7 +1560,6 @@ def _enqueue_claim_normalize_fanout(
 def _enqueue_entity_obs_flush_fanout(
     *,
     connection: Connection,
-    deployment_id: UUID,
     version_id: UUID,
     representation_id: UUID,
     chunker_version: str,
@@ -1667,19 +1578,14 @@ def _enqueue_entity_obs_flush_fanout(
 
     # Refuse if legacy version-serial flush still active for this version.
     legacy = connection.execute(
-        _COUNT_LEGACY_OBS_FLUSH,
-        {"deployment_id": deployment_id, "version_id": version_id},
+        _COUNT_LEGACY_OBS_FLUSH, {"version_id": version_id}
     ).scalar_one()
     if int(legacy) > 0:
         return []
 
     existing = connection.execute(
         _SELECT_OBS_FLUSH_VERSION_STATE,
-        {
-            "deployment_id": deployment_id,
-            "version_id": version_id,
-            "normalizer_version": normalize_component_version,
-        },
+        {"version_id": version_id, "normalizer_version": normalize_component_version},
     ).first()
     if existing is not None:
         return []
@@ -1697,7 +1603,6 @@ def _enqueue_entity_obs_flush_fanout(
     register_version_applications_on(
         connection=connection,
         parameters={
-            "deployment_id": deployment_id,
             "version_id": version_id,
             "representation_id": representation_id,
             "chunker_version": chunker_version,
@@ -1714,7 +1619,6 @@ def _enqueue_entity_obs_flush_fanout(
         connection.execute(
             _SELECT_STAGING_ENTITIES_FOR_FANOUT,
             {
-                "deployment_id": deployment_id,
                 "version_id": version_id,
                 "normalizer_version": normalize_component_version,
             },
@@ -1727,7 +1631,6 @@ def _enqueue_entity_obs_flush_fanout(
         connection.execute(
             _UPSERT_OBS_FLUSH_VERSION_STATE,
             {
-                "deployment_id": deployment_id,
                 "version_id": version_id,
                 "normalizer_version": normalize_component_version,
                 "representation_id": representation_id,
@@ -1741,7 +1644,6 @@ def _enqueue_entity_obs_flush_fanout(
             enqueue_on(
                 connection=connection,
                 work=EnqueueWork(
-                    deployment_id=deployment_id,
                     target_kind=ProcessingTarget.DOCUMENT_VERSION,
                     target_id=version_id,
                     stage=PipelineStage.ADJUDICATE_SUPERSESSION,
@@ -1762,7 +1664,6 @@ def _enqueue_entity_obs_flush_fanout(
             enqueue_on(
                 connection=connection,
                 work=EnqueueWork(
-                    deployment_id=deployment_id,
                     target_kind=ProcessingTarget.DOCUMENT_VERSION,
                     target_id=version_id,
                     stage=PipelineStage.EMBED_CLAIM,
@@ -1781,7 +1682,6 @@ def _enqueue_entity_obs_flush_fanout(
     connection.execute(
         _UPSERT_OBS_FLUSH_VERSION_STATE,
         {
-            "deployment_id": deployment_id,
             "version_id": version_id,
             "normalizer_version": normalize_component_version,
             "representation_id": representation_id,
@@ -1797,7 +1697,6 @@ def _enqueue_entity_obs_flush_fanout(
             _INSERT_OBS_FLUSH_UNIT,
             {
                 "unit_id": unit_id,
-                "deployment_id": deployment_id,
                 "version_id": version_id,
                 "representation_id": representation_id,
                 "normalizer_version": normalize_component_version,
@@ -1812,7 +1711,6 @@ def _enqueue_entity_obs_flush_fanout(
         resolved_unit_id = connection.execute(
             _SELECT_OBS_FLUSH_UNIT_ID,
             {
-                "deployment_id": deployment_id,
                 "version_id": version_id,
                 "normalizer_version": normalize_component_version,
                 "subject_entity_id": row["subject_entity_id"],
@@ -1822,7 +1720,6 @@ def _enqueue_entity_obs_flush_fanout(
             enqueue_on(
                 connection=connection,
                 work=EnqueueWork(
-                    deployment_id=deployment_id,
                     target_kind=ProcessingTarget.ENTITY,
                     target_id=resolved_unit_id,
                     stage=PipelineStage.ADJUDICATE_OBSERVATIONS,
@@ -1901,8 +1798,8 @@ def recover_shared_normalizations(*, engine: Engine, limit: int) -> None:
 
 _NORMALIZATION_RECOVERY_JOINS = """
     FROM processing_state work
-    JOIN managed_ingest_measurements old ON old.deployment_id=work.deployment_id
-      AND old.version_id=CAST(work.payload->>'version_id' AS uuid)
+    JOIN managed_ingest_measurements old
+      ON old.version_id=CAST(work.payload->>'version_id' AS uuid)
       AND old.provider_cost_tariffs IS NOT NULL
       AND (
         old.provider_cost_closed_at IS NOT NULL OR EXISTS (
@@ -1914,14 +1811,12 @@ _NORMALIZATION_RECOVERY_JOINS = """
         SELECT version.version_id, chunk.representation_id, chunk.chunker_version,
                version.content_hash
         FROM chunk_claims occurrence
-        JOIN chunks chunk ON chunk.deployment_id=occurrence.deployment_id
-          AND chunk.chunk_id=occurrence.chunk_id
-        JOIN document_versions version ON version.deployment_id=chunk.deployment_id
-          AND version.version_id=chunk.version_id
-        JOIN documents lineage ON lineage.deployment_id=version.deployment_id AND lineage.doc_id=version.doc_id
-        JOIN managed_ingest_measurements measurement ON measurement.deployment_id=version.deployment_id
-          AND measurement.version_id=version.version_id
-        WHERE occurrence.deployment_id=work.deployment_id AND occurrence.claim_id=work.target_id
+        JOIN chunks chunk ON chunk.chunk_id=occurrence.chunk_id
+        JOIN document_versions version ON version.version_id=chunk.version_id
+        JOIN documents lineage ON lineage.doc_id=version.doc_id
+        JOIN managed_ingest_measurements measurement
+          ON measurement.version_id=version.version_id
+        WHERE occurrence.claim_id=work.target_id
           AND version.version_id<>old.version_id
           AND chunk.representation_id=version.current_representation_id
           AND version.status NOT IN ('failed','deleted')
@@ -1931,7 +1826,7 @@ _NORMALIZATION_RECOVERY_JOINS = """
           AND measurement.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
           AND NOT EXISTS (
               SELECT 1 FROM processing_layer_gaps gap
-              WHERE gap.deployment_id=version.deployment_id AND gap.version_id=version.version_id
+              WHERE gap.version_id=version.version_id
                 AND gap.layer='facts' AND gap.entered_at IS NULL
           )
           AND CAST(measurement.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
@@ -1973,7 +1868,7 @@ _RECOVER_CLAIM_NORMALIZATION = text("""
             'chunker_version', CAST(:chunker_version AS text)
         )
     WHERE processing_id=:processing_id
-    RETURNING processing_id, deployment_id, lane::text AS lane, not_before
+    RETURNING processing_id, lane::text AS lane, not_before
 """)
 
 
@@ -1983,8 +1878,7 @@ def _retire_terminal_managed_flush_on(
     """Remove only the ended funded membership and revisit the historical unit."""
     membership = (
         connection.execute(
-            _LOCK_TERMINAL_MANAGED_MEMBERSHIP,
-            {key: failed_work[key] for key in ("deployment_id", "target_id")},
+            _LOCK_TERMINAL_MANAGED_MEMBERSHIP, {"target_id": failed_work["target_id"]}
         )
         .mappings()
         .all()
@@ -1993,7 +1887,6 @@ def _retire_terminal_managed_flush_on(
         return
     retire_managed_application_memberships_on(
         connection=connection,
-        deployment_id=failed_work["deployment_id"],
         version_id=membership[0]["version_id"],
         application_ids=[row["application_id"] for row in membership],
         component_version=failed_work["component_version"],
@@ -2003,14 +1896,12 @@ def _retire_terminal_managed_flush_on(
 def retire_managed_application_memberships_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     version_id: UUID,
     application_ids: list[UUID],
     component_version: str,
 ) -> None:
     """Retire ended memberships and durably recheck affected historical units."""
     parameters = {
-        "deployment_id": deployment_id,
         "version_id": version_id,
         "application_ids": application_ids,
         "component_version": component_version,
@@ -2040,28 +1931,27 @@ _LOCK_TERMINAL_MANAGED_MEMBERSHIP = text("""
     SELECT staged.version_id, app.application_id
     FROM obs_flush_entity_units unit
     JOIN normalize_observation_staging staged
-      USING (deployment_id,version_id,subject_entity_id,normalizer_version)
-    JOIN fact_applications app USING (deployment_id,application_id)
-    JOIN managed_ingest_measurements measurement USING (deployment_id,version_id)
-    WHERE unit.deployment_id=:deployment_id AND unit.unit_id=:target_id
+      USING (version_id,subject_entity_id,normalizer_version)
+    JOIN fact_applications app USING (application_id)
+    JOIN managed_ingest_measurements measurement USING (version_id)
+    WHERE unit.unit_id=:target_id
       AND app.applied_at IS NULL AND measurement.provider_cost_tariffs IS NOT NULL
     ORDER BY app.application_id FOR UPDATE OF app
 """)
 _LOCK_HISTORICAL_FLUSH_UNITS = text("""
     SELECT work.processing_id
     FROM processing_state work
-    WHERE work.deployment_id=:deployment_id
-      AND work.stage='adjudicate_observations' AND work.target_kind='entity'
+    WHERE work.stage='adjudicate_observations' AND work.target_kind='entity'
       AND work.component_version=:component_version AND work.status IN ('running','succeeded')
       AND work.target_id IN (
         SELECT unit.unit_id
         FROM normalize_observation_staging staged
         JOIN obs_flush_entity_units unit
-          USING (deployment_id,version_id,subject_entity_id,normalizer_version)
-        JOIN obs_flush_version_state state USING (deployment_id,version_id,normalizer_version)
-        JOIN managed_ingest_measurements measurement USING (deployment_id,version_id)
-        JOIN document_versions version USING (deployment_id,version_id)
-        WHERE staged.deployment_id=:deployment_id AND staged.version_id<>:version_id
+          USING (version_id,subject_entity_id,normalizer_version)
+        JOIN obs_flush_version_state state USING (version_id,normalizer_version)
+        JOIN managed_ingest_measurements measurement USING (version_id)
+        JOIN document_versions version USING (version_id)
+        WHERE staged.version_id<>:version_id
           AND staged.application_id=ANY(:application_ids)
           AND state.fanout_status='materialized' AND version.status NOT IN ('failed','deleted')
           AND measurement.provider_cost_tariffs IS NULL AND measurement.delivery_state='accepted'
@@ -2070,7 +1960,7 @@ _LOCK_HISTORICAL_FLUSH_UNITS = text("""
 """)
 _RETIRE_EXPIRED_STAGING = text("""
     DELETE FROM normalize_observation_staging
-    WHERE deployment_id=:deployment_id AND version_id=:version_id
+    WHERE version_id=:version_id
       AND application_id=ANY(:application_ids)
 """)
 _RECHECK_HISTORICAL_FLUSH = text("""
@@ -2082,13 +1972,13 @@ _RECHECK_HISTORICAL_FLUSH = text("""
             ELSE payload END,
         finished_at=NULL, not_before=clock_timestamp(), max_attempts=GREATEST(max_attempts, attempts+1)
     WHERE processing_id=ANY(:processing_ids)
-    RETURNING processing_id, deployment_id, lane::text AS lane, status::text AS status
+    RETURNING processing_id, lane::text AS lane, status::text AS status
 """)
 _REQUEUE_MARKED_HISTORICAL_FLUSH = text("""
     UPDATE processing_state SET status='pending', finished_at=NULL, not_before=clock_timestamp(),
         payload=payload-'shared_application_recheck'
     WHERE processing_id=:processing_id AND payload->>'shared_application_recheck'='true'
-    RETURNING processing_id, deployment_id, lane::text AS lane
+    RETURNING processing_id, lane::text AS lane
 """)
 
 
@@ -2100,16 +1990,13 @@ _RELATED_MANAGED_FLUSH_BARRIERS = text("""
     JOIN managed_provider_projection_sources own USING (measurement_id)
     JOIN managed_provider_projection_sources related USING (application_id)
     JOIN managed_ingest_measurements legacy ON legacy.measurement_id=related.measurement_id
-    JOIN obs_flush_version_state state
-      ON state.deployment_id=legacy.deployment_id AND state.version_id=legacy.version_id
-    JOIN document_versions version
-      ON version.deployment_id=state.deployment_id AND version.version_id=state.version_id
-    JOIN obs_flush_entity_units unit ON unit.deployment_id=state.deployment_id
-      AND unit.version_id=state.version_id AND unit.normalizer_version=state.normalizer_version
-    JOIN processing_state work ON work.deployment_id=state.deployment_id
-      AND work.target_kind='entity' AND work.target_id=unit.unit_id
+    JOIN obs_flush_version_state state ON state.version_id=legacy.version_id
+    JOIN document_versions version ON version.version_id=state.version_id
+    JOIN obs_flush_entity_units unit ON unit.version_id=state.version_id
+      AND unit.normalizer_version=state.normalizer_version
+    JOIN processing_state work ON work.target_kind='entity' AND work.target_id=unit.unit_id
       AND work.stage='adjudicate_observations' AND work.component_version=:component_version
-    WHERE current.deployment_id=:deployment_id AND current.version_id=:version_id
+    WHERE current.version_id=:version_id
       AND current.provider_cost_tariffs IS NOT NULL AND legacy.provider_cost_tariffs IS NULL
       AND state.normalizer_version=:normalizer_version AND state.fanout_status='materialized'
     ORDER BY state.version_id, work.processing_id
@@ -2119,7 +2006,6 @@ _RELATED_MANAGED_FLUSH_BARRIERS = text("""
 def _entity_obs_flush_barrier_ready(
     *,
     connection: Connection,
-    deployment_id: UUID,
     version_id: UUID,
     normalizer_version: str,
     obs_flush_version: str,
@@ -2127,18 +2013,13 @@ def _entity_obs_flush_barrier_ready(
     """True when every membership unit has a succeeded entity flush row."""
     expected = connection.execute(
         _COUNT_OBS_FLUSH_UNITS,
-        {
-            "deployment_id": deployment_id,
-            "version_id": version_id,
-            "normalizer_version": normalizer_version,
-        },
+        {"version_id": version_id, "normalizer_version": normalizer_version},
     ).scalar_one()
     if int(expected) == 0:
         return False
     ready = connection.execute(
         _COUNT_OBS_FLUSH_UNITS_SUCCEEDED,
         {
-            "deployment_id": deployment_id,
             "version_id": version_id,
             "normalizer_version": normalizer_version,
             "obs_flush_version": obs_flush_version,
@@ -2156,13 +2037,9 @@ def _entity_obs_flush_barrier_ready(
     state = (
         connection.execute(
             text("""SELECT representation_id,chunker_version,extractor_version
-        FROM obs_flush_version_state WHERE deployment_id=:deployment_id AND version_id=:version_id
+        FROM obs_flush_version_state WHERE version_id=:version_id
           AND normalizer_version=:normalizer_version"""),
-            {
-                "deployment_id": deployment_id,
-                "version_id": version_id,
-                "normalizer_version": normalizer_version,
-            },
+            {"version_id": version_id, "normalizer_version": normalizer_version},
         )
         .mappings()
         .one()
@@ -2170,7 +2047,6 @@ def _entity_obs_flush_barrier_ready(
     return version_applications_ready_on(
         connection=connection,
         parameters={
-            "deployment_id": deployment_id,
             "version_id": version_id,
             "normalizer_version": normalizer_version,
             "representation_id": state["representation_id"],
@@ -2185,7 +2061,6 @@ def _entity_obs_flush_barrier_ready(
 def _normalize_claim_barrier_ready(
     *,
     connection: Connection,
-    deployment_id: UUID,
     version_id: UUID,
     representation_id: UUID,
     chunker_version: str,
@@ -2196,7 +2071,6 @@ def _normalize_claim_barrier_ready(
     expected = connection.execute(
         _BARRIER_EXPECTED_CLAIMS,
         {
-            "deployment_id": deployment_id,
             "version_id": version_id,
             "representation_id": representation_id,
             "chunker_version": chunker_version,
@@ -2208,7 +2082,6 @@ def _normalize_claim_barrier_ready(
     ready = connection.execute(
         _BARRIER_READY_CLAIMS,
         {
-            "deployment_id": deployment_id,
             "version_id": version_id,
             "representation_id": representation_id,
             "chunker_version": chunker_version,
@@ -2228,7 +2101,6 @@ def _budget_window_spend(
         connection.execute(
             _BUDGET_WINDOW_SPEND,
             {
-                "deployment_id": budget.deployment_id,
                 "stage": budget.stage,
                 "lane": budget.lane,
                 "window_seconds": budget.window_seconds,
@@ -2271,7 +2143,6 @@ def enqueue_on(*, connection: Connection, work: EnqueueWork) -> EnqueueOutcome:
             _INSERT_WORK,
             {
                 "processing_id": uuid4(),
-                "deployment_id": work.deployment_id,
                 "target_kind": work.target_kind,
                 "target_id": work.target_id,
                 "stage": work.stage,
@@ -2292,7 +2163,9 @@ def enqueue_on(*, connection: Connection, work: EnqueueWork) -> EnqueueOutcome:
             work=NewWork(
                 processing_id=inserted["processing_id"],
                 route=QueueRoute(
-                    deployment_id=work.deployment_id, stage=work.stage, lane=work.lane
+                    deployment_id=inserted["deployment_id"],
+                    stage=work.stage,
+                    lane=work.lane,
                 ),
                 not_before=work.not_before,
             )
@@ -2306,7 +2179,6 @@ def enqueue_on(*, connection: Connection, work: EnqueueWork) -> EnqueueOutcome:
         connection.execute(
             _SELECT_EXISTING,
             {
-                "deployment_id": work.deployment_id,
                 "target_kind": work.target_kind,
                 "target_id": work.target_id,
                 "stage": work.stage,
@@ -2351,7 +2223,7 @@ def enqueue_on(*, connection: Connection, work: EnqueueWork) -> EnqueueOutcome:
                 work=NewWork(
                     processing_id=existing["processing_id"],
                     route=QueueRoute(
-                        deployment_id=work.deployment_id,
+                        deployment_id=_deployment_on(connection=connection),
                         stage=work.stage,
                         lane=ProcessingLane.STEADY,
                     ),
@@ -2365,25 +2237,25 @@ def enqueue_on(*, connection: Connection, work: EnqueueWork) -> EnqueueOutcome:
     )
 
 
-def release_admission_on(
-    *, connection: Connection, deployment_id: UUID, version_id: UUID
-) -> int:
+def release_admission_on(*, connection: Connection, version_id: UUID) -> int:
     """Release a version's convert work parked for the meter's approval.
 
     Runs in the caller's transaction, which records the approval; the wake and
     the announcement take effect when it commits. Returns the rows released.
     """
     released = (
-        connection.execute(
-            _RELEASE_ADMISSION,
-            {"deployment_id": deployment_id, "version_id": version_id},
-        )
+        connection.execute(_RELEASE_ADMISSION, {"version_id": version_id})
         .mappings()
         .all()
     )
     for row in released:
         _announce_released_on(connection=connection, row=row)
     return len(released)
+
+
+def _deployment_on(*, connection: Connection) -> UUID:
+    """The database's one deployment, for an announcement's route (D182)."""
+    return connection.execute(_SELECT_DEPLOYMENT).scalar_one()
 
 
 def _announce_released_on(
@@ -2398,7 +2270,7 @@ def _announce_released_on(
         work=NewWork(
             processing_id=row["processing_id"],
             route=QueueRoute(
-                deployment_id=row["deployment_id"],
+                deployment_id=_deployment_on(connection=connection),
                 stage=stage,
                 lane=(None if row["lane"] is None else ProcessingLane(row["lane"])),
             ),
@@ -2411,7 +2283,6 @@ def _claimed_work(*, row: RowMapping) -> ClaimedWork:
     """Build the typed claimed-work record from a returned ledger row."""
     return ClaimedWork(
         processing_id=row["processing_id"],
-        deployment_id=row["deployment_id"],
         target_kind=row["target_kind"],
         target_id=row["target_id"],
         stage=row["stage"],
@@ -2426,18 +2297,17 @@ def _claimed_work(*, row: RowMapping) -> ClaimedWork:
 _INSERT_WORK = text(
     """
     INSERT INTO processing_state (
-        processing_id, deployment_id, target_kind, target_id, stage,
-        component_version, content_hash, lane, payload, not_before, defer_reason,
-        max_attempts
+        processing_id, target_kind, target_id, stage, component_version,
+        content_hash, lane, payload, not_before, defer_reason, max_attempts
     ) VALUES (
-        :processing_id, :deployment_id, :target_kind, :target_id, :stage,
+        :processing_id, :target_kind, :target_id, :stage,
         :component_version, :content_hash, :lane,
         :payload, COALESCE(:not_before, now()), :defer_reason,
         COALESCE(CAST(:max_attempts AS smallint), 3)
     )
-    ON CONFLICT (deployment_id, target_kind, target_id, stage, component_version)
+    ON CONFLICT (target_kind, target_id, stage, component_version)
     DO NOTHING
-    RETURNING processing_id
+    RETURNING processing_id, (SELECT deployment_id FROM deployments) AS deployment_id
     """
 ).bindparams(bindparam("payload", type_=JSON))
 
@@ -2445,8 +2315,7 @@ _SELECT_EXISTING = text(
     """
     SELECT processing_id, lane, status
     FROM processing_state
-    WHERE deployment_id = :deployment_id
-      AND target_kind = :target_kind
+    WHERE target_kind = :target_kind
       AND target_id = :target_id
       AND stage = :stage
       AND component_version = :component_version
@@ -2472,10 +2341,8 @@ _PARK_NO_ROUTE = text(
     WITH stored AS (
         SELECT c.mime
         FROM processing_state p
-        JOIN document_versions v
-          ON v.deployment_id = p.deployment_id AND v.version_id = p.target_id
-        JOIN content_objects c
-          ON c.deployment_id = v.deployment_id AND c.content_hash = v.content_hash
+        JOIN document_versions v ON v.version_id = p.target_id
+        JOIN content_objects c ON c.content_hash = v.content_hash
         WHERE p.processing_id = :processing_id
         FOR SHARE OF c
     )
@@ -2497,8 +2364,7 @@ _PARK_ADMISSION = text(
     WITH measured AS (
         SELECT m.accepted_at
         FROM processing_state p
-        JOIN managed_ingest_measurements m
-          ON m.deployment_id = p.deployment_id AND m.version_id = p.target_id
+        JOIN managed_ingest_measurements m ON m.version_id = p.target_id
         WHERE p.processing_id = :processing_id
         FOR SHARE OF m
     )
@@ -2512,8 +2378,7 @@ _PARK_ADMISSION = text(
         attempts = attempts - 1, started_at = NULL, not_before = now()
     WHERE processing_id = :processing_id AND status = 'running'
       AND stage = 'convert' AND attempts = :attempt AND attempts > 0
-    RETURNING processing_id, deployment_id, lane::text AS lane,
-              defer_reason::text AS defer_reason
+    RETURNING processing_id, lane::text AS lane, defer_reason::text AS defer_reason
     """
 )
 
@@ -2521,11 +2386,10 @@ _RELEASE_ADMISSION = text(
     """
     UPDATE processing_state
     SET defer_reason = NULL, not_before = now()
-    WHERE deployment_id = :deployment_id
-      AND target_kind = 'document_version' AND target_id = :version_id
+    WHERE target_kind = 'document_version' AND target_id = :version_id
       AND stage = 'convert' AND status = 'pending'
       AND defer_reason::text = 'admission'
-    RETURNING processing_id, deployment_id, lane::text AS lane
+    RETURNING processing_id, lane::text AS lane
     """
 )
 
@@ -2534,14 +2398,13 @@ _RESUME_NO_ROUTE = text(
     UPDATE processing_state p
     SET defer_reason = NULL, not_before = now()
     FROM document_versions v, content_objects c, documents d
-    WHERE p.deployment_id = :deployment_id
-      AND p.status = 'pending' AND p.stage = 'convert'
+    WHERE p.status = 'pending' AND p.stage = 'convert'
       AND p.target_kind = 'document_version'
       AND p.defer_reason::text = 'no_route'
-      AND v.deployment_id = p.deployment_id AND v.version_id = p.target_id
-      AND d.deployment_id = v.deployment_id AND d.doc_id = v.doc_id
+      AND v.version_id = p.target_id
+      AND d.doc_id = v.doc_id
       AND d.deleted_at IS NULL AND v.deleted_at IS NULL
-      AND c.deployment_id = v.deployment_id AND c.content_hash = v.content_hash
+      AND c.content_hash = v.content_hash
       AND c.purged_at IS NULL
       AND c.mime = ANY(CAST(:routable_mimes AS text[]))
     RETURNING p.processing_id
@@ -2550,8 +2413,7 @@ _RESUME_NO_ROUTE = text(
 
 FORGOTTEN_WORK: Final = """EXISTS (
         SELECT 1 FROM forgets forgotten
-        WHERE forgotten.deployment_id = {work}.deployment_id
-          AND (
+        WHERE (
             ({work}.target_kind = 'document' AND forgotten.doc_id = {work}.target_id)
             OR ({work}.target_kind = 'document_version'
                 AND {work}.target_id = ANY(forgotten.version_ids))
@@ -2560,15 +2422,13 @@ FORGOTTEN_WORK: Final = """EXISTS (
                 WHERE s.section_id = {work}.target_id))
             OR ({work}.target_kind = 'chunk' AND forgotten.doc_id = (
                 SELECT c.doc_id FROM chunks c
-                WHERE c.deployment_id = {work}.deployment_id
-                  AND c.chunk_id = {work}.target_id LIMIT 1))
+                WHERE c.chunk_id = {work}.target_id LIMIT 1))
             OR ({work}.target_kind = 'claim' AND forgotten.doc_id = (
                 SELECT c.doc_id FROM claims c WHERE c.claim_id = {work}.target_id))
             OR ({work}.target_kind = 'fact_application' AND forgotten.doc_id = (
                 SELECT c.doc_id FROM fact_applications a
                 JOIN claims c ON c.claim_id = a.claim_id
-                WHERE a.deployment_id = {work}.deployment_id
-                  AND a.application_id = {work}.target_id))
+                WHERE a.application_id = {work}.target_id))
             OR {work}.payload ->> 'doc_id' = CAST(forgotten.doc_id AS text)
             OR {work}.payload ->> 'version_id'
                = ANY(CAST(forgotten.version_ids AS text[]))
@@ -2604,8 +2464,7 @@ _CLAIMABLE = (
 )
 
 _CLAIM_DUE_ON_ROUTE = f"""
-    deployment_id = :deployment_id
-      AND stage = :stage
+    stage = :stage
       AND lane IS NOT DISTINCT FROM :lane
       AND {_CLAIMABLE}
 """
@@ -2640,17 +2499,18 @@ _DUE_ROUTES = text(
     WHERE EXISTS (
         SELECT 1
         FROM processing_state
-        WHERE deployment_id = :deployment_id
-          AND stage = r.stage
+        WHERE stage = r.stage
           AND lane IS NOT DISTINCT FROM r.lane
           AND {_CLAIMABLE}
     )
     """
 )
 
+_SELECT_DEPLOYMENT = text("SELECT deployment_id FROM deployments")
+
 _SELECT_ROUTE = text(
     """
-    SELECT deployment_id, stage, lane
+    SELECT (SELECT deployment_id FROM deployments) AS deployment_id, stage, lane
     FROM processing_state
     WHERE processing_id = :processing_id
     """
@@ -2665,7 +2525,7 @@ _CLAIM_START = text(
         started_at = now(),
         lease_until = now() + make_interval(secs => :lease_s)
     WHERE processing_id = :processing_id
-    RETURNING processing_id, deployment_id, target_kind, target_id, stage,
+    RETURNING processing_id, target_kind, target_id, stage,
               component_version, content_hash, lane, attempts, payload
     """
 )
@@ -2678,20 +2538,18 @@ _SELECT_TARGET_ID = text(
 
 _VERSIONS_WITH_CLAIM_OCCURRENCE = text(
     """
-    SELECT DISTINCT c.deployment_id, c.version_id, c.representation_id,
-           c.chunker_version, cl.doc_id
+    SELECT DISTINCT c.version_id, c.representation_id, c.chunker_version, cl.doc_id
     FROM chunk_claims cc
     JOIN chunks c ON c.chunk_id = cc.chunk_id
     JOIN claims cl ON cl.claim_id = cc.claim_id
     WHERE cc.claim_id = :claim_id
-      AND c.deployment_id = :deployment_id
       AND cl.extractor_version = :extractor_version
     """
 )
 
 _SELECT_COMPLETING_ROW = text(
     """
-    SELECT deployment_id, target_kind::text AS target_kind, target_id,
+    SELECT target_kind::text AS target_kind, target_id,
            stage::text AS stage, component_version
     FROM processing_state
     WHERE processing_id = :processing_id
@@ -2722,8 +2580,7 @@ _REAP_EXPIRED_LEASES = text(
     WITH expired AS (
         SELECT processing_id
         FROM processing_state
-        WHERE deployment_id = :deployment_id
-          AND (
+        WHERE (
               CAST(:stages AS pipeline_stage[]) IS NULL
               OR stage = ANY(CAST(:stages AS pipeline_stage[]))
           )
@@ -2746,20 +2603,23 @@ _REAP_EXPIRED_LEASES = text(
         )
     FROM expired
     WHERE p.processing_id = expired.processing_id
-    RETURNING p.processing_id, p.deployment_id, p.target_kind, p.target_id,
-              p.stage, p.component_version, p.content_hash, p.lane, p.attempts,
+    RETURNING p.processing_id, p.target_kind, p.target_id, p.stage,
+              p.component_version, p.content_hash, p.lane, p.attempts,
               p.payload, p.status = 'pending' AS requeued
     """
 )
 
-_OBS_FLUSH_DEPLOYMENT = text("""
-    SELECT deployment_id FROM processing_state
-    WHERE processing_id=:processing_id AND stage='adjudicate_observations' AND target_kind='entity'
+_IS_ENTITY_OBS_FLUSH = text("""
+    SELECT EXISTS (
+        SELECT 1 FROM processing_state
+        WHERE processing_id=:processing_id AND stage='adjudicate_observations'
+          AND target_kind='entity'
+    )
 """)
 
 _SELECT_FOR_FAIL = text(
     """
-    SELECT status, attempts, max_attempts, deployment_id, stage, target_kind,
+    SELECT status, attempts, max_attempts, stage, target_kind,
            target_id, component_version
     FROM processing_state
     WHERE processing_id = :processing_id
@@ -2812,8 +2672,7 @@ _SELECT_DEAD_LETTER_FOR_REPLAY = text(
     """
     SELECT status, stage, lane, attempts
     FROM processing_state
-    WHERE deployment_id = :deployment_id
-      AND processing_id = :processing_id
+    WHERE processing_id = :processing_id
     FOR UPDATE
     """
 )
@@ -2833,7 +2692,8 @@ _REPLAY_DEAD_LETTER = text(
         finished_at = NULL
     WHERE processing_id = :processing_id
       AND status = 'dead_letter'
-    RETURNING attempts, max_attempts, not_before
+    RETURNING attempts, max_attempts, not_before,
+        (SELECT deployment_id FROM deployments) AS deployment_id
     """
 ).bindparams(bindparam("not_before", type_=DateTime(timezone=True)))
 
@@ -2855,8 +2715,7 @@ _BUDGET_WINDOW_SPEND = text(
            COALESCE(sum(cost_ledger.cost_usd), 0) AS spent_usd
     FROM bounds
     LEFT JOIN cost_ledger
-      ON cost_ledger.deployment_id = :deployment_id
-     AND cost_ledger.stage = :stage
+      ON cost_ledger.stage = :stage
      AND cost_ledger.lane IS NOT DISTINCT FROM :lane
      AND cost_ledger.occurred_at >= bounds.window_started_at
      AND cost_ledger.occurred_at < bounds.window_ends_at
@@ -2866,7 +2725,7 @@ _BUDGET_WINDOW_SPEND = text(
 
 _SELECT_FOR_COST = text(
     """
-    SELECT deployment_id, status, stage, lane, attempts,
+    SELECT status, stage, lane, attempts,
            target_kind, target_id, component_version
     FROM processing_state
     WHERE processing_id = :processing_id
@@ -2877,16 +2736,16 @@ _SELECT_FOR_COST = text(
 _INSERT_COST = text(
     """
     INSERT INTO cost_ledger (
-        cost_id, deployment_id, processing_id, stage, lane, target_kind,
+        cost_id, processing_id, stage, lane, target_kind,
         target_id, component_version, attempt, call_key, model_name, tier,
         tokens_in, tokens_out, cost_usd, latency_ms, outcome, occurred_at
     ) VALUES (
-        :cost_id, :deployment_id, :processing_id, :stage, :lane, :target_kind,
+        :cost_id, :processing_id, :stage, :lane, :target_kind,
         :target_id, :component_version, :attempt, :call_key, :model_name, :tier,
         :tokens_in, :tokens_out, :cost_usd, :latency_ms,
         CAST(:outcome AS surface_cost_outcome), clock_timestamp()
     )
-    ON CONFLICT (deployment_id, processing_id, attempt, call_key) DO NOTHING
+    ON CONFLICT (processing_id, attempt, call_key) DO NOTHING
     """
 )
 
@@ -2921,9 +2780,7 @@ _SELECT_CLAIMS_FOR_NORMALIZE_FANOUT = text(
     FROM claims cl
     JOIN chunk_claims cc ON cc.claim_id = cl.claim_id
     JOIN chunks c ON c.chunk_id = cc.chunk_id
-    WHERE cl.deployment_id = :deployment_id
-      AND c.deployment_id = :deployment_id
-      AND c.version_id = :version_id
+    WHERE c.version_id = :version_id
       AND c.representation_id = :representation_id
       AND c.chunker_version = :chunker_version
       AND cl.extractor_version = :extractor_version
@@ -2937,9 +2794,7 @@ _BARRIER_EXPECTED_CLAIMS = text(
     FROM claims cl
     JOIN chunk_claims cc ON cc.claim_id = cl.claim_id
     JOIN chunks c ON c.chunk_id = cc.chunk_id
-    WHERE cl.deployment_id = :deployment_id
-      AND c.deployment_id = :deployment_id
-      AND c.version_id = :version_id
+    WHERE c.version_id = :version_id
       AND c.representation_id = :representation_id
       AND c.chunker_version = :chunker_version
       AND cl.extractor_version = :extractor_version
@@ -2953,15 +2808,12 @@ _BARRIER_READY_CLAIMS = text(
     JOIN chunk_claims cc ON cc.claim_id = cl.claim_id
     JOIN chunks c ON c.chunk_id = cc.chunk_id
     JOIN processing_state p
-      ON p.deployment_id = :deployment_id
-     AND p.target_kind = 'claim'
+      ON p.target_kind = 'claim'
      AND p.target_id = cl.claim_id
      AND p.stage = CAST(:stage AS pipeline_stage)
      AND p.component_version = :normalize_version
      AND p.status = 'succeeded'
-    WHERE cl.deployment_id = :deployment_id
-      AND c.deployment_id = :deployment_id
-      AND c.version_id = :version_id
+    WHERE c.version_id = :version_id
       AND c.representation_id = :representation_id
       AND c.chunker_version = :chunker_version
       AND cl.extractor_version = :extractor_version
@@ -2982,8 +2834,7 @@ _BARRIER_READY_CHUNKS = text(
     SELECT count(*)::bigint
     FROM chunks c
     JOIN processing_state p
-      ON p.deployment_id = :deployment_id
-     AND p.target_kind = 'chunk'
+      ON p.target_kind = 'chunk'
      AND p.target_id = c.chunk_id
      AND p.stage = CAST(:stage AS pipeline_stage)
      AND p.component_version = :extractor_version
@@ -3020,8 +2871,7 @@ _SELECT_STAGING_ENTITIES_FOR_FANOUT = text(
            min(c.asserted_at) AS min_asserted_at
     FROM normalize_observation_staging s
     JOIN claims c ON c.claim_id = s.claim_id
-    WHERE s.deployment_id = :deployment_id
-      AND s.version_id = :version_id
+    WHERE s.version_id = :version_id
       AND s.normalizer_version = :normalizer_version
     GROUP BY s.subject_entity_id
     ORDER BY s.subject_entity_id
@@ -3031,15 +2881,15 @@ _SELECT_STAGING_ENTITIES_FOR_FANOUT = text(
 _INSERT_OBS_FLUSH_UNIT = text(
     """
     INSERT INTO obs_flush_entity_units (
-      unit_id, deployment_id, version_id, representation_id,
+      unit_id, version_id, representation_id,
       normalizer_version, chunker_version, extractor_version,
       subject_entity_id, doc_id, content_hash, min_asserted_at
     ) VALUES (
-      :unit_id, :deployment_id, :version_id, :representation_id,
+      :unit_id, :version_id, :representation_id,
       :normalizer_version, :chunker_version, :extractor_version,
       :subject_entity_id, :doc_id, :content_hash, :min_asserted_at
     )
-    ON CONFLICT (deployment_id, version_id, normalizer_version, subject_entity_id)
+    ON CONFLICT (version_id, normalizer_version, subject_entity_id)
     DO NOTHING
     """
 )
@@ -3048,8 +2898,7 @@ _SELECT_OBS_FLUSH_UNIT_ID = text(
     """
     SELECT unit_id
     FROM obs_flush_entity_units
-    WHERE deployment_id = :deployment_id
-      AND version_id = :version_id
+    WHERE version_id = :version_id
       AND normalizer_version = :normalizer_version
       AND subject_entity_id = :subject_entity_id
     """
@@ -3058,16 +2907,16 @@ _SELECT_OBS_FLUSH_UNIT_ID = text(
 _UPSERT_OBS_FLUSH_VERSION_STATE = text(
     """
     INSERT INTO obs_flush_version_state (
-      deployment_id, version_id, normalizer_version, representation_id,
+      version_id, normalizer_version, representation_id,
       chunker_version, extractor_version, content_hash, fanout_status,
       completed_at
     ) VALUES (
-      :deployment_id, :version_id, :normalizer_version, :representation_id,
+      :version_id, :normalizer_version, :representation_id,
       :chunker_version, :extractor_version, :content_hash, :fanout_status,
       CASE WHEN :fanout_status IN ('empty_complete', 'barrier_complete')
            THEN now() ELSE NULL END
     )
-    ON CONFLICT (deployment_id, version_id, normalizer_version) DO UPDATE
+    ON CONFLICT (version_id, normalizer_version) DO UPDATE
     SET fanout_status = EXCLUDED.fanout_status,
         completed_at = EXCLUDED.completed_at,
         representation_id = EXCLUDED.representation_id,
@@ -3081,8 +2930,7 @@ _SELECT_OBS_FLUSH_VERSION_STATE = text(
     """
     SELECT fanout_status
     FROM obs_flush_version_state
-    WHERE deployment_id = :deployment_id
-      AND version_id = :version_id
+    WHERE version_id = :version_id
       AND normalizer_version = :normalizer_version
     """
 )
@@ -3091,8 +2939,7 @@ _COUNT_LEGACY_OBS_FLUSH = text(
     """
     SELECT count(*)::bigint
     FROM processing_state
-    WHERE deployment_id = :deployment_id
-      AND target_kind = 'document_version'
+    WHERE target_kind = 'document_version'
       AND target_id = :version_id
       AND stage = 'adjudicate_observations'
       AND component_version NOT LIKE '%entity-fanout%'
@@ -3104,8 +2951,7 @@ _COUNT_OBS_FLUSH_UNITS = text(
     """
     SELECT count(*)::bigint
     FROM obs_flush_entity_units
-    WHERE deployment_id = :deployment_id
-      AND version_id = :version_id
+    WHERE version_id = :version_id
       AND normalizer_version = :normalizer_version
     """
 )
@@ -3115,14 +2961,12 @@ _COUNT_OBS_FLUSH_UNITS_SUCCEEDED = text(
     SELECT count(*)::bigint
     FROM obs_flush_entity_units u
     JOIN processing_state p
-      ON p.deployment_id = u.deployment_id
-     AND p.target_kind = 'entity'
+      ON p.target_kind = 'entity'
      AND p.target_id = u.unit_id
      AND p.stage = 'adjudicate_observations'
      AND p.component_version = :obs_flush_version
      AND p.status = 'succeeded'
-    WHERE u.deployment_id = :deployment_id
-      AND u.version_id = :version_id
+    WHERE u.version_id = :version_id
       AND u.normalizer_version = :normalizer_version
     """
 )
@@ -3133,11 +2977,11 @@ _SELECTION_BARRIER_MISSING = text("""
       SELECT 1 FROM chunks c
       WHERE c.representation_id=:representation_id AND c.chunker_version=:chunker_version
         AND (NOT EXISTS(SELECT 1 FROM selection_results s
-                         WHERE s.deployment_id=:deployment_id AND s.chunk_id=c.chunk_id
+                         WHERE s.chunk_id=c.chunk_id
                            AND s.extractor_version=:extractor_version
                            AND s.selection_input_hash=c.extraction_input_hash)
           OR NOT EXISTS(SELECT 1 FROM processing_state p
-                         WHERE p.deployment_id=:deployment_id AND p.target_kind='chunk'
+                         WHERE p.target_kind='chunk'
                            AND p.target_id=c.chunk_id AND p.stage='extract_claims'
                            AND p.component_version=:extractor_version AND p.status='succeeded'))
     )

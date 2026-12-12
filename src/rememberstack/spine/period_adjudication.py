@@ -47,15 +47,12 @@ _FACT_TABLES: dict[str, tuple[str, str, str]] = {
 _CLAIM_OCCURRENCES = """
 SELECT cc.claim_id, s.periodised, s.in_force
 FROM chunk_claims cc
-JOIN chunks ch
-  ON ch.deployment_id = cc.deployment_id AND ch.chunk_id = cc.chunk_id
+JOIN chunks ch ON ch.chunk_id = cc.chunk_id
 JOIN document_versions v
-  ON v.deployment_id = ch.deployment_id AND v.version_id = ch.version_id
+  ON v.version_id = ch.version_id
  AND v.current_representation_id = ch.representation_id
-JOIN document_version_scope s
-  ON s.deployment_id = v.deployment_id AND s.version_id = v.version_id
-WHERE cc.deployment_id = :deployment_id
-  AND cc.claim_id = ANY(CAST(:claim_ids AS uuid[]))
+JOIN document_version_scope s ON s.version_id = v.version_id
+WHERE cc.claim_id = ANY(CAST(:claim_ids AS uuid[]))
 """
 
 _CLAIM_INTERVALS = text(
@@ -94,7 +91,7 @@ def _instant(raw: str | None) -> str | None:
 
 
 def claim_in_force_on(
-    *, connection: Connection, deployment_id: UUID, claim_ids: Iterable[UUID]
+    *, connection: Connection, claim_ids: Iterable[UUID]
 ) -> dict[str, dict[str, Any]]:
     """In-force intervals of each claim that occurs in a periodised lineage.
 
@@ -106,13 +103,9 @@ def claim_in_force_on(
     means the claim occurs only in versions never in force.
     """
     ids = sorted({str(claim_id) for claim_id in claim_ids})
-    if not ids or not deployment_ever_periodised_on(
-        connection=connection, deployment_id=deployment_id
-    ):
+    if not ids or not deployment_ever_periodised_on(connection=connection):
         return {}
-    rows = connection.execute(
-        _CLAIM_INTERVALS, {"deployment_id": deployment_id, "claim_ids": ids}
-    ).mappings()
+    rows = connection.execute(_CLAIM_INTERVALS, {"claim_ids": ids}).mappings()
     result: dict[str, dict[str, Any]] = {}
     for row in rows:
         intervals = row["in_force"] or []
@@ -135,21 +128,17 @@ _FACT_BASIS = """
 WITH evidence AS (
   SELECT e.{id_column} AS fact_id, e.claim_id, e.stance::text AS stance
   FROM {evidence} e
-  WHERE e.deployment_id = :deployment_id
-    AND e.{id_column} = ANY(CAST(:fact_ids AS uuid[]))
+  WHERE e.{id_column} = ANY(CAST(:fact_ids AS uuid[]))
 ),
 occurrence AS (
   SELECT ev.fact_id, ev.claim_id, ev.stance, s.periodised, s.in_force
   FROM evidence ev
-  JOIN chunk_claims cc
-    ON cc.deployment_id = :deployment_id AND cc.claim_id = ev.claim_id
-  JOIN chunks ch
-    ON ch.deployment_id = cc.deployment_id AND ch.chunk_id = cc.chunk_id
+  JOIN chunk_claims cc ON cc.claim_id = ev.claim_id
+  JOIN chunks ch ON ch.chunk_id = cc.chunk_id
   JOIN document_versions v
-    ON v.deployment_id = ch.deployment_id AND v.version_id = ch.version_id
+    ON v.version_id = ch.version_id
    AND v.current_representation_id = ch.representation_id
-  JOIN document_version_scope s
-    ON s.deployment_id = v.deployment_id AND s.version_id = v.version_id
+  JOIN document_version_scope s ON s.version_id = v.version_id
 ),
 per_claim AS (
   SELECT o.fact_id, o.claim_id, o.stance,
@@ -185,11 +174,7 @@ FROM unnest(CAST(:fact_ids AS uuid[])) AS f(fact_id)
 
 
 def fact_period_basis_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    kind: FactKind,
-    fact_ids: Iterable[UUID],
+    *, connection: Connection, kind: FactKind, fact_ids: Iterable[UUID]
 ) -> dict[UUID, str | None]:
     """The current period basis of each fact (None when no evidence is periodised)."""
     ids = sorted({str(fact_id) for fact_id in fact_ids})
@@ -200,17 +185,13 @@ def fact_period_basis_on(
         UUID(str(row["fact_id"])): row["basis"]
         for row in connection.execute(
             text(_FACT_BASIS.format(id_column=id_column, evidence=evidence)),
-            {"deployment_id": deployment_id, "fact_ids": ids},
+            {"fact_ids": ids},
         ).mappings()
     }
 
 
 def store_period_bases_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    kind: FactKind,
-    bases: dict[UUID, str | None],
+    *, connection: Connection, kind: FactKind, bases: dict[UUID, str | None]
 ) -> None:
     """Store bases read and verified in one statement: those windows were adjudicated
     against exactly these periods."""
@@ -222,11 +203,10 @@ def store_period_bases_on(
             f"UPDATE {table} f SET period_basis = b.basis"
             " FROM unnest(CAST(:fact_ids AS uuid[]), CAST(:bases AS text[]))"
             " AS b(fact_id, basis)"
-            f" WHERE f.deployment_id = :deployment_id AND f.{id_column} = b.fact_id"
+            f" WHERE f.{id_column} = b.fact_id"
             " AND f.period_basis IS DISTINCT FROM b.basis"
         ),
         {
-            "deployment_id": deployment_id,
             "fact_ids": [str(fact_id) for fact_id in bases],
             "bases": list(bases.values()),
         },
@@ -245,23 +225,19 @@ def store_period_bases_on(
 _PERIOD_WATCH = """
 WITH watched AS (
   SELECT e.claim_id FROM {evidence} e
-  WHERE e.deployment_id = :deployment_id
-    AND e.{id_column} = ANY(CAST(:fact_ids AS uuid[]))
+  WHERE e.{id_column} = ANY(CAST(:fact_ids AS uuid[]))
   UNION
   SELECT shown.claim_id FROM unnest(CAST(:shown_ids AS uuid[])) AS shown(claim_id)
 ),
 occurrence AS (
   SELECT cc.claim_id, s.periodised, s.in_force
   FROM watched w
-  JOIN chunk_claims cc
-    ON cc.deployment_id = :deployment_id AND cc.claim_id = w.claim_id
-  JOIN chunks ch
-    ON ch.deployment_id = cc.deployment_id AND ch.chunk_id = cc.chunk_id
+  JOIN chunk_claims cc ON cc.claim_id = w.claim_id
+  JOIN chunks ch ON ch.chunk_id = cc.chunk_id
   JOIN document_versions v
-    ON v.deployment_id = ch.deployment_id AND v.version_id = ch.version_id
+    ON v.version_id = ch.version_id
    AND v.current_representation_id = ch.representation_id
-  JOIN document_version_scope s
-    ON s.deployment_id = v.deployment_id AND s.version_id = v.version_id
+  JOIN document_version_scope s ON s.version_id = v.version_id
 ),
 claim_union AS (
   SELECT o.claim_id,
@@ -289,8 +265,7 @@ fact_basis AS ({fact_basis}),
 stale AS (
   SELECT f.{id_column} AS fact_id
   FROM {table} f JOIN fact_basis b ON b.fact_id = f.{id_column}
-  WHERE f.deployment_id = :deployment_id
-    AND f.period_basis IS DISTINCT FROM b.basis
+  WHERE f.period_basis IS DISTINCT FROM b.basis
 )
 SELECT
   CASE WHEN :with_digest THEN (SELECT encode(sha256(convert_to(coalesce(string_agg(
@@ -327,7 +302,6 @@ class PeriodInputs:
 def read_period_inputs_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     kind: FactKind,
     fact_ids: Iterable[UUID],
     shown_ids: Iterable[UUID],
@@ -345,7 +319,6 @@ def read_period_inputs_on(
             )
         ),
         {
-            "deployment_id": deployment_id,
             "fact_ids": sorted({str(fact_id) for fact_id in fact_ids}),
             "shown_ids": sorted({str(claim_id) for claim_id in shown_ids}),
             "with_digest": with_digest,
@@ -383,7 +356,6 @@ class PeriodWatch:
 def watch_periods_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     kind: FactKind,
     fact_ids: Iterable[UUID],
     claim_ids: Iterable[UUID],
@@ -399,15 +371,12 @@ def watch_periods_on(
     only for facts not in ``stale``. None for a deployment that never declared a period:
     nothing is recorded there.
     """
-    if not deployment_ever_periodised_on(
-        connection=connection, deployment_id=deployment_id
-    ):
+    if not deployment_ever_periodised_on(connection=connection):
         return None
     facts = tuple(fact_ids)
     shown_ids = tuple(claim_ids)
     read = read_period_inputs_on(
         connection=connection,
-        deployment_id=deployment_id,
         kind=kind,
         fact_ids=facts,
         shown_ids=shown_ids,
@@ -424,11 +393,7 @@ def watch_periods_on(
 
 
 def verified_period_bases_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    watch: PeriodWatch,
-    changed_fact_ids: Iterable[UUID],
+    *, connection: Connection, watch: PeriodWatch, changed_fact_ids: Iterable[UUID]
 ) -> dict[UUID, str | None] | None:
     """The changed facts' bases, if every watched claim still has its watched periods.
 
@@ -444,7 +409,6 @@ def verified_period_bases_on(
     changed = tuple(changed_fact_ids)
     read = read_period_inputs_on(
         connection=connection,
-        deployment_id=deployment_id,
         kind=watch.kind,
         fact_ids=(*watch.fact_ids, *changed),
         shown_ids=watch.shown_ids,
@@ -455,7 +419,11 @@ def verified_period_bases_on(
     return {fact_id: read.bases.get(fact_id) for fact_id in changed}
 
 
-def share_period_fence_on(*, connection: Connection, deployment_id: UUID) -> None:
+_PERIOD_FENCE_KEY = "period-fence"
+"""Transaction lock key; PostgreSQL already scopes it to the deployment's database."""
+
+
+def share_period_fence_on(*, connection: Connection) -> None:
     """Hold the deployment's period fence shared until the transaction ends.
 
     Taken by every writer of a fact window or ``period_basis`` (ordinary
@@ -466,11 +434,11 @@ def share_period_fence_on(*, connection: Connection, deployment_id: UUID) -> Non
     """
     connection.execute(
         text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"),
-        {"key": f"period-fence:{deployment_id}"},
+        {"key": _PERIOD_FENCE_KEY},
     )
 
 
-def period_fence_barrier_on(*, connection: Connection, deployment_id: UUID) -> None:
+def period_fence_barrier_on(*, connection: Connection) -> None:
     """Wait for every in-flight window decision of the deployment to commit.
 
     A lineage fan-out takes the fence exclusively, holding no other lock, before
@@ -482,28 +450,20 @@ def period_fence_barrier_on(*, connection: Connection, deployment_id: UUID) -> N
     """
     connection.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"period-fence:{deployment_id}"},
+        {"key": _PERIOD_FENCE_KEY},
     )
 
 
-def deployment_ever_periodised_on(
-    *, connection: Connection, deployment_id: UUID
-) -> bool:
+def deployment_ever_periodised_on(*, connection: Connection) -> bool:
     """Whether any lineage of the deployment ever recorded an effective-time event."""
     return bool(
         connection.execute(
-            text(
-                "SELECT EXISTS (SELECT 1 FROM document_effective_time_events"
-                " WHERE deployment_id = :deployment_id)"
-            ),
-            {"deployment_id": deployment_id},
+            text("SELECT EXISTS (SELECT 1 FROM document_effective_time_events)")
         ).scalar_one()
     )
 
 
-def lineage_ever_periodised_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID
-) -> bool:
+def lineage_ever_periodised_on(*, connection: Connection, doc_id: UUID) -> bool:
     """Whether the lineage ever recorded an effective-time event (declared or cleared).
 
     An undated lineage has none, so nothing about it is ever queued here.
@@ -512,16 +472,15 @@ def lineage_ever_periodised_on(
         connection.execute(
             text(
                 "SELECT EXISTS (SELECT 1 FROM document_effective_time_events"
-                " WHERE deployment_id = :deployment_id AND doc_id = :doc_id)"
+                " WHERE doc_id = :doc_id)"
             ),
-            {"deployment_id": deployment_id, "doc_id": doc_id},
+            {"doc_id": doc_id},
         ).scalar_one()
     )
 
 
 def review_request(
     *,
-    deployment_id: UUID,
     doc_id: UUID,
     reason: str,
     request_id: UUID | None = None,
@@ -543,7 +502,6 @@ def review_request(
 
     target = request_id or uuid4()
     return EnqueueWork(
-        deployment_id=deployment_id,
         target_kind=ProcessingTarget.DOCUMENT,
         target_id=target,
         stage=PipelineStage.REVIEW_FACT_WINDOWS,
@@ -559,31 +517,19 @@ def review_request(
 
 
 def request_window_review_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    doc_id: UUID,
-    reason: str,
-    request_id: UUID | None = None,
+    *, connection: Connection, doc_id: UUID, reason: str, request_id: UUID | None = None
 ) -> bool:
     """Queue a lineage fan-out in the caller's transaction, if it ever had periods.
 
     Returns whether a job was queued.
     """
-    if not lineage_ever_periodised_on(
-        connection=connection, deployment_id=deployment_id, doc_id=doc_id
-    ):
+    if not lineage_ever_periodised_on(connection=connection, doc_id=doc_id):
         return False
     from rememberstack.spine.work_ledger import enqueue_on
 
     enqueue_on(
         connection=connection,
-        work=review_request(
-            deployment_id=deployment_id,
-            doc_id=doc_id,
-            reason=reason,
-            request_id=request_id,
-        ),
+        work=review_request(doc_id=doc_id, reason=reason, request_id=request_id),
     )
     return True
 
@@ -594,17 +540,13 @@ REVIEW_PAGE_SIZE = 500
 _LINEAGE_FACTS = """
 SELECT f.{id_column} AS fact_id, f.period_basis AS stored
 FROM {table} f
-WHERE f.deployment_id = :deployment_id
-  AND f.invalidated_at IS NULL
+WHERE f.invalidated_at IS NULL
   AND f.{id_column} > CAST(:after AS uuid)
   AND EXISTS (
     SELECT 1 FROM {evidence} e
-    JOIN chunk_claims cc
-      ON cc.deployment_id = e.deployment_id AND cc.claim_id = e.claim_id
-    JOIN chunks ch
-      ON ch.deployment_id = cc.deployment_id AND ch.chunk_id = cc.chunk_id
-    WHERE e.deployment_id = f.deployment_id
-      AND e.{id_column} = f.{id_column}
+    JOIN chunk_claims cc ON cc.claim_id = e.claim_id
+    JOIN chunks ch ON ch.chunk_id = cc.chunk_id
+    WHERE e.{id_column} = f.{id_column}
       AND ch.doc_id = :doc_id
   )
 ORDER BY f.{id_column}
@@ -618,7 +560,6 @@ _FIRST_ID = "00000000-0000-0000-0000-000000000000"
 def facts_needing_review_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     doc_id: UUID,
     after: tuple[str, str] | None = None,
     limit: int = REVIEW_PAGE_SIZE,
@@ -646,18 +587,12 @@ def facts_needing_review_on(
                         id_column=id_column, evidence=evidence, table=table
                     )
                 ),
-                {
-                    "deployment_id": deployment_id,
-                    "doc_id": doc_id,
-                    "after": cursor,
-                    "limit": remaining,
-                },
+                {"doc_id": doc_id, "after": cursor, "limit": remaining},
             ).mappings()
         ]
         # stored and current bases from one statement (one snapshot)
         read = read_period_inputs_on(
             connection=connection,
-            deployment_id=deployment_id,
             kind=kind,
             fact_ids=(UUID(str(row["fact_id"])) for row in rows),
             shown_ids=(),
@@ -667,7 +602,6 @@ def facts_needing_review_on(
         moved = list(read.stale)
         live = _with_live_evidence(
             connection=connection,
-            deployment_id=deployment_id,
             kind=kind,
             fact_ids=[fact for fact in moved if current[fact] is None],
         )
@@ -683,7 +617,7 @@ def facts_needing_review_on(
 
 
 def _with_live_evidence(
-    *, connection: Connection, deployment_id: UUID, kind: FactKind, fact_ids: list[UUID]
+    *, connection: Connection, kind: FactKind, fact_ids: list[UUID]
 ) -> set[UUID]:
     """The facts with an evidence claim occurring in some live version's current reading."""
     if not fact_ids:
@@ -694,18 +628,13 @@ def _with_live_evidence(
         for value in connection.execute(
             text(
                 f"SELECT DISTINCT e.{id_column} FROM {evidence} e"
-                " JOIN chunk_claims cc ON cc.deployment_id = e.deployment_id"
-                " AND cc.claim_id = e.claim_id"
-                " JOIN chunks ch ON ch.deployment_id = cc.deployment_id"
-                " AND ch.chunk_id = cc.chunk_id"
-                " JOIN document_versions v ON v.deployment_id = ch.deployment_id"
-                " AND v.version_id = ch.version_id"
+                " JOIN chunk_claims cc ON cc.claim_id = e.claim_id"
+                " JOIN chunks ch ON ch.chunk_id = cc.chunk_id"
+                " JOIN document_versions v ON v.version_id = ch.version_id"
                 " AND v.current_representation_id = ch.representation_id"
-                " JOIN document_version_scope s ON s.deployment_id = v.deployment_id"
-                " AND s.version_id = v.version_id"
-                " WHERE e.deployment_id = :deployment_id"
-                f" AND e.{id_column} = ANY(CAST(:fact_ids AS uuid[]))"
+                " JOIN document_version_scope s ON s.version_id = v.version_id"
+                f" WHERE e.{id_column} = ANY(CAST(:fact_ids AS uuid[]))"
             ),
-            {"deployment_id": deployment_id, "fact_ids": [str(f) for f in fact_ids]},
+            {"fact_ids": [str(f) for f in fact_ids]},
         ).scalars()
     }

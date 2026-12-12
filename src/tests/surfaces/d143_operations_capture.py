@@ -1,9 +1,10 @@
 """Seed one unconfigured deployment and capture its assured-operation bytes (D143 §9.1).
 
-The same code runs on the pre-D143 base and on the current branch, so the
-checked-in ``fixtures/d143_default_operations.json`` (captured on the base,
-fbcd489bd) and the branch's output can be compared byte for byte by
-``test_d143_default_operations_pg.py``.
+The checked-in ``fixtures/d143_default_operations.json`` was captured with this
+code on the pre-D143 base (fbcd489bd), and the branch's output is compared
+with it byte for byte by ``test_d143_default_operations_pg.py``. Since D182
+the seed writes no ``deployment_id`` on data rows, so it runs only at heads
+from D182 on.
 
 The seed is the D143 retrieval rig's live lineage (one chunk, one current
 claim, both published to P1) plus two resolvable entities mentioned on that
@@ -90,7 +91,8 @@ def _vector(*, axis: int) -> tuple[float, ...]:
 def seed(*, engine: Engine) -> UUID:
     """Bootstrap the deployment and seed the lineage, claim, entities and fact.
 
-    Returns the seeded version id. Writes no D143 configuration row.
+    Expects a freshly reset and migrated database. Returns the seeded version
+    id. Writes no D143 configuration row.
     """
     from rememberstack.adapters import PostgresP1Index
     from rememberstack.core.embedding_input_policy import EMBEDDING_INPUT_POLICY_VERSION
@@ -104,8 +106,6 @@ def seed(*, engine: Engine) -> UUID:
     from tests.surfaces.lineage_seed import seed_entity_mention
     from tests.surfaces.lineage_seed import seed_live_document_lineage
 
-    with engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
     DeploymentBootstrapper(engine=engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=DEPLOYMENT_ID,
@@ -118,11 +118,10 @@ def seed(*, engine: Engine) -> UUID:
         )
     )
     index = PostgresP1Index(engine=engine, embedding_model=_MODEL)
-    index.configure_channels(deployment_id=DEPLOYMENT_ID)
+    index.configure_channels()
     with engine.begin() as connection:
         lineage = seed_live_document_lineage(
             connection=connection,
-            deployment_id=DEPLOYMENT_ID,
             doc_id=DOC_ID,
             chunk_ids=(CHUNK_ID,),
             label="tariff",
@@ -132,15 +131,14 @@ def seed(*, engine: Engine) -> UUID:
         )
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, is_current_testimony, extractor_version,"
-                " ingested_at, asserted_at) VALUES (:claim, :d, :doc, :chunk, :body,"
+                " ingested_at, asserted_at) VALUES (:claim, :doc, :chunk, :body,"
                 " :body, 0, :end, true, true, true, 'd143-test', :at, :at)"
             ),
             {
                 "claim": CLAIM_ID,
-                "d": DEPLOYMENT_ID,
                 "doc": DOC_ID,
                 "chunk": CHUNK_ID,
                 "body": _BODY,
@@ -150,12 +148,11 @@ def seed(*, engine: Engine) -> UUID:
         )
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                " evidence_spans, source_locators, created_at) VALUES (:d, :chunk,"
+                "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                " evidence_spans, source_locators, created_at) VALUES (:chunk,"
                 " :claim, CAST(:spans AS jsonb), CAST('{}' AS jsonb), :at)"
             ),
             {
-                "d": DEPLOYMENT_ID,
                 "chunk": CHUNK_ID,
                 "claim": CLAIM_ID,
                 "spans": f'[{{"char_start": 0, "char_end": {len(_BODY)}}}]',
@@ -165,28 +162,22 @@ def seed(*, engine: Engine) -> UUID:
         for entity_id, name in ((ALICE_ID, "Alice"), (ACME_ID, "Acme")):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name)"
-                    " VALUES (:e, :d, :n, lower(:n))"
+                    " VALUES (:e, :n, lower(:n))"
                 ),
-                {"e": entity_id, "d": DEPLOYMENT_ID, "n": name},
+                {"e": entity_id, "n": name},
             )
             connection.execute(
                 text(
-                    "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                    "INSERT INTO aliases (alias_id, entity_id,"
                     " alias_text, normalized_lemma, provenance) VALUES"
-                    " (:alias, :d, :e, :n, lower(:n), 'llm_canonical')"
+                    " (:alias, :e, :n, lower(:n), 'llm_canonical')"
                 ),
-                {
-                    "alias": ALIAS_IDS[entity_id],
-                    "d": DEPLOYMENT_ID,
-                    "e": entity_id,
-                    "n": name,
-                },
+                {"alias": ALIAS_IDS[entity_id], "e": entity_id, "n": name},
             )
             seed_entity_mention(
                 connection=connection,
-                deployment_id=DEPLOYMENT_ID,
                 entity_id=entity_id,
                 doc_id=DOC_ID,
                 chunk_id=CHUNK_ID,
@@ -197,16 +188,15 @@ def seed(*, engine: Engine) -> UUID:
             )
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id,"
                 " normalizer_version, fact_label, evidence_count, valid_from,"
-                " valid_precision, window_claim_ids, ingested_at) VALUES (:r, :d,"
+                " valid_precision, window_claim_ids, ingested_at) VALUES (:r,"
                 " :s, 'works_for', :o, 'toy', 'Alice works for Acme.', 1, :at,"
                 " 'open', :witnesses, :at)"
             ),
             {
                 "r": RELATION_ID,
-                "d": DEPLOYMENT_ID,
                 "s": ALICE_ID,
                 "o": ACME_ID,
                 "at": SEEDED_AT,
@@ -216,17 +206,16 @@ def seed(*, engine: Engine) -> UUID:
         # the fact's supporting testimony, so facts_context returns it
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                "INSERT INTO relation_evidence (relation_id,"
                 " claim_id, doc_id, stance, normalizer_version) VALUES"
-                " (:d, :r, :claim, :doc, CAST('supports' AS evidence_stance), 'toy')"
+                " (:r, :claim, :doc, CAST('supports' AS evidence_stance), 'toy')"
             ),
-            {"d": DEPLOYMENT_ID, "r": RELATION_ID, "claim": CLAIM_ID, "doc": DOC_ID},
+            {"r": RELATION_ID, "claim": CLAIM_ID, "doc": DOC_ID},
         )
     index.upsert_chunks(
         rows=(
             P1ChunkRow(
                 chunk_id=CHUNK_ID,
-                deployment_id=DEPLOYMENT_ID,
                 doc_id=DOC_ID,
                 version_id=lineage.version_id,
                 section_role="body",
@@ -244,7 +233,6 @@ def seed(*, engine: Engine) -> UUID:
         rows=(
             P1ClaimRow(
                 claim_id=CLAIM_ID,
-                deployment_id=DEPLOYMENT_ID,
                 doc_id=DOC_ID,
                 chunk_id=CHUNK_ID,
                 text=_BODY,
@@ -258,7 +246,6 @@ def seed(*, engine: Engine) -> UUID:
         rows=(
             P1FactRow(
                 fact_id=RELATION_ID,
-                deployment_id=DEPLOYMENT_ID,
                 kind="relation",
                 label="Alice works for Acme.",
                 status="active",
@@ -301,7 +288,7 @@ def _composed(*, engine: Engine) -> tuple[Any, Any, Any]:
         fact_read_pool=pool,
     )
     registry = AssuredOperationRegistry(engine=engine)
-    seed_canonical_operations(registry=registry, deployment_id=DEPLOYMENT_ID)
+    seed_canonical_operations(registry=registry)
     executor = OperationExecutor(
         query_engine=query,
         graph_queries=GraphQueries(engine=engine, deployment_id=DEPLOYMENT_ID),
@@ -334,11 +321,10 @@ def capture(*, engine: Engine, version_id: UUID) -> dict[str, Any]:
     )
     captured: dict[str, Any] = {"executor": {}, "http": {}}
     for name, arguments in _OPERATIONS:
-        operation = registry.by_name(deployment_id=DEPLOYMENT_ID, name=name)
+        operation = registry.by_name(name=name)
         assert operation is not None, name
         captured["executor"][name] = _outcome(
             lambda operation=operation, arguments=arguments: executor.execute(
-                deployment_id=DEPLOYMENT_ID,
                 operation=operation,
                 arguments=dict(arguments),
                 evaluated_at=EVALUATED_AT,
@@ -352,7 +338,6 @@ def capture(*, engine: Engine, version_id: UUID) -> dict[str, Any]:
     report = PipelineReadinessCatalog(
         engine=engine, expected_components=_expected_components()
     ).inspect(
-        deployment_id=DEPLOYMENT_ID,
         version_ids=(version_id,),
         require=ReadinessRequirements(
             pipeline=True, p1=False, live_graph=False, p3=False

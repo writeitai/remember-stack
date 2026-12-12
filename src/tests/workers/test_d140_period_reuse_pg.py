@@ -83,8 +83,7 @@ def _rows(rig: _ReuseRig) -> dict[str, int]:
     with rig.engine.connect() as connection:
         return {
             table: connection.execute(
-                text(f"SELECT count(*) FROM {table} WHERE deployment_id = :d"),
-                {"d": _DEPLOYMENT_ID},
+                text(f"SELECT count(*) FROM {table}")  # noqa: S608 -- fixed names
             ).scalar_one()
             for table in _PIPELINE_TABLES
         }
@@ -94,12 +93,11 @@ def _pending_pipeline_work(rig: _ReuseRig) -> int:
     with rig.engine.connect() as connection:
         return connection.execute(
             text(
-                "SELECT count(*) FROM processing_state WHERE deployment_id = :d"
-                " AND status IN ('pending', 'failed')"
+                "SELECT count(*) FROM processing_state"
+                " WHERE status IN ('pending', 'failed')"
                 " AND stage IN ('convert', 'structure', 'chunk', 'embed_chunk',"
                 " 'extract_claims', 'ground_claims')"
-            ),
-            {"d": _DEPLOYMENT_ID},
+            )
         ).scalar_one()
 
 
@@ -116,8 +114,7 @@ def _fact_on_v1_only_claim(rig: _ReuseRig, *, v1: UUID) -> tuple[UUID, UUID]:
             connection.execute(
                 text(
                     "SELECT cl.claim_id, cl.doc_id FROM claims cl"
-                    " WHERE cl.deployment_id = :d"
-                    " AND EXISTS (SELECT 1 FROM chunk_claims cc JOIN chunks ch"
+                    " WHERE EXISTS (SELECT 1 FROM chunk_claims cc JOIN chunks ch"
                     "   ON ch.chunk_id = cc.chunk_id"
                     "   WHERE cc.claim_id = cl.claim_id AND ch.version_id = :v1)"
                     " AND NOT EXISTS (SELECT 1 FROM chunk_claims cc JOIN chunks ch"
@@ -125,32 +122,31 @@ def _fact_on_v1_only_claim(rig: _ReuseRig, *, v1: UUID) -> tuple[UUID, UUID]:
                     "   WHERE cc.claim_id = cl.claim_id AND ch.version_id <> :v1)"
                     " ORDER BY cl.claim_id LIMIT 1"
                 ),
-                {"d": _DEPLOYMENT_ID, "v1": v1},
+                {"v1": v1},
             )
             .mappings()
             .one()
         )
         connection.execute(
             text(
-                "INSERT INTO entities(entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:e, :d, 'Topic 12', 'topic 12')"
+                "INSERT INTO entities(entity_id, canonical_name,"
+                " normalized_name) VALUES (:e, 'Topic 12', 'topic 12')"
             ),
-            {"e": entity_id, "d": _DEPLOYMENT_ID},
+            {"e": entity_id},
         )
         connection.execute(
             text(
-                "INSERT INTO observations(observation_id, deployment_id,"
+                "INSERT INTO observations(observation_id,"
                 " subject_entity_id, statement, obs_label, normalizer_version,"
                 " valid_from, valid_precision, window_claim_ids, evidence_count, embedding,"
                 " embedding_model, embedding_input_policy_version, embedding_text_hash)"
-                " VALUES (:f, :d, :e, 'Topic 12 has fact 12', 'Topic 12 has fact 12',"
+                " VALUES (:f, :e, 'Topic 12 has fact 12', 'Topic 12 has fact 12',"
                 " :n, :start, 'open', CAST(:claims AS uuid[]), 1,"
                 " CAST(array_fill(0.01, ARRAY[:dims]) AS vector), :model, :policy,"
                 " 'hash-of-the-label')"
             ),
             {
                 "f": fact_id,
-                "d": _DEPLOYMENT_ID,
                 "e": entity_id,
                 "n": FACT_NORMALIZER_VERSION,
                 "start": _IN_FORCE_V1,
@@ -162,12 +158,11 @@ def _fact_on_v1_only_claim(rig: _ReuseRig, *, v1: UUID) -> tuple[UUID, UUID]:
         )
         connection.execute(
             text(
-                "INSERT INTO observation_evidence(deployment_id, observation_id,"
-                " claim_id, doc_id, stance, normalizer_version) VALUES (:d, :f, :c,"
+                "INSERT INTO observation_evidence(observation_id,"
+                " claim_id, doc_id, stance, normalizer_version) VALUES (:f, :c,"
                 " :doc, 'supports', :n)"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "f": fact_id,
                 "c": claim["claim_id"],
                 "doc": claim["doc_id"],
@@ -176,13 +171,9 @@ def _fact_on_v1_only_claim(rig: _ReuseRig, *, v1: UUID) -> tuple[UUID, UUID]:
         )
         store_period_bases_on(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             kind="observation",
             bases=fact_period_basis_on(
-                connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
-                kind="observation",
-                fact_ids=(fact_id,),
+                connection=connection, kind="observation", fact_ids=(fact_id,)
             ),
         )
     return fact_id, UUID(str(claim["claim_id"]))
@@ -211,7 +202,6 @@ def _claimed(job: Any) -> ClaimedWork:
     )
     return ClaimedWork(
         processing_id=fields["processing_id"],
-        deployment_id=_DEPLOYMENT_ID,
         target_kind=ProcessingTarget(fields["target_kind"]),
         target_id=fields["target_id"],
         stage=PipelineStage(fields["stage"]),
@@ -231,11 +221,10 @@ def _review_jobs(rig: _ReuseRig) -> list[dict[str, Any]]:
                 text(
                     "SELECT processing_id, target_kind::text AS target_kind, target_id,"
                     " stage::text AS stage, component_version, content_hash, payload"
-                    " FROM processing_state WHERE deployment_id = :d"
-                    " AND stage = 'review_fact_windows' AND target_kind = 'document'"
+                    " FROM processing_state"
+                    " WHERE stage = 'review_fact_windows' AND target_kind = 'document'"
                     " ORDER BY enqueued_at"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                )
             ).mappings()
         ]
 
@@ -278,7 +267,7 @@ def test_periodised_new_version_reextracts_only_the_edit_and_a_period_change_non
     )
     # before any change the fact's basis is current: a lineage review finds nothing
     assert LifecycleCatalog(engine=rig.engine).request_window_review(
-        deployment_id=_DEPLOYMENT_ID, doc_id=doc_id, reason="test"
+        doc_id=doc_id, reason="test"
     )
     assert (
         handler.handle(
@@ -367,11 +356,11 @@ def test_periodised_new_version_reextracts_only_the_edit_and_a_period_change_non
                 text(
                     "SELECT processing_id, target_kind::text AS target_kind, target_id,"
                     " stage::text AS stage, component_version, content_hash, payload"
-                    " FROM processing_state WHERE deployment_id = :d"
-                    " AND stage = 'label_relation'"
+                    " FROM processing_state"
+                    " WHERE stage = 'label_relation'"
                     " AND payload->>'observation_id' = CAST(:id AS text)"
                 ),
-                {"d": _DEPLOYMENT_ID, "id": fact_id},
+                {"id": fact_id},
             )
             .mappings()
             .one()
@@ -384,6 +373,7 @@ def test_periodised_new_version_reextracts_only_the_edit_and_a_period_change_non
         ),
         settings=P1Settings(),
         profile_refresher=profiles,
+        deployment_id=_DEPLOYMENT_ID,
     ).handle(work=_claimed(dict(repair)), meter=NoopCostMeter())
     # The fact is not re-embedded. Its entity's profile embeds the fact's window
     # annotation, and that text did change, so exactly one embedding call is

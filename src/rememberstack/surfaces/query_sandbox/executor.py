@@ -221,36 +221,6 @@ def _type_name(
     return str(row[0]) if row and row[0] else str(oid)
 
 
-def _graph_deployment_binding_is_valid(
-    *,
-    bindings: Sequence[tuple[str, str, tuple[object, ...]]],
-    parameters: Sequence[object],
-    deployment_id: UUID,
-) -> bool:
-    """Require every graph call's first argument to be authenticated ``$1``."""
-    graph_bindings = [binding for binding in bindings if binding[1] in _GRAPH_FUNCTIONS]
-    if not graph_bindings or not parameters:
-        return False
-    try:
-        supplied_deployment = UUID(str(parameters[0]))
-    except (TypeError, ValueError):
-        return False
-    if supplied_deployment != deployment_id:
-        return False
-    for _, _, arguments in graph_bindings:
-        if not arguments:
-            return False
-        first = arguments[0]
-        if (
-            not isinstance(first, tuple)
-            or len(first) < 2
-            or first[0] != "$"
-            or first[1] != 1
-        ):
-            return False
-    return True
-
-
 def _effective_statement_timeout_ms(
     *, uses_graph_helper: bool, requested_timeout_ms: int
 ) -> int:
@@ -460,7 +430,7 @@ def _sql_type_family(value: object) -> str:
 class LayerStatesPort(Protocol):
     """The D143 layer states the sandbox consults (``ProcessingLayerCatalog``)."""
 
-    def states(self, *, deployment_id: UUID) -> ProcessingLayerStates:
+    def states(self) -> ProcessingLayerStates:
         """Each switchable layer's state: enabled, backfilling or disabled."""
         ...
 
@@ -722,11 +692,7 @@ class QuerySandboxExecutor:
         """
         if self._layers is None and requested is None:
             return None, ()
-        states = (
-            self._layers.states(deployment_id=self._deployment_id)
-            if self._layers is not None
-            else _ALL_ENABLED
-        )
+        states = self._layers.states() if self._layers is not None else _ALL_ENABLED
         served = {ProcessingLayer.SOURCES} | {
             layer
             for layer, state in (
@@ -817,21 +783,6 @@ class QuerySandboxExecutor:
             uses_graph_helper=uses_graph_helper,
             requested_timeout_ms=statement_timeout_ms,
         )
-        if uses_graph_helper and not _graph_deployment_binding_is_valid(
-            bindings=validated.srf_bindings,
-            parameters=parameters,
-            deployment_id=self._deployment_id,
-        ):
-            return self._failure(
-                QueryErrorCode.INVALID_PARAMETER,
-                "the first graph-helper argument must be the authenticated deployment parameter",
-                request_id,
-                started,
-                clock,
-                limits_model,
-                principal,
-                query_hash=_hash_with_parameter_types(validated.query_hash, parameters),
-            )
         executable = validated.sql
         needs_projection, needs_embedder = required_adapters(validated.srf_bindings)
         if not explain and (
@@ -927,10 +878,9 @@ class QuerySandboxExecutor:
                             search=self._search,
                             embed=self._embed,
                             settings=BridgeSettings(
-                                deployment_id=self._deployment_id,
                                 # D142 §8.6: every SRF spends the request's
                                 # one statement budget, not a fresh one each.
-                                deadline=request_deadline,
+                                deadline=request_deadline
                             ),
                         )
                     executable, bridge_parameters = substitute(

@@ -53,13 +53,11 @@ class _OpenBoundary:
     def inspect(
         self,
         *,
-        deployment_id: UUID,
         version_ids: tuple[UUID, ...],
         require: ReadinessRequirements,
         include_blockers: bool = False,
         include_pending_quote: bool = False,
     ) -> PipelineReadinessReport:
-        assert deployment_id == _DEPLOYMENT_ID
         assert version_ids == (_VERSION_ID,)
         assert require == ReadinessRequirements(
             pipeline=True, p1=True, live_graph=True, p3=True
@@ -147,28 +145,23 @@ class _Connectors:
     def __init__(self) -> None:
         self.items: dict[UUID, ConnectorDescriptor] = {}
 
-    def connectors(self, *, deployment_id: UUID) -> tuple[ConnectorDescriptor, ...]:
-        assert deployment_id == _DEPLOYMENT_ID
+    def connectors(self) -> tuple[ConnectorDescriptor, ...]:
         return tuple(self.items.values())
 
-    def add(
-        self, *, deployment_id: UUID, connector: ConnectorCreate
-    ) -> ConnectorDescriptor:
-        assert deployment_id == _DEPLOYMENT_ID
+    def add(self, *, connector: ConnectorCreate) -> ConnectorDescriptor:
         item = ConnectorDescriptor(
             connector_id=uuid4(), status="active", **connector.model_dump()
         )
         self.items[item.connector_id] = item
         return item
 
-    def pause(self, *, deployment_id: UUID, connector_id: UUID) -> ConnectorDescriptor:
-        item = self.status(deployment_id=deployment_id, connector_id=connector_id)
+    def pause(self, *, connector_id: UUID) -> ConnectorDescriptor:
+        item = self.status(connector_id=connector_id)
         paused = item.model_copy(update={"status": "paused"})
         self.items[connector_id] = paused
         return paused
 
-    def status(self, *, deployment_id: UUID, connector_id: UUID) -> ConnectorDescriptor:
-        assert deployment_id == _DEPLOYMENT_ID
+    def status(self, *, connector_id: UUID) -> ConnectorDescriptor:
         try:
             return self.items[connector_id]
         except KeyError as error:

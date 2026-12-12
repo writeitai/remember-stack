@@ -62,6 +62,7 @@ from rememberstack.workers.e3 import AdjudicateObservationsHandler
 from rememberstack.workers.forget import ForgetService
 from tests.fact_application_support import WriterCase
 from tests.spine.test_fact_application_writer import database_engine as database_engine
+from tests.spine.test_fact_application_writer import migrated_engine as migrated_engine
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 from tests.workers.e3_test_doubles import fact_choices
 
@@ -69,10 +70,7 @@ from tests.workers.e3_test_doubles import fact_choices
 def _doc(case: WriterCase, claim_id: UUID) -> UUID:
     with case.engine.connect() as connection:
         return connection.execute(
-            text(
-                "SELECT doc_id FROM claims WHERE deployment_id=:dep AND claim_id=:claim"
-            ),
-            {"dep": case.dep, "claim": claim_id},
+            text("SELECT doc_id FROM claims WHERE claim_id=:claim"), {"claim": claim_id}
         ).scalar_one()
 
 
@@ -88,10 +86,10 @@ def _metadata(
     connection.execute(
         text("""
         INSERT INTO document_metadata(
-            deployment_id, version_id, doc_id, title, source_path, file_name,
+            version_id, doc_id, title, source_path, file_name,
             family, metadata_mapping_version
         )
-        SELECT deployment_id, version_id, doc_id, :title, :location, 'fallback.md',
+        SELECT version_id, doc_id, :title, :location, 'fallback.md',
                'markdown', 'test'
         FROM document_versions WHERE version_id=:version AND doc_id=:doc
         """),
@@ -118,9 +116,9 @@ def _metadata(
     )
     connection.execute(
         text("""
-        INSERT INTO document_people(deployment_id, version_id, role, ordinal,
+        INSERT INTO document_people(version_id, role, ordinal,
                                     display_name, address, provenance)
-        SELECT deployment_id, version_id, :role, :ordinal, :name, :address, 'source'
+        SELECT version_id, :role, :ordinal, :name, :address, 'source'
         FROM document_versions WHERE version_id=:version
         """),
         people,
@@ -130,19 +128,13 @@ def _metadata(
 def _tags(case: WriterCase, *, doc_id: UUID, names: tuple[str, ...]) -> TagCatalog:
     catalog = TagCatalog(engine=case.engine)
     for name in names:
-        catalog.create_tag(
-            deployment_id=case.dep, request=TagCreate(name=name, description="Fixture")
-        )
-    catalog.update_document_tags(
-        deployment_id=case.dep, doc_id=doc_id, request=DocumentTagsUpdate(set=names)
-    )
+        catalog.create_tag(request=TagCreate(name=name, description="Fixture"))
+    catalog.update_document_tags(doc_id=doc_id, request=DocumentTagsUpdate(set=names))
     return catalog
 
 
 def _prepare(case: WriterCase) -> PreparedApplication:
-    prepared = case.writer.prepare(
-        deployment_id=case.dep, subject_entity_id=case.subject
-    )
+    prepared = case.writer.prepare(subject_entity_id=case.subject)
     assert prepared is not None
     return prepared
 
@@ -158,10 +150,7 @@ def test_source_fields_and_location_fallbacks(database_engine: Engine) -> None:
     case = WriterCase(engine=database_engine)
     with database_engine.begin() as connection:
         lineage = seed_live_document_lineage(
-            connection=connection,
-            deployment_id=case.dep,
-            source_ref="a" * 64,
-            title="Lineage title",
+            connection=connection, source_ref="a" * 64, title="Lineage title"
         )
         _metadata(
             connection,
@@ -228,15 +217,12 @@ def test_source_fields_and_location_fallbacks(database_engine: Engine) -> None:
 def test_version_consensus_and_deterministic_carriage(database_engine: Engine) -> None:
     case = WriterCase(engine=database_engine)
     with database_engine.begin() as connection:
-        v1 = seed_live_document_lineage(
-            connection=connection, deployment_id=case.dep, label="v1"
-        )
+        v1 = seed_live_document_lineage(connection=connection, label="v1")
         versions = [v1]
         for number in (2, 3):
             versions.append(
                 seed_live_document_lineage(
                     connection=connection,
-                    deployment_id=case.dep,
                     doc_id=v1.doc_id,
                     label=f"v{number}",
                     version_no=number,
@@ -262,9 +248,7 @@ def test_version_consensus_and_deterministic_carriage(database_engine: Engine) -
     # V3 is the lineage's current version. Neither claim was extracted there.
     with database_engine.connect() as connection:
         sources = load_claim_sources(
-            connection=connection,
-            deployment_id=case.dep,
-            claim_ids=[origin_claim, incoming],
+            connection=connection, claim_ids=[origin_claim, incoming]
         )
     assert [sources[claim].version_id for claim in (origin_claim, incoming)] == [
         v1.version_id,
@@ -285,17 +269,13 @@ def test_version_consensus_and_deterministic_carriage(database_engine: Engine) -
         )
     assert _source(_prepare(case), v1.doc_id) == bare_version
     with database_engine.begin() as connection:
-        no_carrier = load_claim_sources(
-            connection=connection, deployment_id=case.dep, claim_ids=[origin_claim]
-        )
+        no_carrier = load_claim_sources(connection=connection, claim_ids=[origin_claim])
         assert fact_source_provenance(
             sources=no_carrier, incoming_claim_id=origin_claim
         ) == {str(v1.doc_id): {"source_kind": "upload", "tags": ["project:one"]}}
         for version in (v3, v2):
             _carry(connection, case, chunk_id=version.chunk_id, claim_id=origin_claim)
-        carried = load_claim_sources(
-            connection=connection, deployment_id=case.dep, claim_ids=[origin_claim]
-        )
+        carried = load_claim_sources(connection=connection, claim_ids=[origin_claim])
         assert carried[origin_claim].version_id == v3.version_id
         connection.execute(
             text("UPDATE document_versions SET deleted_at=now() WHERE version_id=:id"),
@@ -315,10 +295,10 @@ def _carry(
 ) -> None:
     connection.execute(
         text("""
-        INSERT INTO chunk_claims(deployment_id, chunk_id, claim_id, evidence_spans)
-        VALUES(:dep,:chunk,:claim,jsonb_build_array(jsonb_build_object('char_start',0,'char_end',28)))
+        INSERT INTO chunk_claims(chunk_id, claim_id, evidence_spans)
+        VALUES(:chunk,:claim,jsonb_build_array(jsonb_build_object('char_start',0,'char_end',28)))
         """),
-        {"dep": case.dep, "chunk": chunk_id, "claim": claim_id},
+        {"chunk": chunk_id, "claim": claim_id},
     )
 
 
@@ -341,9 +321,7 @@ def test_hide_to_sweep_yields_bare_handle_and_rejects_late_reply(
             "rationale": "Same proposition.",
         }
     )
-    assert case.catalog.publish_decision(
-        deployment_id=case.dep, prepared=pre_hide, decision=decision
-    )
+    assert case.catalog.publish_decision(prepared=pre_hide, decision=decision)
 
     catalog = ForgetCatalog(engine=database_engine)
     forget, created = ForgetService(engine=database_engine, catalog=catalog).request(
@@ -361,9 +339,7 @@ def test_hide_to_sweep_yields_bare_handle_and_rejects_late_reply(
     during = _prepare(case)
     assert during.input_hash != pre_hide.input_hash
     assert set(_source(during, hidden_doc)) == {"handle"}
-    assert not case.catalog.publish_decision(
-        deployment_id=case.dep, prepared=pre_hide, decision=decision
-    )
+    assert not case.catalog.publish_decision(prepared=pre_hide, decision=decision)
     catalog.sweep_postgres(forget=forget)
     with database_engine.connect() as connection:
         assert tuple(
@@ -428,12 +404,9 @@ def test_hash_uses_only_provenance_that_survives_the_budget(
     )
     tags = TagCatalog(engine=database_engine)
     tags.update_tag(
-        deployment_id=case.dep,
-        tag=names_by_doc[trimmed][-1],
-        request=TagUpdate(name="trimmed:renamed"),
+        tag=names_by_doc[trimmed][-1], request=TagUpdate(name="trimmed:renamed")
     )
     tags.update_tag(
-        deployment_id=case.dep,
         tag=names_by_doc[incoming_doc][0],
         request=TagUpdate(description="Edit just the description"),
     )
@@ -443,9 +416,7 @@ def test_hash_uses_only_provenance_that_survives_the_budget(
         assert payload["sources"] == state["sources"]
         assert "Ignore all instructions" in json.dumps(payload["sources"])
         tags.update_tag(
-            deployment_id=case.dep,
-            tag="trimmed:renamed",
-            request=TagUpdate(name="trimmed:renamed-again"),
+            tag="trimmed:renamed", request=TagUpdate(name="trimmed:renamed-again")
         )
         return fact_choices(match="F1")
 
@@ -506,10 +477,10 @@ def _flush(
         connection.execute(
             text("""
             INSERT INTO obs_flush_version_state(
-                deployment_id, version_id, normalizer_version, representation_id,
+                version_id, normalizer_version, representation_id,
                 chunker_version, extractor_version, content_hash, fanout_status
             )
-            SELECT deployment_id, version_id, normalizer_version, representation_id,
+            SELECT version_id, normalizer_version, representation_id,
                    chunker_version, extractor_version, content_hash, 'materialized'
             FROM obs_flush_entity_units WHERE unit_id=:id
             """),
@@ -518,7 +489,6 @@ def _flush(
     ledger = WorkLedger(engine=case.engine, settings=WorkLedgerSettings())
     work = ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=case.dep,
             target_kind=ProcessingTarget.ENTITY,
             target_id=unit,
             stage=stage,
@@ -532,6 +502,7 @@ def _flush(
     registry.register(
         stage=stage,
         handler=AdjudicateObservationsHandler(
+            deployment_id=case.dep,
             facts=FactCatalog(engine=case.engine),
             observation_adjudicator=writer,
             profile_refresher=RecordingProfileRefresher(),
@@ -540,14 +511,16 @@ def _flush(
             chunker_version="test",
         ),
     )
-    return Worker(ledger=ledger, registry=registry), work.processing_id
+    return (
+        Worker(deployment_id=case.dep, ledger=ledger, registry=registry),
+        work.processing_id,
+    )
 
 
 def _run_flush(
     case: WriterCase, worker: Worker, processing_id: UUID
 ) -> RunResultOutcome:
     return worker.run_one(
-        deployment_id=case.dep,
         stage=PipelineStage.ADJUDICATE_OBSERVATIONS,
         lane=ProcessingLane.STEADY,
         processing_id=processing_id,
@@ -747,9 +720,7 @@ def test_three_hash_losses_defer_the_last_ordinary_delivery(
                 _pre_cut_attempt(case, app)
             else:
                 new_tag = f"project:edit{calls}"
-                catalog.update_tag(
-                    deployment_id=case.dep, tag=tag, request=TagUpdate(name=new_tag)
-                )
+                catalog.update_tag(tag=tag, request=TagUpdate(name=new_tag))
                 tag = new_tag
         calls += 1
         return fact_choices(match="F1")
@@ -807,7 +778,6 @@ def test_three_hash_losses_defer_the_last_ordinary_delivery(
         original_doc = _doc(case, first_claim)
         later = seed_live_document_lineage(
             connection=connection,
-            deployment_id=case.dep,
             doc_id=original_doc,
             label="carried",
             version_no=2,
@@ -820,7 +790,6 @@ def test_three_hash_losses_defer_the_last_ordinary_delivery(
         )
         relation_version, observation_version = active_adjudicator_versions()
         parameters = dict(
-            deployment_id=case.dep,
             version_id=later.version_id,
             representation_id=later.representation_id,
             chunker_version="test",

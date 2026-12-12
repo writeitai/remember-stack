@@ -454,6 +454,18 @@ jobs:
           reset_database(config=config)
           command.upgrade(config=config, revision="p9_31_0052")
           engine = create_engine(database_url)
+          # Before D182 every data table carries deployment_id; the current
+          # bootstrapper does not write it, so the column defaults to it.
+          with engine.begin() as connection:
+              for (statement,) in connection.execute(text(
+                  "SELECT format('ALTER TABLE %I ALTER COLUMN deployment_id"
+                  " SET DEFAULT %L', c.table_name, CAST(:id AS text))"
+                  " FROM information_schema.columns AS c JOIN pg_tables AS t"
+                  " ON t.schemaname = c.table_schema AND t.tablename = c.table_name"
+                  " WHERE c.table_schema = 'public' AND c.column_name = 'deployment_id'"
+                  " AND c.table_name <> 'deployments'"
+              ), {"id": str(deployment.deployment_id)}).all():
+                  connection.execute(text(statement))
           DeploymentBootstrapper(engine=engine).bootstrap_deployment(
               deployment_input=deployment
           )

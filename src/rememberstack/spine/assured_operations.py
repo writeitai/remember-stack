@@ -3,7 +3,6 @@
 import copy
 import json
 from typing import cast
-from uuid import UUID
 from uuid import uuid4
 
 from sqlalchemy import bindparam
@@ -28,38 +27,34 @@ from rememberstack.model import PrimitiveChainPlan
 
 
 class AssuredOperationRegistry:
-    """Write and read one deployment's four canonical operation rows."""
+    """Write and read the deployment's four canonical operation rows."""
 
     def __init__(self, *, engine: Engine) -> None:
         """Bind the registry to the authoritative PostgreSQL spine."""
         self._engine = engine
 
-    def register(self, *, deployment_id: UUID, operation: AssuredOperation) -> None:
+    def register(self, *, operation: AssuredOperation) -> None:
         """Validate and idempotently register one canonical operation version."""
         _lint_canonical_operation(operation=operation)
         with self._engine.begin() as connection:
             connection.execute(
-                _INSERT_OPERATION,
-                _registration_values(deployment_id=deployment_id, operation=operation),
+                _INSERT_OPERATION, _registration_values(operation=operation)
             )
 
-    def active(self, *, deployment_id: UUID) -> tuple[AssuredOperation, ...]:
+    def active(self) -> tuple[AssuredOperation, ...]:
         """Return exactly the canonical active versions, ordered by name."""
         with self._engine.connect() as connection:
             rows = (
                 connection.execute(
                     _ACTIVE_OPERATIONS,
-                    {
-                        "deployment_id": deployment_id,
-                        "names": [name.value for name in AssuredOperationName],
-                    },
+                    {"names": [name.value for name in AssuredOperationName]},
                 )
                 .mappings()
                 .all()
             )
         return tuple(_operation_from_row(row) for row in rows)
 
-    def by_name(self, *, deployment_id: UUID, name: str) -> AssuredOperation | None:
+    def by_name(self, *, name: str) -> AssuredOperation | None:
         """Return one canonical active operation, never an arbitrary row."""
         try:
             canonical = AssuredOperationName(name)
@@ -74,20 +69,14 @@ class AssuredOperationRegistry:
             row = (
                 connection.execute(
                     _OPERATION_BY_NAME,
-                    {
-                        "deployment_id": deployment_id,
-                        "name": canonical.value,
-                        "version": expected.version,
-                    },
+                    {"name": canonical.value, "version": expected.version},
                 )
                 .mappings()
                 .one_or_none()
             )
         return None if row is None else _operation_from_row(row)
 
-    def replace_all(
-        self, *, deployment_id: UUID, operations: tuple[AssuredOperation, ...]
-    ) -> int:
+    def replace_all(self, *, operations: tuple[AssuredOperation, ...]) -> int:
         """Atomically replace the deployment catalog with the canonical set."""
         if {operation.name for operation in operations} != set(AssuredOperationName):
             raise ValueError(
@@ -96,24 +85,18 @@ class AssuredOperationRegistry:
         for operation in operations:
             _lint_canonical_operation(operation=operation)
         with self._engine.begin() as connection:
-            connection.execute(_DELETE_OPERATIONS, {"deployment_id": deployment_id})
+            connection.execute(_DELETE_OPERATIONS)
             for operation in operations:
                 connection.execute(
-                    _INSERT_OPERATION,
-                    _registration_values(
-                        deployment_id=deployment_id, operation=operation
-                    ),
+                    _INSERT_OPERATION, _registration_values(operation=operation)
                 )
         return len(operations)
 
 
-def _registration_values(
-    *, deployment_id: UUID, operation: AssuredOperation
-) -> dict[str, object]:
+def _registration_values(*, operation: AssuredOperation) -> dict[str, object]:
     """Render one typed operation into its registry row."""
     return {
         "operation_id": uuid4(),
-        "deployment_id": deployment_id,
         "name": operation.name.value,
         "description": operation.description,
         "parameters": operation.parameters,
@@ -277,30 +260,26 @@ def _lint_canonical_operation(*, operation: AssuredOperation) -> None:
         )
 
 
-def seed_canonical_operations(
-    *, registry: AssuredOperationRegistry, deployment_id: UUID
-) -> int:
+def seed_canonical_operations(*, registry: AssuredOperationRegistry) -> int:
     """Atomically reconcile the deployment catalog to the canonical four."""
-    return registry.replace_all(
-        deployment_id=deployment_id, operations=CANONICAL_OPERATIONS
-    )
+    return registry.replace_all(operations=CANONICAL_OPERATIONS)
 
 
 _INSERT_OPERATION = text(
     """
     INSERT INTO assured_operations (
-        operation_id, deployment_id, name, description, parameters,
+        operation_id, name, description, parameters,
         result_schema, execution_plan, result_contract, output_grain,
         answer_intent, version
     ) VALUES (
-        :operation_id, :deployment_id,
+        :operation_id,
         CAST(:name AS assured_operation_name), :description, :parameters,
         :result_schema, :execution_plan,
         CAST(:result_contract AS assured_result_contract),
         CAST(:output_grain AS assured_output_grain),
         CAST(:answer_intent AS assured_answer_intent), :version
     )
-    ON CONFLICT (deployment_id, name, version) DO NOTHING
+    ON CONFLICT (name, version) DO NOTHING
     """
 ).bindparams(
     bindparam("parameters", type_=JSON),
@@ -319,7 +298,7 @@ _ACTIVE_OPERATIONS = text(
     f"""
     SELECT {_OPERATION_COLUMNS}
     FROM assured_operations
-    WHERE deployment_id = :deployment_id AND status = 'active'
+    WHERE status = 'active'
       AND name = ANY(CAST(:names AS assured_operation_name[]))
     ORDER BY name
     """  # noqa: S608 -- columns are a module constant
@@ -329,13 +308,10 @@ _OPERATION_BY_NAME = text(
     f"""
     SELECT {_OPERATION_COLUMNS}
     FROM assured_operations
-    WHERE deployment_id = :deployment_id
-      AND name = CAST(:name AS assured_operation_name)
+    WHERE name = CAST(:name AS assured_operation_name)
       AND version = :version AND status = 'active'
     LIMIT 1
     """  # noqa: S608 -- columns are a module constant
 )
 
-_DELETE_OPERATIONS = text(
-    "DELETE FROM assured_operations WHERE deployment_id = :deployment_id"
-)
+_DELETE_OPERATIONS = text("DELETE FROM assured_operations")

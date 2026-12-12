@@ -44,9 +44,7 @@ from rememberstack.model import LifecycleReport
 from rememberstack.spine.lifecycle import CURRENCY_CACHE_MISMATCH_SQL
 
 
-def run_lifecycle_suite(
-    *, engine: Engine, deployment_id: UUID, component_version: str
-) -> LifecycleReport:
+def run_lifecycle_suite(*, engine: Engine, component_version: str) -> LifecycleReport:
     """The single lifecycle gate: invariants + planted canaries, one verdict.
 
     All invariant reads share one REPEATABLE READ snapshot (no torn view
@@ -60,31 +58,21 @@ def run_lifecycle_suite(
     with engine.connect().execution_options(
         isolation_level="REPEATABLE READ"
     ) as connection:
-        quiescent = (
-            connection.execute(
-                _COUNT_INFLIGHT_RECONCILES, {"deployment_id": deployment_id}
-            ).scalar_one()
-            == 0
-        )
+        quiescent = connection.execute(_COUNT_INFLIGHT_RECONCILES).scalar_one() == 0
         for name, requires_quiescence, statement in _INVARIANTS:
             if requires_quiescence and not quiescent:
                 continue  # legitimately lagging mid-flight: deferred, visibly
             offenders = tuple(
-                str(value)
-                for value in connection.execute(
-                    statement, {"deployment_id": deployment_id}
-                ).scalars()
+                str(value) for value in connection.execute(statement).scalars()
             )
             if offenders:
                 violations[name] = offenders
         canary_failures = tuple(
             f"{case.canary_id}: {case.description}"
-            for case in _load_canaries(
-                connection=connection, deployment_id=deployment_id
-            )
+            for case in _load_canaries(connection=connection)
             if not _canary_holds(connection=connection, case=case)
         )
-    flag_rates = flag_rate_by_extractor(engine=engine, deployment_id=deployment_id)
+    flag_rates = flag_rate_by_extractor(engine=engine)
     report = LifecycleReport(
         passed=not violations and not canary_failures,
         quiescent=quiescent,
@@ -97,7 +85,6 @@ def run_lifecycle_suite(
             _RECORD_RUN,
             {
                 "eval_run_id": uuid4(),
-                "deployment_id": deployment_id,
                 "component_version": component_version,
                 "metrics": report.model_dump(mode="json"),
                 "passed": report.passed,
@@ -106,9 +93,7 @@ def run_lifecycle_suite(
     return report
 
 
-def flag_rate_by_extractor(
-    *, engine: Engine, deployment_id: UUID
-) -> dict[str, dict[str, float]]:
+def flag_rate_by_extractor(*, engine: Engine) -> dict[str, dict[str, float]]:
     """`support_withdrawn` flags per superseding extractor generation.
 
     The rollout canary (lifecycle §4): a spike right after an upgrade means
@@ -123,15 +108,11 @@ def flag_rate_by_extractor(
     with engine.connect() as connection:
         coverage = {
             row["extractor_version"]: row["current_claims"]
-            for row in connection.execute(
-                _COUNT_GENERATION_COVERAGE, {"deployment_id": deployment_id}
-            ).mappings()
+            for row in connection.execute(_COUNT_GENERATION_COVERAGE).mappings()
         }
         flags = {
             row["to_version"]: row["flags"]
-            for row in connection.execute(
-                _COUNT_FLAGS, {"deployment_id": deployment_id}
-            ).mappings()
+            for row in connection.execute(_COUNT_FLAGS).mappings()
         }
     return {
         version: {
@@ -186,13 +167,9 @@ def _canary_holds(*, connection: Connection, case: CanaryCase) -> bool:
     )
 
 
-def _load_canaries(
-    *, connection: Connection, deployment_id: UUID
-) -> tuple[CanaryCase, ...]:
+def _load_canaries(*, connection: Connection) -> tuple[CanaryCase, ...]:
     """The deployment's planted lifecycle canaries."""
-    rows = connection.execute(
-        _SELECT_LIFECYCLE_CANARIES, {"deployment_id": deployment_id}
-    ).mappings()
+    rows = connection.execute(_SELECT_LIFECYCLE_CANARIES).mappings()
     return tuple(
         CanaryCase(
             canary_id=row["canary_id"],
@@ -225,8 +202,7 @@ _INVARIANTS: tuple[tuple[str, bool, TextClause], ...] = (
             """
             SELECT r.relation_id
             FROM relations r
-            WHERE r.deployment_id = :deployment_id
-              AND (r.evidence_count <> (
+            WHERE (r.evidence_count <> (
                       SELECT count(DISTINCT e.doc_id)
                       FROM relation_evidence e
                       JOIN claims cl ON cl.claim_id = e.claim_id
@@ -250,8 +226,7 @@ _INVARIANTS: tuple[tuple[str, bool, TextClause], ...] = (
             """
             SELECT o.observation_id
             FROM observations o
-            WHERE o.deployment_id = :deployment_id
-              AND (o.evidence_count <> (
+            WHERE (o.evidence_count <> (
                       SELECT count(DISTINCT e.doc_id)
                       FROM observation_evidence e
                       JOIN claims cl ON cl.claim_id = e.claim_id
@@ -278,8 +253,7 @@ _INVARIANTS: tuple[tuple[str, bool, TextClause], ...] = (
             SELECT a.relation_id
             FROM relation_adjudications a
             JOIN relations r ON r.relation_id = a.relation_id
-            WHERE a.deployment_id = :deployment_id
-              AND a.outcome = 'retracted_source_removal'
+            WHERE a.outcome = 'retracted_source_removal'
               AND a.superseded_by IS NULL
               AND r.valid_until IS NULL
               AND r.invalidated_at IS NULL
@@ -287,8 +261,7 @@ _INVARIANTS: tuple[tuple[str, bool, TextClause], ...] = (
             SELECT a.observation_id
             FROM observation_adjudications a
             JOIN observations o ON o.observation_id = a.observation_id
-            WHERE a.deployment_id = :deployment_id
-              AND a.outcome = 'retracted_source_removal'
+            WHERE a.outcome = 'retracted_source_removal'
               AND a.superseded_by IS NULL
               AND o.invalidated_at IS NULL
             """
@@ -306,8 +279,7 @@ _INVARIANTS: tuple[tuple[str, bool, TextClause], ...] = (
             FROM relations r
             JOIN review_queue q
               ON q.candidate ->> 'fact_id' = r.relation_id::text
-            WHERE r.deployment_id = :deployment_id
-              AND q.item_kind = 'support_withdrawn'
+            WHERE q.item_kind = 'support_withdrawn'
               AND q.status IN ('pending', 'deferred')
               AND (r.invalidated_at IS NOT NULL
                    OR EXISTS (
@@ -320,8 +292,7 @@ _INVARIANTS: tuple[tuple[str, bool, TextClause], ...] = (
             FROM observations o
             JOIN review_queue q
               ON q.candidate ->> 'fact_id' = o.observation_id::text
-            WHERE o.deployment_id = :deployment_id
-              AND q.item_kind = 'support_withdrawn'
+            WHERE q.item_kind = 'support_withdrawn'
               AND q.status IN ('pending', 'deferred')
               AND o.invalidated_at IS NOT NULL
             """
@@ -332,8 +303,7 @@ _INVARIANTS: tuple[tuple[str, bool, TextClause], ...] = (
 _COUNT_INFLIGHT_RECONCILES = text(
     """
     SELECT count(*) FROM processing_state
-    WHERE deployment_id = :deployment_id
-      AND stage = 'reconcile'
+    WHERE stage = 'reconcile'
       AND status IN ('pending', 'running', 'failed')
     """
 )
@@ -342,7 +312,7 @@ _COUNT_GENERATION_COVERAGE = text(
     """
     SELECT extractor_version, count(*) AS current_claims
     FROM claims
-    WHERE deployment_id = :deployment_id AND is_current_testimony
+    WHERE is_current_testimony
     GROUP BY extractor_version
     """
 )
@@ -352,8 +322,7 @@ _COUNT_FLAGS = text(
     SELECT q.candidate -> 'diff' ->> 'to_extractor_version' AS to_version,
            count(*) AS flags
     FROM review_queue q
-    WHERE q.deployment_id = :deployment_id
-      AND q.item_kind = 'support_withdrawn'
+    WHERE q.item_kind = 'support_withdrawn'
     GROUP BY q.candidate -> 'diff' ->> 'to_extractor_version'
     """
 )
@@ -384,17 +353,16 @@ _SELECT_LIFECYCLE_CANARIES = text(
     """
     SELECT canary_id, description, input, expected
     FROM canary_cases
-    WHERE deployment_id = :deployment_id AND suite = 'lifecycle'
+    WHERE suite = 'lifecycle'
     """
 )
 
 _RECORD_RUN = text(
     """
     INSERT INTO eval_runs (
-        eval_run_id, deployment_id, suite, component_version, metrics, passed
+        eval_run_id, suite, component_version, metrics, passed
     ) VALUES (
-        :eval_run_id, :deployment_id, 'lifecycle', :component_version,
-        :metrics, :passed
+        :eval_run_id, 'lifecycle', :component_version, :metrics, :passed
     )
     """
 ).bindparams(bindparam("metrics", type_=JSON))

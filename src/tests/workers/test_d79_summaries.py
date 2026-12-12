@@ -29,7 +29,6 @@ from rememberstack.workers.e0_summary import SUMMARY_CALL_TOKEN_CEILING
 from rememberstack.workers.e0_summary import SUMMARY_MAX_CHARS
 from rememberstack.workers.e0_summary import SummarySettings
 
-_DEPLOYMENT = UUID("71000000-0000-0000-0000-000000000001")
 _DOC = UUID("71000000-0000-0000-0000-000000000002")
 _VERSION = UUID("71000000-0000-0000-0000-000000000003")
 _REPRESENTATION = UUID("71000000-0000-0000-0000-000000000004")
@@ -45,7 +44,6 @@ class _NoCacheCatalog:
 
 def _source() -> StructureSource:
     return StructureSource(
-        deployment_id=_DEPLOYMENT,
         doc_id=_DOC,
         version_id=_VERSION,
         representation_id=_REPRESENTATION,

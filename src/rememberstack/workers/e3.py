@@ -187,8 +187,14 @@ class NormalizeRelationsHandler:
         model_provider: ModelProviderPort,
         settings: E3Settings,
         chunker_version: str,
+        deployment_id: UUID,
     ) -> None:
-        """Bind the handler to its catalogs, profile projection, and provider."""
+        """Bind the handler to its catalogs, profile projection, and provider.
+
+        ``deployment_id`` seeds the resolver's deterministic mention ids (D182
+        keeps that derivation input).
+        """
+        self._deployment_id = deployment_id
         self._claim_catalog = claim_catalog
         self._chunk_catalog = chunk_catalog
         self._registry = registry
@@ -238,10 +244,8 @@ class NormalizeRelationsHandler:
             raise NonRetryableHandlerError(
                 f"claim {claim_id} missing for normalize work {work.processing_id}"
             )
-        deployment_id = work.deployment_id
         if (
-            claim.deployment_id != deployment_id
-            or claim.doc_id != doc_id
+            claim.doc_id != doc_id
             or claim.claim_id != claim_id
             or claim.extractor_version != extractor_version
         ):
@@ -268,19 +272,11 @@ class NormalizeRelationsHandler:
                 f" version {version_id}"
             )
         stage_versions = self._claim_catalog.version_ids_with_claim_occurrence(
-            claim_id=claim_id,
-            deployment_id=deployment_id,
-            extractor_version=extractor_version,
+            claim_id=claim_id, extractor_version=extractor_version
         ) or (version_id,)
-        self._normalize_claim(
-            deployment_id=deployment_id,
-            claim=claim,
-            version_ids=stage_versions,
-            meter=meter,
-        )
+        self._normalize_claim(claim=claim, version_ids=stage_versions, meter=meter)
         return HandlerOutcome(
             claim_normalize_barrier=ClaimNormalizeBarrier(
-                deployment_id=deployment_id,
                 version_id=version_id,
                 representation_id=representation_id,
                 doc_id=doc_id,
@@ -296,7 +292,6 @@ class NormalizeRelationsHandler:
     def _normalize_claim(
         self,
         *,
-        deployment_id: UUID,
         claim: ClaimForNormalization,
         version_ids: tuple[UUID, ...],
         meter: CostMeterPort,
@@ -304,16 +299,12 @@ class NormalizeRelationsHandler:
         """Freeze outputs, then resolve and stage both fact planes without identity writes."""
         catalog = self._facts.applications
         published = catalog.normalization(
-            deployment_id=deployment_id,
-            claim_id=claim.claim_id,
-            normalizer_version=E3_NORMALIZER_VERSION,
+            claim_id=claim.claim_id, normalizer_version=E3_NORMALIZER_VERSION
         )
         if published is None:
-            predicates = self._facts.active_predicates(deployment_id=deployment_id)
+            predicates = self._facts.active_predicates()
             base_prompt = _NORMALIZE_PROMPT.format(
-                predicates=self._facts.predicate_prompt_lines(
-                    deployment_id=deployment_id
-                ),
+                predicates=self._facts.predicate_prompt_lines(),
                 is_attributed=claim.is_attributed,
                 claim_text=claim.claim_text,
                 asserted_at=claim.asserted_at,
@@ -356,7 +347,6 @@ class NormalizeRelationsHandler:
                     continue
                 accepted.append(("observation", ordinal))
             published = catalog.publish_normalization(
-                deployment_id=deployment_id,
                 claim_id=claim.claim_id,
                 normalizer_version=E3_NORMALIZER_VERSION,
                 output=response,
@@ -378,7 +368,7 @@ class NormalizeRelationsHandler:
                 else response.observations[ordinal]
             )
             subject = self._resolver.resolve(
-                deployment_id=deployment_id,
+                deployment_id=self._deployment_id,
                 reference=output.subject,
                 claim=claim,
                 meter=meter,
@@ -389,11 +379,9 @@ class NormalizeRelationsHandler:
             if kind == "relation":
                 relation = response.relations[ordinal]
                 if _OTHER_PREDICATE.fullmatch(relation.predicate):
-                    self._facts.ensure_other_predicate(
-                        deployment_id=deployment_id, predicate=relation.predicate
-                    )
+                    self._facts.ensure_other_predicate(predicate=relation.predicate)
                 object_id = self._resolver.resolve(
-                    deployment_id=deployment_id,
+                    deployment_id=self._deployment_id,
                     reference=relation.object,
                     claim=claim,
                     meter=meter,
@@ -421,7 +409,7 @@ class NormalizeRelationsHandler:
                     # D134: the document's own name is not an entity.
                     continue
                 resolved = self._resolver.resolve(
-                    deployment_id=deployment_id,
+                    deployment_id=self._deployment_id,
                     reference=ref,
                     claim=claim,
                     meter=meter,
@@ -440,7 +428,6 @@ class NormalizeRelationsHandler:
                 )
             active_rel, active_obs = active_adjudicator_versions()
             catalog.stage(
-                deployment_id=deployment_id,
                 claim_id=claim.claim_id,
                 normalizer_version=E3_NORMALIZER_VERSION,
                 kind=kind,
@@ -579,8 +566,14 @@ class AdjudicateObservationsHandler:
         chunk_catalog: ChunkCatalog,
         claim_catalog: ClaimCatalog,
         chunker_version: str,
+        deployment_id: UUID,
     ) -> None:
-        """Bind catalogs, adjudicator, profile projection, and claim discovery."""
+        """Bind catalogs, adjudicator, profile projection, and claim discovery.
+
+        ``deployment_id`` keys the fact-projection locks and the profile
+        refresher's identity-check slots (D182 keeps both).
+        """
+        self._deployment_id = deployment_id
         self._facts = facts
         self._observation_adjudicator = observation_adjudicator
         self._profile_refresher = profile_refresher
@@ -609,10 +602,6 @@ class AdjudicateObservationsHandler:
             raise NonRetryableHandlerError(
                 f"obs flush unit {work.target_id} missing for work {work.processing_id}"
             )
-        if unit["deployment_id"] != work.deployment_id:
-            raise NonRetryableHandlerError(
-                f"obs flush unit deployment mismatch for work {work.processing_id}"
-            )
         entity_id = UUID(str(unit["subject_entity_id"]))
         version_id = UUID(str(unit["version_id"]))
         normalizer_version = str(unit["normalizer_version"])
@@ -622,7 +611,7 @@ class AdjudicateObservationsHandler:
         # D90 §5.5–§5.6: lock entity, then load+apply+retire unapplied staging
         # (entity-global total order). Snapshot-before-lock is forbidden.
         self._observation_adjudicator.drain(
-            deployment_id=work.deployment_id,
+            deployment_id=self._deployment_id,
             subject_entity_id=entity_id,
             meter=meter,
             call_key=f"observation_flush:{entity_id}",
@@ -632,7 +621,7 @@ class AdjudicateObservationsHandler:
         with operator_provider_work():
             run_profile_refresh(
                 action=lambda: self._profile_refresher.refresh_many(
-                    deployment_id=work.deployment_id,
+                    deployment_id=self._deployment_id,
                     entity_ids=(entity_id,),
                     meter=meter,
                     call_key=profile_call_key,
@@ -649,7 +638,6 @@ class AdjudicateObservationsHandler:
         return HandlerOutcome(
             follow_up=(),
             entity_obs_flush_barrier=EntityObsFlushBarrier(
-                deployment_id=work.deployment_id,
                 version_id=version_id,
                 representation_id=representation_id,
                 unit_id=work.target_id,
@@ -677,12 +665,17 @@ class AdjudicateSupersessionHandler:
         *,
         adjudicator: SupersessionAdjudicator,
         profile_refresher: ProfileRefresherPort,
+        deployment_id: UUID,
         facts: FactCatalog | None = None,
         chunk_catalog: ChunkCatalog | None = None,
         claim_catalog: ClaimCatalog | None = None,
         chunker_version: str = "",
     ) -> None:
-        """Bind adjudication, its profile projection, and optional D88 catalogs."""
+        """Bind adjudication, its profile projection, and optional D88 catalogs.
+
+        ``deployment_id`` keys the profile refresher's identity-check slots.
+        """
+        self._deployment_id = deployment_id
         self._adjudicator = adjudicator
         self._profile_refresher = profile_refresher
         self._facts = facts
@@ -728,7 +721,6 @@ class AdjudicateSupersessionHandler:
                     chunk_ids=tuple(chunk.chunk_id for chunk in chunks)
                 )
                 loaded = self._facts.relation_ids_for_origin_claims(
-                    deployment_id=work.deployment_id,
                     claim_ids=tuple(claim.claim_id for claim in claims),
                     normalizer_version=normalizer_version,
                 )
@@ -740,7 +732,7 @@ class AdjudicateSupersessionHandler:
         with operator_provider_work():
             run_profile_refresh(
                 action=lambda: self._profile_refresher.refresh_for_facts(
-                    deployment_id=work.deployment_id,
+                    deployment_id=self._deployment_id,
                     relation_ids=stable_affected_ids,
                     observation_ids=(),
                     meter=meter,
@@ -755,7 +747,6 @@ class AdjudicateSupersessionHandler:
         return HandlerOutcome(
             follow_up=(
                 EnqueueWork(
-                    deployment_id=work.deployment_id,
                     target_kind=work.target_kind,
                     target_id=work.target_id,
                     stage=PipelineStage.RECONCILE,

@@ -9,7 +9,6 @@ CI-blocking contract.
 """
 
 from collections.abc import Callable
-from uuid import UUID
 from uuid import uuid4
 
 from sqlalchemy import bindparam
@@ -38,22 +37,16 @@ class EvalHarness:
         """Bind a suite's evaluator (phases plug their real logic in here)."""
         self._evaluators[suite] = evaluator
 
-    def run_suite(
-        self, *, deployment_id: UUID, suite: EvalSuite, component_version: str
-    ) -> SuiteReport:
+    def run_suite(self, *, suite: EvalSuite, component_version: str) -> SuiteReport:
         """Evaluate every canary in the suite and persist the run's verdict."""
-        cases = self._load_cases(deployment_id=deployment_id, suite=suite)
+        cases = self._load_cases(suite=suite)
         failures = tuple(
             failure
             for case in cases
             if (failure := self._evaluate(case=case)) is not None
         )
         report = SuiteReport(suite=suite, total_cases=len(cases), failures=failures)
-        self._record_run(
-            deployment_id=deployment_id,
-            report=report,
-            component_version=component_version,
-        )
+        self._record_run(report=report, component_version=component_version)
         return report
 
     def _evaluate(self, *, case: CanaryCase) -> CaseFailure | None:
@@ -73,14 +66,10 @@ class EvalHarness:
             reason="guarded behavior does not hold",
         )
 
-    def _load_cases(
-        self, *, deployment_id: UUID, suite: EvalSuite
-    ) -> tuple[CanaryCase, ...]:
+    def _load_cases(self, *, suite: EvalSuite) -> tuple[CanaryCase, ...]:
         """Load the suite's canaries from the spine."""
         with self._engine.connect() as connection:
-            rows = connection.execute(
-                _SELECT_CANARIES, {"deployment_id": deployment_id, "suite": suite}
-            ).mappings()
+            rows = connection.execute(_SELECT_CANARIES, {"suite": suite}).mappings()
             return tuple(
                 CanaryCase(
                     canary_id=row["canary_id"],
@@ -92,16 +81,13 @@ class EvalHarness:
                 for row in rows
             )
 
-    def _record_run(
-        self, *, deployment_id: UUID, report: SuiteReport, component_version: str
-    ) -> None:
+    def _record_run(self, *, report: SuiteReport, component_version: str) -> None:
         """Append the run to eval_runs — the D22 measurement history."""
         with self._engine.begin() as connection:
             connection.execute(
                 _INSERT_RUN,
                 {
                     "eval_run_id": uuid4(),
-                    "deployment_id": deployment_id,
                     "suite": report.suite,
                     "component_version": component_version,
                     "metrics": {
@@ -120,7 +106,7 @@ _SELECT_CANARIES = text(
     """
     SELECT canary_id, suite, description, input, expected
     FROM canary_cases
-    WHERE deployment_id = :deployment_id AND suite = :suite
+    WHERE suite = :suite
     ORDER BY created_at, canary_id
     """
 )
@@ -128,9 +114,9 @@ _SELECT_CANARIES = text(
 _INSERT_RUN = text(
     """
     INSERT INTO eval_runs (
-        eval_run_id, deployment_id, suite, component_version, metrics, passed
+        eval_run_id, suite, component_version, metrics, passed
     ) VALUES (
-        :eval_run_id, :deployment_id, :suite, :component_version, :metrics, :passed
+        :eval_run_id, :suite, :component_version, :metrics, :passed
     )
     """
 ).bindparams(bindparam("metrics", type_=JSON))

@@ -72,9 +72,6 @@ def seeded() -> Iterator[tuple[str, UUID]]:
     from sqlalchemy import create_engine
     from sqlalchemy import text as sql_text
     from src.tests.spine.test_query_space_batch_a import _Corpus  # noqa: PLC0415
-    from src.tests.spine.test_query_space_batch_a import (  # noqa: PLC0415
-        _DEPLOYMENT_ID as _CORPUS_DEPLOYMENT,
-    )
 
     from rememberstack.model import DeploymentBootstrapInput  # noqa: PLC0415
     from rememberstack.spine import DeploymentBootstrapper  # noqa: PLC0415
@@ -89,7 +86,7 @@ def seeded() -> Iterator[tuple[str, UUID]]:
     try:
         DeploymentBootstrapper(engine=engine).bootstrap_deployment(
             deployment_input=DeploymentBootstrapInput(
-                deployment_id=_CORPUS_DEPLOYMENT,
+                deployment_id=_DEPLOYMENT,
                 slug="query-space-batch-c",
                 name="Query space Batch C",
                 default_language="en",
@@ -100,16 +97,12 @@ def seeded() -> Iterator[tuple[str, UUID]]:
         )
         corpus = _Corpus(engine=engine)
         with engine.connect() as connection:
-            row = connection.execute(
-                sql_text(
-                    "SELECT deployment_id, claim_id FROM memory_v1.claims_live LIMIT 1"
-                )
-            ).first()
-        assert row is not None, "the corpus must publish at least one live claim"
-        global _DEPLOYMENT  # noqa: PLW0603 - the corpus chooses the deployment
-        _DEPLOYMENT = row[0]
+            claim_id = connection.execute(
+                sql_text("SELECT claim_id FROM memory_v1.claims_live LIMIT 1")
+            ).scalar()
+        assert claim_id is not None, "the corpus must publish at least one live claim"
         assert corpus is not None
-        yield database_url, row[1]
+        yield database_url, claim_id
     finally:
         engine.dispose()
 
@@ -171,9 +164,7 @@ class _BodySearch:
     search_chunks_scored = _answer
     search_chunks_lexical_scored = _answer
 
-    def chunk_texts(
-        self, *, deployment_id: str, chunk_ids: tuple[str, ...], **_: object
-    ):  # noqa: ANN201
+    def chunk_texts(self, *, chunk_ids: tuple[str, ...], **_: object):  # noqa: ANN201
         self.asked = tuple(chunk_ids)
         return {
             chunk_id: P1ChunkText(
@@ -261,10 +252,7 @@ def test_a_tombstoned_lineage_cannot_be_nominated_back(
     the caller can route around by asking the index instead."""
     url, claim_id = seeded
     with psycopg.connect(_psycopg_url(url), autocommit=False) as connection:
-        connection.execute(
-            b"UPDATE documents SET deleted_at = now() WHERE deployment_id = %s",
-            (_DEPLOYMENT,),
-        )
+        connection.execute(b"UPDATE documents SET deleted_at = now()")
         connection.commit()
         try:
             executor = _executor(url, _FakeSearch((_nomination(claim_id),)))
@@ -274,10 +262,7 @@ def test_a_tombstoned_lineage_cannot_be_nominated_back(
             assert outcome.rows == ()
             assert outcome.semantic_invocations[0].dropped_stale == 1
         finally:
-            connection.execute(
-                b"UPDATE documents SET deleted_at = NULL WHERE deployment_id = %s",
-                (_DEPLOYMENT,),
-            )
+            connection.execute(b"UPDATE documents SET deleted_at = NULL")
             connection.commit()
 
 
@@ -390,7 +375,7 @@ def test_source_shape_is_a_pre_rank_authority_filter() -> None:
 
 
 def test_k_is_bounded_and_the_budget_is_spent() -> None:
-    settings = BridgeSettings(deployment_id=_DEPLOYMENT)
+    settings = BridgeSettings()
     assert bounded_k(requested=None, settings=settings) == settings.k_default
     assert bounded_k(requested=10_000, settings=settings) == settings.k_max
     with pytest.raises(SandboxRejection):
@@ -406,7 +391,7 @@ def test_k_is_bounded_and_the_budget_is_spent() -> None:
 def test_the_statement_budget_spans_its_invocations(seeded: tuple[str, UUID]) -> None:
     """Three calls share one budget rather than each getting the whole one."""
     url, _ = seeded
-    settings = BridgeSettings(deployment_id=_DEPLOYMENT)
+    settings = BridgeSettings()
     first = bounded_k(requested=settings.total_nominations_max, settings=settings)
     settings.nominations_used += first
     second = bounded_k(requested=settings.total_nominations_max, settings=settings)
@@ -425,14 +410,14 @@ def test_confirmed_text_cannot_reshape_the_statement(seeded: tuple[str, UUID]) -
     hostile = "'); DROP TABLE claims; SELECT ('"
     with psycopg.connect(_psycopg_url(url), autocommit=True) as connection:
         row = connection.execute(
-            b"SELECT deployment_id, claim_id FROM memory_v1.claims_live LIMIT 1"
+            b"SELECT claim_id FROM memory_v1.claims_live LIMIT 1"
         ).fetchone()
         assert row is not None
         connection.execute(
-            b"UPDATE claims SET claim_text = %s WHERE claim_id = %s", (hostile, row[1])
+            b"UPDATE claims SET claim_text = %s WHERE claim_id = %s", (hostile, row[0])
         )
     try:
-        executor = _executor(url, _FakeSearch((_nomination(row[1]),)))
+        executor = _executor(url, _FakeSearch((_nomination(row[0]),)))
         outcome = executor.query_sql(
             sql="SELECT claim_text FROM semantic_claims($1, 5)", parameters=["q"]
         )
@@ -445,7 +430,7 @@ def test_confirmed_text_cannot_reshape_the_statement(seeded: tuple[str, UUID]) -
         with psycopg.connect(_psycopg_url(url), autocommit=True) as connection:
             connection.execute(
                 b"UPDATE claims SET claim_text = 'restored' WHERE claim_id = %s",
-                (row[1],),
+                (row[0],),
             )
 
 
@@ -517,9 +502,8 @@ def test_generation_pins_reach_the_projection(seeded: tuple[str, UUID]) -> None:
         current = connection.execute(
             "SELECT embedding_input_policy_version, policy_generation,"
             " embedder_generation FROM memory_v1.chunks_live"
-            " WHERE deployment_id = %s AND policy_generation IS NOT NULL"
-            " ORDER BY created_at DESC LIMIT 1",
-            (str(_DEPLOYMENT),),
+            " WHERE policy_generation IS NOT NULL"
+            " ORDER BY created_at DESC LIMIT 1"
         ).fetchone()
     assert current is not None
 
@@ -586,8 +570,7 @@ def _a_live_chunk(url: str) -> tuple[str, str, str]:
     with psycopg.connect(_psycopg_url(url), autocommit=True) as connection:
         row = connection.execute(
             "SELECT chunk_id::text, location_header, doc_id::text"
-            " FROM memory_v1.chunks_live WHERE deployment_id = %s LIMIT 1",
-            (str(_DEPLOYMENT),),
+            " FROM memory_v1.chunks_live LIMIT 1"
         ).fetchone()
     assert row is not None, "the corpus must publish at least one live chunk"
     return row
@@ -846,14 +829,11 @@ def test_a_fact_with_no_recorded_start_is_still_a_fact(
     url, _ = seeded
     with psycopg.connect(_psycopg_url(url), autocommit=True) as connection:
         current = connection.execute(
-            "SELECT count(*) FROM memory_v1.facts_current"
-            " WHERE deployment_id = %s AND valid_from IS NULL",
-            (str(_DEPLOYMENT),),
+            "SELECT count(*) FROM memory_v1.facts_current WHERE valid_from IS NULL"
         ).fetchone()
         as_of = connection.execute(
             "SELECT count(*) FROM memory_v1.facts_as_of(now(), now(), 1000)"
-            " WHERE deployment_id = %s AND valid_from IS NULL",
-            (str(_DEPLOYMENT),),
+            " WHERE valid_from IS NULL"
         ).fetchone()
     assert current is not None and as_of is not None
     assert as_of[0] == current[0]
@@ -954,8 +934,7 @@ def test_two_facts_sharing_an_id_are_both_withheld(seeded: tuple[str, UUID]) -> 
     with psycopg.connect(_psycopg_url(url), autocommit=True) as connection:
         row = connection.execute(
             "SELECT fact_id::text FROM memory_v1.facts_current"
-            " WHERE deployment_id = %s GROUP BY fact_id HAVING count(*) > 1 LIMIT 1",
-            (str(_DEPLOYMENT),),
+            " GROUP BY fact_id HAVING count(*) > 1 LIMIT 1"
         ).fetchone()
     if row is None:
         pytest.skip("the corpus holds no id shared across both fact kinds")
@@ -1065,9 +1044,8 @@ def test_a_search_runs_under_the_generation_the_spine_stamps(
     with psycopg.connect(_psycopg_url(url), autocommit=True) as connection:
         current = connection.execute(
             "SELECT policy_generation, embedder_generation FROM memory_v1.chunks_live"
-            " WHERE deployment_id = %s AND policy_generation IS NOT NULL"
-            " ORDER BY created_at DESC LIMIT 1",
-            (str(_DEPLOYMENT),),
+            " WHERE policy_generation IS NOT NULL"
+            " ORDER BY created_at DESC LIMIT 1"
         ).fetchone()
     assert current is not None, "the corpus stamps its chunks"
 
@@ -1101,9 +1079,8 @@ def test_a_pin_uses_the_name_the_contract_publishes(seeded: tuple[str, UUID]) ->
     with psycopg.connect(_psycopg_url(url), autocommit=True) as connection:
         row = connection.execute(
             "SELECT embedding_input_policy_version, policy_generation"
-            " FROM memory_v1.chunks_live WHERE deployment_id = %s"
-            "   AND policy_generation IS NOT NULL LIMIT 1",
-            (str(_DEPLOYMENT),),
+            " FROM memory_v1.chunks_live"
+            " WHERE policy_generation IS NOT NULL LIMIT 1"
         ).fetchone()
     assert row is not None and row[0] != row[1], (
         "the corpus distinguishes the policy version from its generation"
@@ -1188,9 +1165,7 @@ def test_a_fact_nomination_confirms_the_kind_it_nominated(
     url, _ = seeded
     with psycopg.connect(_psycopg_url(url), autocommit=True) as connection:
         row = connection.execute(
-            "SELECT fact_id::text, fact_kind FROM memory_v1.facts_current"
-            " WHERE deployment_id = %s LIMIT 1",
-            (str(_DEPLOYMENT),),
+            "SELECT fact_id::text, fact_kind FROM memory_v1.facts_current LIMIT 1"
         ).fetchone()
     assert row is not None
     other = "observation" if row[1] == "relation" else "relation"
@@ -1266,15 +1241,12 @@ def test_an_unqualified_nomination_of_a_shared_id_is_ambiguous(
     url, _ = seeded
     with psycopg.connect(_psycopg_url(url), autocommit=True) as connection:
         row = connection.execute(
-            "SELECT fact_id::text, fact_kind FROM memory_v1.facts_current"
-            " WHERE deployment_id = %s LIMIT 1",
-            (str(_DEPLOYMENT),),
+            "SELECT fact_id::text, fact_kind FROM memory_v1.facts_current LIMIT 1"
         ).fetchone()
         assert row is not None
         shared = connection.execute(
             "SELECT fact_id::text FROM memory_v1.facts_current"
-            " WHERE deployment_id = %s GROUP BY fact_id HAVING count(*) > 1 LIMIT 1",
-            (str(_DEPLOYMENT),),
+            " GROUP BY fact_id HAVING count(*) > 1 LIMIT 1"
         ).fetchone()
     if shared is None:
         # The corpus holds no id under both kinds; the unit-level proof above
@@ -1316,8 +1288,7 @@ def test_fact_srfs_confirm_at_the_request_instant_across_a_validity_boundary(
     with psycopg.connect(_psycopg_url(url), autocommit=True) as connection:
         row = connection.execute(
             "SELECT fact_id::text, fact_kind FROM memory_v1.facts_current"
-            " WHERE deployment_id = %s ORDER BY fact_id LIMIT 1",
-            (str(_DEPLOYMENT),),
+            " ORDER BY fact_id LIMIT 1"
         ).fetchone()
         assert row is not None
         table = "relations" if row[1] == "relation" else "observations"
@@ -1386,7 +1357,7 @@ class _ClosedAtPersist(SqlSurfaceCostRecorder):
     """Note, for each persisted receipt, whether the sandbox connection was closed."""
 
     def __init__(self, *, connections: list[psycopg.Connection]) -> None:
-        super().__init__(engine=cast(Engine, MagicMock()), deployment_id=_DEPLOYMENT)
+        super().__init__(engine=cast(Engine, MagicMock()))
         self.connections = connections
         self.closed_at_persist: list[bool] = []
 
@@ -1421,7 +1392,6 @@ def test_an_srf_receipt_is_written_after_the_sandbox_transaction(
             ),
             outcome=SurfaceCostOutcome.OK,
             call_site=SurfaceCallSite.OPEN_QUERY_SQL,
-            deployment_id=_DEPLOYMENT,
         )
         return (0.1,) * 8
 

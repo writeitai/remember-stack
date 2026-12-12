@@ -47,7 +47,6 @@ def test_shallow_read_uses_bounded_canonical_guard_and_excludes_self_loops() -> 
 def test_relational_statements_parse_as_static_postgresql_sql() -> None:
     """Both guards and both one-hop reads parse as plain PostgreSQL SQL."""
     values = {
-        "deployment_id": "'43000000-0000-0000-0000-000000000001'",
         "anchor_id": "'43000000-0000-0000-0000-000000000002'",
         "max_depth": "2",
         "expansion_budget": "2000",

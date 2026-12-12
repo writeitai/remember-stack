@@ -76,6 +76,7 @@ from rememberstack.spine.identity_merges import GATHER_NEIGHBORHOOD_MANY
 from rememberstack.spine.profile_refresher import load_salient_fact_rows_many
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -209,23 +210,7 @@ def database_engine() -> Iterator[Engine]:
 def clean_deployment(database_engine: Engine) -> None:
     """A fresh deployment per proof."""
     with database_engine.begin() as connection:
-        for table in (
-            "identity_pair_verdicts",
-            "identity_check_requests",
-            "identity_convergence_generations",
-            "processing_state",
-            "review_queue",
-            "merge_events",
-            "resolution_exclusions",
-            "document_entity_bindings",
-            "relations",
-            "observations",
-            "aliases",
-            "resolution_decisions",
-            "mentions",
-        ):
-            connection.execute(text(f"TRUNCATE TABLE {table} CASCADE"))
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT,
@@ -285,14 +270,14 @@ class _World:
             connection.execute(
                 text(
                     "INSERT INTO identity_convergence_generations"
-                    " (deployment_id, generation, seeded_at) VALUES (:d, :g, now())"
-                    " ON CONFLICT (deployment_id) DO UPDATE"
+                    " (generation, seeded_at) VALUES (:g, now())"
+                    " ON CONFLICT (singleton) DO UPDATE"
                     " SET generation = EXCLUDED.generation, seeded_at = CASE"
                     " WHEN identity_convergence_generations.generation"
                     " = EXCLUDED.generation"
                     " THEN identity_convergence_generations.seeded_at ELSE now() END"
                 ),
-                {"d": _DEPLOYMENT, "g": generation},
+                {"g": generation},
             )
 
     def verdict(self, first: UUID, second: UUID) -> dict[str, Any]:
@@ -302,10 +287,10 @@ class _World:
             return dict(
                 connection.execute(
                     text(
-                        "SELECT * FROM identity_pair_verdicts WHERE deployment_id = :d"
-                        " AND entity_id_low = :l AND entity_id_high = :h"
+                        "SELECT * FROM identity_pair_verdicts"
+                        " WHERE entity_id_low = :l AND entity_id_high = :h"
                     ),
-                    {"d": _DEPLOYMENT, "l": low, "h": high},
+                    {"l": low, "h": high},
                 )
                 .mappings()
                 .one()
@@ -338,42 +323,30 @@ class _World:
         with self.engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                    "INSERT INTO entities (entity_id, canonical_name,"
                     " normalized_name, mention_count, created_at)"
-                    " VALUES (:e, :d, :n, lower(:n), :m,"
+                    " VALUES (:e, :n, lower(:n), :m,"
                     " now() - make_interval(days => 1000) + make_interval(secs => :o))"
                 ),
-                {
-                    "e": entity_id,
-                    "d": _DEPLOYMENT,
-                    "n": name,
-                    "m": mention_count,
-                    "o": self._offset,
-                },
+                {"e": entity_id, "n": name, "m": mention_count, "o": self._offset},
             )
             for spelling in (name, *aliases):
                 connection.execute(
                     text(
-                        "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                        "INSERT INTO aliases (alias_id, entity_id,"
                         " alias_text, normalized_lemma, provenance)"
-                        " VALUES (:a, :d, :e, :t, lower(:t), 'source')"
+                        " VALUES (:a, :e, :t, lower(:t), 'source')"
                     ),
-                    {"a": uuid4(), "d": _DEPLOYMENT, "e": entity_id, "t": spelling},
+                    {"a": uuid4(), "e": entity_id, "t": spelling},
                 )
             for statement in facts or (f"{name} is mentioned in a conversation",):
                 connection.execute(
                     text(
-                        "INSERT INTO observations (observation_id, deployment_id,"
+                        "INSERT INTO observations (observation_id,"
                         " subject_entity_id, statement, evidence_count,"
-                        " normalizer_version) VALUES (:o, :d, :e, :s, :c, 'd166')"
+                        " normalizer_version) VALUES (:o, :e, :s, :c, 'd166')"
                     ),
-                    {
-                        "o": uuid4(),
-                        "d": _DEPLOYMENT,
-                        "e": entity_id,
-                        "s": statement,
-                        "c": evidence,
-                    },
+                    {"o": uuid4(), "e": entity_id, "s": statement, "c": evidence},
                 )
         if documents:
             self.bind_documents(entity_id, documents)
@@ -386,17 +359,17 @@ class _World:
                 doc_id = uuid4()
                 connection.execute(
                     text(
-                        "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                        " source_ref) VALUES (:doc, :d, 'upload', :ref)"
+                        "INSERT INTO documents (doc_id, source_kind,"
+                        " source_ref) VALUES (:doc, 'upload', :ref)"
                     ),
-                    {"doc": doc_id, "d": _DEPLOYMENT, "ref": f"d166-{doc_id}"},
+                    {"doc": doc_id, "ref": f"d166-{doc_id}"},
                 )
                 connection.execute(
                     text(
-                        "INSERT INTO document_entity_bindings (deployment_id, doc_id,"
-                        " canonical_lemma, entity_id) VALUES (:d, :doc, 'x', :e)"
+                        "INSERT INTO document_entity_bindings (doc_id,"
+                        " canonical_lemma, entity_id) VALUES (:doc, 'x', :e)"
                     ),
-                    {"d": _DEPLOYMENT, "doc": doc_id, "e": entity_id},
+                    {"doc": doc_id, "e": entity_id},
                 )
 
     def merge_member(self, survivor: UUID, member: UUID) -> None:
@@ -431,7 +404,6 @@ class _World:
             doc_id, chunk_id = uuid4(), uuid4()
             seed_live_document_lineage(
                 connection=connection,
-                deployment_id=_DEPLOYMENT,
                 doc_id=doc_id,
                 chunk_ids=(chunk_id,),
                 label=f"d166-facts-{doc_id.hex[:8]}",
@@ -462,9 +434,8 @@ class _World:
                 for s, a in connection.execute(
                     text(
                         "SELECT survivor_id, absorbed_id FROM merge_events"
-                        " WHERE deployment_id = :d ORDER BY decided_at"
-                    ),
-                    {"d": _DEPLOYMENT},
+                        " ORDER BY decided_at"
+                    )
                 )
             ]
 
@@ -473,8 +444,7 @@ class _World:
         with self.engine.connect() as connection:
             return int(
                 connection.execute(
-                    text("SELECT count(*) FROM review_queue WHERE deployment_id = :d"),
-                    {"d": _DEPLOYMENT},
+                    text("SELECT count(*) FROM review_queue")
                 ).scalar_one()
             )
 
@@ -483,10 +453,7 @@ class _World:
             return {
                 UUID(str(row["entity_id"])): dict(row)
                 for row in connection.execute(
-                    text(
-                        "SELECT * FROM identity_check_requests WHERE deployment_id = :d"
-                    ),
-                    {"d": _DEPLOYMENT},
+                    text("SELECT * FROM identity_check_requests")
                 ).mappings()
             }
 
@@ -496,21 +463,16 @@ class _World:
                 connection.execute(
                     text(
                         "SELECT not_before FROM processing_state"
-                        " WHERE deployment_id = :d AND stage = 'converge_identities'"
+                        " WHERE stage = 'converge_identities'"
                         " ORDER BY not_before"
-                    ),
-                    {"d": _DEPLOYMENT},
+                    )
                 ).scalars()
             )
 
     def clear_slots(self) -> None:
         with self.engine.begin() as connection:
             connection.execute(
-                text(
-                    "DELETE FROM processing_state WHERE deployment_id = :d"
-                    " AND stage = 'converge_identities'"
-                ),
-                {"d": _DEPLOYMENT},
+                text("DELETE FROM processing_state WHERE stage = 'converge_identities'")
             )
 
     def db_now(self) -> datetime:
@@ -529,39 +491,35 @@ def _support_unsupported_facts(*, engine: Engine, world: _World) -> None:
                   SELECT 'observation' AS kind, o.observation_id AS fact_id,
                          o.statement AS body, gen_random_uuid() AS claim_id
                   FROM observations o
-                  WHERE o.deployment_id = :d
-                    AND NOT EXISTS (
+                  WHERE NOT EXISTS (
                       SELECT 1 FROM observation_evidence e
-                      WHERE e.deployment_id = o.deployment_id
-                        AND e.observation_id = o.observation_id)
+                      WHERE e.observation_id = o.observation_id)
                   UNION ALL
                   SELECT 'relation', r.relation_id, r.predicate, gen_random_uuid()
                   FROM relations r
-                  WHERE r.deployment_id = :d
-                    AND NOT EXISTS (
+                  WHERE NOT EXISTS (
                       SELECT 1 FROM relation_evidence e
-                      WHERE e.deployment_id = r.deployment_id
-                        AND e.relation_id = r.relation_id)
+                      WHERE e.relation_id = r.relation_id)
                 ), new_claims AS (
-                  INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,
+                  INSERT INTO claims (claim_id, doc_id, chunk_id,
                     claim_text, source_span, char_start, char_end, anchor_ok,
                     window_membership_ok, extractor_version)
-                  SELECT claim_id, :d, :doc, :chunk, body, body, 0, 1, true, true,
+                  SELECT claim_id, :doc, :chunk, body, body, 0, 1, true, true,
                          'd166'
                   FROM missing
                 ), observation_links AS (
-                  INSERT INTO observation_evidence (deployment_id, observation_id,
+                  INSERT INTO observation_evidence (observation_id,
                     claim_id, stance, normalizer_version, doc_id)
-                  SELECT :d, fact_id, claim_id, 'supports', 'd166', :doc
+                  SELECT fact_id, claim_id, 'supports', 'd166', :doc
                   FROM missing WHERE kind = 'observation'
                 )
-                INSERT INTO relation_evidence (deployment_id, relation_id, claim_id,
+                INSERT INTO relation_evidence (relation_id, claim_id,
                   doc_id, stance, normalizer_version)
-                SELECT :d, fact_id, claim_id, :doc, 'supports', 'd166'
+                SELECT fact_id, claim_id, :doc, 'supports', 'd166'
                 FROM missing WHERE kind = 'relation'
                 """
             ),
-            {"d": _DEPLOYMENT, "doc": doc_id, "chunk": chunk_id},
+            {"doc": doc_id, "chunk": chunk_id},
         )
 
 
@@ -651,18 +609,11 @@ def test_state_is_capped_and_truncated_as_specified(database_engine: Engine) -> 
         ):
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                    " normalizer_version) VALUES (:r, :d, :s, :p, :o, :c, 'd166')"
+                    " normalizer_version) VALUES (:r, :s, :p, :o, :c, 'd166')"
                 ),
-                {
-                    "r": uuid4(),
-                    "d": _DEPLOYMENT,
-                    "s": first,
-                    "o": second,
-                    "p": predicate,
-                    "c": n + 1,
-                },
+                {"r": uuid4(), "s": first, "o": second, "p": predicate, "c": n + 1},
             )
         # every observation of the first entity gets a live supporting claim with
         # long text and a long document title; they outrank the relations
@@ -676,7 +627,6 @@ def test_state_is_capped_and_truncated_as_specified(database_engine: Engine) -> 
             doc_id, chunk_id, claim_id = uuid4(), uuid4(), uuid4()
             seed_live_document_lineage(
                 connection=connection,
-                deployment_id=_DEPLOYMENT,
                 doc_id=doc_id,
                 chunk_ids=(chunk_id,),
                 label=f"d166-cap-{claim_id.hex[:8]}",
@@ -684,14 +634,13 @@ def test_state_is_capped_and_truncated_as_specified(database_engine: Engine) -> 
             )
             connection.execute(
                 text(
-                    "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                    "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                     " claim_text, source_span, char_start, char_end, anchor_ok,"
                     " window_membership_ok, extractor_version)"
-                    " VALUES (:c, :d, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166')"
+                    " VALUES (:c, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166')"
                 ),
                 {
                     "c": claim_id,
-                    "d": _DEPLOYMENT,
                     "doc": doc_id,
                     "chunk": chunk_id,
                     "t": f"Caroline said something long {long}",
@@ -699,11 +648,11 @@ def test_state_is_capped_and_truncated_as_specified(database_engine: Engine) -> 
             )
             connection.execute(
                 text(
-                    "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                    "INSERT INTO observation_evidence (observation_id,"
                     " claim_id, stance, normalizer_version, doc_id)"
-                    " VALUES (:d, :o, :c, 'supports', 'd166', :doc)"
+                    " VALUES (:o, :c, 'supports', 'd166', :doc)"
                 ),
-                {"d": _DEPLOYMENT, "o": observation_id, "c": claim_id, "doc": doc_id},
+                {"o": observation_id, "c": claim_id, "doc": doc_id},
             )
         connection.execute(
             text(
@@ -766,7 +715,6 @@ def test_sources_show_only_current_eligible_claims(database_engine: Engine) -> N
             doc_id, chunk_id = uuid4(), uuid4()
             seed_live_document_lineage(
                 connection=connection,
-                deployment_id=_DEPLOYMENT,
                 doc_id=doc_id,
                 chunk_ids=(chunk_id,),
                 label=f"d166-{kind}",
@@ -774,15 +722,14 @@ def test_sources_show_only_current_eligible_claims(database_engine: Engine) -> N
             )
             connection.execute(
                 text(
-                    "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                    "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                     " claim_text, source_span, char_start, char_end, anchor_ok,"
                     " window_membership_ok, extractor_version, is_current_testimony)"
-                    " VALUES (:c, :d, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166',"
+                    " VALUES (:c, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166',"
                     " :current)"
                 ),
                 {
                     "c": claim_id,
-                    "d": _DEPLOYMENT,
                     "doc": doc_id,
                     "chunk": chunk_id,
                     "t": claim_text,
@@ -791,11 +738,11 @@ def test_sources_show_only_current_eligible_claims(database_engine: Engine) -> N
             )
             connection.execute(
                 text(
-                    "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                    "INSERT INTO observation_evidence (observation_id,"
                     " claim_id, stance, normalizer_version, doc_id)"
-                    " VALUES (:d, :o, :c, 'supports', 'd166', :doc)"
+                    " VALUES (:o, :c, 'supports', 'd166', :doc)"
                 ),
-                {"d": _DEPLOYMENT, "o": observation_id, "c": claim_id, "doc": doc_id},
+                {"o": observation_id, "c": claim_id, "doc": doc_id},
             )
             if kind == "forgotten":
                 connection.execute(
@@ -900,10 +847,10 @@ def test_final_check_rearms_for_an_in_flight_writer_and_nothing_when_idle(
         # writer order (§4.1): the request first, then the slot it coalesces into
         writer.execute(
             text(
-                "INSERT INTO identity_check_requests (deployment_id, entity_id)"
-                " VALUES (:d, :e) ON CONFLICT DO NOTHING"
+                "INSERT INTO identity_check_requests (entity_id)"
+                " VALUES (:e) ON CONFLICT DO NOTHING"
             ),
-            {"d": _DEPLOYMENT, "e": caroline},
+            {"e": caroline},
         )
         enqueue_identity_slot_on(
             connection=writer,
@@ -943,19 +890,16 @@ def test_in_flight_writer_wins_over_an_unrelated_backoff(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO identity_check_requests (deployment_id, entity_id,"
-                " retry_after, failed_attempts) VALUES (:d, :e, now() + interval"
+                "INSERT INTO identity_check_requests (entity_id,"
+                " retry_after, failed_attempts) VALUES (:e, now() + interval"
                 " '6 hours', 3)"
             ),
-            {"d": _DEPLOYMENT, "e": melanie},
+            {"e": melanie},
         )
     with database_engine.begin() as writer:
         writer.execute(
-            text(
-                "INSERT INTO identity_check_requests (deployment_id, entity_id)"
-                " VALUES (:d, :e)"
-            ),
-            {"d": _DEPLOYMENT, "e": caroline},
+            text("INSERT INTO identity_check_requests (entity_id) VALUES (:e)"),
+            {"e": caroline},
         )
         enqueued = world.job().final_check(deployment_id=_DEPLOYMENT)
         now = world.db_now()
@@ -1001,7 +945,6 @@ def test_concurrent_request_writers_completions_and_backoffs_never_deadlock(
         picked = rng.sample(rows, min(len(rows), 20))
         statement = _COMPLETE_REQUESTS if round_no % 2 else _BACK_OFF_REQUESTS
         params: dict[str, Any] = {
-            "deployment_id": _DEPLOYMENT,
             "entity_ids": [UUID(str(row[0])) for row in reversed(picked)],
             "seqs": [int(row[1]) for row in reversed(picked)],
         }
@@ -1026,16 +969,11 @@ def test_concurrent_request_writers_completions_and_backoffs_never_deadlock(
             for entity_id in sorted(sample, key=lambda value: value.int):
                 connection.execute(
                     text(
-                        "INSERT INTO observations (observation_id, deployment_id,"
+                        "INSERT INTO observations (observation_id,"
                         " subject_entity_id, statement, evidence_count,"
-                        " normalizer_version) VALUES (:o, :d, :e, :s, 2, 'd166')"
+                        " normalizer_version) VALUES (:o, :e, :s, 2, 'd166')"
                     ),
-                    {
-                        "o": uuid4(),
-                        "d": _DEPLOYMENT,
-                        "e": entity_id,
-                        "s": f"Person fact {round_no}",
-                    },
+                    {"o": uuid4(), "e": entity_id, "s": f"Person fact {round_no}"},
                 )
         try:
             world.support_facts()
@@ -1202,11 +1140,11 @@ def test_spelling_and_vector_nomination_with_filters(database_engine: Engine) ->
         low, high = sorted((carolina, caro_member), key=lambda value: value.int)
         connection.execute(
             text(
-                "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                "INSERT INTO resolution_exclusions (entity_id_low,"
                 " entity_id_high, reason, created_by, basis, is_effective)"
-                " VALUES (:d, :l, :h, 'test', 'human', 'human', true)"
+                " VALUES (:l, :h, 'test', 'human', 'human', true)"
             ),
-            {"d": _DEPLOYMENT, "l": low, "h": high},
+            {"l": low, "h": high},
         )
         for other, basis, effective in (
             (legacy, "legacy_binary", False),
@@ -1215,15 +1153,15 @@ def test_spelling_and_vector_nomination_with_filters(database_engine: Engine) ->
             low, high = sorted((carolina, other), key=lambda value: value.int)
             connection.execute(
                 text(
-                    "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                    "INSERT INTO resolution_exclusions (entity_id_low,"
                     " entity_id_high, reason, created_by, basis, is_effective,"
                     " source_decision_id, source_resolver_version)"
-                    " VALUES (:d, :l, :h, 'test', 'auto',"
+                    " VALUES (:l, :h, 'test', 'auto',"
                     " CAST(:b AS resolution_exclusion_basis), :e,"
                     " CASE WHEN :e THEN gen_random_uuid() END,"
                     " CASE WHEN :e THEN 'resolver-test' END)"
                 ),
-                {"d": _DEPLOYMENT, "l": low, "h": high, "b": basis, "e": effective},
+                {"l": low, "h": high, "b": basis, "e": effective},
             )
         connection.execute(text("DELETE FROM identity_check_requests"))
         request_identity_checks_on(
@@ -1278,7 +1216,7 @@ def test_spelling_nomination_prefers_the_oldest_equal_matches(
     job = world.job()
     sources = dict.fromkeys(roots, frozenset({"caroline"}))
     _, pairs = job._nominate(  # pyright: ignore[reportPrivateUsage]
-        deployment_id=_DEPLOYMENT, sources=sources
+        sources=sources
     )
     for source in roots:
         nominated = {
@@ -1301,7 +1239,7 @@ def test_spelling_nomination_prefers_the_oldest_equal_matches(
         )
     world.publish(*older_aliases)
     _, pairs = job._nominate(  # pyright: ignore[reportPrivateUsage]
-        deployment_id=_DEPLOYMENT, sources={roots[0]: frozenset({"caroline"})}
+        sources={roots[0]: frozenset({"caroline"})}
     )
     assert set(pairs) == {canonical_pair(roots[0], alias) for alias in older_aliases}
 
@@ -1346,11 +1284,11 @@ def test_cached_verdicts_and_every_key_component_reask_once(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:o, :d, :e, 'Caroline paints landscapes', 5, 'd166')"
+                " VALUES (:o, :e, 'Caroline paints landscapes', 5, 'd166')"
             ),
-            {"o": uuid4(), "d": _DEPLOYMENT, "e": caroline},
+            {"o": uuid4(), "e": caroline},
         )
     world.publish(caroline)
     world.run()
@@ -1386,11 +1324,11 @@ def test_an_alias_change_reasks_a_cached_verdict(database_engine: Engine) -> Non
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                "INSERT INTO aliases (alias_id, entity_id,"
                 " alias_text, normalized_lemma, provenance)"
-                " VALUES (:a, :d, :e, 'Carrie', 'carrie', 'source')"
+                " VALUES (:a, :e, 'Carrie', 'carrie', 'source')"
             ),
-            {"a": uuid4(), "d": _DEPLOYMENT, "e": caroline},
+            {"a": uuid4(), "e": caroline},
         )
         request_identity_checks_on(
             connection=connection,
@@ -1429,11 +1367,11 @@ def test_only_a_published_change_reasks_a_cached_same(database_engine: Engine) -
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, 1, 'd166')"
+                " normalizer_version) VALUES (:r, :s, 'works_for', :o, 1, 'd166')"
             ),
-            {"r": relation_id, "d": _DEPLOYMENT, "s": caroline, "o": carolina},
+            {"r": relation_id, "s": caroline, "o": carolina},
         )
         request_identity_checks_on(
             connection=connection,
@@ -1502,14 +1440,14 @@ def test_different_writes_pair_different_and_never_overwrites_human(
         with database_engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                    "INSERT INTO resolution_exclusions (entity_id_low,"
                     " entity_id_high, reason, created_by, basis, is_effective,"
                     " retired_at, retired_by_decision_id)"
-                    " VALUES (:d, :l, :h, 'reviewer', 'human', 'human', :e,"
+                    " VALUES (:l, :h, 'reviewer', 'human', 'human', :e,"
                     " CASE WHEN :e THEN NULL ELSE now() END,"
                     " CASE WHEN :e THEN NULL ELSE gen_random_uuid() END)"
                 ),
-                {"d": _DEPLOYMENT, "l": low, "h": high, "e": effective},
+                {"l": low, "h": high, "e": effective},
             )
 
     world.script.side_effect = review
@@ -1790,7 +1728,6 @@ def _current_refusals(world: _World) -> list[tuple[UUID, UUID, str]]:
             for row in connection.execute(
                 CURRENT_GUARD_REFUSALS,
                 {
-                    "deployment_id": _DEPLOYMENT,
                     "merge_threshold": world.settings.merge_threshold,
                     "same_name_merge_threshold": world.settings.same_name_merge_threshold,
                     "guarded_merge_accept": world.settings.guarded_merge_accept,
@@ -1860,11 +1797,11 @@ def test_guards_refuse_while_the_guarded_bar_is_unset(database_engine: Engine) -
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                "INSERT INTO resolution_exclusions (entity_id_low,"
                 " entity_id_high, reason, created_by, basis, is_effective)"
-                " VALUES (:d, :l, :h, 'keep apart', 'human', 'human', true)"
+                " VALUES (:l, :h, 'keep apart', 'human', 'human', true)"
             ),
-            {"d": _DEPLOYMENT, "l": low, "h": high},
+            {"l": low, "h": high},
         )
     assert [kind for _, _, kind in _current_refusals(world)] == ["closure"]
     # A republished root is no longer the root the refusal stood on.
@@ -2030,12 +1967,12 @@ def test_auto_merge_disabled_is_a_dry_run(database_engine: Engine) -> None:
             with database_engine.begin() as connection:
                 connection.execute(
                     text(
-                        "INSERT INTO resolution_exclusions (deployment_id,"
-                        " entity_id_low, entity_id_high, reason, created_by, basis,"
-                        " is_effective) VALUES (:d, :l, :h, 'keep apart', 'human',"
+                        "INSERT INTO resolution_exclusions ("
+                        "entity_id_low, entity_id_high, reason, created_by, basis,"
+                        " is_effective) VALUES (:l, :h, 'keep apart', 'human',"
                         " 'human', true) ON CONFLICT DO NOTHING"
                     ),
-                    {"d": _DEPLOYMENT, "l": low, "h": high},
+                    {"l": low, "h": high},
                 )
 
     world.script.side_effect = keep_apart
@@ -2118,10 +2055,7 @@ def test_a_dry_run_blocked_on_a_merge_transactions_verdict_lock_writes_nothing(
         assert entered.wait(60)  # the batch wrote the fresh verdict, outcome NULL
         with database_engine.begin() as holder:
             seen = (
-                holder.execute(
-                    _LOCK_PAIR_VERDICT,
-                    {"deployment_id": _DEPLOYMENT, "low": low, "high": high},
-                )
+                holder.execute(_LOCK_PAIR_VERDICT, {"low": low, "high": high})
                 .mappings()
                 .one()
             )
@@ -2134,10 +2068,10 @@ def test_a_dry_run_blocked_on_a_merge_transactions_verdict_lock_writes_nothing(
                 text(
                     "UPDATE identity_pair_verdicts SET outcome = 'merged',"
                     " guard_kind = NULL, guard_bar = NULL, outcome_at = now()"
-                    " WHERE deployment_id = :d AND entity_id_low = :l"
+                    " WHERE entity_id_low = :l"
                     " AND entity_id_high = :h"
                 ),
-                {"d": _DEPLOYMENT, "l": low, "h": high},
+                {"l": low, "h": high},
             )
         run.result(timeout=60)
     row = world.verdict(a, b)
@@ -2330,7 +2264,7 @@ def test_an_overlapping_skip_leaves_another_runs_merge_outcome_intact(
         == "skipped"
     )
     state.candidates[(low, high)] = stale
-    job._dry_run(deployment_id=_DEPLOYMENT, state=state)  # pyright: ignore[reportPrivateUsage]
+    job._dry_run(state=state)  # pyright: ignore[reportPrivateUsage]
     assert (low, high) not in state.reached
     assert world.verdict(a, b) == merged
     assert world.merges() == [(a, b)]
@@ -2770,7 +2704,7 @@ def test_an_unknown_model_backs_off_without_parking_and_resumes(
         assert row["last_error_code"] == "identity_jev_model_unknown"
         assert (row["failed_attempts"], row["outage_backoffs"]) == (0, 3)
         assert row["parked_at"] is None
-    status = world.job().status(deployment_id=_DEPLOYMENT)
+    status = world.job().status()
     assert status.error_codes == {"identity_jev_model_unknown": 2}
     assert status.remaining == {"unparked": 2, "parked": 0}
     world.jev = answering
@@ -2849,11 +2783,11 @@ def test_profile_refresh_issues_no_gather_attestation_or_cluster_statement(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, 2, 'd166')"
+                " normalizer_version) VALUES (:r, :s, 'works_for', :o, 2, 'd166')"
             ),
-            {"r": relation_id, "d": _DEPLOYMENT, "s": caroline, "o": carolina},
+            {"r": relation_id, "s": caroline, "o": carolina},
         )
         observation_id = connection.execute(
             text(
@@ -2911,10 +2845,10 @@ def test_backoff_slot_never_wakes_before_retry_and_parked_enqueues_nothing(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO identity_check_requests (deployment_id, entity_id,"
-                " retry_after, failed_attempts) VALUES (:d, :e, :r, 2)"
+                "INSERT INTO identity_check_requests (entity_id,"
+                " retry_after, failed_attempts) VALUES (:e, :r, 2)"
             ),
-            {"d": _DEPLOYMENT, "e": caroline, "r": retry_after},
+            {"e": caroline, "r": retry_after},
         )
     enqueued = world.job().final_check(deployment_id=_DEPLOYMENT)
     assert enqueued == datetime.fromtimestamp(current_start + 3 * _HOUR, tz=now.tzinfo)
@@ -3081,13 +3015,12 @@ def _seed_measured_shape(engine: Engine) -> tuple[list[UUID], list[UUID]]:
     observation_rows: list[dict[str, object]] = []
     for index, entity_id in enumerate(active):
         name = f"{stems[group_of[index]]} a{index:04d}"
-        entity_rows.append({"e": entity_id, "d": _DEPLOYMENT, "n": name})
-        alias_rows.append({"a": uuid4(), "d": _DEPLOYMENT, "e": entity_id, "t": name})
+        entity_rows.append({"e": entity_id, "n": name})
+        alias_rows.append({"a": uuid4(), "e": entity_id, "t": name})
         if index not in unprofiled:
             observation_rows.append(
                 {
                     "o": uuid4(),
-                    "d": _DEPLOYMENT,
                     "e": entity_id,
                     "s": f"{name} appears in session {index % 19}",
                 }
@@ -3106,30 +3039,28 @@ def _seed_measured_shape(engine: Engine) -> tuple[list[UUID], list[UUID]]:
         for extra in range(total - names):
             index = owners[extra % len(owners)]
             spelling = f"{stems[group_of[index]]} b{size}{extra:04d}"
-            alias_rows.append(
-                {"a": uuid4(), "d": _DEPLOYMENT, "e": active[index], "t": spelling}
-            )
+            alias_rows.append({"a": uuid4(), "e": active[index], "t": spelling})
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:e, :d, :n, :n)"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:e, :n, :n)"
             ),
             entity_rows,
         )
         connection.execute(
             text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                "INSERT INTO aliases (alias_id, entity_id,"
                 " alias_text, normalized_lemma, provenance)"
-                " VALUES (:a, :d, :e, :t, :t, 'source')"
+                " VALUES (:a, :e, :t, :t, 'source')"
             ),
             alias_rows,
         )
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count,"
-                " normalizer_version) VALUES (:o, :d, :e, :s, 1, 'd166')"
+                " normalizer_version) VALUES (:o, :e, :s, 1, 'd166')"
             ),
             observation_rows,
         )
@@ -3143,25 +3074,20 @@ def _assert_measured_shape(engine: Engine, *, active: list[UUID]) -> None:
     with engine.begin() as connection:
         lemmas = list(
             connection.execute(
-                text(
-                    "SELECT DISTINCT normalized_lemma FROM aliases"
-                    " WHERE deployment_id = :d ORDER BY 1"
-                ),
-                {"d": _DEPLOYMENT},
+                text("SELECT DISTINCT normalized_lemma FROM aliases ORDER BY 1")
             ).scalars()
         )
         statuses = connection.execute(
             text(
                 "SELECT count(*) FILTER (WHERE status = 'active'),"
                 " count(*) FILTER (WHERE embedding_text_hash IS NOT NULL)"
-                " FROM entities WHERE deployment_id = :d"
-            ),
-            {"d": _DEPLOYMENT},
+                " FROM entities"
+            )
         ).one()
         connection.execute(_SET_NOMINATION_SETTINGS)
         sizes: dict[str, int] = {}
         for lemma, _root, _similarity in connection.execute(
-            GATHER_NEIGHBORHOOD_MANY, {"deployment_id": _DEPLOYMENT, "lemmas": lemmas}
+            GATHER_NEIGHBORHOOD_MANY, {"lemmas": lemmas}
         ):
             sizes[str(lemma)] = sizes.get(str(lemma), 0) + 1
     assert len(active) == 1364
@@ -3227,13 +3153,13 @@ def test_measured_shape_load(database_engine: Engine) -> None:
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " SELECT gen_random_uuid(), :d, entity_id,"
+                " SELECT gen_random_uuid(), entity_id,"
                 " canonical_name || ' moved to a new city', 3, 'd166'"
                 " FROM entities WHERE entity_id = ANY(:ids)"
             ),
-            {"d": _DEPLOYMENT, "ids": profiled},
+            {"ids": profiled},
         )
     world.publish(*profiled)
     assert len(world.requests()) == len(profiled)
@@ -3356,13 +3282,12 @@ def test_nomination_plans_use_the_indexes(database_engine: Engine) -> None:
         connection.execute(_SET_NOMINATION_SETTINGS)
         gather_plan = connection.execute(
             text("EXPLAIN (FORMAT JSON) " + str(GATHER_NEIGHBORHOOD_MANY)),
-            {"deployment_id": _DEPLOYMENT, "lemmas": lemmas},
+            {"lemmas": lemmas},
         ).scalar_one()
         connection.execute(_SET_NOMINATION_SETTINGS)
         vector_plan = connection.execute(
             text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(_VECTOR_NEIGHBOURS)),
             {
-                "deployment_id": _DEPLOYMENT,
                 "source_ids": sources[:20],
                 "embedding_model": _EMBED_MODEL,
                 "input_policy": "entity-profile-v3:dated-history",
@@ -3455,19 +3380,13 @@ def _verdicts_on_current_state(
     root_ids = sorted({node for key in keys for node in key}, key=lambda v: v.int)
     with engine.connect() as connection:
         roots = _load_roots(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            root_ids=root_ids,
-            embedding_model=_EMBED_MODEL,
+            connection=connection, root_ids=root_ids, embedding_model=_EMBED_MODEL
         )
         aliases = _load_closure_aliases(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            roots=roots,
-            root_ids=root_ids,
+            connection=connection, roots=roots, root_ids=root_ids
         )
         salient = load_salient_fact_rows_many(
-            connection=connection, deployment_id=_DEPLOYMENT, entity_ids=tuple(root_ids)
+            connection=connection, entity_ids=tuple(root_ids)
         )
     probabilities = {"same": 0.02, "different": 0.02, "insufficient": 0.02}
     probabilities[choice] = 0.96
@@ -3512,7 +3431,6 @@ def _apply_verdicts(
     with engine.begin() as connection:
         written = job._apply(  # pyright: ignore[reportPrivateUsage]
             connection=connection,
-            deployment_id=_DEPLOYMENT,
             verdicts=verdicts,
             roots=roots,
             fresh=frozenset((v.low, v.high) for v in verdicts),
@@ -3545,11 +3463,11 @@ def _add_observation(engine: Engine, entity_id: UUID, statement: str) -> None:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:o, :d, :e, :s, 4, 'd166')"
+                " VALUES (:o, :e, :s, 4, 'd166')"
             ),
-            {"o": uuid4(), "d": _DEPLOYMENT, "e": entity_id, "s": statement},
+            {"o": uuid4(), "e": entity_id, "s": statement},
         )
 
 
@@ -3723,11 +3641,11 @@ def _worker_run(world: _World, job: IdentityConvergence | None = None) -> Any:
     job = job or world.job()
     registry.register(
         stage=PipelineStage.CONVERGE_IDENTITIES,
-        handler=ConvergeIdentitiesHandler(build=lambda: job),
+        handler=ConvergeIdentitiesHandler(build=lambda: job, deployment_id=_DEPLOYMENT),
     )
     ledger = WorkLedger(engine=world.engine, settings=WorkLedgerSettings())
-    return Worker(ledger=ledger, registry=registry).run_one(
-        deployment_id=_DEPLOYMENT, stage=PipelineStage.CONVERGE_IDENTITIES, lane=None
+    return Worker(ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT).run_one(
+        stage=PipelineStage.CONVERGE_IDENTITIES, lane=None
     )
 
 
@@ -3859,11 +3777,8 @@ def test_final_check_reads_a_newer_snapshot_under_a_repeatable_read_engine(
             holder.commit()
             with database_engine.connect() as writer:
                 writer.execute(
-                    text(
-                        "INSERT INTO identity_check_requests (deployment_id, entity_id)"
-                        " VALUES (:d, :e)"
-                    ),
-                    {"d": _DEPLOYMENT, "e": caroline},
+                    text("INSERT INTO identity_check_requests (entity_id) VALUES (:e)"),
+                    {"e": caroline},
                 )
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     enqueued = pool.submit(job.final_check, deployment_id=_DEPLOYMENT)
@@ -3896,7 +3811,7 @@ def test_vector_nomination_caps_tied_neighbours(database_engine: Engine) -> None
     job = world.job()
     for source in sources:
         _, pairs = job._nominate(  # pyright: ignore[reportPrivateUsage]
-            deployment_id=_DEPLOYMENT, sources={source: frozenset()}
+            sources={source: frozenset()}
         )
         assert len(pairs) == 2, source
         assert all(pair.nominated_by == {"vector"} for pair in pairs.values())
@@ -3933,18 +3848,17 @@ def test_linking_facts_come_only_from_published_salient_facts(
             windowed = precision != "unknown"
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id, evidence_count,"
                     " valid_from, valid_until, valid_precision, window_claim_ids,"
                     " normalizer_version)"
-                    f" VALUES (:r, :d, :s, :p, :o, :c, {valid_from}, {valid_until},"
+                    f" VALUES (:r, :s, :p, :o, :c, {valid_from}, {valid_until},"
                     " CAST(:precision AS claim_valid_precision),"
                     f" {'ARRAY[gen_random_uuid()]' if windowed else 'ARRAY[]::uuid[]'},"
                     " 'd166')"
                 ),
                 {
                     "r": uuid4(),
-                    "d": _DEPLOYMENT,
                     "s": caroline,
                     "o": carolina,
                     "p": predicate,
@@ -3975,12 +3889,23 @@ def test_hub_count_stops_early_per_member(database_engine: Engine) -> None:
         world.bind_documents(member, 120)
     with database_engine.begin() as connection:
         connection.execute(text("ANALYZE document_entity_bindings"))
-        params = {"deployment_id": _DEPLOYMENT, "member_ids": members, "limit": 4}
+        params = {"member_ids": members, "limit": 4}
         assert connection.execute(_COUNT_CLOSURE_DOCUMENTS, params).scalar_one() == 4
         plan = connection.execute(
             text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(_COUNT_CLOSURE_DOCUMENTS)),
             params,
         ).scalar_one()
+        # the partitions' own indexes of ix_document_entity_bindings_entity
+        leaf_indexes = set(
+            connection.execute(
+                text(
+                    "SELECT c.relname FROM pg_inherits i"
+                    " JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent"
+                    " = 'public.ix_document_entity_bindings_entity'::regclass"
+                )
+            ).scalars()
+        )
+    assert leaf_indexes
 
     def nodes(node: Any, depth: int = 0) -> list[tuple[int, dict[str, Any]]]:
         found = [(depth, node)]
@@ -3989,13 +3914,7 @@ def test_hub_count_stops_early_per_member(database_engine: Engine) -> None:
         return found
 
     flat = nodes(plan[0]["Plan"])
-    scans = [
-        node
-        for _, node in flat
-        if str(node.get("Index Name", "")).startswith(
-            "ix_document_entity_bindings_entity"
-        )
-    ]
+    scans = [node for _, node in flat if node.get("Index Name") in leaf_indexes]
     assert scans, [(node["Node Type"], node.get("Index Name")) for _, node in flat]
     limits = [node for _, node in flat if node["Node Type"] == "Limit"]
     # the outer cap and one per-member limit, executed once per member
@@ -4078,26 +3997,22 @@ def test_gather_matches_a_per_lemma_oracle(database_engine: Engine) -> None:
         WITH RECURSIVE matched AS (
           SELECT entity_id, similarity(normalized_lemma, :lemma) AS similarity
           FROM aliases
-          WHERE deployment_id = :deployment_id
-            AND (similarity(normalized_lemma, :lemma) >= 0.3
-                 OR daitch_mokotoff(normalized_lemma) && daitch_mokotoff(:lemma))
+          WHERE similarity(normalized_lemma, :lemma) >= 0.3
+             OR daitch_mokotoff(normalized_lemma) && daitch_mokotoff(:lemma)
         ), up(origin_id, entity_id, status, merged_into, path) AS (
           SELECT e.entity_id, e.entity_id, e.status, e.merged_into, ARRAY[e.entity_id]
           FROM entities e
-          WHERE e.deployment_id = :deployment_id
-            AND e.entity_id IN (SELECT entity_id FROM matched)
+          WHERE e.entity_id IN (SELECT entity_id FROM matched)
           UNION ALL
           SELECT up.origin_id, p.entity_id, p.status, p.merged_into,
                  up.path || p.entity_id
-          FROM up JOIN entities p
-            ON p.deployment_id = :deployment_id AND p.entity_id = up.merged_into
+          FROM up JOIN entities p ON p.entity_id = up.merged_into
           WHERE up.status = 'merged' AND NOT p.entity_id = ANY(up.path)
         )
         SELECT up.entity_id, max(matched.similarity)
         FROM matched
         JOIN entities origin
-          ON origin.deployment_id = :deployment_id
-         AND origin.entity_id = matched.entity_id
+          ON origin.entity_id = matched.entity_id
          AND origin.status IN ('active', 'merged')
         JOIN up ON up.origin_id = matched.entity_id AND up.status = 'active'
         GROUP BY up.entity_id
@@ -4110,9 +4025,7 @@ def test_gather_matches_a_per_lemma_oracle(database_engine: Engine) -> None:
             (lemma, UUID(str(root_id)), float(similarity))
             for lemma in lemmas
             if lemma is not None
-            for root_id, similarity in connection.execute(
-                oracle_sql, {"deployment_id": _DEPLOYMENT, "lemma": lemma}
-            )
+            for root_id, similarity in connection.execute(oracle_sql, {"lemma": lemma})
         }
         connection.commit()
         with connection.begin():
@@ -4120,8 +4033,7 @@ def test_gather_matches_a_per_lemma_oracle(database_engine: Engine) -> None:
             gathered = {
                 (str(lemma), UUID(str(root_id)), float(similarity))
                 for lemma, root_id, similarity in connection.execute(
-                    GATHER_NEIGHBORHOOD_MANY,
-                    {"deployment_id": _DEPLOYMENT, "lemmas": lemmas},
+                    GATHER_NEIGHBORHOOD_MANY, {"lemmas": lemmas}
                 )
             }
         threshold = connection.execute(
@@ -4202,40 +4114,25 @@ def test_the_hold_reads_the_stored_facts_layer(database_engine: Engine) -> None:
     world = _World(database_engine)
     world.entity("Caroline")
     world.publish()
-    assert not identity_convergence_held(
-        engine=database_engine, deployment_id=_DEPLOYMENT
-    )
+    assert not identity_convergence_held(engine=database_engine)
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO deployment_processing_layers (deployment_id,"
-                " claims_enabled, facts_enabled, changed_at)"
-                " VALUES (:d, true, false, now())"
-            ),
-            {"d": _DEPLOYMENT},
+                "INSERT INTO deployment_processing_layers"
+                " (claims_enabled, facts_enabled, changed_at)"
+                " VALUES (true, false, now())"
+            )
         )
     try:
-        assert identity_convergence_held(
-            engine=database_engine, deployment_id=_DEPLOYMENT
-        )
+        assert identity_convergence_held(engine=database_engine)
         _claimable_slot(database_engine)
         ledger = WorkLedger(engine=database_engine, settings=WorkLedgerSettings())
         assert (
-            ledger.claim_one(
-                deployment_id=_DEPLOYMENT,
-                stage=PipelineStage.CONVERGE_IDENTITIES,
-                lane=None,
-            )
-            is None
+            ledger.claim_one(stage=PipelineStage.CONVERGE_IDENTITIES, lane=None) is None
         )
     finally:
         with database_engine.begin() as connection:
-            connection.execute(
-                text(
-                    "DELETE FROM deployment_processing_layers WHERE deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT},
-            )
+            connection.execute(text("DELETE FROM deployment_processing_layers"))
 
 
 # --- review round 2: superseded answers, the epoch, forget, attestation ----------
@@ -4417,12 +4314,12 @@ def test_forget_scrub_and_cannot_link_upsert_lock_exclusions_in_one_order(
         for low, high in ((c, d), (a, b)):  # heap order: (C, D) first
             connection.execute(
                 text(
-                    "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                    "INSERT INTO resolution_exclusions (entity_id_low,"
                     " entity_id_high, reason, created_by, basis, is_effective)"
-                    " VALUES (:d, :l, :h, 'legacy reason', 'auto', 'legacy_binary',"
+                    " VALUES (:l, :h, 'legacy reason', 'auto', 'legacy_binary',"
                     " false)"
                 ),
-                {"d": _DEPLOYMENT, "l": low, "h": high},
+                {"l": low, "h": high},
             )
 
     def upsert(connection: Any, low: UUID, high: UUID) -> int:
@@ -4437,7 +4334,6 @@ def test_forget_scrub_and_cannot_link_upsert_lock_exclusions_in_one_order(
         )
         job._apply(  # pyright: ignore[reportPrivateUsage]
             connection=connection,
-            deployment_id=_DEPLOYMENT,
             verdicts=verdicts,
             roots=roots,
             fresh=frozenset({(low, high)}),
@@ -4449,8 +4345,7 @@ def test_forget_scrub_and_cannot_link_upsert_lock_exclusions_in_one_order(
     def scrub() -> int:
         with database_engine.begin() as connection:
             return connection.execute(
-                _SCRUB_EXCLUSION_REASONS,
-                {"deployment_id": _DEPLOYMENT, "resolved_entity_ids": [a, b, c, d]},
+                _SCRUB_EXCLUSION_REASONS, {"resolved_entity_ids": [a, b, c, d]}
             ).rowcount
 
     with database_engine.connect() as holder:
@@ -4511,8 +4406,8 @@ def test_a_carried_claim_can_be_the_source(database_engine: Engine) -> None:
     def ingest(content: bytes, key: str, start: datetime) -> Any:
         content_hash = hashlib.sha256(content).hexdigest()
         return DocumentCatalog(engine=database_engine).record_upload(
+            deployment_id=_DEPLOYMENT,
             record=UploadRecord(
-                deployment_id=_DEPLOYMENT,
                 doc_id=doc_id,
                 source_kind="intranet",
                 source_ref="policy/travel",
@@ -4540,10 +4435,10 @@ def test_a_carried_claim_can_be_the_source(database_engine: Engine) -> None:
             connection.execute(
                 text(
                     "INSERT INTO document_representations (representation_id,"
-                    " deployment_id, version_id, route, status)"
-                    " VALUES (:r, :d, :v, 'passthrough', 'ready')"
+                    " version_id, route, status)"
+                    " VALUES (:r, :v, 'passthrough', 'ready')"
                 ),
-                {"r": representation_id, "d": _DEPLOYMENT, "v": version.version_id},
+                {"r": representation_id, "v": version.version_id},
             )
             connection.execute(
                 text(
@@ -4554,15 +4449,14 @@ def test_a_carried_claim_can_be_the_source(database_engine: Engine) -> None:
             )
             connection.execute(
                 text(
-                    "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                    "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                     " representation_id, ordinal, block_start, block_end,"
                     " chunk_content_hash, extraction_input_hash, char_start,"
-                    " char_end, chunker_version) VALUES (:c, :d, :doc, :v, :r, 0, 0,"
+                    " char_end, chunker_version) VALUES (:c, :doc, :v, :r, 0, 0,"
                     " 0, 'h', 'h', 0, 8, 'test')"
                 ),
                 {
                     "c": chunk_id,
-                    "d": _DEPLOYMENT,
                     "doc": doc_id,
                     "v": version.version_id,
                     "r": representation_id,
@@ -4574,14 +4468,13 @@ def test_a_carried_claim_can_be_the_source(database_engine: Engine) -> None:
         )
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version)"
-                " VALUES (:c, :d, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166')"
+                " VALUES (:c, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166')"
             ),
             {
                 "c": carried,
-                "d": _DEPLOYMENT,
                 "doc": doc_id,
                 "chunk": chunks[origin.version_id],
                 "t": "Caroline joined the support group in 2024",
@@ -4590,11 +4483,11 @@ def test_a_carried_claim_can_be_the_source(database_engine: Engine) -> None:
         for chunk_id in chunks.values():  # first read, then carried by reuse
             connection.execute(
                 text(
-                    "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                    " evidence_spans) VALUES (:d, :c, :claim,"
+                    "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                    " evidence_spans) VALUES (:c, :claim,"
                     ' CAST(\'[{"char_start": 0, "char_end": 4}]\' AS jsonb))'
                 ),
-                {"d": _DEPLOYMENT, "c": chunk_id, "claim": carried},
+                {"c": chunk_id, "claim": carried},
             )
         # the origin version goes; the claim stays current, carried by edition 2
         connection.execute(
@@ -4607,7 +4500,6 @@ def test_a_carried_claim_can_be_the_source(database_engine: Engine) -> None:
         live_doc, live_chunk = uuid4(), uuid4()
         seed_live_document_lineage(
             connection=connection,
-            deployment_id=_DEPLOYMENT,
             doc_id=live_doc,
             chunk_ids=(live_chunk,),
             label="d166-live",
@@ -4615,14 +4507,13 @@ def test_a_carried_claim_can_be_the_source(database_engine: Engine) -> None:
         )
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version)"
-                " VALUES (:c, :d, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166')"
+                " VALUES (:c, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166')"
             ),
             {
                 "c": live,
-                "d": _DEPLOYMENT,
                 "doc": live_doc,
                 "chunk": live_chunk,
                 "t": "Caroline went to the support group yesterday",
@@ -4637,16 +4528,11 @@ def test_a_carried_claim_can_be_the_source(database_engine: Engine) -> None:
         for claim_id, claim_doc in ((carried, doc_id), (live, live_doc)):
             connection.execute(
                 text(
-                    "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                    "INSERT INTO observation_evidence (observation_id,"
                     " claim_id, stance, normalizer_version, doc_id)"
-                    " VALUES (:d, :o, :c, 'supports', 'd166', :doc)"
+                    " VALUES (:o, :c, 'supports', 'd166', :doc)"
                 ),
-                {
-                    "d": _DEPLOYMENT,
-                    "o": observation_id,
-                    "c": claim_id,
-                    "doc": claim_doc,
-                },
+                {"o": observation_id, "c": claim_id, "doc": claim_doc},
             )
     # the fixture is what it claims (after commit, which refreshes the
     # deferred version-scope projection): carried, not visible
@@ -4734,7 +4620,6 @@ def _fact_with_a_sole_source(
     with engine.begin() as connection:
         seed_live_document_lineage(
             connection=connection,
-            deployment_id=_DEPLOYMENT,
             doc_id=doc_id,
             chunk_ids=(chunk_id,),
             label=f"d166-archived-{doc_id.hex[:8]}",
@@ -4742,34 +4627,28 @@ def _fact_with_a_sole_source(
         )
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version)"
-                " VALUES (:c, :d, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166')"
+                " VALUES (:c, :doc, :chunk, :t, :t, 0, 1, true, true, 'd166')"
             ),
-            {
-                "c": claim_id,
-                "d": _DEPLOYMENT,
-                "doc": doc_id,
-                "chunk": chunk_id,
-                "t": secret,
-            },
+            {"c": claim_id, "doc": doc_id, "chunk": chunk_id, "t": secret},
         )
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:o, :d, :e, :s, 5, 'd166')"
+                " VALUES (:o, :e, :s, 5, 'd166')"
             ),
-            {"o": observation_id, "d": _DEPLOYMENT, "e": entity_id, "s": secret},
+            {"o": observation_id, "e": entity_id, "s": secret},
         )
         connection.execute(
             text(
-                "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                "INSERT INTO observation_evidence (observation_id,"
                 " claim_id, stance, normalizer_version, doc_id)"
-                " VALUES (:d, :o, :c, 'supports', 'd166', :doc)"
+                " VALUES (:o, :c, 'supports', 'd166', :doc)"
             ),
-            {"d": _DEPLOYMENT, "o": observation_id, "c": claim_id, "doc": doc_id},
+            {"o": observation_id, "c": claim_id, "doc": doc_id},
         )
     return observation_id, claim_id, doc_id
 
@@ -4991,11 +4870,11 @@ def test_a_merge_that_renames_a_relation_heals_the_third_root(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, 3, 'd166')"
+                " normalizer_version) VALUES (:r, :s, 'works_for', :o, 3, 'd166')"
             ),
-            {"r": uuid4(), "d": _DEPLOYMENT, "s": c, "o": b},
+            {"r": uuid4(), "s": c, "o": b},
         )
     world.publish()
     with database_engine.connect() as connection:
@@ -5236,29 +5115,29 @@ def test_a_fact_writer_is_never_blocked_by_the_apply_statement(
             for entity_id in (caroline, carolina):
                 connection.execute(
                     text(
-                        "INSERT INTO observations (observation_id, deployment_id,"
+                        "INSERT INTO observations (observation_id,"
                         " subject_entity_id, statement, evidence_count,"
-                        " normalizer_version) VALUES (:o, :d, :e, 'new fact', 1,"
+                        " normalizer_version) VALUES (:o, :e, 'new fact', 1,"
                         " 'd166')"
                     ),
-                    {"o": uuid4(), "d": _DEPLOYMENT, "e": entity_id},
+                    {"o": uuid4(), "e": entity_id},
                 )
                 connection.execute(
                     text(
-                        "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                        "INSERT INTO aliases (alias_id, entity_id,"
                         " alias_text, normalized_lemma, provenance)"
-                        " VALUES (:a, :d, :e, 'Carrie', 'carrie', 'source')"
+                        " VALUES (:a, :e, 'Carrie', 'carrie', 'source')"
                     ),
-                    {"a": uuid4(), "d": _DEPLOYMENT, "e": entity_id},
+                    {"a": uuid4(), "e": entity_id},
                 )
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                    " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, 1,"
+                    " normalizer_version) VALUES (:r, :s, 'works_for', :o, 1,"
                     " 'd166')"
                 ),
-                {"r": uuid4(), "d": _DEPLOYMENT, "s": caroline, "o": carolina},
+                {"r": uuid4(), "s": caroline, "o": carolina},
             )
         assert not outer.done()  # the writer committed under the held locks
         pause.release.set()
@@ -5390,14 +5269,13 @@ def test_forget_deletes_review_items_in_the_apply_statements_order(
         for review_id in (second, first):  # heap order: B first
             connection.execute(
                 text(
-                    "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
+                    "INSERT INTO review_queue (review_id, item_kind,"
                     " candidate, blast_radius, confidence, expected_impact)"
-                    " VALUES (:r, :d, 'merge_cluster', CAST(:c AS jsonb), 1, 0.5,"
+                    " VALUES (:r, 'merge_cluster', CAST(:c AS jsonb), 1, 0.5,"
                     " 0.5)"
                 ),
                 {
                     "r": review_id,
-                    "d": _DEPLOYMENT,
                     "c": f'{{"survivor_id": "{caroline}", "absorbed_ids": []}}',
                 },
             )
@@ -5407,7 +5285,6 @@ def test_forget_deletes_review_items_in_the_apply_statements_order(
             return connection.execute(
                 _DELETE_REVIEW_ITEMS,
                 {
-                    "deployment_id": _DEPLOYMENT,
                     "doc_id": uuid4(),
                     "claim_ids": [],
                     "mention_ids": [],
@@ -5810,11 +5687,11 @@ def _add_alias(engine: Engine, entity_id: UUID, spelling: str) -> None:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                "INSERT INTO aliases (alias_id, entity_id,"
                 " alias_text, normalized_lemma, provenance)"
-                " VALUES (:a, :d, :e, :t, lower(:t), 'source')"
+                " VALUES (:a, :e, :t, lower(:t), 'source')"
             ),
-            {"a": uuid4(), "d": _DEPLOYMENT, "e": entity_id, "t": spelling},
+            {"a": uuid4(), "e": entity_id, "t": spelling},
         )
         request_identity_checks_on(
             connection=connection,
@@ -5979,10 +5856,10 @@ def test_queueing_a_parked_candidate_enqueues_no_slot(database_engine: Engine) -
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO identity_check_requests (deployment_id, entity_id,"
-                " failed_attempts, parked_at) VALUES (:d, :e, 8, now())"
+                "INSERT INTO identity_check_requests (entity_id,"
+                " failed_attempts, parked_at) VALUES (:e, 8, now())"
             ),
-            {"d": _DEPLOYMENT, "e": carolina},
+            {"e": carolina},
         )
     world.clear_slots()
     world.run()
@@ -6010,12 +5887,12 @@ def test_spelling_nomination_filters_before_it_caps(database_engine: Engine) -> 
                 low, high = sorted((caroline, entity_id), key=lambda v: v.int)
                 connection.execute(
                     text(
-                        "INSERT INTO resolution_exclusions (deployment_id,"
-                        " entity_id_low, entity_id_high, reason, created_by, basis,"
-                        " is_effective) VALUES (:d, :l, :h, 'test', 'human', 'human',"
+                        "INSERT INTO resolution_exclusions ("
+                        "entity_id_low, entity_id_high, reason, created_by, basis,"
+                        " is_effective) VALUES (:l, :h, 'test', 'human', 'human',"
                         " true)"
                     ),
-                    {"d": _DEPLOYMENT, "l": low, "h": high},
+                    {"l": low, "h": high},
                 )
         connection.execute(text("DELETE FROM identity_check_requests"))
         request_identity_checks_on(
@@ -6054,32 +5931,32 @@ def test_a_forget_sweep_and_the_apply_statement_lock_entities_in_one_order(
         with engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                    " normalized_name) VALUES (:e, :d, 'Zed Quill', 'zed quill')"
+                    "INSERT INTO entities (entity_id, canonical_name,"
+                    " normalized_name) VALUES (:e, 'Zed Quill', 'zed quill')"
                 ),
-                {"e": exclusive, "d": _DEPLOYMENT},
+                {"e": exclusive},
             )
             doc_id = seed_live_document_lineage(
-                connection=connection, deployment_id=_DEPLOYMENT, label="d166-forgotten"
+                connection=connection, label="d166-forgotten"
             ).doc_id
             for entity_id, surface in ((exclusive, "Zed Quill"), (shared, "Mel")):
                 mention_id = uuid4()
                 connection.execute(
                     text(
-                        "INSERT INTO mentions (mention_id, deployment_id,"
+                        "INSERT INTO mentions (mention_id,"
                         " surface_form, normalized_lemma, canonical_name_form,"
-                        " doc_id) VALUES (:m, :d, :s, lower(:s), :s, :doc)"
+                        " doc_id) VALUES (:m, :s, lower(:s), :s, :doc)"
                     ),
-                    {"m": mention_id, "d": _DEPLOYMENT, "s": surface, "doc": doc_id},
+                    {"m": mention_id, "s": surface, "doc": doc_id},
                 )
                 connection.execute(
                     text(
                         "INSERT INTO resolution_decisions (decision_id,"
-                        " deployment_id, mention_id, entity_id, method, confidence,"
-                        " resolver_version) VALUES (:i, :d, :m, :e, 'T0', 1.0,"
+                        " mention_id, entity_id, method, confidence,"
+                        " resolver_version) VALUES (:i, :m, :e, 'T0', 1.0,"
                         " 'test')"
                     ),
-                    {"i": uuid4(), "d": _DEPLOYMENT, "m": mention_id, "e": entity_id},
+                    {"i": uuid4(), "m": mention_id, "e": entity_id},
                 )
             forget, _ = catalog.insert_on(
                 connection=connection,
@@ -6141,15 +6018,14 @@ def _insert_exclusion(engine: Engine, first: UUID, second: UUID, *, basis: str) 
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+                "INSERT INTO resolution_exclusions (entity_id_low,"
                 " entity_id_high, reason, created_by, basis, is_effective,"
                 " source_decision_id, source_resolver_version)"
-                " VALUES (:d, :l, :h, 'test', CAST(:actor AS decision_actor),"
+                " VALUES (:l, :h, 'test', CAST(:actor AS decision_actor),"
                 " CAST(:b AS resolution_exclusion_basis), true, :source, :version)"
                 " ON CONFLICT DO NOTHING"
             ),
             {
-                "d": _DEPLOYMENT,
                 "l": low,
                 "h": high,
                 "actor": "human" if basis == "human" else "auto",
@@ -6232,12 +6108,7 @@ def test_a_different_verdict_leaves_an_explicit_keep_apart_untouched(
     def link() -> dict[str, Any]:
         with database_engine.connect() as connection:
             return dict(
-                connection.execute(
-                    text(
-                        "SELECT * FROM resolution_exclusions WHERE deployment_id = :d"
-                    ),
-                    {"d": _DEPLOYMENT},
-                )
+                connection.execute(text("SELECT * FROM resolution_exclusions"))
                 .mappings()
                 .one()
             )
@@ -6404,9 +6275,8 @@ def test_an_absorbed_entity_reopens_a_pair_different_link(
             connection.execute(
                 text(
                     "SELECT basis::text, is_effective, retired_at"
-                    " FROM resolution_exclusions WHERE deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT},
+                    " FROM resolution_exclusions"
+                )
             )
             .mappings()
             .one()
@@ -6511,7 +6381,7 @@ def test_the_status_reads_the_generation_before_the_verdicts(
 
     event.listen(database_engine, "before_cursor_execute", capture)
     try:
-        status = job.status(deployment_id=_DEPLOYMENT)
+        status = job.status()
     finally:
         event.remove(database_engine, "before_cursor_execute", capture)
     generation = next(
@@ -6538,11 +6408,7 @@ def _settings(**update: Any) -> IdentityConvergenceSettings:
 def _target(engine: Engine) -> tuple[str | None, Any]:
     with engine.connect() as connection:
         row = connection.execute(
-            text(
-                "SELECT generation, seeded_at FROM identity_convergence_generations"
-                " WHERE deployment_id = :d"
-            ),
-            {"d": _DEPLOYMENT},
+            text("SELECT generation, seeded_at FROM identity_convergence_generations")
         ).one_or_none()
     return (None, None) if row is None else (str(row[0]), row[1])
 
@@ -6572,18 +6438,12 @@ def test_setup_retires_identity_review_items_idempotently(
         for name, (kind, status, candidate) in items.items():
             connection.execute(
                 text(
-                    "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
+                    "INSERT INTO review_queue (review_id, item_kind,"
                     " candidate, blast_radius, confidence, expected_impact, status)"
-                    " VALUES (:r, :d, CAST(:k AS review_item_kind), CAST(:c AS jsonb),"
+                    " VALUES (:r, CAST(:k AS review_item_kind), CAST(:c AS jsonb),"
                     " 1, 0.5, 0.5, CAST(:s AS review_status))"
                 ),
-                {
-                    "r": ids[name],
-                    "d": _DEPLOYMENT,
-                    "k": kind,
-                    "c": candidate,
-                    "s": status,
-                },
+                {"r": ids[name], "k": kind, "c": candidate, "s": status},
             )
 
     def statuses() -> dict[str, tuple[str, Any, Any]]:
@@ -6636,10 +6496,10 @@ def test_setup_seeds_a_changed_generation_with_zero_calls(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO identity_check_requests (deployment_id, entity_id,"
-                " failed_attempts, parked_at) VALUES (:d, :e, 8, now())"
+                "INSERT INTO identity_check_requests (entity_id,"
+                " failed_attempts, parked_at) VALUES (:e, 8, now())"
             ),
-            {"d": _DEPLOYMENT, "e": caroline},
+            {"e": caroline},
         )
     world.clear_slots()
     changed = _settings(auto_merge_enabled=False, merge_threshold=0.97)
@@ -6669,11 +6529,8 @@ def test_setup_seeds_a_changed_generation_with_zero_calls(
     assert _target(database_engine) == (target, seeded_at)
     with database_engine.begin() as connection:
         connection.execute(
-            text(
-                "INSERT INTO identity_check_requests (deployment_id, entity_id)"
-                " VALUES (:d, :e)"
-            ),
-            {"d": _DEPLOYMENT, "e": carolina},
+            text("INSERT INTO identity_check_requests (entity_id) VALUES (:e)"),
+            {"e": carolina},
         )
     prepare_identity_convergence(
         engine=database_engine, deployment_id=_DEPLOYMENT, settings=changed
@@ -6995,15 +6852,13 @@ def test_a_merge_waiting_on_a_publish_skips_under_a_repeatable_read_engine(
             assert entered.wait(60)
             publish.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                {"key": f"{_DEPLOYMENT}:identity-epoch"},
+                {"key": "identity-epoch"},
             )
             publish.execute(
                 text(
                     "UPDATE identity_convergence_generations"
                     " SET generation = 'a-newer-generation', seeded_at = NULL"
-                    " WHERE deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT},
+                )
             )
             held.set()
             limit = time.monotonic() + 60.0
@@ -7060,7 +6915,7 @@ def test_no_target_row_or_a_mismatch_takes_no_batch_and_is_reported(
         if getattr(record, "error_code", None) == "identity_generation_mismatch"
     ]
     assert len(mismatches) == 1
-    status = job.status(deployment_id=_DEPLOYMENT)
+    status = job.status()
     assert status.generation.target == "another-generation"
     assert status.generation.this_process == job.generation
     assert status.generation.seeded_at is not None
@@ -7120,21 +6975,21 @@ def test_the_settle_report_counts_outcomes_and_remaining_work(
     assert report["generation"]["target"] == job.generation  # type: ignore[index]
     # a later explicit keep-apart: the would_merge is no longer counted
     _insert_exclusion(database_engine, nate, nathan, basis="human")
-    assert job.status(deployment_id=_DEPLOYMENT).outcomes["would_merge"] == 1
+    assert job.status().outcomes["would_merge"] == 1
     assert world.outcome(nate, nathan)[0] == "would_merge"  # the residual row
     # a supported_different link on the other one: none is counted
     _insert_exclusion(database_engine, caroline, carolina, basis="supported_different")
-    outcomes = job.status(deployment_id=_DEPLOYMENT).outcomes
+    outcomes = job.status().outcomes
     assert (outcomes["would_merge"], outcomes["guard_refused"]) == (0, 1)
     del gina, ginny
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO identity_check_requests (deployment_id, entity_id,"
-                " parked_at, last_error_code) VALUES (:d, :e, now(),"
+                "INSERT INTO identity_check_requests (entity_id,"
+                " parked_at, last_error_code) VALUES (:e, now(),"
                 " 'identity_jev_rejected')"
             ),
-            {"d": _DEPLOYMENT, "e": nate},
+            {"e": nate},
         )
     parked = converge_identities(
         convergence=job,
@@ -7286,7 +7141,7 @@ def test_locomo_identity_snapshot_reads_the_settled_identity(
     world.script.set("Melanie", "Melanie G", _answer("same", 0.85))
     world.script.set("Nate", "Nate B", _answer("different", 0.95))
     world.script.set("Caroline", "Caroline B", _answer("same", 0.99))
-    statement = identity_report_sql(deployment_id=_DEPLOYMENT)
+    statement = identity_report_sql()
 
     def snapshot() -> IdentitySnapshot:
         with database_engine.connect() as connection:
@@ -7310,36 +7165,35 @@ def test_locomo_identity_snapshot_reads_the_settled_identity(
             text(
                 "UPDATE identity_pair_verdicts SET outcome = 'guard_merged',"
                 " guard_kind = 'closure', guard_bar = 0.9"
-                " WHERE deployment_id = :d AND entity_id_low = :low"
+                " WHERE entity_id_low = :low"
                 " AND entity_id_high = :high"
             ),
-            {"d": _DEPLOYMENT, "low": nate_low, "high": nate_high},
+            {"low": nate_low, "high": nate_high},
         )
         processing_id = uuid4()
         connection.execute(
             text(
-                "INSERT INTO processing_state (processing_id, deployment_id,"
+                "INSERT INTO processing_state (processing_id,"
                 " target_kind, target_id, stage, component_version, content_hash,"
-                " lane, status, attempts) VALUES (:p, :d, 'document_version', :t,"
+                " lane, status, attempts) VALUES (:p, 'document_version', :t,"
                 " CAST('convert' AS pipeline_stage), 'v1', 'hash', 'steady',"
                 " 'succeeded', 2)"
             ),
-            {"p": processing_id, "d": _DEPLOYMENT, "t": uuid4()},
+            {"p": processing_id, "t": uuid4()},
         )
         for attempt, latency_ms in ((1, 100), (2, 300)):
             connection.execute(
                 text(
-                    "INSERT INTO cost_ledger (cost_id, deployment_id, processing_id,"
+                    "INSERT INTO cost_ledger (cost_id, processing_id,"
                     " stage, lane, target_kind, target_id, component_version,"
                     " attempt, call_key, model_name, tier, tokens_in, tokens_out,"
-                    " cost_usd, latency_ms, outcome) VALUES (:c, :d, :p,"
+                    " cost_usd, latency_ms, outcome) VALUES (:c, :p,"
                     " CAST('convert' AS pipeline_stage), 'steady', 'document_version',"
                     " :t, 'v1', :a, 'resolve:t4', 'jev-1.14.0', 'T4_small', 10, 2,"
                     " 0.0001, :l, CAST('ok' AS surface_cost_outcome))"
                 ),
                 {
                     "c": uuid4(),
-                    "d": _DEPLOYMENT,
                     "p": processing_id,
                     "t": uuid4(),
                     "a": attempt,
@@ -7348,13 +7202,13 @@ def test_locomo_identity_snapshot_reads_the_settled_identity(
             )
         connection.execute(
             text(
-                "INSERT INTO surface_cost_ledger (cost_id, deployment_id, request_id,"
+                "INSERT INTO surface_cost_ledger (cost_id, request_id,"
                 " surface, call_site, ordinal, outcome, model_name, tokens_in,"
-                " tokens_out, cost_usd, latency_ms, occurred_at) VALUES (:c, :d, :r,"
+                " tokens_out, cost_usd, latency_ms, occurred_at) VALUES (:c, :r,"
                 " 'operation', 'identity_convergence', 1, 'provider_error',"
                 " 'jev-1.14.0', 5, 1, 0.00002, 250, now())"
             ),
-            {"c": uuid4(), "d": _DEPLOYMENT, "r": uuid4()},
+            {"c": uuid4(), "r": uuid4()},
         )
     after = snapshot()
 
@@ -7391,8 +7245,7 @@ def test_locomo_identity_snapshot_reads_the_settled_identity(
     # the world's resolution decisions, by recognition basis
     with database_engine.connect() as connection:
         decisions = connection.execute(
-            text("SELECT count(*) FROM resolution_decisions WHERE deployment_id = :d"),
-            {"d": _DEPLOYMENT},
+            text("SELECT count(*) FROM resolution_decisions")
         ).scalar_one()
     assert sum(after.recognition_basis.values()) == decisions
 
@@ -7413,11 +7266,11 @@ def test_replay_qualification_passes_and_counts_duplicate_relations(
         for subject in (a, b):
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                    " normalizer_version) VALUES (:r, :d, :s, 'works_for', :o, 1, 'd166')"
+                    " normalizer_version) VALUES (:r, :s, 'works_for', :o, 1, 'd166')"
                 ),
-                {"r": uuid4(), "d": _DEPLOYMENT, "s": subject, "o": oscar},
+                {"r": uuid4(), "s": subject, "o": oscar},
             )
     world.publish()
     world.script.set("Joanna", "Joanna K", _answer("same", 0.9))
@@ -7521,15 +7374,13 @@ def test_a_publish_while_a_generation_write_waits_leaves_no_superseded_write(
         if calls == call:
             publish.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                {"key": f"{_DEPLOYMENT}:identity-epoch"},
+                {"key": "identity-epoch"},
             )
             publish.execute(
                 text(
                     "UPDATE identity_convergence_generations"
                     " SET generation = 'a-newer-generation', seeded_at = NULL"
-                    " WHERE deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT},
+                )
             )
             committer.start()
         return original(self, **kwargs)
@@ -7549,10 +7400,7 @@ def test_a_publish_while_a_generation_write_waits_leaves_no_superseded_write(
     } == queued  # nothing completed
     assert all(row["failed_attempts"] == 0 for row in requests.values())
     assert all(row["last_error_code"] is None for row in requests.values())
-    verdicts = _count(
-        database_engine,
-        f"SELECT count(*) FROM identity_pair_verdicts WHERE deployment_id = '{_DEPLOYMENT}'",
-    )
+    verdicts = _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts")
     if writer == "apply":
         assert verdicts == 0
     elif writer == "dry_run":
@@ -7630,22 +7478,16 @@ def test_a_fresh_answer_never_recreates_a_verdict_forget_erased(
         with database_engine.begin() as connection:
             connection.execute(
                 text(
-                    "DELETE FROM identity_pair_verdicts WHERE deployment_id = :d"
-                    " AND entity_id_low = :l AND entity_id_high = :h"
+                    "DELETE FROM identity_pair_verdicts"
+                    " WHERE entity_id_low = :l AND entity_id_high = :h"
                 ),
-                {"d": _DEPLOYMENT, "l": low, "h": high},
+                {"l": low, "h": high},
             )
 
     world.script.side_effect = erase
     world.run()
     assert len(world.jev.calls) == 2  # the re-ask happened
-    assert (
-        _count(
-            database_engine,
-            f"SELECT count(*) FROM identity_pair_verdicts WHERE deployment_id = '{_DEPLOYMENT}'",
-        )
-        == 0
-    )
+    assert _count(database_engine, "SELECT count(*) FROM identity_pair_verdicts") == 0
     assert caroline in world.requests()  # unreached: the request stays
 
 
@@ -7714,13 +7556,13 @@ def test_a_redirect_that_adds_a_linking_fact_reasks_a_cached_same(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id, evidence_count,"
                 " valid_precision, window_claim_ids, normalizer_version)"
-                " VALUES (:r, :d, :s, 'works_for', :o, 2,"
+                " VALUES (:r, :s, 'works_for', :o, 2,"
                 " CAST('unknown' AS claim_valid_precision), ARRAY[]::uuid[], 'd166')"
             ),
-            {"r": uuid4(), "d": _DEPLOYMENT, "s": caroline, "o": other},
+            {"r": uuid4(), "s": caroline, "o": other},
         )
     world.publish()
     world.script.set("Caroline", "Carolina", _answer("same", 0.99))

@@ -131,10 +131,10 @@ def replay_store(
         raise ValueError("the replay qualification runs with auto-merge on")
     with engine.connect() as connection:
         deployment_id = UUID(str(connection.execute(_ONE_DEPLOYMENT).scalar_one()))
-    if identity_convergence_held(engine=engine, deployment_id=deployment_id):
+    if identity_convergence_held(engine=engine):
         raise ValueError(f"{store}: the facts layer is off, so the job is held")
-    before = _closures(engine=engine, deployment_id=deployment_id)
-    earlier_merges = _merges(engine=engine, deployment_id=deployment_id)
+    before = _closures(engine=engine)
+    earlier_merges = _merges(engine=engine)
     prepare_identity_convergence(
         engine=engine, deployment_id=deployment_id, settings=settings
     )
@@ -160,10 +160,8 @@ def replay_store(
         retry_parked=False,
         max_wait_s=max_wait_s,
     ).as_dict()
-    after = _closures(engine=engine, deployment_id=deployment_id)
-    refused = _current_refusals(
-        engine=engine, deployment_id=deployment_id, settings=settings
-    )
+    after = _closures(engine=engine)
+    refused = _current_refusals(engine=engine, settings=settings)
     labels = store_labels(fixture=fixture, store=store)
     survivors = sorted(
         (root for root, members in after.members.items() if len(members) > 1),
@@ -193,9 +191,7 @@ def replay_store(
     )
     merged_pairs = [
         pair
-        for merge_id, pair in _merges(
-            engine=engine, deployment_id=deployment_id
-        ).items()
+        for merge_id, pair in _merges(engine=engine).items()
         if merge_id not in earlier_merges
     ]
     return {
@@ -250,7 +246,7 @@ class _Closures:
         self.duplicates = duplicates
 
 
-def _closures(*, engine: Engine, deployment_id: UUID) -> _Closures:
+def _closures(*, engine: Engine) -> _Closures:
     """Map each entity to its active root and count duplicates per root.
 
     A duplicate current fact is a second current observation of the closure
@@ -258,14 +254,13 @@ def _closures(*, engine: Engine, deployment_id: UUID) -> _Closures:
     relation from the closure with the same predicate to the same object
     root. Merging two fragments that each state a fact makes one duplicate.
     """
-    parameters = {"deployment_id": deployment_id}
     with engine.connect() as connection:
         root = {
             UUID(str(entity)): UUID(str(active))
-            for entity, active in connection.execute(_ROOTS, parameters)
+            for entity, active in connection.execute(_ROOTS)
         }
-        observations = connection.execute(_OBSERVATIONS, parameters).all()
-        relations = connection.execute(_RELATIONS, parameters).all()
+        observations = connection.execute(_OBSERVATIONS).all()
+        relations = connection.execute(_RELATIONS).all()
     members: dict[UUID, list[UUID]] = {}
     for entity, active in root.items():
         members.setdefault(active, []).append(entity)
@@ -300,26 +295,23 @@ def _pair_id(pair: frozenset[UUID]) -> str:
     return f"{low}:{high}"
 
 
-def _merges(*, engine: Engine, deployment_id: UUID) -> dict[UUID, frozenset[UUID]]:
+def _merges(*, engine: Engine) -> dict[UUID, frozenset[UUID]]:
     """Every merge event as its unordered (survivor, absorbed) pair."""
     with engine.connect() as connection:
         return {
             UUID(str(merge_id)): frozenset((UUID(str(survivor)), UUID(str(absorbed))))
-            for merge_id, survivor, absorbed in connection.execute(
-                _MERGE_EVENTS, {"deployment_id": deployment_id}
-            )
+            for merge_id, survivor, absorbed in connection.execute(_MERGE_EVENTS)
         }
 
 
 def _current_refusals(
-    *, engine: Engine, deployment_id: UUID, settings: IdentityConvergenceSettings
+    *, engine: Engine, settings: IdentityConvergenceSettings
 ) -> set[frozenset[UUID | None]]:
     """The §8.3 current ``guard_refused`` pairs, as unordered root pairs."""
     with engine.connect() as connection:
         rows = connection.execute(
             CURRENT_GUARD_REFUSALS,
             {
-                "deployment_id": deployment_id,
                 "merge_threshold": settings.merge_threshold,
                 "same_name_merge_threshold": settings.same_name_merge_threshold,
                 "guarded_merge_accept": settings.guarded_merge_accept,
@@ -342,24 +334,23 @@ _MERGE_EVENTS = text(
     """
     SELECT merge_id, survivor_id, absorbed_id
     FROM merge_events
-    WHERE deployment_id = :deployment_id
     """
 )
 
-_ONE_DEPLOYMENT = text("SELECT DISTINCT deployment_id FROM entities")
+_ONE_DEPLOYMENT = text("SELECT deployment_id FROM deployments")
+"""The store's own deployment (D182: only the ``deployments`` row carries it)."""
 
 _ROOTS = text(
     """
     WITH RECURSIVE closure(entity_id, root_id, path) AS (
       SELECT entity_id, entity_id, ARRAY[entity_id]
       FROM entities
-      WHERE deployment_id = :deployment_id AND status = 'active'
+      WHERE status = 'active'
       UNION ALL
       SELECT child.entity_id, closure.root_id, closure.path || child.entity_id
       FROM closure
       JOIN entities child
-        ON child.deployment_id = :deployment_id
-       AND child.merged_into = closure.entity_id
+        ON child.merged_into = closure.entity_id
        AND child.status = 'merged'
       WHERE NOT child.entity_id = ANY(closure.path)
     )
@@ -372,8 +363,7 @@ _OBSERVATIONS = text(
     """
     SELECT subject_entity_id, statement
     FROM observations
-    WHERE deployment_id = :deployment_id
-      AND invalidated_at IS NULL
+    WHERE invalidated_at IS NULL
       AND evidence_count > 0
     """
 )
@@ -382,8 +372,7 @@ _RELATIONS = text(
     """
     SELECT subject_entity_id, predicate, object_entity_id
     FROM relations
-    WHERE deployment_id = :deployment_id
-      AND invalidated_at IS NULL
+    WHERE invalidated_at IS NULL
       AND evidence_count > 0
     """
 )

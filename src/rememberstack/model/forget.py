@@ -24,7 +24,6 @@ class Forget(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     forget_id: UUID
-    deployment_id: UUID
     doc_id: UUID
     version_ids: tuple[UUID, ...]
     content_hashes: tuple[str, ...]

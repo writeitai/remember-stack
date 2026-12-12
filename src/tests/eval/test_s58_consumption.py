@@ -51,17 +51,12 @@ _MODEL = "cold-harness-test"
 class _NullSearchIndex:
     """A ready-but-empty P1 stub for the S58/S39 coexistence proof."""
 
-    def entity_semantic_ready(self, *, deployment_id: str) -> bool:
+    def entity_semantic_ready(self) -> bool:
         """Publish the empty entity channel so S39 can exhaust T3."""
         return True
 
     def search_entities_scored(
-        self,
-        *,
-        deployment_id: str,
-        vector: tuple[float, ...],
-        k: int,
-        deadline: float | None = None,
+        self, *, vector: tuple[float, ...], k: int, deadline: float | None = None
     ) -> P1SearchResult:
         """Return no entity nominations from the published semantic channel."""
         return P1SearchResult((), account=_EXHAUSTED_ACCOUNT)
@@ -69,7 +64,6 @@ class _NullSearchIndex:
     def search_claims(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         current_only: bool,
@@ -96,7 +90,7 @@ class _NullSearchIndex:
         return {}
 
     def search_facts(
-        self, *, deployment_id: str, vector: tuple[float, ...], k: int, kind: str | None
+        self, *, vector: tuple[float, ...], k: int, kind: str | None
     ) -> P1SearchIds:
         """Return no fact nominations."""
         return P1SearchIds((), account=_EXHAUSTED_ACCOUNT)
@@ -126,7 +120,19 @@ def database_engine() -> Iterator[Engine]:
 def skill_surface(database_engine: Engine) -> ConsumptionSkillSurface:
     """Build a fresh deployment with one scope and the canonical operations."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        # No foreign key reaches deployments (D182): empty every table the
+        # schema owns, keeping the revision and extension tables.
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+                " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+                " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+                " WHERE d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables} CASCADE"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -142,14 +148,13 @@ def skill_surface(database_engine: Engine) -> ConsumptionSkillSurface:
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO scopes (scope_id, deployment_id, slug, name, git_path)"
-                " VALUES (:scope_id, :deployment_id, 'migration',"
-                " 'Migration', 'scopes/migration')"
+                "INSERT INTO scopes (scope_id, slug, name, git_path)"
+                " VALUES (:scope_id, 'migration', 'Migration', 'scopes/migration')"
             ),
-            {"scope_id": uuid4(), "deployment_id": _DEPLOYMENT_ID},
+            {"scope_id": uuid4()},
         )
     registry = AssuredOperationRegistry(engine=database_engine)
-    seed_canonical_operations(registry=registry, deployment_id=_DEPLOYMENT_ID)
+    seed_canonical_operations(registry=registry)
     return ConsumptionSkillSurface(
         catalog=ConsumptionCatalog(engine=database_engine),
         operations=registry,
@@ -204,9 +209,7 @@ def test_s58_is_green_with_a_context_cold_harness(
     )
 
     report = harness.run_suite(
-        deployment_id=_DEPLOYMENT_ID,
-        suite=EvalSuite.RETRIEVAL,
-        component_version=rendered.version,
+        suite=EvalSuite.RETRIEVAL, component_version=rendered.version
     )
 
     assert report.total_cases == 1
@@ -219,10 +222,8 @@ def test_s58_is_green_with_a_context_cold_harness(
         recorded = connection.execute(
             text(
                 "SELECT passed, component_version FROM eval_runs"
-                " WHERE deployment_id = :deployment_id"
                 " ORDER BY ran_at DESC LIMIT 1"
-            ),
-            {"deployment_id": _DEPLOYMENT_ID},
+            )
         ).one()
     assert recorded.passed is True
     assert recorded.component_version == rendered.version
@@ -246,9 +247,7 @@ def test_s58_rejects_a_grain_unsafe_cold_plan(
     )
 
     report = harness.run_suite(
-        deployment_id=_DEPLOYMENT_ID,
-        suite=EvalSuite.RETRIEVAL,
-        component_version=rendered.version,
+        suite=EvalSuite.RETRIEVAL, component_version=rendered.version
     )
 
     assert not report.passed
@@ -263,38 +262,29 @@ def test_s58_and_skeleton_canaries_share_one_retrieval_evaluator(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
-                " canonical_name, normalized_name)"
-                " VALUES (:entity_id, :deployment_id,"
-                " 'Acme', 'acme')"
+                "INSERT INTO entities (entity_id, canonical_name, normalized_name)"
+                " VALUES (:entity_id, 'Acme', 'acme')"
             ),
-            {"entity_id": acme_id, "deployment_id": _DEPLOYMENT_ID},
+            {"entity_id": acme_id},
         )
         connection.execute(
             text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                "INSERT INTO aliases (alias_id, entity_id,"
                 " alias_text, normalized_lemma, provenance)"
-                " VALUES (:alias_id, :deployment_id, :entity_id,"
-                " 'Acme', 'acme', 'llm_canonical')"
+                " VALUES (:alias_id, :entity_id, 'Acme', 'acme', 'llm_canonical')"
             ),
-            {
-                "alias_id": uuid4(),
-                "deployment_id": _DEPLOYMENT_ID,
-                "entity_id": acme_id,
-            },
+            {"alias_id": uuid4(), "entity_id": acme_id},
         )
         # S39's known-empty arm resolves Acme through entities_current, which
         # requires surviving mention provenance on a live lineage.
         lineage = seed_live_document_lineage(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             label="s58-acme",
             title="S58 Acme",
             source_ref="s58-acme",
         )
         seed_entity_mention(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             entity_id=acme_id,
             doc_id=lineage.doc_id,
             chunk_id=lineage.chunk_id,
@@ -305,12 +295,7 @@ def test_s58_and_skeleton_canaries_share_one_retrieval_evaluator(
     seed_skeleton_canaries(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
     with database_engine.begin() as connection:
         connection.execute(
-            text(
-                "DELETE FROM canary_cases"
-                " WHERE deployment_id = :deployment_id"
-                " AND input ->> 'scenario' <> 's39'"
-            ),
-            {"deployment_id": _DEPLOYMENT_ID},
+            text("DELETE FROM canary_cases WHERE input ->> 'scenario' <> 's39'")
         )
     seed_s58_canaries(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
     provider = FakeModelProvider(generate_payload=_passing_answer())
@@ -325,7 +310,6 @@ def test_s58_and_skeleton_canaries_share_one_retrieval_evaluator(
         suite=EvalSuite.RETRIEVAL,
         evaluator=make_retrieval_evaluator(
             query_engine=query_engine,
-            deployment_id=_DEPLOYMENT_ID,
             model_provider=provider,
             model=_MODEL,
             skill=skill_surface.render(mounts=_mounts()),
@@ -333,9 +317,7 @@ def test_s58_and_skeleton_canaries_share_one_retrieval_evaluator(
     )
 
     report = harness.run_suite(
-        deployment_id=_DEPLOYMENT_ID,
-        suite=EvalSuite.RETRIEVAL,
-        component_version="combined-retrieval-eval",
+        suite=EvalSuite.RETRIEVAL, component_version="combined-retrieval-eval"
     )
 
     assert report.total_cases == 2

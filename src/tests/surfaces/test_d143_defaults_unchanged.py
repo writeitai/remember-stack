@@ -15,8 +15,9 @@ operations' ``documents`` filter at versions 5, 5 and 6), D157's PostgreSQL 18
 manifest declaration, D159's archive tools and ``include_archived``, and
 D159's ``forget_document`` tool with ``ingest``'s ``allow_forgotten`` at
 ``tool_version`` 4, the default Jev fact engine's observation-flush
-version, the ingest descriptor's offset-aware timestamp guidance, and the
-claim evidence view lookup order in p9_75_0096.
+version, the ingest descriptor's offset-aware timestamp guidance, the
+claim evidence view lookup order in p9_75_0096, and D182's views and graph
+helpers without ``deployment_id`` in p9_80_0101.
 The current branch, composed the way the
 self-host profile composes it (layers port included, reporting no
 configuration), must reproduce every byte.

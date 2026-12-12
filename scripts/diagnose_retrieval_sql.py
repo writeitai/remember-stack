@@ -2,7 +2,7 @@
 
 This is an operator diagnostic, not a benchmark answerer or a production query
 strategy. Supply a private database URL through the named environment variable.
-Cases contain operation, query, deployment_id and optional entity_ids/k/candidate_k.
+Cases contain operation, query and optional entity_ids/k/candidate_k.
 One stored vector is reused explicitly to isolate database work from embedding.
 """
 
@@ -304,7 +304,6 @@ def _run_case(
             try:
                 operation = getattr(query_engine, case["operation"])
                 envelope = operation(
-                    deployment_id=UUID(case["deployment_id"]),
                     query=case["query"],
                     entity_ids=tuple(
                         UUID(value) for value in case.get("entity_ids", [])

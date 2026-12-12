@@ -39,7 +39,6 @@ from tests.workers.e2_test_doubles import SelectionMemory
 from tests.workers.e2_test_doubles import SingleChunkCatalog
 from tests.workers.e2_test_doubles import with_ground_claims
 
-_DEPLOYMENT = UUID("84000000-0000-0000-0000-000000000001")
 _DOC = UUID("84000000-0000-0000-0000-000000000002")
 _CHUNK = UUID("84000000-0000-0000-0000-000000000003")
 _PRIOR = UUID("84000000-0000-0000-0000-000000000004")
@@ -106,13 +105,12 @@ class _RecordingCatalog:
     def prior_extracted_chunk(
         self,
         *,
-        deployment_id: UUID,
         doc_id: UUID,
         version_id: UUID,
         extraction_input_hash: str,
         claimify_input_hash: str | None = None,
     ) -> UUID | None:
-        del deployment_id, doc_id, version_id, extraction_input_hash
+        del doc_id, version_id, extraction_input_hash
         del claimify_input_hash
         return self.prior
 
@@ -124,14 +122,13 @@ class _RecordingCatalog:
     def attach_reused_claims(
         self,
         *,
-        deployment_id: UUID,
         chunk_id: UUID,
         prior_chunk_id: UUID,
         claimify_input_hash: str,
         occurrences: dict[UUID, OccurrenceProvenance] | None = None,
         evidence_spans: object = None,
     ) -> int:
-        del deployment_id, evidence_spans, claimify_input_hash
+        del evidence_spans, claimify_input_hash
         self.attached = (chunk_id, prior_chunk_id)
         self.reuse_occurrences = occurrences
         return 0 if not self.anchors else len(self.anchors)
@@ -153,7 +150,6 @@ class _RecordingCatalog:
 
 def _source(*, conversion_uri: str | None = _CONVERSION_URI) -> ChunkSource:
     return ChunkSource(
-        deployment_id=_DEPLOYMENT,
         doc_id=_DOC,
         version_id=_VERSION,
         representation_id=_REPR,
@@ -197,7 +193,6 @@ def _chunk() -> ChunkForEmbedding:
 def _work(*, chunk_id: UUID = _CHUNK) -> ClaimedWork:
     return ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=_DEPLOYMENT,
         target_kind=ProcessingTarget.CHUNK,
         target_id=chunk_id,
         stage=PipelineStage.EXTRACT_CLAIMS,

@@ -80,6 +80,7 @@ from rememberstack.workers import StructureHandler
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.surfaces.lineage_seed import seed_entity_mention
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 from tests.t4_test_doubles import matching_systemone
@@ -155,22 +156,6 @@ def _placement(state: Mapping[str, Any]) -> dict[str, Any]:
     return fact_choices(match=state["facts"][0]["handle"], window_action=action)
 
 
-_TABLES = (
-    "chunks",
-    "chunk_claims",
-    "claims",
-    "claim_extraction_decisions",
-    "mentions",
-    "resolution_decisions",
-    "relation_evidence",
-    "observation_evidence",
-    "observation_adjudications",
-    "observations",
-    "relations",
-    "aliases",
-)
-
-
 @pytest.fixture(scope="module")
 def database_engine() -> Iterator[Engine]:
     """Apply structural head and expose the accepted PostgreSQL integration engine."""
@@ -195,9 +180,7 @@ def database_engine() -> Iterator[Engine]:
 def bootstrapped_deployment(database_engine: Engine) -> None:
     """Give every proof a fresh deployment and empty fact tables."""
     with database_engine.begin() as connection:
-        for table in _TABLES:
-            connection.execute(statement=text(f"TRUNCATE TABLE {table} CASCADE"))
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -222,7 +205,7 @@ class _ApiRig:
         self.p1 = PostgresP1Index(
             engine=engine, embedding_model=P1Settings().embedding_model
         )
-        self.p1.configure_channels(deployment_id=_DEPLOYMENT_ID)
+        self.p1.configure_channels()
         self.provider = FakeModelProvider(generate_router=_provider_response)
         document_catalog = DocumentCatalog(engine=engine)
         chunk_catalog = ChunkCatalog(engine=engine)
@@ -244,6 +227,7 @@ class _ApiRig:
         registry.register(
             stage=PipelineStage.CONVERT,
             handler=ConvertHandler(
+                deployment_id=_DEPLOYMENT_ID,
                 catalog=document_catalog,
                 raw_store=raw_store,
                 artifact_store=artifact_store,
@@ -299,6 +283,7 @@ class _ApiRig:
         registry.register(
             stage=PipelineStage.NORMALIZE_RELATIONS,
             handler=NormalizeRelationsHandler(
+                deployment_id=_DEPLOYMENT_ID,
                 claim_catalog=claim_catalog,
                 chunk_catalog=chunk_catalog,
                 registry=EntityRegistry(engine=engine),
@@ -321,6 +306,7 @@ class _ApiRig:
         registry.register(
             stage=PipelineStage.ADJUDICATE_OBSERVATIONS,
             handler=AdjudicateObservationsHandler(
+                deployment_id=_DEPLOYMENT_ID,
                 facts=facts,
                 observation_adjudicator=obs_adjudicator,
                 profile_refresher=profile_refresher,
@@ -332,6 +318,7 @@ class _ApiRig:
         registry.register(
             stage=PipelineStage.ADJUDICATE_SUPERSESSION,
             handler=AdjudicateSupersessionHandler(
+                deployment_id=_DEPLOYMENT_ID,
                 adjudicator=SupersessionAdjudicator(
                     engine=engine, model_provider=self.provider
                 ),
@@ -352,6 +339,7 @@ class _ApiRig:
         registry.register(
             stage=PipelineStage.RECONCILE,
             handler=ReconcileHandler(
+                deployment_id=_DEPLOYMENT_ID,
                 catalog=LifecycleCatalog(engine=engine),
                 review_queue=ReviewQueue(
                     engine=engine, profile_refresher=profile_refresher
@@ -363,6 +351,7 @@ class _ApiRig:
         registry.register(
             stage=PipelineStage.LABEL_RELATION,
             handler=LabelFactsHandler(
+                deployment_id=_DEPLOYMENT_ID,
                 profile_refresher=profile_refresher,
                 facts=FactCatalog(engine=engine),
                 model_provider=self.provider,
@@ -370,7 +359,9 @@ class _ApiRig:
                 settings=P1Settings(),
             ),
         )
-        self.worker = Worker(ledger=ledger, registry=registry)
+        self.worker = Worker(
+            ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+        )
         self.client = TestClient(
             build_api(
                 engine=QueryEngine(
@@ -412,9 +403,7 @@ class _ApiRig:
             progressed = False
             for stage in stages:
                 outcome = self.worker.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=stage,
-                    lane=ProcessingLane.STEADY,
+                    stage=stage, lane=ProcessingLane.STEADY
                 ).outcome
                 if outcome is RunResultOutcome.NO_WORK:
                     continue
@@ -484,24 +473,17 @@ def test_push_ingest_preserves_stable_source_lineage(rig: _ApiRig) -> None:
             text(
                 "SELECT count(*) FROM document_versions v"
                 " JOIN documents d ON d.doc_id = v.doc_id"
-                " WHERE d.deployment_id = :deployment_id"
-                " AND d.source_kind = 'push-test'"
+                " WHERE d.source_kind = 'push-test'"
                 " AND d.source_ref = 'external/document-42'"
-            ),
-            {"deployment_id": _DEPLOYMENT_ID},
+            )
         ).scalar_one()
         convert_work = connection.execute(
             text(
                 "SELECT count(*) FROM processing_state"
-                " WHERE deployment_id = :deployment_id"
-                " AND target_kind = 'document_version' AND stage = 'convert'"
+                " WHERE target_kind = 'document_version' AND stage = 'convert'"
                 " AND target_id IN (:first, :second)"
             ),
-            {
-                "deployment_id": _DEPLOYMENT_ID,
-                "first": first.version_id,
-                "second": second.version_id,
-            },
+            {"first": first.version_id, "second": second.version_id},
         ).scalar_one()
         cursor = (
             connection.execute(
@@ -573,18 +555,17 @@ def test_lookup_relations_pages_via_cursor(rig: _ApiRig) -> None:
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id,"
                 " normalizer_version, evidence_count, ingested_at, valid_from,"
                 " valid_precision, window_claim_ids) VALUES"
-                " (:relation_id, :deployment_id, :subject_id, 'member_of',"
+                " (:relation_id, :subject_id, 'member_of',"
                 " :object_id, 'g28', 1, now(), '2024-01-01Z', 'open',"
                 " ARRAY[:claim]::uuid[])"
             ),
             {
                 "relation_id": (second := uuid4()),
                 "claim": uuid4(),
-                "deployment_id": _DEPLOYMENT_ID,
                 "subject_id": alice["entity_id"],
                 "object_id": acme["entity_id"],
             },
@@ -593,9 +574,9 @@ def test_lookup_relations_pages_via_cursor(rig: _ApiRig) -> None:
         # shares the seeded relation's evidence, as E3 always writes one
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                "INSERT INTO relation_evidence (relation_id,"
                 " claim_id, doc_id, stance, normalizer_version)"
-                " SELECT e.deployment_id, :second, e.claim_id, e.doc_id, e.stance,"
+                " SELECT :second, e.claim_id, e.doc_id, e.stance,"
                 " e.normalizer_version FROM relation_evidence e"
                 " JOIN relations r ON r.relation_id = e.relation_id"
                 " WHERE r.subject_entity_id = :subject AND r.relation_id <> :second"
@@ -644,10 +625,10 @@ def test_lookup_observations_pages_without_a_property_query(rig: _ApiRig) -> Non
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, normalizer_version,"
                 " evidence_count, ingested_at)"
-                " SELECT :observation_id, deployment_id, subject_entity_id,"
+                " SELECT :observation_id, subject_entity_id,"
                 " 'Acme is based in Prague.', normalizer_version, 1, now()"
                 " FROM observations WHERE subject_entity_id = :entity_id LIMIT 1"
             ),
@@ -656,9 +637,9 @@ def test_lookup_observations_pages_without_a_property_query(rig: _ApiRig) -> Non
         # D140 §8.1: the copy shares the seeded observation's evidence
         connection.execute(
             text(
-                "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                "INSERT INTO observation_evidence (observation_id,"
                 " claim_id, doc_id, stance, normalizer_version)"
-                " SELECT e.deployment_id, :second, e.claim_id, e.doc_id, e.stance,"
+                " SELECT :second, e.claim_id, e.doc_id, e.stance,"
                 " e.normalizer_version FROM observation_evidence e"
                 " JOIN observations o ON o.observation_id = e.observation_id"
                 " WHERE o.subject_entity_id = :entity AND o.observation_id <> :second"
@@ -845,9 +826,7 @@ def _clear_uncalibrated_entity_profiles(*, rig: _ApiRig) -> None:
                 "UPDATE entities SET profile_summary = NULL, embedding = NULL,"
                 " embedding_model = NULL, embedding_input_policy_version = NULL,"
                 " embedding_text_hash = NULL"
-                " WHERE deployment_id = :deployment"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+            )
         )
 
 
@@ -886,7 +865,6 @@ def test_s51_resolve_context_reranks_without_hiding_ambiguous_candidates(
         # live lineage so graph_edges_current can count context hits.
         lineage = seed_live_document_lineage(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             label="s51",
             title="S51 context",
             source_ref="s51-context",
@@ -897,33 +875,24 @@ def test_s51_resolve_context_reranks_without_hiding_ambiguous_candidates(
         ):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name)"
-                    " VALUES (:entity_id, :deployment_id,"
+                    " VALUES (:entity_id,"
                     " :canonical_name, lower(:canonical_name))"
                 ),
-                {
-                    "entity_id": entity_id,
-                    "deployment_id": _DEPLOYMENT_ID,
-                    "canonical_name": canonical_name,
-                },
+                {"entity_id": entity_id, "canonical_name": canonical_name},
             )
             connection.execute(
                 text(
-                    "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                    "INSERT INTO aliases (alias_id, entity_id,"
                     " alias_text, normalized_lemma, provenance)"
-                    " VALUES (:alias_id, :deployment_id, :entity_id,"
+                    " VALUES (:alias_id, :entity_id,"
                     " 'John', 'john', 'llm_canonical')"
                 ),
-                {
-                    "alias_id": uuid4(),
-                    "deployment_id": _DEPLOYMENT_ID,
-                    "entity_id": entity_id,
-                },
+                {"alias_id": uuid4(), "entity_id": entity_id},
             )
             seed_entity_mention(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 entity_id=entity_id,
                 doc_id=lineage.doc_id,
                 chunk_id=lineage.chunk_id,
@@ -933,16 +902,15 @@ def test_s51_resolve_context_reranks_without_hiding_ambiguous_candidates(
             )
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
+                "INSERT INTO entities (entity_id,"
                 " canonical_name, normalized_name) VALUES"
-                " (:entity_id, :deployment_id,"
+                " (:entity_id,"
                 " 'Second context', 'second context')"
             ),
-            {"entity_id": second_context, "deployment_id": _DEPLOYMENT_ID},
+            {"entity_id": second_context},
         )
         seed_entity_mention(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             entity_id=second_context,
             doc_id=lineage.doc_id,
             chunk_id=lineage.chunk_id,
@@ -962,16 +930,15 @@ def test_s51_resolve_context_reranks_without_hiding_ambiguous_candidates(
             body = f"{subject_id} {predicate} {object_id}"
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id,"
                     " normalizer_version, evidence_count, ingested_at, valid_from, valid_precision, window_claim_ids) VALUES"
-                    " (:relation_id, :deployment_id, :subject_id, :predicate,"
+                    " (:relation_id, :subject_id, :predicate,"
                     " :object_id, 's51-spike', 1, now(), '2024-01-01Z', 'open', ARRAY[:claim]::uuid[])"
                 ),
                 {
                     "relation_id": relation_id,
                     "claim": claim_id,
-                    "deployment_id": _DEPLOYMENT_ID,
                     "subject_id": subject_id,
                     "predicate": predicate,
                     "object_id": object_id,
@@ -979,15 +946,14 @@ def test_s51_resolve_context_reranks_without_hiding_ambiguous_candidates(
             )
             connection.execute(
                 text(
-                    "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                    "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                     " claim_text, source_span, char_start, char_end, anchor_ok,"
                     " window_membership_ok, is_current_testimony, extractor_version,"
-                    " ingested_at) VALUES (:claim, :deployment, :doc, :chunk,"
+                    " ingested_at) VALUES (:claim, :doc, :chunk,"
                     " :body, :body, 0, :end, true, true, true, 's51', now())"
                 ),
                 {
                     "claim": claim_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "doc": lineage.doc_id,
                     "chunk": lineage.chunk_id,
                     "body": body,
@@ -997,8 +963,8 @@ def test_s51_resolve_context_reranks_without_hiding_ambiguous_candidates(
             # the origin occurrence claim_catalog writes with every claim
             connection.execute(
                 text(
-                    "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id, evidence_spans)"
-                    " SELECT deployment_id, chunk_id, claim_id, jsonb_build_array("
+                    "INSERT INTO chunk_claims (chunk_id, claim_id, evidence_spans)"
+                    " SELECT chunk_id, claim_id, jsonb_build_array("
                     "jsonb_build_object('char_start', char_start, 'char_end', char_end))"
                     " FROM claims WHERE claim_id = :origin_claim"
                 ),
@@ -1006,16 +972,11 @@ def test_s51_resolve_context_reranks_without_hiding_ambiguous_candidates(
             )
             connection.execute(
                 text(
-                    "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                    "INSERT INTO relation_evidence (relation_id,"
                     " claim_id, doc_id, stance, normalizer_version) VALUES"
-                    " (:deployment, :relation, :claim, :doc, 'supports', 's51')"
+                    " (:relation, :claim, :doc, 'supports', 's51')"
                 ),
-                {
-                    "deployment": _DEPLOYMENT_ID,
-                    "relation": relation_id,
-                    "claim": claim_id,
-                    "doc": lineage.doc_id,
-                },
+                {"relation": relation_id, "claim": claim_id, "doc": lineage.doc_id},
             )
 
     baseline = rig.client.get("/resolve", params={"name": "John"}).json()
@@ -1168,9 +1129,9 @@ def test_lexical_claim_and_live_chunk_search_are_public_and_typed(rig: _ApiRig) 
         connection.execute(
             text(
                 "UPDATE chunks SET location_header = NULL, context_prefix = NULL"
-                " WHERE deployment_id = :deployment_id AND chunk_id = :chunk_id"
+                " WHERE chunk_id = :chunk_id"
             ),
-            {"deployment_id": _DEPLOYMENT_ID, "chunk_id": chunk["chunk_id"]},
+            {"chunk_id": chunk["chunk_id"]},
         )
     try:
         # Null location header is valid under body_only — evidence still returns.
@@ -1185,10 +1146,9 @@ def test_lexical_claim_and_live_chunk_search_are_public_and_typed(rig: _ApiRig) 
                 text(
                     "UPDATE chunks SET context_prefix = :context_prefix,"
                     " location_header = :location_header"
-                    " WHERE deployment_id = :deployment_id AND chunk_id = :chunk_id"
+                    " WHERE chunk_id = :chunk_id"
                 ),
                 {
-                    "deployment_id": _DEPLOYMENT_ID,
                     "chunk_id": chunk["chunk_id"],
                     "context_prefix": chunk["context_prefix"],
                     "location_header": chunk["context_prefix"],
@@ -1199,25 +1159,13 @@ def test_lexical_claim_and_live_chunk_search_are_public_and_typed(rig: _ApiRig) 
     # never nominated and does not become a hydration drop.
     with rig.engine.connect() as connection:
         original_pointers = tuple(
-            connection.execute(
-                text(
-                    "SELECT doc_id, current_version_id FROM documents"
-                    " WHERE deployment_id = :deployment_id"
-                ),
-                {"deployment_id": _DEPLOYMENT_ID},
-            )
+            connection.execute(text("SELECT doc_id, current_version_id FROM documents"))
             .mappings()
             .all()
         )
     try:
         with rig.engine.begin() as connection:
-            connection.execute(
-                text(
-                    "UPDATE documents SET current_version_id = NULL"
-                    " WHERE deployment_id = :deployment_id"
-                ),
-                {"deployment_id": _DEPLOYMENT_ID},
-            )
+            connection.execute(text("UPDATE documents SET current_version_id = NULL"))
         stale = rig.client.get(
             "/search/chunks", params={"query": "engineer", "k": 10, "channel": "bm25"}
         ).json()
@@ -1229,10 +1177,9 @@ def test_lexical_claim_and_live_chunk_search_are_public_and_typed(rig: _ApiRig) 
                 connection.execute(
                     text(
                         "UPDATE documents SET current_version_id = :version_id"
-                        " WHERE deployment_id = :deployment_id AND doc_id = :doc_id"
+                        " WHERE doc_id = :doc_id"
                     ),
                     {
-                        "deployment_id": _DEPLOYMENT_ID,
                         "doc_id": pointer["doc_id"],
                         "version_id": pointer["current_version_id"],
                     },
@@ -1271,19 +1218,19 @@ def test_resolve_follows_merge_redirects_to_the_survivor(rig: _ApiRig) -> None:
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
+                "INSERT INTO entities (entity_id,"
                 " canonical_name, normalized_name, status, merged_into)"
-                " VALUES (:e, :d, 'A. Novak', 'a. novak', 'merged', :m)"
+                " VALUES (:e, 'A. Novak', 'a. novak', 'merged', :m)"
             ),
-            {"e": merged, "d": _DEPLOYMENT_ID, "m": alice["entity_id"]},
+            {"e": merged, "m": alice["entity_id"]},
         )
         connection.execute(
             text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                "INSERT INTO aliases (alias_id, entity_id,"
                 " alias_text, normalized_lemma, provenance)"
-                " VALUES (:a, :d, :e, 'A. Novak', 'a. novak', 'llm_canonical')"
+                " VALUES (:a, :e, 'A. Novak', 'a. novak', 'llm_canonical')"
             ),
-            {"a": _uuid4(), "d": _DEPLOYMENT_ID, "e": merged},
+            {"a": _uuid4(), "e": merged},
         )
     resolved = rig.client.get("/resolve", params={"name": "A. Novak"}).json()
     (candidate,) = resolved["entities"]
@@ -1297,32 +1244,32 @@ def test_lookup_observations_follows_transitive_merge_closure(rig: _ApiRig) -> N
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
+                "INSERT INTO entities (entity_id,"
                 " canonical_name, normalized_name, status, merged_into)"
                 " VALUES"
-                " (:survivor, :d, 'Acme Holdings', 'acme holdings',"
+                " (:survivor, 'Acme Holdings', 'acme holdings',"
                 "  'active', NULL),"
-                " (:mid, :d, 'Acme Inc', 'acme inc',"
+                " (:mid, 'Acme Inc', 'acme inc',"
                 "  'merged', :survivor)"
             ),
-            {"survivor": survivor_id, "mid": mid_id, "d": _DEPLOYMENT_ID},
+            {"survivor": survivor_id, "mid": mid_id},
         )
         connection.execute(
             text(
                 "UPDATE entities SET status = 'merged', merged_into = :mid"
-                " WHERE deployment_id = :d AND entity_id = :acme"
+                " WHERE entity_id = :acme"
             ),
-            {"mid": mid_id, "d": _DEPLOYMENT_ID, "acme": acme["entity_id"]},
+            {"mid": mid_id, "acme": acme["entity_id"]},
         )
         # Newer rows without evidence must not consume the browse page.
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id, subject_entity_id, statement,"
-                " normalizer_version) SELECT gen_random_uuid(), :d, :survivor, 'Unsupported observation',"
+                "INSERT INTO observations (observation_id, subject_entity_id, statement,"
+                " normalizer_version) SELECT gen_random_uuid(), :survivor, 'Unsupported observation',"
                 " normalizer_version FROM observations CROSS JOIN generate_series(1, 2)"
-                " WHERE deployment_id = :d AND subject_entity_id = :acme LIMIT 2"
+                " WHERE subject_entity_id = :acme LIMIT 2"
             ),
-            {"survivor": survivor_id, "d": _DEPLOYMENT_ID, "acme": acme["entity_id"]},
+            {"survivor": survivor_id, "acme": acme["entity_id"]},
         )
 
     browsed = rig.client.get(
@@ -1348,9 +1295,9 @@ def test_lookup_observations_follows_transitive_merge_closure(rig: _ApiRig) -> N
         connection.execute(
             text(
                 "UPDATE entities SET status = 'active', merged_into = NULL"
-                " WHERE deployment_id = :d AND entity_id = :mid"
+                " WHERE entity_id = :mid"
             ),
-            {"d": _DEPLOYMENT_ID, "mid": mid_id},
+            {"mid": mid_id},
         )
     after_unmerge_survivor = rig.client.get(
         "/lookup/observations", params={"entity_id": str(survivor_id)}
@@ -1375,36 +1322,31 @@ def test_lookup_relations_follows_transitive_merge_closure(rig: _ApiRig) -> None
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
+                "INSERT INTO entities (entity_id,"
                 " canonical_name, normalized_name, status, merged_into)"
                 " VALUES"
-                " (:a_surv, :d, 'Alice N. Survivor', 'alice n survivor',"
+                " (:a_surv, 'Alice N. Survivor', 'alice n survivor',"
                 "  'active', NULL),"
-                " (:a_mid, :d, 'Alice Mid', 'alice mid',"
+                " (:a_mid, 'Alice Mid', 'alice mid',"
                 "  'merged', :a_surv),"
-                " (:c_surv, :d, 'Acme Survivor', 'acme survivor',"
+                " (:c_surv, 'Acme Survivor', 'acme survivor',"
                 "  'active', NULL)"
             ),
-            {
-                "a_surv": alice_survivor,
-                "a_mid": alice_mid,
-                "c_surv": acme_survivor,
-                "d": _DEPLOYMENT_ID,
-            },
+            {"a_surv": alice_survivor, "a_mid": alice_mid, "c_surv": acme_survivor},
         )
         connection.execute(
             text(
                 "UPDATE entities SET status = 'merged', merged_into = :a_mid"
-                " WHERE deployment_id = :d AND entity_id = :alice"
+                " WHERE entity_id = :alice"
             ),
-            {"a_mid": alice_mid, "d": _DEPLOYMENT_ID, "alice": alice["entity_id"]},
+            {"a_mid": alice_mid, "alice": alice["entity_id"]},
         )
         connection.execute(
             text(
                 "UPDATE entities SET status = 'merged', merged_into = :c_surv"
-                " WHERE deployment_id = :d AND entity_id = :acme"
+                " WHERE entity_id = :acme"
             ),
-            {"c_surv": acme_survivor, "d": _DEPLOYMENT_ID, "acme": acme["entity_id"]},
+            {"c_surv": acme_survivor, "acme": acme["entity_id"]},
         )
 
     by_subject = rig.client.get(
@@ -1491,9 +1433,7 @@ def test_wp17_skeleton_eval_suite_runs_green_and_blocks_on_breakage(
         ),
     )
     report = harness.run_suite(
-        deployment_id=_DEPLOYMENT_ID,
-        suite=EvalSuite.RETRIEVAL,
-        component_version="skeleton-2026.07",
+        suite=EvalSuite.RETRIEVAL, component_version="skeleton-2026.07"
     )
     assert report.total_cases == 5
     assert report.passed, [failure.description for failure in report.failures]
@@ -1502,8 +1442,6 @@ def test_wp17_skeleton_eval_suite_runs_green_and_blocks_on_breakage(
     with rig.engine.begin() as connection:
         connection.execute(text("UPDATE relations SET invalidated_at = now()"))
     broken = harness.run_suite(
-        deployment_id=_DEPLOYMENT_ID,
-        suite=EvalSuite.RETRIEVAL,
-        component_version="skeleton-2026.07",
+        suite=EvalSuite.RETRIEVAL, component_version="skeleton-2026.07"
     )
     assert not broken.passed

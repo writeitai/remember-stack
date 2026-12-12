@@ -39,6 +39,7 @@ from rememberstack.spine.settings import load_database_settings
 from rememberstack.surfaces import GraphQueries
 import rememberstack.surfaces.graph_queries as graph_queries_module
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("43000000-0000-0000-0000-000000000001")
@@ -83,21 +84,20 @@ def _served_version(*, connection: Connection, doc_id: UUID, version_no: int) ->
     content_hash = f"graph-citing-{doc_id}-{version_no}"
     connection.execute(
         text(
-            "INSERT INTO content_objects (deployment_id, content_hash, mime,"
-            " raw_uri) VALUES (:deployment_id, :content_hash, 'text/plain',"
+            "INSERT INTO content_objects (content_hash, mime,"
+            " raw_uri) VALUES (:content_hash, 'text/plain',"
             " 'raw')"
         ),
-        {"deployment_id": _DEPLOYMENT_ID, "content_hash": content_hash},
+        {"content_hash": content_hash},
     )
     connection.execute(
         text(
-            "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+            "INSERT INTO document_versions (version_id, doc_id,"
             " content_hash, version_no, status) VALUES (:version_id,"
-            " :deployment_id, :doc_id, :content_hash, :version_no, 'ready')"
+            " :doc_id, :content_hash, :version_no, 'ready')"
         ),
         {
             "version_id": version_id,
-            "deployment_id": _DEPLOYMENT_ID,
             "doc_id": doc_id,
             "content_hash": content_hash,
             "version_no": version_no,
@@ -106,15 +106,11 @@ def _served_version(*, connection: Connection, doc_id: UUID, version_no: int) ->
     connection.execute(
         text(
             "INSERT INTO document_representations (representation_id,"
-            " deployment_id, version_id, route, status) VALUES"
-            " (:representation_id, :deployment_id, :version_id, 'passthrough',"
+            " version_id, route, status) VALUES"
+            " (:representation_id, :version_id, 'passthrough',"
             " 'ready')"
         ),
-        {
-            "representation_id": representation_id,
-            "deployment_id": _DEPLOYMENT_ID,
-            "version_id": version_id,
-        },
+        {"representation_id": representation_id, "version_id": version_id},
     )
     connection.execute(
         text(
@@ -141,17 +137,12 @@ def _reference_generation(
     connection.execute(
         text(
             "INSERT INTO document_reference_generations (generation_id,"
-            " deployment_id, doc_id, version_id, origin, input_hash,"
+            " doc_id, version_id, origin, input_hash,"
             " request_seq, artifact_uri, status) VALUES (:generation,"
-            " :deployment_id, :doc_id, :version_id, 'supplied', 'h', 1,"
+            " :doc_id, :version_id, 'supplied', 'h', 1,"
             " 'refs.ndjson', 'active')"
         ),
-        {
-            "generation": generation_id,
-            "deployment_id": _DEPLOYMENT_ID,
-            "doc_id": doc_id,
-            "version_id": version_id,
-        },
+        {"generation": generation_id, "doc_id": doc_id, "version_id": version_id},
     )
     return generation_id
 
@@ -171,18 +162,17 @@ def _add_reference(
     crossref_id = uuid4()
     connection.execute(
         text(
-            "INSERT INTO document_crossrefs (crossref_id, deployment_id,"
+            "INSERT INTO document_crossrefs (crossref_id,"
             " from_doc_id, from_version_id, generation_id, to_doc_id,"
             " kind, origin, resolved, binding, to_version_key,"
             " source_label)"
-            " VALUES (:crossref_id, :deployment_id, :from_doc_id,"
+            " VALUES (:crossref_id, :from_doc_id,"
             " :version_id, :generation, :to_doc_id, 'cites', 'supplied',"
             " true, CAST(:binding AS crossref_binding), :version_key,"
             " :label)"
         ),
         {
             "crossref_id": crossref_id,
-            "deployment_id": _DEPLOYMENT_ID,
             "from_doc_id": from_doc_id,
             "version_id": version_id,
             "generation": generation_id,
@@ -217,36 +207,30 @@ class _GraphCorpus:
         with engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO predicates (deployment_id, predicate,"
+                    "INSERT INTO predicates (predicate,"
                     " parent_predicate, description, tier) VALUES"
-                    " (:deployment_id, 'connected_to', 'related_to',"
+                    " ('connected_to', 'related_to',"
                     " 'A bounded graph-fixture connection.', 'extension')"
-                ),
-                {"deployment_id": _DEPLOYMENT_ID},
+                )
             )
             for name in entities:
                 connection.execute(
                     text(
-                        "INSERT INTO entities (entity_id, deployment_id,"
+                        "INSERT INTO entities (entity_id,"
                         " canonical_name, normalized_name)"
-                        " VALUES (:entity_id, :deployment_id, :name, lower(:name))"
+                        " VALUES (:entity_id, :name, lower(:name))"
                     ),
-                    {
-                        "entity_id": self.ids[name],
-                        "deployment_id": _DEPLOYMENT_ID,
-                        "name": name,
-                    },
+                    {"entity_id": self.ids[name], "name": name},
                 )
                 connection.execute(
                     text(
-                        "INSERT INTO documents (doc_id, deployment_id, source_kind,"
+                        "INSERT INTO documents (doc_id, source_kind,"
                         " source_ref, document_entity_id, title) VALUES"
-                        " (:doc_id, :deployment_id, 'upload', :source_ref,"
+                        " (:doc_id, 'upload', :source_ref,"
                         " :entity_id, :title)"
                     ),
                     {
                         "doc_id": uuid4(),
-                        "deployment_id": _DEPLOYMENT_ID,
                         "source_ref": f"graph-entity-{self.ids[name]}",
                         "entity_id": self.ids[name],
                         "title": name,
@@ -254,12 +238,11 @@ class _GraphCorpus:
                 )
             connection.execute(
                 text(
-                    "INSERT INTO predicates (deployment_id, predicate,"
+                    "INSERT INTO predicates (predicate,"
                     " parent_predicate, description, tier)"
-                    " VALUES (:deployment_id, 'other:traveled', 'related_to',"
+                    " VALUES ('other:traveled', 'related_to',"
                     " 'Dynamic travel relation for D97 graph coverage', 'other')"
-                ),
-                {"deployment_id": _DEPLOYMENT_ID},
+                )
             )
             evidence_doc, evidence_claim = self._seed_claim(connection=connection)
             self.evidence_doc = evidence_doc
@@ -305,13 +288,12 @@ class _GraphCorpus:
                 self.docs[title] = doc_id
                 connection.execute(
                     text(
-                        "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                        " source_ref, title) VALUES (:doc_id, :deployment_id,"
+                        "INSERT INTO documents (doc_id, source_kind,"
+                        " source_ref, title) VALUES (:doc_id,"
                         " 'upload', :source_ref, :title)"
                     ),
                     {
                         "doc_id": doc_id,
-                        "deployment_id": _DEPLOYMENT_ID,
                         "source_ref": title.lower().replace(" ", "-"),
                         "title": title,
                     },
@@ -352,53 +334,36 @@ class _GraphCorpus:
         content_hash = f"graph-evidence-{doc_id}"
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                " source_ref, title) VALUES (:doc_id, :deployment_id, 'upload',"
+                "INSERT INTO documents (doc_id, source_kind,"
+                " source_ref, title) VALUES (:doc_id, 'upload',"
                 " :source_ref, 'Evidence')"
             ),
-            {
-                "doc_id": doc_id,
-                "deployment_id": _DEPLOYMENT_ID,
-                "source_ref": content_hash,
-            },
+            {"doc_id": doc_id, "source_ref": content_hash},
         )
         connection.execute(
             text(
-                "INSERT INTO content_objects (deployment_id, content_hash, mime,"
-                " raw_uri) VALUES (:deployment_id, :content_hash, 'text/plain',"
+                "INSERT INTO content_objects (content_hash, mime,"
+                " raw_uri) VALUES (:content_hash, 'text/plain',"
                 " :raw_uri)"
             ),
-            {
-                "deployment_id": _DEPLOYMENT_ID,
-                "content_hash": content_hash,
-                "raw_uri": f"mem://{content_hash}",
-            },
+            {"content_hash": content_hash, "raw_uri": f"mem://{content_hash}"},
         )
         connection.execute(
             text(
-                "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+                "INSERT INTO document_versions (version_id, doc_id,"
                 " content_hash, version_no, status) VALUES (:version_id,"
-                " :deployment_id, :doc_id, :content_hash, 1, 'ready')"
+                " :doc_id, :content_hash, 1, 'ready')"
             ),
-            {
-                "version_id": version_id,
-                "deployment_id": _DEPLOYMENT_ID,
-                "doc_id": doc_id,
-                "content_hash": content_hash,
-            },
+            {"version_id": version_id, "doc_id": doc_id, "content_hash": content_hash},
         )
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, status) VALUES"
-                " (:representation_id, :deployment_id, :version_id,"
+                " version_id, route, status) VALUES"
+                " (:representation_id, :version_id,"
                 " 'passthrough', 'ready')"
             ),
-            {
-                "representation_id": representation_id,
-                "deployment_id": _DEPLOYMENT_ID,
-                "version_id": version_id,
-            },
+            {"representation_id": representation_id, "version_id": version_id},
         )
         # a ready version reads its current representation (D65), as the
         # catalog records when the representation becomes ready
@@ -411,15 +376,14 @@ class _GraphCorpus:
         )
         connection.execute(
             text(
-                "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                 " representation_id, ordinal, block_start, block_end,"
                 " chunk_content_hash, extraction_input_hash, char_start, char_end)"
-                " VALUES (:chunk_id, :deployment_id, :doc_id, :version_id,"
+                " VALUES (:chunk_id, :doc_id, :version_id,"
                 " :representation_id, 0, 0, 0, :content_hash, :content_hash, 0, 8)"
             ),
             {
                 "chunk_id": chunk_id,
-                "deployment_id": _DEPLOYMENT_ID,
                 "doc_id": doc_id,
                 "version_id": version_id,
                 "representation_id": representation_id,
@@ -428,24 +392,19 @@ class _GraphCorpus:
         )
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version) VALUES (:claim_id,"
-                " :deployment_id, :doc_id, :chunk_id, 'evidence', 'evidence',"
+                " :doc_id, :chunk_id, 'evidence', 'evidence',"
                 " 0, 8, true, true, 'graph-test')"
             ),
-            {
-                "claim_id": claim_id,
-                "deployment_id": _DEPLOYMENT_ID,
-                "doc_id": doc_id,
-                "chunk_id": chunk_id,
-            },
+            {"claim_id": claim_id, "doc_id": doc_id, "chunk_id": chunk_id},
         )
         # the origin occurrence claim_catalog writes with every claim
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id, evidence_spans)"
-                " SELECT deployment_id, chunk_id, claim_id, jsonb_build_array("
+                "INSERT INTO chunk_claims (chunk_id, claim_id, evidence_spans)"
+                " SELECT chunk_id, claim_id, jsonb_build_array("
                 "jsonb_build_object('char_start', char_start, 'char_end', char_end))"
                 " FROM claims WHERE claim_id = :origin_claim"
             ),
@@ -469,16 +428,15 @@ class _GraphCorpus:
         relation_id = uuid4()
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id,"
                 " normalizer_version, fact_label, evidence_count, valid_from,"
-                " valid_until, valid_precision, window_claim_ids) VALUES (:relation_id, :deployment_id,"
+                " valid_until, valid_precision, window_claim_ids) VALUES (:relation_id,"
                 " :subject_entity_id, :predicate, :object_entity_id, 'toy',"
                 " :fact_label, 1, :valid_from, :valid_until, :precision, ARRAY[:claim]::uuid[])"
             ),
             {
                 "relation_id": relation_id,
-                "deployment_id": _DEPLOYMENT_ID,
                 "subject_entity_id": self.ids[subject],
                 "predicate": predicate,
                 "object_entity_id": self.ids[obj],
@@ -491,13 +449,12 @@ class _GraphCorpus:
         )
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                "INSERT INTO relation_evidence (relation_id,"
                 " claim_id, doc_id, stance, normalizer_version) VALUES"
-                " (:deployment_id, :relation_id, :claim_id, :doc_id,"
+                " (:relation_id, :claim_id, :doc_id,"
                 " 'supports', 'toy')"
             ),
             {
-                "deployment_id": _DEPLOYMENT_ID,
                 "relation_id": relation_id,
                 "claim_id": evidence_claim,
                 "doc_id": evidence_doc,
@@ -510,22 +467,18 @@ class _GraphCorpus:
 def graph(database_engine: Engine) -> Iterator[GraphQueries]:
     """Expose authority rows directly through the live graph facade."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
-    for deployment_id, slug in (
-        (_DEPLOYMENT_ID, "graph-query-test"),
-        (_OTHER_DEPLOYMENT_ID, "graph-query-other"),
-    ):
-        DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
-            deployment_input=DeploymentBootstrapInput(
-                deployment_id=deployment_id,
-                slug=slug,
-                name=slug,
-                default_language="en",
-                raw_bucket="mem://raw",
-                artifacts_bucket="mem://artifacts",
-                corpusfs_bucket="mem://corpusfs",
-            )
+        truncate_data(connection=connection)
+    DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
+        deployment_input=DeploymentBootstrapInput(
+            deployment_id=_DEPLOYMENT_ID,
+            slug="graph-query-test",
+            name="graph-query-test",
+            default_language="en",
+            raw_bucket="mem://raw",
+            artifacts_bucket="mem://artifacts",
+            corpusfs_bucket="mem://corpusfs",
         )
+    )
     corpus = _GraphCorpus(engine=database_engine)
     queries = GraphQueries(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
     queries.ids = corpus.ids  # type: ignore[attr-defined]
@@ -682,36 +635,30 @@ def test_tombstoned_relation_evidence_disappears_and_restores_live(
             text(
                 "SELECT EXISTS (SELECT 1 FROM "
                 "rememberstack_graph_internal.relations_history "
-                "WHERE deployment_id = :deployment_id "
-                "AND relation_id = :relation_id)"
+                "WHERE relation_id = :relation_id)"
             ),
-            {"deployment_id": _DEPLOYMENT_ID, "relation_id": relation_id},
+            {"relation_id": relation_id},
         ).scalar_one()
         assert before is True
         connection.execute(
-            text(
-                "UPDATE documents SET deleted_at = now() "
-                "WHERE deployment_id = :deployment_id AND doc_id = :doc_id"
-            ),
-            {"deployment_id": _DEPLOYMENT_ID, "doc_id": evidence_doc},
+            text("UPDATE documents SET deleted_at = now() WHERE doc_id = :doc_id"),
+            {"doc_id": evidence_doc},
         )
     with database_engine.connect() as connection:
         private_present = connection.execute(
             text(
                 "SELECT EXISTS (SELECT 1 FROM "
                 "rememberstack_graph_internal.relations_history "
-                "WHERE deployment_id = :deployment_id "
-                "AND relation_id = :relation_id)"
+                "WHERE relation_id = :relation_id)"
             ),
-            {"deployment_id": _DEPLOYMENT_ID, "relation_id": relation_id},
+            {"relation_id": relation_id},
         ).scalar_one()
         public_present = connection.execute(
             text(
                 "SELECT EXISTS (SELECT 1 FROM memory_v1.graph_edges_visible_history "
-                "WHERE deployment_id = :deployment_id "
-                "AND relation_id = :relation_id)"
+                "WHERE relation_id = :relation_id)"
             ),
-            {"deployment_id": _DEPLOYMENT_ID, "relation_id": relation_id},
+            {"relation_id": relation_id},
         ).scalar_one()
     assert private_present is public_present is False
     absent = graph.neighborhood(entity_id=graph.ids["Acme"], hops=1)  # type: ignore[attr-defined]
@@ -720,11 +667,8 @@ def test_tombstoned_relation_evidence_disappears_and_restores_live(
 
     with database_engine.begin() as connection:
         connection.execute(
-            text(
-                "UPDATE documents SET deleted_at = NULL "
-                "WHERE deployment_id = :deployment_id AND doc_id = :doc_id"
-            ),
-            {"deployment_id": _DEPLOYMENT_ID, "doc_id": evidence_doc},
+            text("UPDATE documents SET deleted_at = NULL WHERE doc_id = :doc_id"),
+            {"doc_id": evidence_doc},
         )
     restored = graph.neighborhood(entity_id=graph.ids["Acme"], hops=1)  # type: ignore[attr-defined]
     assert "Alice" in _names(restored)
@@ -754,11 +698,8 @@ def test_tombstoned_crossref_endpoint_disappears_and_restores_live(
     docs = graph.docs  # type: ignore[attr-defined]
     with database_engine.begin() as connection:
         connection.execute(
-            text(
-                "UPDATE documents SET deleted_at = now() "
-                "WHERE deployment_id = :deployment_id AND doc_id = :doc_id"
-            ),
-            {"deployment_id": _DEPLOYMENT_ID, "doc_id": docs["Follow-up"]},
+            text("UPDATE documents SET deleted_at = now() WHERE doc_id = :doc_id"),
+            {"doc_id": docs["Follow-up"]},
         )
     missing = graph.citation_path(
         from_doc_id=docs["Report"], to_doc_id=docs["Original Spec"]
@@ -767,21 +708,13 @@ def test_tombstoned_crossref_endpoint_disappears_and_restores_live(
     assert missing.negative.kind is NegativeKind.KNOWN_EMPTY
     with database_engine.connect() as connection:
         assert connection.execute(
-            text(
-                "SELECT count(*) = 0 FROM "
-                "rememberstack_graph_internal.crossrefs_live "
-                "WHERE deployment_id = :deployment_id"
-            ),
-            {"deployment_id": _DEPLOYMENT_ID},
+            text("SELECT count(*) = 0 FROM rememberstack_graph_internal.crossrefs_live")
         ).scalar_one()
 
     with database_engine.begin() as connection:
         connection.execute(
-            text(
-                "UPDATE documents SET deleted_at = NULL "
-                "WHERE deployment_id = :deployment_id AND doc_id = :doc_id"
-            ),
-            {"deployment_id": _DEPLOYMENT_ID, "doc_id": docs["Follow-up"]},
+            text("UPDATE documents SET deleted_at = NULL WHERE doc_id = :doc_id"),
+            {"doc_id": docs["Follow-up"]},
         )
     restored = graph.citation_path(
         from_doc_id=docs["Report"], to_doc_id=docs["Original Spec"]
@@ -795,18 +728,12 @@ def test_graph_view_keys_are_unique(
     """Every graph node and edge view is unique on its key columns."""
     del graph
     key_contracts = (
-        ("rememberstack_graph_internal.entities_live", "deployment_id, entity_id"),
-        ("rememberstack_graph_internal.documents_live", "deployment_id, doc_id"),
-        (
-            "rememberstack_graph_internal.relations_current",
-            "deployment_id, relation_id",
-        ),
-        (
-            "rememberstack_graph_internal.relations_history",
-            "deployment_id, relation_id",
-        ),
-        ("rememberstack_graph_internal.crossrefs_live", "deployment_id, crossref_id"),
-        ("memory_v1.entity_document_mentions", "deployment_id, entity_id, doc_id"),
+        ("rememberstack_graph_internal.entities_live", "entity_id"),
+        ("rememberstack_graph_internal.documents_live", "doc_id"),
+        ("rememberstack_graph_internal.relations_current", "relation_id"),
+        ("rememberstack_graph_internal.relations_history", "relation_id"),
+        ("rememberstack_graph_internal.crossrefs_live", "crossref_id"),
+        ("memory_v1.entity_document_mentions", "entity_id, doc_id"),
     )
     with database_engine.connect() as connection:
         for relation, keys in key_contracts:
@@ -823,7 +750,6 @@ def test_view_owner_cannot_bypass_invoker_source_acl(
     """Revoking one edge-view grant makes the one-hop read fail for the graph role."""
     del graph
     parameters = {
-        "deployment_id": _DEPLOYMENT_ID,
         "anchor_id": uuid4(),
         "max_depth": 1,
         "predicates": None,
@@ -864,7 +790,6 @@ def test_one_hop_read_matches_canonical_helper_under_budget(
             text("SELECT statement_timestamp()")
         ).scalar_one()
         parameters = {
-            "deployment_id": _DEPLOYMENT_ID,
             "anchor_id": anchor_id,
             "max_depth": 1,
             "predicates": None,
@@ -883,7 +808,7 @@ def test_one_hop_read_matches_canonical_helper_under_budget(
             connection.execute(
                 text(
                     "SELECT * FROM memory_v1.graph_neighborhood("
-                    ":deployment_id, :anchor_id, :max_depth, :predicates, "
+                    ":anchor_id, :max_depth, :predicates, "
                     ":valid_at, :believed_at, :max_results, :expansion_budget, "
                     ":frontier_budget, :time_budget_ms)"
                 ),
@@ -913,15 +838,11 @@ def test_recursive_helper_null_depth_uses_default_and_truthful_data_status(
             connection.execute(
                 text(
                     "SELECT * FROM memory_v1.graph_neighborhood("
-                    ":deployment_id, :anchor_id, NULL, NULL, :operation_at, "
+                    ":anchor_id, NULL, NULL, :operation_at, "
                     # a clock budget no loaded runner reaches on this corpus
                     ":operation_at, 100, 2000, 1000, 10000)"
                 ),
-                {
-                    "deployment_id": _DEPLOYMENT_ID,
-                    "anchor_id": anchor_id,
-                    "operation_at": operation_at,
-                },
+                {"anchor_id": anchor_id, "operation_at": operation_at},
             )
             .mappings()
             .all()
@@ -946,7 +867,6 @@ def test_dense_hub_refuses_one_hop_over_budget_and_helper_returns_whole_prefix(
             text("SELECT statement_timestamp()")
         ).scalar_one()
         parameters = {
-            "deployment_id": _DEPLOYMENT_ID,
             "anchor_id": anchor_id,
             "max_depth": 1,
             "predicates": None,
@@ -967,7 +887,7 @@ def test_dense_hub_refuses_one_hop_over_budget_and_helper_returns_whole_prefix(
         assert guard["admitted"] is False
         helper_statement = text(
             "SELECT * FROM memory_v1.graph_neighborhood("
-            ":deployment_id, :anchor_id, :max_depth, :predicates, "
+            ":anchor_id, :max_depth, :predicates, "
             ":valid_at, :believed_at, :max_results, :expansion_budget, "
             ":frontier_budget, :time_budget_ms)"
         )
@@ -999,9 +919,8 @@ def test_dense_hub_refuses_one_hop_over_budget_and_helper_returns_whole_prefix(
 def test_shallow_guard_plan_is_endpoint_anchored(
     graph: GraphQueries, database_engine: Engine
 ) -> None:
-    """The guard stays tenant-indexed through survivor-resolved endpoints."""
+    """The guard stays index-driven through survivor-resolved endpoints."""
     parameters = {
-        "deployment_id": _DEPLOYMENT_ID,
         "anchor_id": graph.ids["Acme"],  # type: ignore[attr-defined]
         "max_depth": 2,
         "predicates": None,
@@ -1041,7 +960,6 @@ def test_one_hop_plan_gates_only_anchored_edges(
     of the deployment before the anchor filter applies.
     """
     parameters = {
-        "deployment_id": _DEPLOYMENT_ID,
         "anchor_id": graph.ids["Acme"],  # type: ignore[attr-defined]
         "predicates": None,
         "valid_at": _JAN_2027,
@@ -1060,100 +978,6 @@ def test_one_hop_plan_gates_only_anchored_edges(
     assert plan_text.count("relation_evidence_in_scope") == 1
 
 
-def test_entity_vertex_plan_does_not_scan_an_unrelated_deployment(
-    graph: GraphQueries, database_engine: Engine
-) -> None:
-    """Materialized survivor/provenance inputs stay inside the requested tenant."""
-    del graph
-    with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                """
-                INSERT INTO entities (
-                  entity_id, deployment_id, canonical_name, normalized_name
-                )
-                SELECT md5('unrelated-entity-' || ordinal::text)::uuid,
-                       :deployment_id,
-                       'Unrelated Entity ' || ordinal::text,
-                       'unrelated entity ' || ordinal::text
-                FROM generate_series(1, 10000) AS ordinal
-                """
-            ),
-            {"deployment_id": _OTHER_DEPLOYMENT_ID},
-        )
-        connection.execute(
-            text(
-                """
-                INSERT INTO documents (
-                  doc_id, deployment_id, source_kind, source_ref,
-                  document_entity_id, title
-                )
-                SELECT md5('unrelated-document-' || ordinal::text)::uuid,
-                       :deployment_id,
-                       'upload',
-                       'unrelated-document-' || ordinal::text,
-                       md5('unrelated-entity-' || ordinal::text)::uuid,
-                       'Unrelated Document ' || ordinal::text
-                FROM generate_series(1, 10000) AS ordinal
-                """
-            ),
-            {"deployment_id": _OTHER_DEPLOYMENT_ID},
-        )
-        connection.exec_driver_sql("ANALYZE entities")
-        connection.exec_driver_sql("ANALYZE documents")
-    with database_engine.connect() as connection:
-        connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
-        plan = connection.execute(
-            text(
-                """
-                EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-                SELECT entity_id
-                FROM rememberstack_graph_internal.entities_live
-                WHERE deployment_id = :deployment_id
-                """
-            ),
-            {"deployment_id": _DEPLOYMENT_ID},
-        ).scalar_one()
-
-    plan_text = str(plan)
-    assert "deployments_pkey" in plan_text
-    # D181: the survivor map is the deployment's stored rows, read by index.
-    assert "'Relation Name': 'entity_survivors'" in plan_text
-    authority_prefixes = (
-        "entity_survivors",
-        "entities",
-        "merge_events",
-        "resolution_decisions",
-        "mentions",
-        "chunks",
-        "document_versions",
-        "documents",
-    )
-    authority_nodes = [
-        node
-        for node in _walk_plan_nodes(plan[0]["Plan"])
-        if any(
-            str(node.get("Relation Name", "")) == relation
-            or str(node.get("Relation Name", "")).startswith(f"{relation}_p")
-            or str(node.get("Relation Name", "")).startswith(f"{relation}_default")
-            for relation in authority_prefixes
-        )
-    ]
-    assert authority_nodes
-    assert all(node.get("Node Type") != "Seq Scan" for node in authority_nodes), (
-        plan_text
-    )
-    examined_rows = [
-        (
-            float(node.get("Actual Rows", 0))
-            + float(node.get("Rows Removed by Filter", 0))
-        )
-        * float(node.get("Actual Loops", 0))
-        for node in authority_nodes
-    ]
-    assert max(examined_rows) < 100, plan_text
-
-
 def test_bounded_graph_read_transaction_does_not_starve_authority_write(
     graph: GraphQueries, database_engine: Engine
 ) -> None:
@@ -1166,18 +990,18 @@ def test_bounded_graph_read_transaction_does_not_starve_authority_write(
             return connection.execute(
                 text(
                     "UPDATE entities SET profile_summary = profile_summary "
-                    "WHERE deployment_id = :deployment_id AND entity_id = :entity_id"
+                    "WHERE entity_id = :entity_id"
                 ),
-                {"deployment_id": _DEPLOYMENT_ID, "entity_id": identifier},
+                {"entity_id": identifier},
             ).rowcount
 
     with graph._transaction() as graph_connection:  # noqa: SLF001
         assert graph_connection.execute(
             text(
                 "SELECT EXISTS (SELECT 1 FROM memory_v1.entities_current "
-                "WHERE deployment_id = :deployment_id AND entity_id = :entity_id)"
+                "WHERE entity_id = :entity_id)"
             ),
-            {"deployment_id": _DEPLOYMENT_ID, "entity_id": identifier},
+            {"entity_id": identifier},
         ).scalar_one()
         with ThreadPoolExecutor(max_workers=1) as executor:
             assert executor.submit(write_authority).result(timeout=3) == 1
@@ -1275,9 +1099,8 @@ def test_citation_edges_carry_reference_binding_and_label(
             for row in connection.execute(
                 text(
                     "SELECT crossref_id, binding::text AS binding, source_label"
-                    " FROM document_crossrefs WHERE deployment_id = :deployment_id"
-                ),
-                {"deployment_id": _DEPLOYMENT_ID},
+                    " FROM document_crossrefs"
+                )
             )
         }
     assert stored[pinned.relation_id] == ("pinned", None)
@@ -1300,15 +1123,10 @@ def _live_references(
         connection.execute(
             text(
                 "SELECT crossref_id FROM memory_v1.document_crossrefs_live"
-                " WHERE deployment_id = :deployment_id"
-                " AND from_doc_id = :from_doc_id AND to_doc_id = :to_doc_id"
+                " WHERE from_doc_id = :from_doc_id AND to_doc_id = :to_doc_id"
                 " ORDER BY crossref_id"
             ),
-            {
-                "deployment_id": _DEPLOYMENT_ID,
-                "from_doc_id": from_doc_id,
-                "to_doc_id": to_doc_id,
-            },
+            {"from_doc_id": from_doc_id, "to_doc_id": to_doc_id},
         ).scalars()
     )
 
@@ -1328,10 +1146,9 @@ def test_parallel_references_merge_into_one_edge_with_every_qualifier(
             text(
                 "SELECT x.from_version_id, x.generation_id"
                 " FROM document_crossrefs AS x"
-                " WHERE x.deployment_id = :deployment_id"
-                " AND x.from_doc_id = :from_doc_id"
+                " WHERE x.from_doc_id = :from_doc_id"
             ),
-            {"deployment_id": _DEPLOYMENT_ID, "from_doc_id": docs["Report"]},
+            {"from_doc_id": docs["Report"]},
         ).one()
         for label in ("wording-unresolved", "cz:static"):
             _add_reference(
@@ -1399,25 +1216,21 @@ _UNRELATED_CITERS = 500
 def _add_unrelated_citers(*, connection: Connection, target: UUID) -> None:
     """Give the deployment many other served lineages that all cite ``target``."""
     lineage = " FROM generate_series(1, :citers) AS ordinal"
-    parameters = {
-        "deployment_id": _DEPLOYMENT_ID,
-        "citers": _UNRELATED_CITERS,
-        "target": target,
-    }
+    parameters = {"citers": _UNRELATED_CITERS, "target": target}
     for statement in (
-        "INSERT INTO documents (doc_id, deployment_id, source_kind, source_ref,"
-        " title) SELECT md5('citer-doc-' || ordinal)::uuid, :deployment_id,"
+        "INSERT INTO documents (doc_id, source_kind, source_ref,"
+        " title) SELECT md5('citer-doc-' || ordinal)::uuid,"
         " 'upload', 'citer-' || ordinal, 'Citer ' || ordinal" + lineage,
-        "INSERT INTO content_objects (deployment_id, content_hash, mime, raw_uri)"
-        " SELECT :deployment_id, 'citer-' || ordinal, 'text/plain', 'raw'" + lineage,
-        "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+        "INSERT INTO content_objects (content_hash, mime, raw_uri)"
+        " SELECT 'citer-' || ordinal, 'text/plain', 'raw'" + lineage,
+        "INSERT INTO document_versions (version_id, doc_id,"
         " content_hash, version_no, status) SELECT"
-        " md5('citer-version-' || ordinal)::uuid, :deployment_id,"
+        " md5('citer-version-' || ordinal)::uuid,"
         " md5('citer-doc-' || ordinal)::uuid, 'citer-' || ordinal, 1, 'ready'"
         + lineage,
-        "INSERT INTO document_representations (representation_id, deployment_id,"
+        "INSERT INTO document_representations (representation_id,"
         " version_id, route, status) SELECT"
-        " md5('citer-representation-' || ordinal)::uuid, :deployment_id,"
+        " md5('citer-representation-' || ordinal)::uuid,"
         " md5('citer-version-' || ordinal)::uuid, 'passthrough', 'ready'" + lineage,
         "UPDATE document_versions AS v SET current_representation_id ="
         " md5('citer-representation-' || ordinal)::uuid"
@@ -1428,14 +1241,14 @@ def _add_unrelated_citers(*, connection: Connection, target: UUID) -> None:
         " FROM generate_series(1, :citers) AS ordinal"
         " WHERE d.doc_id = md5('citer-doc-' || ordinal)::uuid",
         "INSERT INTO document_reference_generations (generation_id,"
-        " deployment_id, doc_id, version_id, origin, input_hash, request_seq,"
+        " doc_id, version_id, origin, input_hash, request_seq,"
         " artifact_uri, status) SELECT md5('citer-generation-' || ordinal)::uuid,"
-        " :deployment_id, md5('citer-doc-' || ordinal)::uuid,"
+        " md5('citer-doc-' || ordinal)::uuid,"
         " md5('citer-version-' || ordinal)::uuid, 'supplied', 'h', 1,"
         " 'refs.ndjson', 'active'" + lineage,
-        "INSERT INTO document_crossrefs (crossref_id, deployment_id, from_doc_id,"
+        "INSERT INTO document_crossrefs (crossref_id, from_doc_id,"
         " from_version_id, generation_id, to_doc_id, kind, origin, resolved)"
-        " SELECT md5('citer-reference-' || ordinal)::uuid, :deployment_id,"
+        " SELECT md5('citer-reference-' || ordinal)::uuid,"
         " md5('citer-doc-' || ordinal)::uuid,"
         " md5('citer-version-' || ordinal)::uuid,"
         " md5('citer-generation-' || ordinal)::uuid, :target, 'cites',"
@@ -1465,7 +1278,6 @@ def test_citation_edge_hydration_reads_only_the_returned_groups(
         ):
             connection.exec_driver_sql(f"ANALYZE {table}")
     parameters = {
-        "deployment_id": _DEPLOYMENT_ID,
         "from_doc_id": docs["Follow-up"],
         "to_doc_id": docs["Original Spec"],
         "max_depth": 6,
@@ -1568,24 +1380,3 @@ def test_typed_absence_boundaries_and_hard_depth_limits(graph: GraphQueries) -> 
         graph.path(
             from_entity_id=ids["Alice"], to_entity_id=ids["ESB Migration"], max_hops=7
         )
-
-
-def test_graph_facade_never_crosses_deployments(
-    graph: GraphQueries, database_engine: Engine
-) -> None:
-    """An existing entity owned by another deployment is unknown here."""
-    foreign_id = uuid4()
-    with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES"
-                " (:entity_id, :deployment_id, 'Foreign', 'foreign')"
-            ),
-            {"entity_id": foreign_id, "deployment_id": _OTHER_DEPLOYMENT_ID},
-        )
-    result = graph.neighborhood(entity_id=foreign_id)
-    assert (
-        result.negative is not None
-        and result.negative.kind is NegativeKind.UNKNOWN_ENTITY
-    )

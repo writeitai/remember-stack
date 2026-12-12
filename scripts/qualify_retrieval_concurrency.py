@@ -57,7 +57,6 @@ class Case(BaseModel):
 
     name: str
     operation: Literal["facts_context", "claims_and_sources_context"]
-    deployment_id: UUID
     query: str
     entity_ids: tuple[UUID, ...]
     k: int = 50
@@ -114,7 +113,6 @@ def qualify(*, private: Path, cases: Path, output: Path) -> None:
             barrier.wait(timeout=30)
         started = monotonic()
         result = getattr(query, case.operation)(
-            deployment_id=case.deployment_id,
             query=case.query,
             entity_ids=case.entity_ids,
             k=case.k,

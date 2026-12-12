@@ -69,8 +69,6 @@ def database_engine() -> Iterator[Engine]:
 @pytest.fixture()
 def registry(database_engine: Engine) -> AssuredOperationRegistry:
     """Bootstrap one empty deployment and return its closed registry."""
-    with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -248,13 +246,9 @@ def test_seed_replaces_the_catalog_atomically_and_round_trips(
     registry: AssuredOperationRegistry, database_engine: Engine
 ) -> None:
     """Repeated seeding leaves exactly four typed rows and no recipe table."""
-    assert (
-        seed_canonical_operations(registry=registry, deployment_id=_DEPLOYMENT_ID) == 4
-    )
-    assert (
-        seed_canonical_operations(registry=registry, deployment_id=_DEPLOYMENT_ID) == 4
-    )
-    active = registry.active(deployment_id=_DEPLOYMENT_ID)
+    assert seed_canonical_operations(registry=registry) == 4
+    assert seed_canonical_operations(registry=registry) == 4
+    active = registry.active()
     assert {operation.name for operation in active} == set(AssuredOperationName)
     expected = {operation.name: operation for operation in CANONICAL_OPERATIONS}
     assert all(operation == expected[operation.name] for operation in active)
@@ -264,15 +258,11 @@ def test_seed_replaces_the_catalog_atomically_and_round_trips(
         "fact_context",
         "answer_context",
     ):
-        assert registry.by_name(deployment_id=_DEPLOYMENT_ID, name=removed_name) is None
+        assert registry.by_name(name=removed_name) is None
     with database_engine.connect() as connection:
         assert (
             connection.execute(
-                text(
-                    "SELECT count(*) FROM assured_operations "
-                    "WHERE deployment_id = :deployment_id"
-                ),
-                {"deployment_id": _DEPLOYMENT_ID},
+                text("SELECT count(*) FROM assured_operations")
             ).scalar_one()
             == 4
         )
@@ -340,7 +330,6 @@ def test_executor_forwards_default_neighborhood_arguments() -> None:
     OperationExecutor(
         query_engine=cast("QueryEngine", authority), graph_queries=cast(Any, graph)
     ).execute(
-        deployment_id=_DEPLOYMENT_ID,
         operation=operation,
         arguments={"query": "travel", "hops": 2, "predicate": "other:traveled"},
         evaluated_at=_NOW,
@@ -363,10 +352,7 @@ def test_combined_context_is_pure_composition_at_one_evaluation_cut() -> None:
         if operation.name is AssuredOperationName.COMBINED_CONTEXT
     )
     result = OperationExecutor(query_engine=cast("QueryEngine", authority)).execute(
-        deployment_id=_DEPLOYMENT_ID,
-        operation=operation,
-        arguments={"query": "launch history"},
-        evaluated_at=_NOW,
+        operation=operation, arguments={"query": "launch history"}, evaluated_at=_NOW
     )
     assert isinstance(result, ContextBundleV2)
     assert authority.evaluated_at[0] == authority.evaluated_at[1]
@@ -394,7 +380,6 @@ def test_combined_context_returns_no_half_bundle_when_a_child_fails() -> None:
         OperationExecutor(
             query_engine=cast("QueryEngine", _FailingFactAuthority())
         ).execute(
-            deployment_id=_DEPLOYMENT_ID,
             operation=operation,
             arguments={"query": "launch history"},
             evaluated_at=_NOW,

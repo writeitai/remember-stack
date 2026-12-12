@@ -146,11 +146,11 @@ class _CostLedgerMeter:
         with self._engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO cost_ledger (cost_id, deployment_id, processing_id,"
+                    "INSERT INTO cost_ledger (cost_id, processing_id,"
                     " stage, lane, target_kind, target_id, component_version, attempt,"
                     " call_key, model_name, tier, tokens_in, tokens_out, cost_usd,"
                     " latency_ms, outcome, occurred_at) VALUES"
-                    " (:cost_id, :deployment_id, :processing_id, 'refresh_profile',"
+                    " (:cost_id, :processing_id, 'refresh_profile',"
                     " NULL, 'entity', :deployment_id, 'd164-test', :attempt,"
                     " :call_key, :model_name, :tier, :tokens_in, :tokens_out,"
                     " :cost_usd, :latency_ms, CAST(:outcome AS surface_cost_outcome),"
@@ -192,18 +192,14 @@ class _SingleEntityRefresher(EntityProfileRefresher):
     ) -> tuple[ProfileRefreshResult, ...]:
         with self._engine.connect() as connection:
             targets = profile_refresh_targets(
-                connection=connection,
-                deployment_id=deployment_id,
-                entity_ids=entity_ids,
+                connection=connection, entity_ids=entity_ids
             )
         completed: dict[UUID, ProfileRefreshResult] = {}
         pending = targets
         for attempt in range(1, PROFILE_REFRESH_MAX_ATTEMPTS + 1):
             prepared: list[tuple[UUID, _PreparedProfile]] = []
             for entity_id in pending:
-                candidate = self._prepare(
-                    deployment_id=deployment_id, entity_id=entity_id
-                )
+                candidate = self._prepare(entity_id=entity_id)
                 if isinstance(candidate, ProfileRefreshResult):
                     completed[entity_id] = candidate
                 else:
@@ -253,20 +249,14 @@ def _snapshot_profiles(engine: Engine) -> dict[str, object]:
                     "SELECT entity_id, status::text AS status, merged_into,"
                     " profile_summary, embedding::text AS embedding,"
                     " embedding_model, embedding_input_policy_version,"
-                    " embedding_text_hash FROM entities WHERE deployment_id = :d"
-                    " ORDER BY entity_id"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                    " embedding_text_hash FROM entities ORDER BY entity_id"
+                )
             ).mappings()
         ]
         requested = sorted(
             str(entity_id)
             for entity_id in connection.execute(
-                text(
-                    "SELECT entity_id FROM identity_check_requests"
-                    " WHERE deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                text("SELECT entity_id FROM identity_check_requests")
             ).scalars()
         )
     return {"entities": entities, "identity_check_requests": requested}
@@ -293,22 +283,20 @@ def database_engine() -> Iterator[Engine]:
 
 
 def _reset_deployment(engine: Engine) -> None:
-    """Truncate and bootstrap a clean deployment for one test."""
+    """Empty every table and bootstrap a clean deployment for one test.
+
+    Since D182 nothing references ``deployments`` to cascade from.
+    """
     with engine.begin() as connection:
-        for table in (
-            "cost_ledger",
-            "processing_state",
-            "merge_events",
-            "review_queue",
-            "resolution_exclusions",
-            "resolution_decisions",
-            "mentions",
-            "aliases",
-            "relations",
-            "observations",
-        ):
-            connection.execute(text(f"TRUNCATE TABLE {table} CASCADE"))
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')"
+                " FROM pg_tables WHERE schemaname = 'public'"
+                " AND tablename NOT IN ('alembic_version',"
+                " 'part_config', 'part_config_sub')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables}"))
     DeploymentBootstrapper(engine=engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -328,9 +316,9 @@ def _seed_processing_row(engine: Engine) -> UUID:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO processing_state (processing_id, deployment_id,"
+                "INSERT INTO processing_state (processing_id,"
                 " target_kind, target_id, stage, lane, component_version,"
-                " content_hash, status, payload) VALUES (:pid, :dep, 'entity',"
+                " content_hash, status, payload) VALUES (:pid, 'entity',"
                 " :dep, 'refresh_profile', NULL, 'd164-test', 'd164-hash',"
                 " 'pending', '{}'::jsonb)"
             ),
@@ -354,17 +342,11 @@ def _seed_refresher_equivalence_fixture(engine: Engine) -> tuple[UUID, ...]:
             status = "retired" if i == 134 else "active"
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name, status)"
-                    " VALUES (:e, :d, :n, :l, :s)"
+                    " VALUES (:e, :n, :l, :s)"
                 ),
-                {
-                    "e": eid,
-                    "d": _DEPLOYMENT_ID,
-                    "n": f"Entity {i:03d}",
-                    "l": f"entity {i:03d}",
-                    "s": status,
-                },
+                {"e": eid, "n": f"Entity {i:03d}", "l": f"entity {i:03d}", "s": status},
             )
         # Merge entity 10 into entity 9: the survivor renders the member's facts,
         # the member keeps no profile (D166 §13).
@@ -385,16 +367,15 @@ def _seed_refresher_equivalence_fixture(engine: Engine) -> tuple[UUID, ...]:
             )
             connection.execute(
                 text(
-                    "INSERT INTO observations (observation_id, deployment_id,"
+                    "INSERT INTO observations (observation_id,"
                     " subject_entity_id, statement, evidence_count,"
                     " valid_from, valid_until, valid_precision, window_claim_ids,"
                     " normalizer_version)"
-                    " VALUES (:oid, :d, :e, :st, :ec, :vf, :vu, :vp,"
+                    " VALUES (:oid, :e, :st, :ec, :vf, :vu, :vp,"
                     " CAST(:wc AS uuid[]), 'd164-eq')"
                 ),
                 {
                     "oid": _deterministic_uuid(f"ref-obs-{i:04d}"),
-                    "d": _DEPLOYMENT_ID,
                     "e": entity_ids[i],
                     "st": f"Entity {i:03d} has property {i}",
                     "ec": (i % 5) + 1,
@@ -407,14 +388,13 @@ def _seed_refresher_equivalence_fixture(engine: Engine) -> tuple[UUID, ...]:
         # Relation from merged member 10 to entity 11 (rendered under the survivor).
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id,"
                 " evidence_count, normalizer_version)"
-                " VALUES (:rid, :d, :s, 'works_for', :o, 3, 'd164-eq')"
+                " VALUES (:rid, :s, 'works_for', :o, 3, 'd164-eq')"
             ),
             {
                 "rid": _deterministic_uuid("ref-rel-10-11"),
-                "d": _DEPLOYMENT_ID,
                 "s": entity_ids[10],
                 "o": entity_ids[11],
             },
@@ -470,14 +450,13 @@ def test_profile_refresher_batched_equivalence_and_call_keys(
                 with database_engine.begin() as conn:
                     conn.execute(
                         text(
-                            "INSERT INTO observations (observation_id, deployment_id,"
+                            "INSERT INTO observations (observation_id,"
                             " subject_entity_id, statement, evidence_count,"
-                            " normalizer_version) VALUES (:oid, :d, :e,"
+                            " normalizer_version) VALUES (:oid, :e,"
                             " 'Concurrent drift fact', 99, 'd164-eq')"
                         ),
                         {
                             "oid": _deterministic_uuid("ref-drift-obs"),
-                            "d": _DEPLOYMENT_ID,
                             "e": drift_target,
                         },
                     )
@@ -544,18 +523,18 @@ def test_profile_refresher_commit_skips_already_current_and_guards_returning_mis
         ):
             conn.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
-                    " canonical_name, normalized_name) VALUES (:e, :d, :n, :l)"
+                    "INSERT INTO entities (entity_id,"
+                    " canonical_name, normalized_name) VALUES (:e, :n, :l)"
                 ),
-                {"e": eid, "d": _DEPLOYMENT_ID, "n": name, "l": name.lower()},
+                {"e": eid, "n": name, "l": name.lower()},
             )
             conn.execute(
                 text(
-                    "INSERT INTO observations (observation_id, deployment_id,"
+                    "INSERT INTO observations (observation_id,"
                     " subject_entity_id, statement, evidence_count,"
-                    " normalizer_version) VALUES (:o, :d, :e, :st, 1, 'd164')"
+                    " normalizer_version) VALUES (:o, :e, :st, 1, 'd164')"
                 ),
-                {"o": uuid4(), "d": _DEPLOYMENT_ID, "e": eid, "st": stmt},
+                {"o": uuid4(), "e": eid, "st": stmt},
             )
 
     # (a) Populate e1 concurrently during the embed call with its exact current profile.
@@ -605,9 +584,8 @@ def test_profile_refresher_commit_skips_already_current_and_guards_returning_mis
             text(
                 "UPDATE entities SET profile_summary = NULL, embedding = NULL,"
                 " embedding_model = NULL, embedding_input_policy_version = NULL,"
-                " embedding_text_hash = NULL WHERE deployment_id = :d"
-            ),
-            {"d": _DEPLOYMENT_ID},
+                " embedding_text_hash = NULL"
+            )
         )
         conn.execute(
             text(
@@ -652,16 +630,15 @@ def _seed_stale_entities(engine: Engine, *, count: int) -> tuple[UUID, ...]:
         for i, eid in enumerate(ids):
             conn.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name, profile_summary,"
                     " embedding, embedding_model, embedding_input_policy_version,"
                     " embedding_text_hash)"
-                    " VALUES (:e, :d, :n, :l, 'OLD STALE SUMMARY',"
+                    " VALUES (:e, :n, :l, 'OLD STALE SUMMARY',"
                     " CAST(:vec AS vector), :model, :policy, 'old-stale-hash')"
                 ),
                 {
                     "e": eid,
-                    "d": _DEPLOYMENT_ID,
                     "n": f"Stale {i:04d}",
                     "l": f"stale {i:04d}",
                     "vec": stale_vec,
@@ -671,13 +648,12 @@ def _seed_stale_entities(engine: Engine, *, count: int) -> tuple[UUID, ...]:
             )
             conn.execute(
                 text(
-                    "INSERT INTO observations (observation_id, deployment_id,"
+                    "INSERT INTO observations (observation_id,"
                     " subject_entity_id, statement, evidence_count,"
-                    " normalizer_version) VALUES (:o, :d, :e, :st, 1, 'd164')"
+                    " normalizer_version) VALUES (:o, :e, :st, 1, 'd164')"
                 ),
                 {
                     "o": _deterministic_uuid(f"stale-obs-{i:04d}"),
-                    "d": _DEPLOYMENT_ID,
                     "e": eid,
                     "st": f"Stale {i:04d} fresh observation",
                 },
@@ -713,9 +689,8 @@ def test_profile_refresher_fail_closed_mid_embed_failure(
                 text(
                     "SELECT entity_id, profile_summary, embedding IS NOT NULL,"
                     " embedding_model, embedding_input_policy_version,"
-                    " embedding_text_hash FROM entities WHERE deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                    " embedding_text_hash FROM entities"
+                )
             )
         }
     for eid in batch_0_1:
@@ -753,9 +728,9 @@ def test_profile_refresher_fail_closed_optimistic_exhaustion(
             conn.execute(
                 text(
                     "UPDATE observations SET statement = statement || ' v' || :n,"
-                    " updated_at = now() WHERE deployment_id = :d"
+                    " updated_at = now()"
                 ),
-                {"n": counter, "d": _DEPLOYMENT_ID},
+                {"n": counter},
             )
 
     with pytest.raises(ProfileRefreshContendedError):
@@ -770,11 +745,10 @@ def test_profile_refresher_fail_closed_optimistic_exhaustion(
     with database_engine.connect() as conn:
         non_null = conn.execute(
             text(
-                "SELECT count(*) FROM entities WHERE deployment_id = :d"
-                " AND num_nonnulls(profile_summary, embedding, embedding_model,"
+                "SELECT count(*) FROM entities"
+                " WHERE num_nonnulls(profile_summary, embedding, embedding_model,"
                 "   embedding_input_policy_version, embedding_text_hash) > 0"
-            ),
-            {"d": _DEPLOYMENT_ID},
+            )
         ).scalar_one()
     assert non_null == 0
 
@@ -802,7 +776,7 @@ def test_profile_refresher_prepare_lock_timeout_continues_remaining_chunks(
     with database_engine.begin() as holder:
         holder.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"{_DEPLOYMENT_ID}:obs:{locked_entity}"},
+            {"key": f"obs:{locked_entity}"},
         )
         with pytest.raises(ProfileRefreshContendedError):
             EntityProfileRefresher(
@@ -818,10 +792,9 @@ def test_profile_refresher_prepare_lock_timeout_continues_remaining_chunks(
             UUID(str(eid))
             for eid in conn.execute(
                 text(
-                    "SELECT entity_id FROM entities WHERE deployment_id = :d"
-                    " AND profile_summary IS NULL AND embedding IS NULL"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                    "SELECT entity_id FROM entities"
+                    " WHERE profile_summary IS NULL AND embedding IS NULL"
+                )
             ).scalars()
         }
     assert chunk_0 <= cleared
@@ -867,29 +840,24 @@ def _build_measured_shape_corpus(engine: Engine) -> tuple[UUID, ...]:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:entity_id, :deployment_id, :name, :name)"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:entity_id, :name, :name)"
             ),
             [
-                {
-                    "entity_id": entity_id,
-                    "deployment_id": _DEPLOYMENT_ID,
-                    "name": f"entity {index:04d}",
-                }
+                {"entity_id": entity_id, "name": f"entity {index:04d}"}
                 for index, entity_id in enumerate(entity_ids)
             ],
         )
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:observation_id, :deployment_id, :subject, :statement,"
+                " VALUES (:observation_id, :subject, :statement,"
                 " :evidence, 'd164-scale')"
             ),
             [
                 {
                     "observation_id": _deterministic_uuid(f"scale-obs-{index:04d}"),
-                    "deployment_id": _DEPLOYMENT_ID,
                     "subject": entity_id,
                     "statement": f"Entity {index:04d} operates in sector {index % 19}",
                     "evidence": (index % 5) + 1,
@@ -899,15 +867,14 @@ def _build_measured_shape_corpus(engine: Engine) -> tuple[UUID, ...]:
         )
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                " normalizer_version) VALUES (:relation_id, :deployment_id,"
+                " normalizer_version) VALUES (:relation_id,"
                 " :subject, 'works_for', :object, :evidence, 'd164-scale')"
             ),
             [
                 {
                     "relation_id": _deterministic_uuid(f"scale-rel-{index:04d}"),
-                    "deployment_id": _DEPLOYMENT_ID,
                     "subject": entity_id,
                     "object": profiled[(index + 1) % profiled_entities],
                     "evidence": (index % 4) + 1,
@@ -937,11 +904,7 @@ def test_measured_shape_salient_plan_and_refresh_budget(
     with database_engine.begin() as connection:
         raw = connection.execute(
             text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(_SELECT_SALIENT_FACTS)),
-            {
-                "deployment_id": _DEPLOYMENT_ID,
-                "entity_ids": list(entity_ids[:64]),
-                "limit": 16,
-            },
+            {"entity_ids": list(entity_ids[:64]), "limit": 16},
         ).scalar_one()
     plan = json.loads(raw) if isinstance(raw, str) else raw
     nodes = _collect_plan_nodes(plan[0]["Plan"])

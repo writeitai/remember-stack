@@ -98,7 +98,6 @@ def required_adapters(
 #: Declared here so the manifest can publish the whole public surface from one
 #: place; the migration is the thing that enforces them.
 FACTS_AS_OF_COLUMNS: Final = (
-    "deployment_id",
     "fact_kind",
     "fact_id",
     "subject_entity_id",
@@ -122,7 +121,6 @@ FACTS_AS_OF_COLUMNS: Final = (
     "temporal_match",
 )
 FACTS_AS_OF_COLUMN_TYPES: Final = (
-    "uuid",
     "text",
     "uuid",
     "uuid",
@@ -336,7 +334,6 @@ def _resolve_one(
         # searched — which is not a worse search, it is a meaningless one.
         policy_generation, embedder_generation = _pinned_generations(
             connection=connection,
-            settings=settings,
             policy_version=policy_generation,
             embedder_generation=embedder_generation,
         )
@@ -346,7 +343,6 @@ def _resolve_one(
         target=target,
         search=search,
         embed=embed,
-        settings=settings,
         policy_generation=policy_generation,
         embedder_generation=embedder_generation,
     )
@@ -386,7 +382,6 @@ def _resolve_one(
                 connection=connection,
                 target=target,
                 nominations=nominations,
-                deployment_id=settings.deployment_id,
                 filters=filters,
                 generations=(policy_generation, embedder_generation),
             )
@@ -513,7 +508,6 @@ def _hydrate(
     generations = confirmation.columns.index("policy_generation")
     texts = _chunk_texts(
         search=search,
-        settings=settings,
         chunk_ids=chunk_ids,
         policy_generation=(
             confirmation.rows[0][generations] if confirmation.rows else None
@@ -553,7 +547,6 @@ def _hydrate(
 def _chunk_texts(
     *,
     search: object,
-    settings: BridgeSettings,
     chunk_ids: Sequence[str],
     policy_generation: str | None = None,
     embedder_generation: str | None = None,
@@ -567,7 +560,6 @@ def _chunk_texts(
     """
     try:
         texts = search.chunk_texts(  # type: ignore[attr-defined]
-            deployment_id=str(settings.deployment_id),
             chunk_ids=tuple(chunk_ids),
             policy_generation=policy_generation,
             embedder_generation=embedder_generation,
@@ -633,7 +625,6 @@ def _check_arity(*, function: str, arguments: tuple[object, ...]) -> None:
 def _pinned_generations(
     *,
     connection: psycopg.Connection,
-    settings: BridgeSettings,
     policy_version: str | None,
     embedder_generation: str | None,
 ) -> tuple[str | None, str | None]:
@@ -648,7 +639,7 @@ def _pinned_generations(
     """
     try:
         current_version, current_policy, current_embedder = current_chunk_generations(
-            connection=connection, deployment_id=settings.deployment_id
+            connection=connection
         )
     except psycopg.Error as error:
         if budget_exhausted(error):  # review r4: budget before the generic map
@@ -701,12 +692,10 @@ def _nominator(
     target: str,
     search: object,
     embed: EmbeddingSource | None,
-    settings: BridgeSettings,
     policy_generation: str | None = None,
     embedder_generation: str | None = None,
 ) -> Callable[[str, int, dict[str, Any]], Sequence[Any]]:
     """Bind one function to its channel on the scored search port."""
-    deployment = str(settings.deployment_id)
 
     def vector(query: str) -> tuple[float, ...]:
         # The executor refuses a semantic statement without an embedder, so
@@ -740,7 +729,6 @@ def _nominator(
 
     def semantic_claims(query: str, k: int, filters: dict[str, Any]):  # noqa: ANN202
         return search.search_claims_scored(  # type: ignore[attr-defined]
-            deployment_id=deployment,
             vector=vector(query),
             k=k,
             current_only=True,
@@ -749,16 +737,11 @@ def _nominator(
 
     def lexical_claims(query: str, k: int, filters: dict[str, Any]):  # noqa: ANN202
         return search.search_claims_lexical_scored(  # type: ignore[attr-defined]
-            deployment_id=deployment,
-            query=query,
-            k=k,
-            current_only=True,
-            equality_filters=narrow(filters),
+            query=query, k=k, current_only=True, equality_filters=narrow(filters)
         )
 
     def semantic_chunks(query: str, k: int, filters: dict[str, Any]):  # noqa: ANN202
         return search.search_chunks_scored(  # type: ignore[attr-defined]
-            deployment_id=deployment,
             vector=vector(query),
             k=k,
             policy_generation=policy_generation,
@@ -768,7 +751,6 @@ def _nominator(
 
     def lexical_chunks(query: str, k: int, filters: dict[str, Any]):  # noqa: ANN202
         return search.search_chunks_lexical_scored(  # type: ignore[attr-defined]
-            deployment_id=deployment,
             query=query,
             k=k,
             policy_generation=policy_generation,
@@ -780,7 +762,6 @@ def _nominator(
         # No evaluated_at: the adapter uses the imported request instant
         # (review r2 P1-1), the same one confirmation applies.
         return search.search_facts_scored(  # type: ignore[attr-defined]
-            deployment_id=deployment,
             vector=vector(query),
             k=k,
             kind=filters.get("fact_kind"),
@@ -790,7 +771,7 @@ def _nominator(
 
     def semantic_entities(query: str, k: int, filters: dict[str, Any]):  # noqa: ANN202
         return search.search_entities_scored(  # type: ignore[attr-defined]
-            deployment_id=deployment, vector=vector(query), k=k
+            vector=vector(query), k=k
         )
 
     return {
@@ -935,9 +916,7 @@ def _resolve_bodies(
     requested = chunk_id_list(arguments[0])
     try:
         coordinates, confirmed_at = confirm_chunk_coordinates(
-            connection=connection,
-            chunk_ids=[chunk_id for _, chunk_id in requested],
-            deployment_id=settings.deployment_id,
+            connection=connection, chunk_ids=[chunk_id for _, chunk_id in requested]
         )
     except SandboxRejection:
         raise
@@ -955,7 +934,6 @@ def _resolve_bodies(
     texts = (
         _chunk_texts(
             search=search,
-            settings=settings,
             chunk_ids=tuple(coordinates),
             policy_generation=sample[10] if sample else None,
             embedder_generation=sample[11] if sample else None,

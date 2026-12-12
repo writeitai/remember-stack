@@ -54,8 +54,7 @@ from tests.surfaces.test_document_tag_filters_pg import rig  # noqa: F401
 class _Registry:
     """The canonical operations, as a deployment's registry serves them."""
 
-    def by_name(self, *, deployment_id: UUID, name: str) -> AssuredOperation | None:
-        del deployment_id
+    def by_name(self, *, name: str) -> AssuredOperation | None:
         return next((op for op in CANONICAL_OPERATIONS if op.name.value == name), None)
 
 
@@ -89,24 +88,23 @@ def _fact(
         for entity_id, name in ((subject, f"{label} subject"), (obj, f"{label} obj")):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                    " normalized_name) VALUES (:e, :d, :name, lower(:name))"
+                    "INSERT INTO entities (entity_id, canonical_name,"
+                    " normalized_name) VALUES (:e, :name, lower(:name))"
                     " ON CONFLICT DO NOTHING"
                 ),
-                {"e": entity_id, "d": _DEPLOYMENT_ID, "name": name},
+                {"e": entity_id, "name": name},
             )
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id,"
                 " normalizer_version, fact_label, ingested_at, valid_from,"
                 " valid_precision, window_claim_ids, contradiction_group)"
-                " VALUES (:fact, :d, :subject, 'works_for', :object,"
+                " VALUES (:fact, :subject, 'works_for', :object,"
                 " 'd156-test', :label, :at, :at, 'open', :witnesses, :group)"
             ),
             {
                 "fact": fact_id,
-                "d": _DEPLOYMENT_ID,
                 "subject": subject,
                 "object": obj,
                 "label": label,
@@ -119,12 +117,11 @@ def _fact(
             for claim_id, lineage in evidence:
                 connection.execute(
                     text(
-                        "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                        "INSERT INTO relation_evidence (relation_id,"
                         " claim_id, doc_id, stance, normalizer_version) VALUES"
-                        " (:d, :fact, :claim, :doc, :stance, 'd156-test')"
+                        " (:fact, :claim, :doc, :stance, 'd156-test')"
                     ),
                     {
-                        "d": _DEPLOYMENT_ID,
                         "fact": fact_id,
                         "claim": claim_id,
                         "doc": lineage.doc_id,
@@ -136,7 +133,6 @@ def _fact(
         for entity_id in (subject, obj):
             seed_entity_mention(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 entity_id=entity_id,
                 doc_id=lineage.doc_id,
                 chunk_id=lineage.chunk(),
@@ -149,7 +145,6 @@ def _fact(
         rows=(
             P1FactRow(
                 fact_id=fact_id,
-                deployment_id=_DEPLOYMENT_ID,
                 kind="relation",
                 label=label,
                 status="active",
@@ -419,10 +414,10 @@ def test_entity_ids_and_documents_must_both_hold(rig: _Rig) -> None:  # noqa: F8
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:e, :d, 'Worker', 'worker')"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:e, 'Worker', 'worker')"
             ),
-            {"e": entity, "d": _DEPLOYMENT_ID},
+            {"e": entity},
         )
         for key, lineage in (
             ("autoboard", products.autoboard),
@@ -430,7 +425,6 @@ def test_entity_ids_and_documents_must_both_hold(rig: _Rig) -> None:  # noqa: F8
         ):
             seed_entity_mention(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 entity_id=entity,
                 doc_id=lineage.doc_id,
                 chunk_id=lineage.chunk(),
@@ -463,7 +457,6 @@ def test_entity_ids_and_documents_must_both_hold(rig: _Rig) -> None:  # noqa: F8
             {"r": products.twelve},
         ).scalar_one()
     anchored = rig.query.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         query="worker restart",
         entity_ids=(subject,),
         documents=DocumentSearchFilters(tags=DocumentTagFilter(all=("project:b",))),
@@ -473,7 +466,6 @@ def test_entity_ids_and_documents_must_both_hold(rig: _Rig) -> None:  # noqa: F8
     assert [
         fact.fact_id
         for fact in rig.query.facts_context(
-            deployment_id=_DEPLOYMENT_ID,
             query="worker restart",
             entity_ids=(subject,),
             documents=DocumentSearchFilters(tags=DocumentTagFilter(all=("project:a",))),
@@ -533,7 +525,6 @@ def test_a_completed_empty_filtered_context_read_says_which_empty_case_occurred(
         assert envelope.negative.explanation.endswith(f": {no_document}")
     # a live document now carries the tag but supports no fact
     rig.tags.update_document_tags(
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=_lineage(rig, label="minutes", bodies=("lunch menu for friday",)).doc_id,
         request=DocumentTagsUpdate(add=("project:empty",)),
     )
@@ -595,18 +586,16 @@ def test_resolve_entity_is_unaffected_by_tag_state(rig: _Rig) -> None:  # noqa: 
         ).scalar_one()
         connection.execute(
             text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id, alias_text,"
-                " normalized_lemma, provenance) VALUES (:alias, :d, :entity,"
+                "INSERT INTO aliases (alias_id, entity_id, alias_text,"
+                " normalized_lemma, provenance) VALUES (:alias, :entity,"
                 " 'Worker Pool', 'worker pool', 'source')"
             ),
-            {"alias": uuid4(), "d": _DEPLOYMENT_ID, "entity": subject},
+            {"alias": uuid4(), "entity": subject},
         )
     before = _run(rig, "resolve_entity", name="Worker Pool")
     assert before.entities
     rig.tags.update_document_tags(
-        deployment_id=_DEPLOYMENT_ID,
-        doc_id=products.autoboard.doc_id,
-        request=DocumentTagsUpdate(set=()),
+        doc_id=products.autoboard.doc_id, request=DocumentTagsUpdate(set=())
     )
     after = _run(rig, "resolve_entity", name="Worker Pool")
     assert json.loads(

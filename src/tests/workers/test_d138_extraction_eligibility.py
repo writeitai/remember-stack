@@ -230,7 +230,6 @@ def test_e1_records_eligibility_and_keys_ineligible_chunks_apart(
     )
     block_count = len(blockize(document_md=_NOTEBOOK_MD))
     source = ChunkSource(
-        deployment_id=_DEPLOYMENT,
         doc_id=_DOC,
         version_id=_VERSION,
         representation_id=_REPR,
@@ -327,7 +326,6 @@ def test_e2_completes_an_ineligible_chunk_without_a_model_call() -> None:
     )
     work = ClaimedWork(
         processing_id=chunk.chunk_id,
-        deployment_id=source.deployment_id,
         target_kind=ProcessingTarget.CHUNK,
         target_id=chunk.chunk_id,
         stage=PipelineStage.EXTRACT_CLAIMS,
@@ -466,7 +464,6 @@ class _ConvertCatalog:
 
     def __init__(self, *, mime: str, byte_size: int) -> None:
         self.source = ConvertSource(
-            deployment_id=_DEPLOYMENT,
             doc_id=_DOC,
             version_id=_VERSION,
             content_hash="hash",
@@ -537,6 +534,7 @@ def _convert(
         raw_store=raw,
         artifact_store=artifacts,
         router=ConversionRouter(routes=routes),
+        deployment_id=_DEPLOYMENT,
     ).handle(work=_work(stage=PipelineStage.CONVERT), meter=NoopCostMeter())
     return artifacts
 
@@ -625,7 +623,6 @@ def _work(*, stage: PipelineStage) -> ClaimedWork:
     """One version-grain claimed job for the convert or chunk stage."""
     return ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=_DEPLOYMENT,
         target_kind=ProcessingTarget.DOCUMENT_VERSION,
         target_id=_VERSION,
         stage=stage,

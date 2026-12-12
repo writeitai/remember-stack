@@ -170,7 +170,7 @@ class CostExportReader(Protocol):
     def read_page(
         self, *, deployment_id: UUID, cursor: str | None, limit: int
     ) -> CostExportPage:
-        """Return one allowlisted page for ``deployment_id``."""
+        """Return one allowlisted page, labelled with ``deployment_id``."""
         ...
 
 
@@ -187,7 +187,12 @@ class SqlCostExportReader:
     def read_page(
         self, *, deployment_id: UUID, cursor: str | None, limit: int
     ) -> CostExportPage:
-        """Snapshot the view, apply the frozen horizon, and emit a v1 page."""
+        """Snapshot the view, apply the frozen horizon, and emit a v1 page.
+
+        The spine's rows carry no deployment (D182); ``deployment_id`` is the
+        serving deployment's identity from its settings, stamped on the page
+        and every receipt so an exported record still says where it came from.
+        """
         if limit < 1 or limit > COST_EXPORT_MAX_LIMIT:
             raise ValueError(
                 f"limit must be between 1 and {COST_EXPORT_MAX_LIMIT}, not {limit}"
@@ -208,7 +213,6 @@ class SqlCostExportReader:
                 rows = connection.execute(
                     _SELECT_RECEIPTS,
                     {
-                        "deployment_id": deployment_id,
                         "upper_bound": upper_bound,
                         "use_key": incoming is not None,
                         "last_occurred_at": (
@@ -227,14 +231,11 @@ class SqlCostExportReader:
                         "limit": limit,
                     },
                 ).mappings()
-                receipts = tuple(_receipt_from_row(row=dict(row)) for row in rows)
-                meter = (
-                    connection.execute(
-                        _SELECT_METER_STATE, {"deployment_id": deployment_id}
-                    )
-                    .mappings()
-                    .first()
+                receipts = tuple(
+                    _receipt_from_row(deployment_id=deployment_id, row=dict(row))
+                    for row in rows
                 )
+                meter = connection.execute(_SELECT_METER_STATE).mappings().first()
         persist_failures = int(meter["persist_failures"]) if meter is not None else 0
         scope_missing = int(meter["scope_missing"]) if meter is not None else 0
         last_key = _last_key(receipts=receipts, incoming=incoming)
@@ -398,12 +399,14 @@ def _as_utc(*, value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _receipt_from_row(*, row: dict[str, object]) -> CostExportReceipt:
+def _receipt_from_row(
+    *, deployment_id: UUID, row: dict[str, object]
+) -> CostExportReceipt:
     """Project one view row onto the frozen receipt model."""
     cost_usd = row["cost_usd"]
     return CostExportReceipt(
         cost_id=_as_uuid(value=row["cost_id"]),
-        deployment_id=_as_uuid(value=row["deployment_id"]),
+        deployment_id=deployment_id,
         source=_source(value=row["source"]),
         work_id=_as_uuid(value=row["work_id"]),
         stage=_optional_str(value=row["stage"]),
@@ -460,12 +463,11 @@ def _last_key(
 _SELECT_RECEIPTS = text(
     """
     SELECT
-      source, cost_id, deployment_id, work_id, stage, lane, attempt, surface,
+      source, cost_id, work_id, stage, lane, attempt, surface,
       call_key, outcome, model_name, tokens_in, tokens_out, cost_usd,
       latency_ms, occurred_at
     FROM v_cost_receipts
-    WHERE deployment_id = CAST(:deployment_id AS uuid)
-      AND occurred_at <= CAST(:upper_bound AS timestamptz)
+    WHERE occurred_at <= CAST(:upper_bound AS timestamptz)
       AND (
         CAST(:use_key AS boolean) = false
         OR (occurred_at, source, cost_id) > (
@@ -481,8 +483,6 @@ _SELECT_RECEIPTS = text(
 
 _SELECT_METER_STATE = text(
     """
-    SELECT persist_failures, scope_missing
-    FROM surface_cost_meter_state
-    WHERE deployment_id = CAST(:deployment_id AS uuid)
+    SELECT persist_failures, scope_missing FROM surface_cost_meter_state
     """
 )

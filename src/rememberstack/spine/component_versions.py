@@ -1,14 +1,12 @@
 """Transactional component-version registration and resolution."""
 
 from collections.abc import Mapping
-from uuid import UUID
 
 from sqlalchemy import bindparam
 from sqlalchemy import JSON
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine import RowMapping
-from sqlalchemy.exc import IntegrityError
 
 from rememberstack.model import ComponentVersionConflictError
 from rememberstack.model import ComponentVersionError
@@ -21,7 +19,6 @@ from rememberstack.model import RegisterComponentVersionResult
 _INSERT_COMPONENT_VERSION = text(
     """
     INSERT INTO pipeline_component_versions (
-        deployment_id,
         component,
         version,
         model_name,
@@ -30,7 +27,6 @@ _INSERT_COMPONENT_VERSION = text(
         params,
         notes
     ) VALUES (
-        :deployment_id,
         :component,
         :version,
         :model_name,
@@ -39,14 +35,13 @@ _INSERT_COMPONENT_VERSION = text(
         :params,
         :notes
     )
-    ON CONFLICT (deployment_id, component, version) DO NOTHING
-    RETURNING deployment_id
+    ON CONFLICT (component, version) DO NOTHING
+    RETURNING component
     """
 ).bindparams(bindparam("params", type_=JSON))
 
 _SELECT_COMPONENT_VERSION = """
 SELECT
-    deployment_id,
     component,
     version,
     model_name,
@@ -56,8 +51,7 @@ SELECT
     notes,
     configured_at
 FROM pipeline_component_versions
-WHERE deployment_id = :deployment_id
-  AND component = :component
+WHERE component = :component
   AND version = :version
 """
 
@@ -73,63 +67,53 @@ class ComponentVersionRegistrar:
         self, *, component_version_input: RegisterComponentVersionInput
     ) -> RegisterComponentVersionResult:
         """Compare or insert one component definition in one owned transaction."""
-        try:
-            with self._engine.begin() as connection:
-                values = _component_version_values(
-                    component_version_input=component_version_input
-                )
-                inserted = connection.execute(
-                    statement=_INSERT_COMPONENT_VERSION, parameters=values
-                ).scalar_one_or_none()
-                if inserted is not None:
-                    return _registration_result(
-                        component_version_input=component_version_input, created=True
-                    )
-
-                existing = (
-                    connection.execute(
-                        statement=text(f"{_SELECT_COMPONENT_VERSION} FOR UPDATE"),
-                        parameters=_component_version_key(
-                            deployment_id=component_version_input.deployment_id,
-                            component=component_version_input.component,
-                            version=component_version_input.version,
-                        ),
-                    )
-                    .mappings()
-                    .one_or_none()
-                )
-                if existing is None:
-                    raise ComponentVersionError(
-                        "component version disappeared during registration"
-                    )
-                if _stored_definition(row=existing) != _input_definition(
-                    component_version_input=component_version_input
-                ):
-                    raise ComponentVersionConflictError(
-                        "component-version definition conflicts with the registered key"
-                    )
+        with self._engine.begin() as connection:
+            values = _component_version_values(
+                component_version_input=component_version_input
+            )
+            inserted = connection.execute(
+                statement=_INSERT_COMPONENT_VERSION, parameters=values
+            ).scalar_one_or_none()
+            if inserted is not None:
                 return _registration_result(
-                    component_version_input=component_version_input, created=False
+                    component_version_input=component_version_input, created=True
                 )
-        except IntegrityError as error:
-            if getattr(error.orig, "sqlstate", None) == "23503":
+
+            existing = (
+                connection.execute(
+                    statement=text(f"{_SELECT_COMPONENT_VERSION} FOR UPDATE"),
+                    parameters=_component_version_key(
+                        component=component_version_input.component,
+                        version=component_version_input.version,
+                    ),
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if existing is None:
                 raise ComponentVersionError(
-                    "deployment_id does not reference a registered deployment"
-                ) from error
-            raise
+                    "component version disappeared during registration"
+                )
+            if _stored_definition(row=existing) != _input_definition(
+                component_version_input=component_version_input
+            ):
+                raise ComponentVersionConflictError(
+                    "component-version definition conflicts with the registered key"
+                )
+            return _registration_result(
+                component_version_input=component_version_input, created=False
+            )
 
     def resolve_component_version(
-        self, *, deployment_id: UUID, component: PipelineComponent, version: str
+        self, *, component: PipelineComponent, version: str
     ) -> ComponentVersionRecord:
-        """Resolve one component definition by its complete primary-key triple."""
+        """Resolve one component definition by its complete primary key."""
         with self._engine.connect() as connection:
             row = (
                 connection.execute(
                     statement=text(_SELECT_COMPONENT_VERSION),
                     parameters=_component_version_key(
-                        deployment_id=deployment_id,
-                        component=component,
-                        version=version,
+                        component=component, version=version
                     ),
                 )
                 .mappings()
@@ -143,14 +127,10 @@ class ComponentVersionRegistrar:
 
 
 def _component_version_key(
-    *, deployment_id: UUID, component: PipelineComponent, version: str
+    *, component: PipelineComponent, version: str
 ) -> dict[str, object]:
     """Map the complete schema primary key to bound SQL values."""
-    return {
-        "deployment_id": deployment_id,
-        "component": component.value,
-        "version": version,
-    }
+    return {"component": component.value, "version": version}
 
 
 def _component_version_values(
@@ -159,7 +139,6 @@ def _component_version_values(
     """Map every explicit input to its corresponding catalog column."""
     return {
         **_component_version_key(
-            deployment_id=component_version_input.deployment_id,
             component=component_version_input.component,
             version=component_version_input.version,
         ),
@@ -201,7 +180,6 @@ def _registration_result(
 ) -> RegisterComponentVersionResult:
     """Build the exact settled registration result shape."""
     return RegisterComponentVersionResult(
-        deployment_id=component_version_input.deployment_id,
         component=component_version_input.component,
         version=component_version_input.version,
         created=created,

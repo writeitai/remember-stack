@@ -51,6 +51,7 @@ from rememberstack.workers import P1Settings
 from rememberstack.workers import Worker
 from rememberstack.workers.p1 import label_relation_component_version
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.surfaces.lineage_seed import LiveDocumentLineage
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 
@@ -90,7 +91,7 @@ class _Seed:
 def seeded(database_engine: Engine) -> _Seed:
     """Create live evidence: doc zero supports all facts, doc one the first."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT,
@@ -109,86 +110,62 @@ def seeded(database_engine: Engine) -> _Seed:
         for entity_id, name in zip(entities, ("Aster", "Beacon", "Cedar"), strict=True):
             connection.execute(
                 text("""INSERT INTO entities
-                    (entity_id,deployment_id,canonical_name,normalized_name)
-                    VALUES (:id,:dep,:name,lower(:name))"""),
-                {"id": entity_id, "dep": _DEPLOYMENT, "name": name},
+                    (entity_id,canonical_name,normalized_name)
+                    VALUES (:id,:name,lower(:name))"""),
+                {"id": entity_id, "name": name},
             )
         documents = tuple(
-            seed_live_document_lineage(
-                connection=connection, deployment_id=_DEPLOYMENT, label=f"scope-{n}"
-            )
+            seed_live_document_lineage(connection=connection, label=f"scope-{n}")
             for n in range(2)
         )
         claims = (uuid4(), uuid4())
         for doc, claim_id in zip(documents, claims, strict=True):
             connection.execute(
                 text("""INSERT INTO claims
-                    (claim_id,deployment_id,doc_id,chunk_id,claim_text,source_span,
+                    (claim_id,doc_id,chunk_id,claim_text,source_span,
                      char_start,char_end,anchor_ok,window_membership_ok,
                      is_current_testimony,extractor_version)
-                    VALUES (:id,:dep,:doc,:chunk,'Aster works with others',
+                    VALUES (:id,:doc,:chunk,'Aster works with others',
                      'Aster works with others',0,23,true,true,true,'concurrency-test')"""),
-                {
-                    "id": claim_id,
-                    "dep": _DEPLOYMENT,
-                    "doc": doc.doc_id,
-                    "chunk": doc.chunk_id,
-                },
+                {"id": claim_id, "doc": doc.doc_id, "chunk": doc.chunk_id},
             )
             connection.execute(
                 text("""INSERT INTO chunk_claims
-                    (deployment_id,chunk_id,claim_id,evidence_spans)
-                    VALUES (:dep,:chunk,:claim,jsonb_build_array(
+                    (chunk_id,claim_id,evidence_spans)
+                    VALUES (:chunk,:claim,jsonb_build_array(
                      jsonb_build_object('char_start',0,'char_end',23)))"""),
-                {"dep": _DEPLOYMENT, "chunk": doc.chunk_id, "claim": claim_id},
+                {"chunk": doc.chunk_id, "claim": claim_id},
             )
         for fact_id, object_id in zip(relations, entities[1:], strict=True):
             connection.execute(
                 text("""INSERT INTO relations
-                    (relation_id,deployment_id,subject_entity_id,predicate,
+                    (relation_id,subject_entity_id,predicate,
                      object_entity_id,normalizer_version)
-                    VALUES (:id,:dep,:subject,'works_for',:object,'concurrency-test')"""),
-                {
-                    "id": fact_id,
-                    "dep": _DEPLOYMENT,
-                    "subject": entities[0],
-                    "object": object_id,
-                },
+                    VALUES (:id,:subject,'works_for',:object,'concurrency-test')"""),
+                {"id": fact_id, "subject": entities[0], "object": object_id},
             )
             for doc, claim_id in zip(documents, claims, strict=True):
                 if fact_id == relations[1] and doc == documents[1]:
                     continue
                 connection.execute(
                     text("""INSERT INTO relation_evidence
-                        (deployment_id,relation_id,claim_id,doc_id,stance,normalizer_version)
-                        VALUES (:dep,:id,:claim,:doc,'supports','concurrency-test')"""),
-                    {
-                        "dep": _DEPLOYMENT,
-                        "id": fact_id,
-                        "claim": claim_id,
-                        "doc": doc.doc_id,
-                    },
+                        (relation_id,claim_id,doc_id,stance,normalizer_version)
+                        VALUES (:id,:claim,:doc,'supports','concurrency-test')"""),
+                    {"id": fact_id, "claim": claim_id, "doc": doc.doc_id},
                 )
         connection.execute(
             text("""INSERT INTO observations
-                (observation_id,deployment_id,subject_entity_id,statement,normalizer_version)
-                VALUES (:id,:dep,:subject,'Aster keeps a checklist.','concurrency-test')"""),
-            {"id": observation, "dep": _DEPLOYMENT, "subject": entities[0]},
+                (observation_id,subject_entity_id,statement,normalizer_version)
+                VALUES (:id,:subject,'Aster keeps a checklist.','concurrency-test')"""),
+            {"id": observation, "subject": entities[0]},
         )
         connection.execute(
             text("""INSERT INTO observation_evidence
-                (deployment_id,observation_id,claim_id,doc_id,stance,normalizer_version)
-                VALUES (:dep,:id,:claim,:doc,'supports','concurrency-test')"""),
-            {
-                "dep": _DEPLOYMENT,
-                "id": observation,
-                "claim": claims[0],
-                "doc": documents[0].doc_id,
-            },
+                (observation_id,claim_id,doc_id,stance,normalizer_version)
+                VALUES (:id,:claim,:doc,'supports','concurrency-test')"""),
+            {"id": observation, "claim": claims[0], "doc": documents[0].doc_id},
         )
-    PostgresP1Index(engine=database_engine, embedding_model=_MODEL).configure_channels(
-        deployment_id=_DEPLOYMENT
-    )
+    PostgresP1Index(engine=database_engine, embedding_model=_MODEL).configure_channels()
     return _Seed(
         documents=(documents[0], documents[1]),
         relations=relations,
@@ -227,7 +204,6 @@ def _work(*, kind: ProcessingTarget, target_id: UUID) -> ClaimedWork:
     }[kind]
     return ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=_DEPLOYMENT,
         target_kind=kind,
         target_id=target_id,
         stage=PipelineStage.LABEL_RELATION,
@@ -253,6 +229,7 @@ def _handler(
         model_provider=provider,
         fact_index=PostgresP1Index(engine=engine, embedding_model=_MODEL),
         settings=P1Settings(embedding_model=_MODEL, embed_batch_size=batch_size),
+        deployment_id=_DEPLOYMENT,
         profile_refresher=refresher or RecordingProfileRefresher(),
     )
 
@@ -490,10 +467,7 @@ def test_contended_profile_refresh_completes_the_label_row(
     """
     with database_engine.begin() as connection:
         for table in ("relations", "observations"):
-            connection.execute(
-                text(f"UPDATE {table} SET evidence_count=1 WHERE deployment_id=:dep"),
-                {"dep": _DEPLOYMENT},
-            )
+            connection.execute(text(f"UPDATE {table} SET evidence_count=1"))
         subject = connection.execute(
             text("SELECT subject_entity_id FROM observations WHERE observation_id=:id"),
             {"id": seeded.observation},
@@ -541,6 +515,7 @@ def test_contended_profile_refresh_completes_the_label_row(
             model_provider=_Provider(),
             fact_index=PostgresP1Index(engine=database_engine, embedding_model=_MODEL),
             settings=P1Settings(embedding_model=_MODEL),
+            deployment_id=_DEPLOYMENT,
             profile_refresher=EntityProfileRefresher(
                 engine=database_engine,
                 model_provider=profile_provider,
@@ -557,7 +532,6 @@ def test_contended_profile_refresh_completes_the_label_row(
     max_attempts = 3
     ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=document.version_id,
             stage=PipelineStage.LABEL_RELATION,
@@ -572,13 +546,11 @@ def test_contended_profile_refresh_completes_the_label_row(
             max_attempts=max_attempts,
         )
     )
-    worker = Worker(ledger=ledger, registry=registry)
+    worker = Worker(ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT)
     outcomes: list[RunResultOutcome] = []
     for _ in range(max_attempts + 1):  # enough to dead-letter a failing row
         result = worker.run_one(
-            deployment_id=_DEPLOYMENT,
-            stage=PipelineStage.LABEL_RELATION,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.LABEL_RELATION, lane=ProcessingLane.STEADY
         )
         if result.outcome is RunResultOutcome.NO_WORK:
             break
@@ -594,8 +566,7 @@ def test_contended_profile_refresh_completes_the_label_row(
         row = (
             connection.execute(
                 text("""SELECT status, attempts FROM processing_state
-                    WHERE deployment_id=:dep AND stage='label_relation'"""),
-                {"dep": _DEPLOYMENT},
+                    WHERE stage='label_relation'""")
             )
             .mappings()
             .one()
@@ -605,8 +576,7 @@ def test_contended_profile_refresh_completes_the_label_row(
             for entity_id, has_profile in connection.execute(
                 text("""SELECT entity_id,
                     num_nonnulls(profile_summary, embedding, embedding_text_hash) = 3
-                    FROM entities WHERE deployment_id=:dep"""),
-                {"dep": _DEPLOYMENT},
+                    FROM entities""")
             ).all()
         }
         subject_cleared = connection.execute(

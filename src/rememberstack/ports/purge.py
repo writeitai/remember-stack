@@ -61,7 +61,7 @@ class ObjectPurgePort(Protocol):
 class ProjectionPurgePort(Protocol):
     """Erase one document's corpus copies and the navigation that listed it."""
 
-    def erase_document(self, *, deployment_id: UUID, doc_id: UUID) -> bool:
+    def erase_document(self, *, doc_id: UUID) -> bool:
         """Delete its folders and rewrite navigation; whether anything was removed."""
         ...
 
@@ -69,9 +69,7 @@ class ProjectionPurgePort(Protocol):
 class CorpusCachePurgePort(Protocol):
     """The composing host's controlled mount sessions, outside object storage."""
 
-    def invalidate(
-        self, *, deployment_id: UUID, doc_id: UUID, paths: tuple[str, ...]
-    ) -> None:
+    def invalidate(self, *, doc_id: UUID, paths: tuple[str, ...]) -> None:
         """Best effort: drop the document's paths and these rewritten files.
 
         Sessions keep running; an offline client catches up when it

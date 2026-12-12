@@ -122,6 +122,7 @@ class KnowledgeProseCompiler:
     def __init__(
         self,
         *,
+        deployment_id: UUID,
         control_plane: KnowledgeControlPlane,
         writer_session: KnowledgeWriterSession,
         transcript_store: ObjectStorePort,
@@ -129,7 +130,12 @@ class KnowledgeProseCompiler:
         settings: KnowledgeWriterSettings,
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
-        """Bind authoritative hydration, stock harness, ledger store, and settings."""
+        """Bind authoritative hydration, stock harness, ledger store, and settings.
+
+        ``deployment_id`` is this deployment's identity: it names the mounts to
+        publish and stays in the transcript object keys.
+        """
+        self._deployment_id = deployment_id
         self._control_plane = control_plane
         self._writer_session = writer_session
         self._transcript_store = transcript_store
@@ -176,8 +182,8 @@ class KnowledgeProseCompiler:
         transcript_uri: str | None = None
         candidate_count = len(bundle.fact_sheet.facts) + len(bundle.claim_groups)
         try:
-            mounts = self._mount_publisher.publish(deployment_id=artifact.deployment_id)
-            if mounts.deployment_id != artifact.deployment_id:
+            mounts = self._mount_publisher.publish(deployment_id=self._deployment_id)
+            if mounts.deployment_id != self._deployment_id:
                 raise KnowledgeWriterError("mount publisher crossed deployments")
             session_id = uuid4()
             result = self._writer_session.run_session(
@@ -209,9 +215,7 @@ class KnowledgeProseCompiler:
                 files=result.output_files
             )
             citations = _unique_citations(citations=citations)
-            self._control_plane.validate_citations(
-                deployment_id=artifact.deployment_id, citations=citations
-            )
+            self._control_plane.validate_citations(citations=citations)
             coverage = knowledge_writer_coverage(bundle=bundle, citations=citations)
             rendered = render_knowledge_fact_sheet(
                 snapshot=bundle.fact_sheet,
@@ -225,7 +229,6 @@ class KnowledgeProseCompiler:
             return KnowledgePageCompileOutput(
                 compilation=KnowledgeCompilationWrite(
                     compilation_id=compilation_id,
-                    deployment_id=artifact.deployment_id,
                     artifact_id=artifact.artifact_id,
                     inputs_hash=knowledge_inputs_hash(
                         snapshot=bundle.fact_sheet.input_snapshot
@@ -250,7 +253,6 @@ class KnowledgeProseCompiler:
                 self._control_plane.record_failed_compilation(
                     failure=KnowledgeCompilationFailure(
                         compilation_id=compilation_id,
-                        deployment_id=artifact.deployment_id,
                         artifact_id=artifact.artifact_id,
                         inputs_hash=knowledge_inputs_hash(
                             snapshot=bundle.fact_sheet.input_snapshot
@@ -275,7 +277,7 @@ class KnowledgeProseCompiler:
         """Persist the complete session ledger before interpreting any writer file."""
         key = ObjectKey(
             f"{self._settings.transcript_prefix}/"
-            f"{request.artifact.deployment_id}/{request.artifact.artifact_id}/"
+            f"{self._deployment_id}/{request.artifact.artifact_id}/"
             f"{session_id}.json"
         )
         self._transcript_store.write_bytes(

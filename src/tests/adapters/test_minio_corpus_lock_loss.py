@@ -69,6 +69,7 @@ def test_late_put_after_lock_loss_is_repaired_by_verifying_reconcile(
         )
         old_store = MinIOObjectStore(bucket=state.bucket.name, client=client)
         old_publisher = CorpusPublisher(
+            deployment_id=state.deployment_id,
             catalog=state.catalog,
             readers=CorpusReaderCatalog(engine=state.engine),
             raw_store=state.raw,
@@ -78,11 +79,9 @@ def test_late_put_after_lock_loss_is_repaired_by_verifying_reconcile(
         owners: list[int] = []
 
         def publish_old() -> None:
-            with state.catalog.locked(deployment_id=source.deployment_id) as lock:
+            with state.catalog.locked(deployment_id=state.deployment_id) as lock:
                 owners.append(lock.backend_pid)
-                old_publisher.publish_corpus(
-                    deployment_id=source.deployment_id, doc_id=source.doc_id, lock=lock
-                )
+                old_publisher.publish_corpus(doc_id=source.doc_id, lock=lock)
 
         try:
             with ThreadPoolExecutor(max_workers=1) as pool:
@@ -119,7 +118,7 @@ def test_late_put_after_lock_loss_is_repaired_by_verifying_reconcile(
     assert state.bucket.store.read_bytes(key=key) == old_index.content
     assert state.bucket.store.sha256_of(key=key) == old_index.sha256
     assert state.marker() == updated.revision
-    state.publisher.reconcile(deployment_id=source.deployment_id, verify=True)
+    state.publisher.reconcile(verify=True)
     state.assert_tree()
     assert updated.revision.encode() in state.bucket.store.read_bytes(key=key)
     assert state.marker() == updated.revision

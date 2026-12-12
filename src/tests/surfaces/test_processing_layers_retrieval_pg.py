@@ -54,6 +54,7 @@ from rememberstack.spine.settings import load_database_settings
 from rememberstack.surfaces import QueryEngine
 from rememberstack.surfaces.operation_executor import OperationExecutor
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 
 _ROOT = __import__("pathlib").Path(__file__).resolve().parents[3]
@@ -103,7 +104,7 @@ class _Rig:
     def configure(self, *, claims: bool, facts: bool) -> None:
         """What ``setup`` writes for these settings."""
         ProcessingLayerCatalog(engine=self.engine).reconcile_settings(
-            deployment_id=_DEPLOYMENT_ID, claims_enabled=claims, facts_enabled=facts
+            claims_enabled=claims, facts_enabled=facts
         )
 
     def unindex(self) -> None:
@@ -129,14 +130,11 @@ class _Rig:
         from rememberstack.spine import seed_canonical_operations
 
         registry = AssuredOperationRegistry(engine=self.engine)
-        seed_canonical_operations(registry=registry, deployment_id=_DEPLOYMENT_ID)
-        operation = registry.by_name(deployment_id=_DEPLOYMENT_ID, name=name.value)
+        seed_canonical_operations(registry=registry)
+        operation = registry.by_name(name=name.value)
         assert operation is not None
         return self.operations.execute(
-            deployment_id=_DEPLOYMENT_ID,
-            operation=operation,
-            arguments=arguments,
-            layers=layers,
+            operation=operation, arguments=arguments, layers=layers
         )
 
 
@@ -144,7 +142,7 @@ class _Rig:
 def rig(database_engine: Engine) -> _Rig:
     """One live lineage with a chunk and a current claim, both published."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -162,7 +160,7 @@ def rig(database_engine: Engine) -> _Rig:
     index = PostgresP1Index(
         engine=database_engine, embedding_model=_MODEL, read_pool=pool
     )
-    index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+    index.configure_channels()
     doc_id = uuid4()
     chunk_id = uuid4()
     claim_id = uuid4()
@@ -170,7 +168,6 @@ def rig(database_engine: Engine) -> _Rig:
     with database_engine.begin() as connection:
         lineage = seed_live_document_lineage(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=doc_id,
             chunk_ids=(chunk_id,),
             label="tariff",
@@ -179,15 +176,14 @@ def rig(database_engine: Engine) -> _Rig:
         )
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, is_current_testimony, extractor_version,"
-                " ingested_at, asserted_at) VALUES (:claim, :d, :doc, :chunk, :body,"
+                " ingested_at, asserted_at) VALUES (:claim, :doc, :chunk, :body,"
                 " :body, 0, :end, true, true, true, 'd143-test', :at, :at)"
             ),
             {
                 "claim": claim_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "chunk": chunk_id,
                 "body": body,
@@ -197,12 +193,11 @@ def rig(database_engine: Engine) -> _Rig:
         )
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                " evidence_spans, source_locators, created_at) VALUES (:d, :chunk,"
+                "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                " evidence_spans, source_locators, created_at) VALUES (:chunk,"
                 " :claim, CAST(:spans AS jsonb), CAST('{}' AS jsonb), :at)"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "chunk": chunk_id,
                 "claim": claim_id,
                 "spans": f'[{{"char_start": 0, "char_end": {len(body)}}}]',
@@ -213,7 +208,6 @@ def rig(database_engine: Engine) -> _Rig:
         rows=(
             P1ChunkRow(
                 chunk_id=chunk_id,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=doc_id,
                 version_id=lineage.version_id,
                 section_role="body",
@@ -231,7 +225,6 @@ def rig(database_engine: Engine) -> _Rig:
         rows=(
             P1ClaimRow(
                 claim_id=claim_id,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=doc_id,
                 chunk_id=chunk_id,
                 text=body,
@@ -291,11 +284,8 @@ def test_unconfigured_reads_every_layer_and_the_selection_defaults_to_it(
 ) -> None:
     """No configuration: claims and chunks both answer; the default equals the
     explicit full selection."""
-    default = rig.query.claims_and_sources_context(
-        deployment_id=_DEPLOYMENT_ID, query="harbour tariff"
-    )
+    default = rig.query.claims_and_sources_context(query="harbour tariff")
     explicit = rig.query.claims_and_sources_context(
-        deployment_id=_DEPLOYMENT_ID,
         query="harbour tariff",
         layers=frozenset({ProcessingLayer.SOURCES, ProcessingLayer.CLAIMS}),
     )
@@ -309,9 +299,7 @@ def test_a_sources_only_selection_never_touches_a_claim_relation(rig: _Rig) -> N
     """``layers=sources`` answers from chunks and sends no SQL to claim relations."""
     with _Statements(rig.engine) as statements:
         answer = rig.query.claims_and_sources_context(
-            deployment_id=_DEPLOYMENT_ID,
-            query="harbour tariff",
-            layers=frozenset({ProcessingLayer.SOURCES}),
+            query="harbour tariff", layers=frozenset({ProcessingLayer.SOURCES})
         )
     assert answer.evidence == ()
     assert [item.chunk_id for item in answer.chunks] == [rig.chunk_id]
@@ -324,27 +312,21 @@ def test_claims_off_refuses_claim_search_and_answers_from_chunks(rig: _Rig) -> N
     only, touches no claim relation, and an empty answer is a boundary."""
     rig.configure(claims=False, facts=False)
     with pytest.raises(LayerUnavailableError) as refused:
-        rig.query.search_claims(deployment_id=_DEPLOYMENT_ID, query="harbour tariff")
+        rig.query.search_claims(query="harbour tariff")
     assert refused.value.layer is ProcessingLayer.CLAIMS
     with _Statements(rig.engine) as statements:
-        answer = rig.query.claims_and_sources_context(
-            deployment_id=_DEPLOYMENT_ID, query="harbour tariff"
-        )
+        answer = rig.query.claims_and_sources_context(query="harbour tariff")
     assert answer.evidence == ()
     assert [item.chunk_id for item in answer.chunks] == [rig.chunk_id]
     assert statements.touches_claims() == []
     rig.unindex()
-    empty = rig.query.claims_and_sources_context(
-        deployment_id=_DEPLOYMENT_ID, query="zebra quantum"
-    )
+    empty = rig.query.claims_and_sources_context(query="zebra quantum")
     assert empty.negative is not None
     assert empty.negative.kind is NegativeKind.BOUNDARY
     assert "claims" in empty.negative.explanation
     with pytest.raises(LayerUnavailableError):
         rig.query.claims_and_sources_context(
-            deployment_id=_DEPLOYMENT_ID,
-            query="harbour tariff",
-            layers=frozenset({ProcessingLayer.CLAIMS}),
+            query="harbour tariff", layers=frozenset({ProcessingLayer.CLAIMS})
         )
 
 
@@ -355,9 +337,9 @@ def test_facts_off_refuses_fact_reads_and_combined_builds_a_boundary_child(
     evidence side and returns a synthetic fact-grain boundary child."""
     rig.configure(claims=True, facts=False)
     for read in (
-        lambda: rig.query.resolve(deployment_id=_DEPLOYMENT_ID, name="Alice"),
+        lambda: rig.query.resolve(name="Alice"),
         lambda: rig.query.lookup_relations(deployment_id=_DEPLOYMENT_ID),
-        lambda: rig.query.facts_context(deployment_id=_DEPLOYMENT_ID, query="tariff"),
+        lambda: rig.query.facts_context(query="tariff"),
     ):
         with pytest.raises(LayerUnavailableError) as refused:
             read()
@@ -384,16 +366,13 @@ def test_mandatory_facts_dependency_and_empty_selections(rig: _Rig) -> None:
     entity = (uuid4(),)
     with pytest.raises(LayerSelectionError):
         rig.query.claims_and_sources_context(
-            deployment_id=_DEPLOYMENT_ID,
             query="harbour tariff",
             entity_ids=entity,
             layers=frozenset({ProcessingLayer.SOURCES, ProcessingLayer.CLAIMS}),
         )
     with pytest.raises(LayerSelectionError):
         rig.query.claims_and_sources_context(
-            deployment_id=_DEPLOYMENT_ID,
-            query="harbour tariff",
-            layers=frozenset({ProcessingLayer.FACTS}),
+            query="harbour tariff", layers=frozenset({ProcessingLayer.FACTS})
         )
     bundle = rig.run(
         name=AssuredOperationName.COMBINED_CONTEXT,
@@ -408,9 +387,7 @@ def test_mandatory_facts_dependency_and_empty_selections(rig: _Rig) -> None:
     assert bundle.claims_and_sources.negative.kind is NegativeKind.BOUNDARY
     rig.configure(claims=True, facts=False)
     with pytest.raises(LayerUnavailableError):
-        rig.query.claims_and_sources_context(
-            deployment_id=_DEPLOYMENT_ID, query="harbour tariff", entity_ids=entity
-        )
+        rig.query.claims_and_sources_context(query="harbour tariff", entity_ids=entity)
 
 
 def test_backfilling_claims_turn_an_empty_answer_into_a_boundary(rig: _Rig) -> None:
@@ -427,18 +404,16 @@ def test_backfilling_claims_turn_an_empty_answer_into_a_boundary(rig: _Rig) -> N
         ).scalar_one()
         connection.execute(
             text(
-                "INSERT INTO processing_layer_gaps (deployment_id, version_id, doc_id,"
-                " layer, lane) VALUES (:d, :v, :doc, 'claims', 'backfill')"
+                "INSERT INTO processing_layer_gaps (version_id, doc_id,"
+                " layer, lane) VALUES (:v, :doc, 'claims', 'backfill')"
             ),
-            {"d": _DEPLOYMENT_ID, "v": version_id, "doc": doc_id},
+            {"v": version_id, "doc": doc_id},
         )
     rig.configure(claims=True, facts=False)
-    states = ProcessingLayerCatalog(engine=rig.engine).states(
-        deployment_id=_DEPLOYMENT_ID
-    )
+    states = ProcessingLayerCatalog(engine=rig.engine).states()
     assert states.claims == "backfilling"
     rig.unindex()
-    empty = rig.query.search_claims(deployment_id=_DEPLOYMENT_ID, query="zebra quantum")
+    empty = rig.query.search_claims(query="zebra quantum")
     assert empty.negative is not None
     assert empty.negative.kind is NegativeKind.BOUNDARY
     assert "backfilled" in empty.negative.explanation
@@ -463,7 +438,6 @@ def _seed_pending_periodised_lineage(rig: _Rig) -> UUID:
         for number, body in enumerate(bodies, start=1):
             edition = seed_live_document_lineage(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=doc_id,
                 chunk_ids=(uuid4(),),
                 label=f"quartz-{number}",
@@ -479,11 +453,11 @@ def _seed_pending_periodised_lineage(rig: _Rig) -> UUID:
             )
             connection.execute(
                 text(
-                    "INSERT INTO document_metadata (deployment_id, version_id, doc_id,"
-                    " family, metadata_mapping_version) VALUES (:d, :v, :doc,"
+                    "INSERT INTO document_metadata (version_id, doc_id,"
+                    " family, metadata_mapping_version) VALUES (:v, :doc,"
                     " 'markdown', 'test')"
                 ),
-                {"d": _DEPLOYMENT_ID, "v": edition.version_id, "doc": doc_id},
+                {"v": edition.version_id, "doc": doc_id},
             )
             editions.append((edition, body))
         for number, (edition, _) in enumerate(editions, start=1):
@@ -522,15 +496,14 @@ def _seed_pending_periodised_lineage(rig: _Rig) -> UUID:
         body = bodies[0]
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, is_current_testimony, extractor_version,"
-                " ingested_at, asserted_at) VALUES (:claim, :d, :doc, :chunk, :body,"
+                " ingested_at, asserted_at) VALUES (:claim, :doc, :chunk, :body,"
                 " :body, 0, :end, true, true, true, 'd143-test', :at, :at)"
             ),
             {
                 "claim": claim_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "chunk": served.chunk_id,
                 "body": body,
@@ -540,12 +513,11 @@ def _seed_pending_periodised_lineage(rig: _Rig) -> UUID:
         )
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                " evidence_spans, source_locators, created_at) VALUES (:d, :chunk,"
+                "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                " evidence_spans, source_locators, created_at) VALUES (:chunk,"
                 " :claim, CAST(:spans AS jsonb), CAST('{}' AS jsonb), :at)"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "chunk": served.chunk_id,
                 "claim": claim_id,
                 "spans": f'[{{"char_start": 0, "char_end": {len(body)}}}]',
@@ -557,7 +529,6 @@ def _seed_pending_periodised_lineage(rig: _Rig) -> UUID:
         rows=tuple(
             P1ChunkRow(
                 chunk_id=edition.chunk_id,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=doc_id,
                 version_id=edition.version_id,
                 section_role="body",
@@ -576,7 +547,6 @@ def _seed_pending_periodised_lineage(rig: _Rig) -> UUID:
         rows=(
             P1ClaimRow(
                 claim_id=claim_id,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=doc_id,
                 chunk_id=served.chunk_id,
                 text=body,
@@ -609,9 +579,7 @@ def test_the_d140_pending_probe_sends_no_sql_to_claim_relations(
     query = "quartz allowance"
 
     with _Statements(rig.engine) as control:
-        admitted = rig.query.claims_and_sources_context(
-            deployment_id=_DEPLOYMENT_ID, query=query
-        )
+        admitted = rig.query.claims_and_sources_context(query=query)
     assert control.touches_claims(), "the capture sees claim-relation SQL"
     assert pending_doc in _pending_doc_ids(admitted)
 
@@ -621,9 +589,7 @@ def test_the_d140_pending_probe_sends_no_sql_to_claim_relations(
     else:
         layers = frozenset({ProcessingLayer.SOURCES})
     with _Statements(rig.engine) as statements:
-        answer = rig.query.claims_and_sources_context(
-            deployment_id=_DEPLOYMENT_ID, query=query, layers=layers
-        )
+        answer = rig.query.claims_and_sources_context(query=query, layers=layers)
         bundle = rig.run(
             name=AssuredOperationName.COMBINED_CONTEXT,
             arguments={"query": query},

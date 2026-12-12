@@ -49,6 +49,7 @@ from rememberstack.workers import StructureHandler
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("80000000-0000-0000-0000-000000000001")
@@ -155,11 +156,9 @@ def test_selection_drop_reasons_match_postgres(database_engine: Engine) -> None:
 
 @pytest.fixture(autouse=True)
 def bootstrapped_deployment(database_engine: Engine) -> None:
-    """Give every proof a fresh deployment and empty partitioned tables."""
+    """Give every proof a fresh deployment and empty tables."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
-        for table in ("chunks", "chunk_claims", "claims", "claim_extraction_decisions"):
-            connection.execute(statement=text(f"TRUNCATE TABLE {table} CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -218,6 +217,7 @@ class _E2Rig:
                 router=ConversionRouter(
                     routes={"text/markdown": MarkdownPassthroughConverter()}
                 ),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -262,7 +262,9 @@ class _E2Rig:
         registry.register(
             stage=PipelineStage.GROUND_CLAIMS, handler=self.extract_handler
         )
-        self.worker = Worker(ledger=ledger, registry=registry)
+        self.worker = Worker(
+            ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+        )
 
     def run_chain(self) -> None:
         """Drive one document through Selection freeze and Claimify grounding."""
@@ -275,7 +277,7 @@ class _E2Rig:
             PipelineStage.GROUND_CLAIMS,
         ):
             outcome = self.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
+                stage=stage, lane=ProcessingLane.STEADY
             ).outcome
             assert outcome is RunResultOutcome.SUCCEEDED, stage
 
@@ -472,7 +474,6 @@ def test_rerunning_extraction_replays_without_model_calls(rig: _E2Rig) -> None:
     rig.extract_handler.handle(
         work=ClaimedWork(
             processing_id=version,
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT,
             target_id=version,
             stage=PipelineStage.EXTRACT_CLAIMS,
@@ -518,9 +519,7 @@ def test_empty_extraction_is_terminal_and_replays_without_calls(
         PipelineStage.CHUNK,
         PipelineStage.EMBED_CHUNK,
     ):
-        rig.worker.run_one(
-            deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
-        )
+        rig.worker.run_one(stage=stage, lane=ProcessingLane.STEADY)
 
     empty_provider = FakeModelProvider(
         generate_payloads={"SelectionResponse": {"candidates": []}}
@@ -553,7 +552,6 @@ def test_empty_extraction_is_terminal_and_replays_without_calls(
     )
     work = ClaimedWork(
         processing_id=chunk_id,
-        deployment_id=_DEPLOYMENT_ID,
         target_kind=ProcessingTarget.CHUNK,
         target_id=chunk_id,
         stage=PipelineStage.EXTRACT_CLAIMS,

@@ -700,6 +700,7 @@ def _run_ops(args: argparse.Namespace) -> int:
     if args.ops_command == "graph-catalog":
         return _run_graph_catalog_ensure()
     try:
+        from rememberstack.model import DeploymentConflictError
         from rememberstack.model import ProcessingLane
         from rememberstack.model import WorkLedgerError
 
@@ -714,16 +715,22 @@ def _run_ops(args: argparse.Namespace) -> int:
 
     operations = operations_type.from_settings()
     try:
+        try:
+            served = operations.deployment_id()
+        except DeploymentConflictError as error:
+            raise usage_failure(str(error)) from error
+        if served != args.deployment:
+            raise usage_failure("--deployment does not match the spine deployment.")
         if args.ops_command == "inspect":
-            report = operations.inspect(deployment_id=args.deployment)
+            report = operations.inspect()
             print(report.model_dump_json())
             return 0
         if args.ops_command == "resume-no-route":
-            released = operations.resume_no_route(deployment_id=args.deployment)
+            released = operations.resume_no_route()
             print(json.dumps({"released": [str(item) for item in released]}))
             return 0
         if args.ops_command == "forget-reapply":
-            reapplied = operations.forget_reapply(deployment_id=args.deployment)
+            reapplied = operations.forget_reapply()
             print(json.dumps({"reapplied": [str(item) for item in reapplied]}))
             return 0
         if args.ops_command == "converge-identities":
@@ -733,7 +740,6 @@ def _run_ops(args: argparse.Namespace) -> int:
 
             try:
                 settled = operations.converge_identities(
-                    deployment_id=args.deployment,
                     until_settled=args.until_settled,
                     retry_parked=args.retry_parked,
                     max_wait_s=args.max_wait_s,
@@ -751,7 +757,6 @@ def _run_ops(args: argparse.Namespace) -> int:
             return settled.exit_code
         if args.ops_command == "replay":
             replayed = operations.replay(
-                deployment_id=args.deployment,
                 processing_id=args.processing_id,
                 attempt_allowance=args.attempts,
                 lane=None if args.lane is None else ProcessingLane(args.lane),

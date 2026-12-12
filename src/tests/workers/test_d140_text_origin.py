@@ -49,7 +49,6 @@ from rememberstack.workers.e2 import _header_text
 if TYPE_CHECKING:
     from rememberstack.spine.chunk_catalog import ChunkCatalog
 
-_DEPLOYMENT = UUID("d1400000-0000-0000-0000-000000000001")
 _DOC = UUID("d1400000-0000-0000-0000-000000000002")
 _VERSION = UUID("d1400000-0000-0000-0000-000000000003")
 _REPR = UUID("d1400000-0000-0000-0000-000000000004")
@@ -77,7 +76,6 @@ def _source(
     sections: tuple[SectionSpan, ...] = (),
 ) -> ChunkSource:
     return ChunkSource(
-        deployment_id=_DEPLOYMENT,
         doc_id=_DOC,
         version_id=_VERSION,
         representation_id=_REPR,
@@ -338,18 +336,12 @@ class _ChunkCatalog:
     def text_origin_matches(
         self,
         *,
-        deployment_id: UUID,
         doc_id: UUID,
         reuse_identity_hashes: tuple[str, ...],
         not_after: datetime,
     ) -> dict[str, TextOriginMatch]:
         self.lookups.append(
-            {
-                "deployment_id": deployment_id,
-                "doc_id": doc_id,
-                "hashes": reuse_identity_hashes,
-                "not_after": not_after,
-            }
+            {"doc_id": doc_id, "hashes": reuse_identity_hashes, "not_after": not_after}
         )
         return {
             identity: match
@@ -371,7 +363,6 @@ class _ChunkCatalog:
         version_date = source.source_modified_at or source.published_at
         matches = (
             self.text_origin_matches(
-                deployment_id=source.deployment_id,
                 doc_id=source.doc_id,
                 reuse_identity_hashes=tuple(dict.fromkeys(identities)),
                 not_after=version_date,
@@ -416,7 +407,6 @@ def _sections(*, block_count: int) -> tuple[SectionSpan, ...]:
 def _work() -> ClaimedWork:
     return ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=_DEPLOYMENT,
         target_kind=ProcessingTarget.DOCUMENT_VERSION,
         target_id=_VERSION,
         stage=PipelineStage.CHUNK,
@@ -465,7 +455,6 @@ def test_chunk_stage_inherits_a_match_and_dates_the_rest(tmp_path: Path) -> None
     # the version date is source_modified_at first, then published_at
     assert catalog.lookups == [
         {
-            "deployment_id": _DEPLOYMENT,
             "doc_id": _DOC,
             "hashes": tuple(record.reuse_identity_hash for record in probe.records),
             "not_after": _NOV_2025,

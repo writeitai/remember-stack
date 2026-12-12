@@ -443,8 +443,7 @@ uv run python -m benchmarks.locomo ingest \
 
 # After processing has finished, settle identity convergence and record it,
 # with an identity snapshot taken just before and just after.
-uv run python -m benchmarks.locomo identity-report-sql \
-  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" > identity-report.sql
+uv run python -m benchmarks.locomo identity-report-sql > identity-report.sql
 snapshot() {
   docker compose exec -T postgres sh -c 'psql --username "$POSTGRES_USER" \
     --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --quiet \

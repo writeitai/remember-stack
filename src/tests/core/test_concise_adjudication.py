@@ -33,7 +33,6 @@ _AT = datetime(2022, 11, 10, tzinfo=timezone.utc)
 def _snapshot(**fields: object) -> dict[str, Any]:
     """A frozen observation snapshot with overridable participants."""
     base: dict[str, object] = {
-        "deployment_id": UUID(int=50),
         "root": _ROOT,
         "kind": "observation",
         "application_id": _APP,

@@ -307,6 +307,7 @@ class _VersionRig:
                 router=ConversionRouter(
                     routes={"text/markdown": MarkdownPassthroughConverter()}
                 ),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -372,6 +373,7 @@ class _VersionRig:
                 model_provider=self.provider,
                 settings=E3Settings(),
                 chunker_version=chunker_version(params=_PARAMS),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -385,6 +387,7 @@ class _VersionRig:
                 chunk_catalog=chunk_catalog,
                 claim_catalog=claim_catalog,
                 chunker_version=chunker_version(params=_PARAMS),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -398,6 +401,7 @@ class _VersionRig:
                     engine=engine, model_provider=self.provider
                 ),
                 profile_refresher=profile_refresher,
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -408,6 +412,7 @@ class _VersionRig:
                 model_provider=self.provider,
                 fact_index=p1,
                 settings=P1Settings(),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -419,9 +424,12 @@ class _VersionRig:
                 ),
                 profile_refresher=profile_refresher,
                 chunker_version=chunker_version(params=_PARAMS),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
-        self.worker = Worker(ledger=ledger, registry=registry)
+        self.worker = Worker(
+            ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+        )
 
     def observe(
         self, *, extra: str, notes: str = _NOTES, markdown: str | None = None
@@ -454,9 +462,7 @@ class _VersionRig:
             progressed = False
             for stage in stages:
                 outcome = self.worker.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=stage,
-                    lane=ProcessingLane.STEADY,
+                    stage=stage, lane=ProcessingLane.STEADY
                 ).outcome
                 if outcome is RunResultOutcome.NO_WORK:
                     continue
@@ -522,14 +528,10 @@ def test_envelope_origin_spans_match_identified_chunk_after_reuse(
             text("SELECT relation_id FROM relations")
         ).scalar_one()
     query = _query_engine(engine=database_engine)
-    hydrated = query.hydrate_relation(
-        deployment_id=_DEPLOYMENT_ID, relation_id=relation_id
-    )
-    current, _, _ = query._confirm_claims(
-        deployment_id=_DEPLOYMENT_ID, claim_ids=(claim["claim_id"],)
-    )
+    hydrated = query.hydrate_relation(relation_id=relation_id)
+    current, _, _ = query._confirm_claims(claim_ids=(claim["claim_id"],))
     history, _, _ = query._confirm_claims(
-        deployment_id=_DEPLOYMENT_ID, claim_ids=(claim["claim_id"],), current_only=False
+        claim_ids=(claim["claim_id"],), current_only=False
     )
     for evidence in (*hydrated.evidence, *current, *history):
         assert evidence.chunk_id == claim["chunk_id"]

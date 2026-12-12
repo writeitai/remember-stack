@@ -10,8 +10,9 @@ vocabulary, so BM25 queries have realistic selectivity. Optionally the first
 
 It then measures, with the real ``PostgresP1Index`` statements:
 
-- ``main_baseline``: the exact pre-D140 statement from ``main`` (served
-  version only, through ``memory_v1.chunks_live``);
+- ``main_baseline``: the pre-D140 statement from ``main`` (served version
+  only, through ``memory_v1.chunks_live``), without the deployment predicate
+  D182 removed;
 - ``current`` (the default every read uses), ``at`` a past instant, and
   ``history``: the D140 scope probe, one primary-key lookup per candidate.
 
@@ -104,7 +105,6 @@ def seed(
     for first in range(0, lineages, BATCH_LINEAGES):
         last = min(first + BATCH_LINEAGES, lineages)
         parameters = {
-            "d": DEPLOYMENT,
             "first": first,
             "last": last - 1,
             "versions": versions,
@@ -116,16 +116,16 @@ def seed(
             connection.execute(text("SET LOCAL synchronous_commit = off"))
             for statement in (
                 """
-                INSERT INTO documents (doc_id, deployment_id, source_kind,
+                INSERT INTO documents (doc_id, source_kind,
                   source_ref, title, versioning_mode, current_version_id)
-                SELECT md5('d' || i)::uuid, :d, 'upload', 'bench/' || i,
+                SELECT md5('d' || i)::uuid, 'upload', 'bench/' || i,
                        'Bench ' || i, 'snapshot', md5('v' || i || '.' || :versions)::uuid
                 FROM generate_series(CAST(:first AS int), CAST(:last AS int)) AS i
                 """,
                 """
-                INSERT INTO document_versions (version_id, deployment_id, doc_id,
+                INSERT INTO document_versions (version_id, doc_id,
                   content_hash, version_no, status, current_representation_id)
-                SELECT md5('v' || i || '.' || j)::uuid, :d, md5('d' || i)::uuid,
+                SELECT md5('v' || i || '.' || j)::uuid, md5('d' || i)::uuid,
                        'h' || i || '.' || j, j, 'ready',
                        md5('r' || i || '.' || j)::uuid
                 FROM generate_series(CAST(:first AS int), CAST(:last AS int)) AS i,
@@ -133,18 +133,18 @@ def seed(
                 """,
                 """
                 INSERT INTO document_representations (representation_id,
-                  deployment_id, version_id, route, status)
-                SELECT md5('r' || i || '.' || j)::uuid, :d,
+                  version_id, route, status)
+                SELECT md5('r' || i || '.' || j)::uuid,
                        md5('v' || i || '.' || j)::uuid, 'passthrough', 'ready'
                 FROM generate_series(CAST(:first AS int), CAST(:last AS int)) AS i,
                      generate_series(1, CAST(:versions AS int)) AS j
                 """,
                 """
-                INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,
+                INSERT INTO chunks (chunk_id, doc_id, version_id,
                   representation_id, ordinal, block_start, block_end,
                   chunk_content_hash, extraction_input_hash, char_start,
                   char_end, created_at)
-                SELECT md5('c' || i || '.' || j || '.' || k)::uuid, :d,
+                SELECT md5('c' || i || '.' || j || '.' || k)::uuid,
                        md5('d' || i)::uuid, md5('v' || i || '.' || j)::uuid,
                        md5('r' || i || '.' || j)::uuid, k, k, k,
                        'c', 'e', k * 200, k * 200 + 199, now()
@@ -153,8 +153,8 @@ def seed(
                      generate_series(0, CAST(:chunks AS int) - 1) AS k
                 """,
                 f"""
-                INSERT INTO chunk_search (deployment_id, chunk_id, search_text)
-                SELECT :d, md5('c' || c.i || '.' || c.j || '.' || c.k)::uuid,
+                INSERT INTO chunk_search (chunk_id, search_text)
+                SELECT md5('c' || c.i || '.' || c.j || '.' || c.k)::uuid,
                        {words}
                 FROM (
                   SELECT i, j, k,
@@ -165,9 +165,9 @@ def seed(
                 ) AS c
                 """,  # noqa: S608 -- fixed generated expression
                 """
-                INSERT INTO document_effective_periods (period_id, deployment_id,
+                INSERT INTO document_effective_periods (period_id,
                   doc_id, version_id, effective_from, declared_by)
-                SELECT md5('p' || i || '.' || j)::uuid, :d, md5('d' || i)::uuid,
+                SELECT md5('p' || i || '.' || j)::uuid, md5('d' || i)::uuid,
                        md5('v' || i || '.' || j)::uuid,
                        make_timestamptz(2000 + j, 1, 1, 0, 0, 0, 'UTC'), 'ingest'
                 FROM generate_series(CAST(:first AS int), CAST(:last AS int)) AS i,
@@ -175,9 +175,9 @@ def seed(
                 WHERE CAST(:every AS int) > 0 AND i % greatest(CAST(:every AS int), 1) = 0
                 """,
                 """
-                INSERT INTO document_effective_time_events (deployment_id,
+                INSERT INTO document_effective_time_events (
                   doc_id, event_at, event)
-                SELECT :d, md5('d' || i)::uuid, now(), 'declared'
+                SELECT md5('d' || i)::uuid, now(), 'declared'
                 FROM generate_series(CAST(:first AS int), CAST(:last AS int)) AS i
                 WHERE CAST(:every AS int) > 0 AND i % greatest(CAST(:every AS int), 1) = 0
                 """,
@@ -185,7 +185,7 @@ def seed(
                 connection.execute(text(statement), parameters)
             connection.execute(
                 text(
-                    "SELECT refresh_document_version_scope(:d, md5('d' || i)::uuid)"
+                    "SELECT refresh_document_version_scope(md5('d' || i)::uuid)"
                     " FROM generate_series(CAST(:first AS int), CAST(:last AS int)) AS i"
                 ),
                 parameters,
@@ -230,11 +230,8 @@ def _seed_vectors(*, engine: Engine, count: int) -> None:
         ids = [
             row[0]
             for row in connection.execute(
-                text(
-                    "SELECT chunk_id FROM chunk_search WHERE deployment_id = :d"
-                    " ORDER BY chunk_id LIMIT :n"
-                ),
-                {"d": DEPLOYMENT, "n": count},
+                text("SELECT chunk_id FROM chunk_search ORDER BY chunk_id LIMIT :n"),
+                {"n": count},
             )
         ]
     for start in range(0, len(ids), 2_000):
@@ -256,15 +253,10 @@ def _seed_vectors(*, engine: Engine, count: int) -> None:
                     "UPDATE chunk_search SET embedding = CAST(:v AS vector),"
                     " embedding_model = :m, embedding_input_policy_version = :p,"
                     " embedding_text_hash = 'bench'"
-                    " WHERE deployment_id = :d AND chunk_id = :c"
+                    " WHERE chunk_id = :c"
                 ),
                 [
-                    {
-                        **row,
-                        "d": DEPLOYMENT,
-                        "m": MODEL,
-                        "p": EMBEDDING_INPUT_POLICY_VERSION,
-                    }
+                    {**row, "m": MODEL, "p": EMBEDDING_INPUT_POLICY_VERSION}
                     for row in rows
                 ],
             )
@@ -279,15 +271,11 @@ def _seed_vectors(*, engine: Engine, count: int) -> None:
 _MAIN_FROM = """
     FROM chunk_search AS indexed
     JOIN memory_v1.chunks_live AS published
-      ON published.deployment_id = indexed.deployment_id
-     AND published.chunk_id = indexed.chunk_id
+      ON published.chunk_id = indexed.chunk_id
     JOIN memory_v1.documents_live AS document
-      ON document.deployment_id = published.deployment_id
-     AND document.doc_id = published.doc_id
+      ON document.doc_id = published.doc_id
     LEFT JOIN memory_v1.sections_live AS section
-      ON section.deployment_id = published.deployment_id
-     AND section.section_id = published.section_id
-    WHERE indexed.deployment_id = :deployment_id
+      ON section.section_id = published.section_id
 """
 MAIN_LEXICAL = text(
     """
@@ -301,8 +289,9 @@ MAIN_LEXICAL = text(
     LIMIT :limit
     """
 )
-"""``search_chunks_lexical_scored`` exactly as on main before D140 (served
-version only, through ``memory_v1.chunks_live``): the baseline."""
+"""``search_chunks_lexical_scored`` as on main before D140 (served version
+only, through ``memory_v1.chunks_live``), without D182's deployment predicate:
+the baseline."""
 
 MAIN_SEMANTIC = text(
     """
@@ -310,14 +299,15 @@ MAIN_SEMANTIC = text(
            1.0 - (indexed.embedding <=> CAST(:query_vector AS vector)) AS score"""
     + _MAIN_FROM
     + """
-      AND indexed.embedding IS NOT NULL
+    WHERE indexed.embedding IS NOT NULL
       AND indexed.embedding_model = :embedding_model
       AND indexed.embedding_input_policy_version = :input_policy
     ORDER BY indexed.embedding <=> CAST(:query_vector AS vector), indexed.chunk_id
     LIMIT :limit
     """
 )
-"""``search_chunks_scored`` exactly as on main before D140: the baseline."""
+"""``search_chunks_scored`` as on main before D140, without D182's deployment
+predicate: the baseline."""
 
 
 def _percentiles(samples: list[float]) -> dict[str, float]:
@@ -337,7 +327,7 @@ def measure(*, engine: Engine, queries: int, semantic: bool) -> dict[str, Any]:
         for _ in range(queries)
     ]
     index = PostgresP1Index(engine=engine, embedding_model=MODEL)
-    index.configure_channels(deployment_id=DEPLOYMENT)
+    index.configure_channels()
     now = datetime.now(UTC)
     modes: dict[str, TextScope | None] = {
         "current": None,
@@ -361,16 +351,14 @@ def measure(*, engine: Engine, queries: int, semantic: bool) -> dict[str, Any]:
 
     def main_lexical(query: str) -> object:
         with engine.connect() as connection:
-            return connection.execute(
-                MAIN_LEXICAL, {"deployment_id": DEPLOYMENT, "query": query, "limit": 20}
-            ).all()
+            return connection.execute(MAIN_LEXICAL, {"query": query, "limit": 20}).all()
 
     run("bm25_main_baseline", main_lexical)
     for name, scope in modes.items():
         run(
             f"bm25_{name}",
             lambda q, scope=scope: index.search_chunks_lexical_scored(
-                deployment_id=str(DEPLOYMENT), query=q, k=20, time=scope
+                query=q, k=20, time=scope
             ),
         )
     if semantic:
@@ -385,7 +373,6 @@ def measure(*, engine: Engine, queries: int, semantic: bool) -> dict[str, Any]:
         def semantic_call(scope: TextScope | None) -> Callable[[str], object]:
             def call(_: str) -> object:
                 return index.search_chunks_scored(
-                    deployment_id=str(DEPLOYMENT),
                     vector=vectors[next(cursor) % len(vectors)],
                     k=20,
                     policy_generation=EMBEDDING_INPUT_POLICY_VERSION,
@@ -401,7 +388,6 @@ def measure(*, engine: Engine, queries: int, semantic: bool) -> dict[str, Any]:
                 return connection.execute(
                     MAIN_SEMANTIC,
                     {
-                        "deployment_id": DEPLOYMENT,
                         "query_vector": "[" + ",".join(map(str, vector)) + "]",
                         "embedding_model": MODEL,
                         "input_policy": EMBEDDING_INPUT_POLICY_VERSION,
@@ -422,58 +408,57 @@ def measure_rewrite(*, engine: Engine, versions: int) -> dict[str, float]:
         connection.execute(text("SET LOCAL session_replication_role = replica"))
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind, source_ref,"
-                " title, versioning_mode) VALUES (:doc, :d, 'upload', 'bench/rewrite',"
+                "INSERT INTO documents (doc_id, source_kind, source_ref,"
+                " title, versioning_mode) VALUES (:doc, 'upload', 'bench/rewrite',"
                 " 'Rewrite', 'snapshot') ON CONFLICT DO NOTHING"
             ),
-            {"doc": doc, "d": DEPLOYMENT},
+            {"doc": doc},
         )
         connection.execute(
             text(
-                "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+                "INSERT INTO document_versions (version_id, doc_id,"
                 " content_hash, version_no, status, current_representation_id)"
-                " SELECT md5('rv' || j)::uuid, :d, :doc, 'rh' || j, j, 'ready',"
+                " SELECT md5('rv' || j)::uuid, :doc, 'rh' || j, j, 'ready',"
                 " md5('rr' || j)::uuid FROM generate_series(1, CAST(:n AS int)) AS j"
                 " ON CONFLICT DO NOTHING"
             ),
-            {"doc": doc, "d": DEPLOYMENT, "n": versions},
+            {"doc": doc, "n": versions},
         )
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, status)"
-                " SELECT md5('rr' || j)::uuid, :d, md5('rv' || j)::uuid,"
+                " version_id, route, status)"
+                " SELECT md5('rr' || j)::uuid, md5('rv' || j)::uuid,"
                 " 'passthrough', 'ready' FROM generate_series(1, CAST(:n AS int)) AS j"
                 " ON CONFLICT DO NOTHING"
             ),
-            {"d": DEPLOYMENT, "n": versions},
+            {"n": versions},
         )
         connection.execute(
             text(
-                "INSERT INTO document_effective_periods (period_id, deployment_id,"
+                "INSERT INTO document_effective_periods (period_id,"
                 " doc_id, version_id, effective_from, declared_by)"
-                " SELECT md5('rp' || j)::uuid, :d, :doc, md5('rv' || j)::uuid,"
+                " SELECT md5('rp' || j)::uuid, :doc, md5('rv' || j)::uuid,"
                 " timestamptz '1000-01-01 UTC' + j * interval '1 year', 'ingest'"
                 " FROM generate_series(1, CAST(:n AS int)) AS j"
                 " ON CONFLICT DO NOTHING"
             ),
-            {"doc": doc, "d": DEPLOYMENT, "n": versions},
+            {"doc": doc, "n": versions},
         )
         connection.execute(
             text(
-                "INSERT INTO document_effective_time_events (deployment_id, doc_id,"
-                " event_at, event) VALUES (:d, :doc, now(), 'declared')"
+                "INSERT INTO document_effective_time_events (doc_id,"
+                " event_at, event) VALUES (:doc, now(), 'declared')"
                 " ON CONFLICT DO NOTHING"
             ),
-            {"doc": doc, "d": DEPLOYMENT},
+            {"doc": doc},
         )
     samples = []
     for _ in range(20):
         with engine.begin() as connection:
             started = time.perf_counter()
             connection.execute(
-                text("SELECT refresh_document_version_scope(:d, :doc)"),
-                {"d": DEPLOYMENT, "doc": doc},
+                text("SELECT refresh_document_version_scope(:doc)"), {"doc": doc}
             )
             samples.append(time.perf_counter() - started)
     return {"versions": versions, **_percentiles(samples)}

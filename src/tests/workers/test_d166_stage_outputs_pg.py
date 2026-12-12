@@ -70,6 +70,7 @@ from rememberstack.workers import HandlerRegistry
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.t4_test_doubles import matching_systemone
 from tests.workers.e3_test_doubles import matching_fact_systemone
 
@@ -181,7 +182,7 @@ def _route(_prompt: str, type_name: str) -> dict[str, object]:
 def _run_fixture(engine: Engine, root: Path) -> tuple[dict[str, Any], list[str]]:
     """Run the document through the composed stages; return rows and stage SQL."""
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -214,7 +215,9 @@ def _run_fixture(engine: Engine, root: Path) -> tuple[dict[str, Any], list[str]]
             handler=profile._handler(stage=stage),  # pyright: ignore[reportPrivateUsage]
         )
     worker = Worker(
-        ledger=WorkLedger(engine=engine, settings=settings), registry=registry
+        ledger=WorkLedger(engine=engine, settings=settings),
+        registry=registry,
+        deployment_id=_DEPLOYMENT_ID,
     )
     UploadIngestor(
         catalog=DocumentCatalog(engine=engine),
@@ -246,9 +249,7 @@ def _run_fixture(engine: Engine, root: Path) -> tuple[dict[str, Any], list[str]]
             for stage in _ORDER:
                 capturing["on"] = stage in _PROFILE_STAGES
                 outcome = worker.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=stage,
-                    lane=ProcessingLane.STEADY,
+                    stage=stage, lane=ProcessingLane.STEADY
                 ).outcome
                 capturing["on"] = False
                 if outcome is RunResultOutcome.NO_WORK:
@@ -273,12 +274,12 @@ _PROJECTION: dict[str, str] = {
                {_NAME.format(column="e.merged_into")} AS merged_into, mention_count,
                profile_summary, embedding IS NOT NULL AS embedded, embedding_model,
                embedding_input_policy_version
-        FROM entities e WHERE e.deployment_id = :d
+        FROM entities e
     """,
     "aliases": f"""
         SELECT {_NAME.format(column="a.entity_id")} AS entity, alias_text,
                normalized_lemma, provenance::text AS provenance
-        FROM aliases a WHERE a.deployment_id = :d
+        FROM aliases a
     """,
     "relations": f"""
         SELECT {_NAME.format(column="r.subject_entity_id")} AS subject, predicate,
@@ -288,7 +289,7 @@ _PROJECTION: dict[str, str] = {
                invalidated_at IS NOT NULL AS invalidated, fact_label,
                fact_label_version, embedding IS NOT NULL AS embedded,
                normalizer_version
-        FROM relations r WHERE r.deployment_id = :d
+        FROM relations r
     """,
     "observations": f"""
         SELECT {_NAME.format(column="o.subject_entity_id")} AS subject, statement,
@@ -297,21 +298,19 @@ _PROJECTION: dict[str, str] = {
                invalidated_at IS NOT NULL AS invalidated, obs_label,
                embedding IS NOT NULL AS embedded, normalizer_version,
                adjudicator_version
-        FROM observations o WHERE o.deployment_id = :d
+        FROM observations o
     """,
     "relation_evidence": """
         SELECT r.predicate, c.claim_text, e.stance::text AS stance
         FROM relation_evidence e
         JOIN relations r ON r.relation_id = e.relation_id
         JOIN claims c ON c.claim_id = e.claim_id
-        WHERE e.deployment_id = :d
     """,
     "observation_evidence": """
         SELECT o.statement, c.claim_text, e.stance::text AS stance
         FROM observation_evidence e
         JOIN observations o ON o.observation_id = e.observation_id
         JOIN claims c ON c.claim_id = e.claim_id
-        WHERE e.deployment_id = :d
     """,
     # Which of two claims asserting one fact is adjudicated first follows the
     # minted claim ids, so outcomes and triggering claims compare as sets.
@@ -320,36 +319,31 @@ _PROJECTION: dict[str, str] = {
                a.adjudicator_version
         FROM relation_adjudications a
         JOIN relations r ON r.relation_id = a.relation_id
-        WHERE a.deployment_id = :d
     """,
     "relation_adjudication_triggers": """
         SELECT DISTINCT c.claim_text
         FROM relation_adjudications a
         JOIN claims c ON c.claim_id = a.triggering_claim_id
-        WHERE a.deployment_id = :d
     """,
     "observation_adjudications": """
         SELECT o.statement, a.outcome::text AS outcome, a.method, a.decided_by,
                a.adjudicator_version
         FROM observation_adjudications a
         JOIN observations o ON o.observation_id = a.observation_id
-        WHERE a.deployment_id = :d
     """,
     "observation_adjudication_triggers": """
         SELECT DISTINCT c.claim_text
         FROM observation_adjudications a
         JOIN claims c ON c.claim_id = a.triggering_claim_id
-        WHERE a.deployment_id = :d
     """,
     "claims": """
         SELECT claim_text, is_current_testimony, anchor_ok, extractor_version
-        FROM claims WHERE deployment_id = :d
+        FROM claims
     """,
     "mentions": """
         SELECT m.surface_form, m.normalized_lemma, m.canonical_name_form,
                c.claim_text
         FROM mentions m LEFT JOIN claims c ON c.claim_id = m.claim_id
-        WHERE m.deployment_id = :d
     """,
     "resolution_decisions": f"""
         SELECT m.surface_form, {_NAME.format(column="d.entity_id")} AS entity,
@@ -358,24 +352,23 @@ _PROJECTION: dict[str, str] = {
                d.features ->> 'blocking_tier' AS blocking_tier
         FROM resolution_decisions d
         JOIN mentions m ON m.mention_id = d.mention_id
-        WHERE d.deployment_id = :d
     """,
     "merge_events": f"""
         SELECT {_NAME.format(column="survivor_id")} AS survivor,
                {_NAME.format(column="absorbed_id")} AS absorbed
-        FROM merge_events WHERE deployment_id = :d
+        FROM merge_events
     """,
     "resolution_exclusions": f"""
         SELECT {_NAME.format(column="entity_id_low")} AS low,
                {_NAME.format(column="entity_id_high")} AS high,
                basis::text AS basis, is_effective
-        FROM resolution_exclusions WHERE deployment_id = :d
+        FROM resolution_exclusions
     """,
     "processing_state": """
         SELECT stage::text AS stage, status::text AS status, attempts,
                target_kind::text AS target_kind, lane::text AS lane
         FROM processing_state
-        WHERE deployment_id = :d AND stage::text <> 'converge_identities'
+        WHERE stage::text <> 'converge_identities'
     """,
 }
 """What the stages persist, keyed by names and texts instead of minted ids.
@@ -396,9 +389,7 @@ def _snapshot(engine: Engine) -> dict[str, Any]:
                     column: _plain(column=column, value=value)
                     for column, value in row.items()
                 }
-                for row in connection.execute(text(query), {"d": _DEPLOYMENT_ID})
-                .mappings()
-                .all()
+                for row in connection.execute(text(query)).mappings().all()
             ]
             snapshot[table] = sorted(
                 rows, key=lambda row: json.dumps(row, sort_keys=True)

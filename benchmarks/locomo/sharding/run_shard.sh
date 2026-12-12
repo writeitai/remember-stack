@@ -421,8 +421,7 @@ fi
 
 # LoCoMo design §8.2: print one read-only identity snapshot of the deployment.
 identity_snapshot() {
-  "$python_bin" -m benchmarks.locomo identity-report-sql \
-    --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" |
+  "$python_bin" -m benchmarks.locomo identity-report-sql |
     "${compose[@]}" exec -T postgres sh -c \
       'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --quiet --set ON_ERROR_STOP=1'
 }

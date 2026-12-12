@@ -226,7 +226,6 @@ class SkeletonCheckRecord(BaseModel):
 
     check_id: UUID
     processing_id: UUID
-    deployment_id: UUID
     doc_id: UUID
     version_id: UUID
     representation_id: UUID
@@ -261,7 +260,6 @@ class SectionTreeRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     doc_id: UUID
     version_id: UUID
     representation_id: UUID

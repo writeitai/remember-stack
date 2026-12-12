@@ -81,7 +81,6 @@ def _work(
 ) -> ClaimedWork:
     return ClaimedWork(
         processing_id=version.version_id,
-        deployment_id=_DEPLOYMENT_ID,
         target_kind=ProcessingTarget.CHUNK
         if chunk_id is not None
         else ProcessingTarget.DOCUMENT_VERSION,
@@ -193,7 +192,6 @@ def test_d162_split_version_closes_all_rungs_for_intact_siblings(
     assert {row["text_origin_at"] for row in split} == {_EDIT}
     assert _OLD in {row["text_origin_at"] for row in intact}
     assert not rig.chunk_catalog.text_origin_matches(
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=middle.doc_id,
         version_id=middle.version_id,
         reuse_identity_hashes=tuple(row["reuse_identity_hash"] for row in intact),
@@ -291,11 +289,7 @@ def test_d162_empty_claimify_reuse_copies_and_stamps_only_eligible_sources(
             PipelineStage.CHUNK,
         ):
             assert (
-                rig.worker.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=stage,
-                    lane=ProcessingLane.STEADY,
-                ).outcome
+                rig.worker.run_one(stage=stage, lane=ProcessingLane.STEADY).outcome
                 is RunResultOutcome.SUCCEEDED
             )
         return version
@@ -313,7 +307,6 @@ def test_d162_empty_claimify_reuse_copies_and_stamps_only_eligible_sources(
     donor = first_by_input[receiver["extraction_input_hash"]]
     decision = DecisionRecord(
         decision_id=uuid4(),
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=first.doc_id,
         chunk_id=donor["chunk_id"],
         claim_id=None,
@@ -330,7 +323,6 @@ def test_d162_empty_claimify_reuse_copies_and_stamps_only_eligible_sources(
 
     def attach() -> int:
         return rig.claim_catalog.attach_reused_claims(
-            deployment_id=_DEPLOYMENT_ID,
             chunk_id=receiver["chunk_id"],
             prior_chunk_id=donor["chunk_id"],
             claimify_input_hash="shared-input",
@@ -390,9 +382,7 @@ def test_d162_claimify_clips_split_support_beyond_the_reference_window(
     version = _observe(rig=rig, content=document, modified_at=_OLD)
     for stage in (PipelineStage.CONVERT, PipelineStage.STRUCTURE, PipelineStage.CHUNK):
         assert (
-            rig.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
-            ).outcome
+            rig.worker.run_one(stage=stage, lane=ProcessingLane.STEADY).outcome
             is RunResultOutcome.SUCCEEDED
         )
     representation = _representation(rig, version)
@@ -436,7 +426,6 @@ def test_d162_claimify_clips_split_support_beyond_the_reference_window(
             break
         candidates = [{"source_span": kept, "outcome": "keep"}] if row == target else []
         rig.claim_catalog.selections.freeze(
-            deployment_id=_DEPLOYMENT_ID,
             representation_id=representation,
             chunk_id=row.chunk_id,
             extractor_version=E2_EXTRACTOR_VERSION,
@@ -528,9 +517,7 @@ def test_d162_copy_rolls_back_and_committed_replay_survives_split(
     target = _observe(rig=rig, content=_WHOLE + _OVERSIZED, modified_at=_EDIT)
     for stage in (PipelineStage.CONVERT, PipelineStage.STRUCTURE, PipelineStage.CHUNK):
         assert (
-            rig.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
-            ).outcome.value
+            rig.worker.run_one(stage=stage, lane=ProcessingLane.STEADY).outcome.value
             == "succeeded"
         )
     representation = _representation(rig, target)
@@ -551,27 +538,20 @@ def test_d162_copy_rolls_back_and_committed_replay_survives_split(
     lock_lineage = chunk_catalog.lock_chunk_lineage
 
     def pause_before_reuse_lock(
-        *, connection: Connection, deployment_id: UUID, doc_id: UUID, exclusive: bool
+        *, connection: Connection, doc_id: UUID, exclusive: bool
     ) -> None:
         if connection.engine is stale_engine and not exclusive:
             observed.set()
             assert resume.wait(timeout=10)
-        lock_lineage(
-            connection=connection,
-            deployment_id=deployment_id,
-            doc_id=doc_id,
-            exclusive=exclusive,
-        )
+        lock_lineage(connection=connection, doc_id=doc_id, exclusive=exclusive)
 
     ledger = rig.worker._ledger
     registry = HandlerRegistry()
     registry.register(stage=PipelineStage.EMBED_CHUNK, handler=embed)
-    stale_worker = Worker(ledger=ledger, registry=registry)
-    route = {
-        "deployment_id": _DEPLOYMENT_ID,
-        "stage": PipelineStage.EMBED_CHUNK,
-        "lane": ProcessingLane.STEADY,
-    }
+    stale_worker = Worker(
+        ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+    )
+    route = {"stage": PipelineStage.EMBED_CHUNK, "lane": ProcessingLane.STEADY}
     before = len(rig.provider.embedded_texts)
     with monkeypatch.context() as stale_read, ThreadPoolExecutor(1) as executor:
         stale_read.setattr(chunk_catalog, "lock_chunk_lineage", pause_before_reuse_lock)
@@ -585,7 +565,7 @@ def test_d162_copy_rolls_back_and_committed_replay_survives_split(
                     WHERE stage='embed_chunk' AND status='running'
                 """)
                 )
-            (expired,) = ledger.reap_expired_leases(deployment_id=_DEPLOYMENT_ID)
+            (expired,) = ledger.reap_expired_leases()
             assert expired.work.attempt == 1 and expired.requeued
             assert rig.worker.run_one(**route).outcome is RunResultOutcome.SUCCEEDED
             assert len(rig.provider.embedded_texts) == before + 1
@@ -624,18 +604,14 @@ def test_d162_stale_extraction_attempt_replays_before_fresh_dispatch(
         PipelineStage.EMBED_CHUNK,
     ):
         assert (
-            rig.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=upstream, lane=ProcessingLane.STEADY
-            ).outcome
+            rig.worker.run_one(stage=upstream, lane=ProcessingLane.STEADY).outcome
             is RunResultOutcome.SUCCEEDED
         )
     if stage is PipelineStage.GROUND_CLAIMS:
         for _ in _rows(rig, target, _PARAMS):
             assert (
                 rig.worker.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=PipelineStage.EXTRACT_CLAIMS,
-                    lane=ProcessingLane.STEADY,
+                    stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
                 ).outcome
                 is RunResultOutcome.SUCCEEDED
             )
@@ -653,10 +629,7 @@ def test_d162_stale_extraction_attempt_replays_before_fresh_dispatch(
 
     def run_extraction(worker: Worker) -> RunResultOutcome:
         return worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=stage,
-            lane=ProcessingLane.STEADY,
-            processing_id=processing_id,
+            stage=stage, lane=ProcessingLane.STEADY, processing_id=processing_id
         ).outcome
 
     handler = _extractor(rig, _PARAMS)
@@ -680,7 +653,9 @@ def test_d162_stale_extraction_attempt_replays_before_fresh_dispatch(
     ledger = rig.worker._ledger
     registry = HandlerRegistry()
     registry.register(stage=stage, handler=handler)
-    stale_worker = Worker(ledger=ledger, registry=registry)
+    stale_worker = Worker(
+        ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+    )
     before = len(rig.calls)
     with ThreadPoolExecutor(1) as executor:
         stale = executor.submit(run_extraction, stale_worker)
@@ -693,7 +668,7 @@ def test_d162_stale_extraction_attempt_replays_before_fresh_dispatch(
                     ),
                     {"id": processing_id},
                 )
-            (expired,) = ledger.reap_expired_leases(deployment_id=_DEPLOYMENT_ID)
+            (expired,) = ledger.reap_expired_leases()
             assert expired.work.attempt == 1 and expired.requeued
             assert run_extraction(rig.worker) is RunResultOutcome.SUCCEEDED
             assert len(rig.calls) == before
@@ -767,9 +742,7 @@ def test_d162_rechecks_embedding_and_extraction_after_waiting_for_split(
     second = _observe(rig=rig, content=_WHOLE + _OVERSIZED, modified_at=_EDIT)
     for stage in (PipelineStage.CONVERT, PipelineStage.STRUCTURE, PipelineStage.CHUNK):
         assert (
-            rig.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
-            ).outcome.value
+            rig.worker.run_one(stage=stage, lane=ProcessingLane.STEADY).outcome.value
             == "succeeded"
         )
     donor, *_ = _rows(rig, first, _PARAMS)
@@ -791,11 +764,11 @@ def test_d162_rechecks_embedding_and_extraction_after_waiting_for_split(
             connection.execute(
                 text("""
                 INSERT INTO chunks (
-                    chunk_id, deployment_id, doc_id, version_id, representation_id, section_id,
+                    chunk_id, doc_id, version_id, representation_id, section_id,
                     ordinal, block_start, block_end, chunk_content_hash, extraction_input_hash,
                     char_start, char_end, chunker_version, span_kind
                 )
-                SELECT :split, deployment_id, doc_id, version_id, representation_id, section_id,
+                SELECT :split, doc_id, version_id, representation_id, section_id,
                        ordinal, block_start, block_end, chunk_content_hash, extraction_input_hash,
                        char_start, char_end, 'different-generation', 'split'
                 FROM chunks WHERE chunk_id=:seed
@@ -804,7 +777,6 @@ def test_d162_rechecks_embedding_and_extraction_after_waiting_for_split(
             )
             selection = executor.submit(
                 selections.freeze,
-                deployment_id=_DEPLOYMENT_ID,
                 representation_id=receiver["representation_id"],
                 chunk_id=receiver["chunk_id"],
                 extractor_version=E2_EXTRACTOR_VERSION,
@@ -817,7 +789,6 @@ def test_d162_rechecks_embedding_and_extraction_after_waiting_for_split(
             )
             claimify = executor.submit(
                 claims.attach_reused_claims,
-                deployment_id=_DEPLOYMENT_ID,
                 chunk_id=receiver["chunk_id"],
                 prior_chunk_id=donor["chunk_id"],
                 claimify_input_hash="pending",

@@ -37,12 +37,10 @@ class ConsumptionCatalog:
                     description=row["description"],
                     git_path=row["git_path"],
                 )
-                for row in connection.execute(
-                    _SELECT_SCOPES, {"deployment_id": deployment_id}
-                ).mappings()
+                for row in connection.execute(_SELECT_SCOPES).mappings()
             )
             knowledge_page_count = connection.execute(
-                _COUNT_KNOWLEDGE_PAGES, {"deployment_id": deployment_id}
+                _COUNT_KNOWLEDGE_PAGES
             ).scalar_one()
         return ConsumptionDeployment(
             deployment_id=deployment["deployment_id"],
@@ -67,7 +65,6 @@ _SELECT_SCOPES = text(
     """
     SELECT slug, name, description, git_path
     FROM scopes
-    WHERE deployment_id = :deployment_id
     ORDER BY slug
     """
 )
@@ -76,6 +73,6 @@ _COUNT_KNOWLEDGE_PAGES = text(
     """
     SELECT count(*)
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id AND status <> 'tombstoned'
+    WHERE status <> 'tombstoned'
     """
 )

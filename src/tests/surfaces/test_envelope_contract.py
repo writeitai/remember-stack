@@ -60,6 +60,7 @@ from rememberstack.surfaces import query_engine as query_engine_module
 from rememberstack.surfaces import QueryEngine
 from rememberstack.surfaces.query_engine import believed_at_boundary
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.surfaces.lineage_seed import seed_entity_mention
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 
@@ -76,7 +77,6 @@ class _NullSearchIndex:
     def search_claims(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         current_only: bool,
@@ -103,7 +103,7 @@ class _NullSearchIndex:
         return {}
 
     def search_facts(
-        self, *, deployment_id: str, vector: tuple[float, ...], k: int, kind: str | None
+        self, *, vector: tuple[float, ...], k: int, kind: str | None
     ) -> P1SearchIds:
         """Never called."""
         return P1SearchIds((), account=_EXHAUSTED_ACCOUNT)
@@ -151,11 +151,11 @@ class _Corpus:
                 self.ids[name] = entity_id
                 connection.execute(
                     text(
-                        "INSERT INTO entities (entity_id, deployment_id,"
+                        "INSERT INTO entities (entity_id,"
                         " canonical_name, normalized_name)"
-                        " VALUES (:e, :d, :n, lower(:n))"
+                        " VALUES (:e, :n, lower(:n))"
                     ),
-                    {"e": entity_id, "d": _DEPLOYMENT_ID, "t": kind, "n": name},
+                    {"e": entity_id, "t": kind, "n": name},
                 )
             # memory_v1.facts_current / contradiction_members_current only
             # publish a fact with SURVIVING PROVENANCE: every endpoint in
@@ -164,7 +164,6 @@ class _Corpus:
             # hang every relation + entity membership off it.
             lineage = seed_live_document_lineage(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 label="envelope",
                 title="Envelope evidence",
                 source_ref="envelope-evidence",
@@ -175,7 +174,6 @@ class _Corpus:
             for name, entity_id in self.ids.items():
                 seed_entity_mention(
                     connection=connection,
-                    deployment_id=_DEPLOYMENT_ID,
                     entity_id=entity_id,
                     doc_id=lineage.doc_id,
                     chunk_id=lineage.chunk_id,
@@ -224,15 +222,14 @@ class _Corpus:
             self._relation(connection, "bob_acme", "Bob", "works_for", "Acme")
             connection.execute(
                 text(
-                    "INSERT INTO review_queue (review_id, deployment_id,"
+                    "INSERT INTO review_queue (review_id,"
                     " item_kind, candidate, blast_radius, confidence,"
                     " expected_impact, status)"
-                    " VALUES (:r, :d, 'support_withdrawn', :c, 1, 0.5, 0.5,"
+                    " VALUES (:r, 'support_withdrawn', :c, 1, 0.5, 0.5,"
                     " 'pending')"
                 ).bindparams(_json_bind()),
                 {
                     "r": uuid4(),
-                    "d": _DEPLOYMENT_ID,
                     "c": {
                         "fact_kind": "relation",
                         "fact_id": str(self.rel["bob_acme"]),
@@ -256,16 +253,15 @@ class _Corpus:
         label = f"{subject} {predicate} {obj}"
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id,"
                 " normalizer_version, fact_label, evidence_count, valid_from,"
                 " ingested_at, contradiction_group, valid_precision, window_claim_ids)"
-                " VALUES (:r, :d, :s, :p, :o, 'toy', :label, 2, '2024-01-01+00',"
+                " VALUES (:r, :s, :p, :o, 'toy', :label, 2, '2024-01-01+00',"
                 " :ing, :g, 'open', ARRAY[:claim]::uuid[])"
             ),
             {
                 "r": relation_id,
-                "d": _DEPLOYMENT_ID,
                 "s": self.ids[subject],
                 "p": predicate,
                 "o": self.ids[obj],
@@ -277,15 +273,14 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, is_current_testimony, extractor_version,"
-                " ingested_at) VALUES (:claim, :deployment, :doc, :chunk, :body,"
+                " ingested_at) VALUES (:claim, :doc, :chunk, :body,"
                 " :body, 0, :end, true, true, true, 'envelope', :at)"
             ),
             {
                 "claim": claim_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": self.doc_id,
                 "chunk": self.chunk_id,
                 "body": label,
@@ -296,8 +291,8 @@ class _Corpus:
         # the origin occurrence claim_catalog writes with every claim
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id, evidence_spans)"
-                " SELECT deployment_id, chunk_id, claim_id, jsonb_build_array("
+                "INSERT INTO chunk_claims (chunk_id, claim_id, evidence_spans)"
+                " SELECT chunk_id, claim_id, jsonb_build_array("
                 "jsonb_build_object('char_start', char_start, 'char_end', char_end))"
                 " FROM claims WHERE claim_id = :origin_claim"
             ),
@@ -305,16 +300,11 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                "INSERT INTO relation_evidence (relation_id,"
                 " claim_id, doc_id, stance, normalizer_version) VALUES"
-                " (:deployment, :relation, :claim, :doc, 'supports', 'envelope')"
+                " (:relation, :claim, :doc, 'supports', 'envelope')"
             ),
-            {
-                "deployment": _DEPLOYMENT_ID,
-                "relation": relation_id,
-                "claim": claim_id,
-                "doc": self.doc_id,
-            },
+            {"relation": relation_id, "claim": claim_id, "doc": self.doc_id},
         )
 
 
@@ -330,7 +320,7 @@ def _json_bind():  # noqa: ANN202
 def corpus(database_engine: Engine) -> _Corpus:
     """A fresh deployment and seeded corpus per proof."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -433,16 +423,12 @@ def test_hydrate_also_discloses_contradiction_and_support(corpus: _Corpus) -> No
     lookup — a contradicted relation is never hydrated one-sided, and a
     withdrawn one is flagged (Codex finding)."""
     engine = _engine(corpus)
-    hydrated = engine.hydrate_relation(
-        deployment_id=_DEPLOYMENT_ID, relation_id=corpus.rel["for_acme"]
-    )
+    hydrated = engine.hydrate_relation(relation_id=corpus.rel["for_acme"])
     (fact,) = hydrated.facts
     assert fact.contradiction is not None
     assert fact.contradiction.co_members[0].fact_id == corpus.rel["for_contoso"]
 
-    withdrawn = engine.hydrate_relation(
-        deployment_id=_DEPLOYMENT_ID, relation_id=corpus.rel["bob_acme"]
-    )
+    withdrawn = engine.hydrate_relation(relation_id=corpus.rel["bob_acme"])
     assert withdrawn.facts[0].support is FactSupport.WITHDRAWN
 
 

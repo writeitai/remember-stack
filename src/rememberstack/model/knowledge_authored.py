@@ -125,7 +125,6 @@ class KnowledgeAuthoredPageSync(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     git_path: str
     markdown: str
     content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -167,7 +166,6 @@ class KnowledgeSubscriptionCreate(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription_id: UUID
-    deployment_id: UUID
     name: str = Field(min_length=1)
     workflow_endpoint: str = Field(min_length=1)
     debounce_seconds: int = Field(gt=0)
@@ -253,7 +251,6 @@ class KnowledgeDispatchRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     dispatch_id: UUID
-    deployment_id: UUID
     subscription_id: UUID
     workflow_endpoint: str
     payload: KnowledgeAuthoredReviewPayload

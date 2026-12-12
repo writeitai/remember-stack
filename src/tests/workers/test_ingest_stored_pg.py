@@ -47,6 +47,7 @@ from rememberstack.workers import HandlerRegistry
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.discards import discard_items
 from tests.discards import run_discards
 
@@ -77,7 +78,7 @@ def database_engine() -> Iterator[Engine]:
 def deployment(database_engine: Engine) -> None:
     """A fresh deployment per proof."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -162,17 +163,15 @@ def test_a_stored_object_is_registered_and_converted_where_it_lies(
             router=ConversionRouter(
                 routes={"text/markdown": MarkdownPassthroughConverter()}
             ),
+            deployment_id=_DEPLOYMENT_ID,
         ),
     )
     worker = Worker(
         ledger=WorkLedger(engine=database_engine, settings=WorkLedgerSettings()),
         registry=registry,
-    )
-    result = worker.run_one(
         deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.CONVERT,
-        lane=ProcessingLane.STEADY,
     )
+    result = worker.run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY)
     assert result.outcome is RunResultOutcome.SUCCEEDED
     stored = sorted(
         path.read_bytes() for path in (tmp_path / "artifacts").rglob("document.md")
@@ -285,9 +284,9 @@ def test_a_refusal_commits_a_discard_the_ledger_finishes_through_an_outage(
     ]
     # The outage reaches the ledger, which backs the item off; its error text
     # is metadata only.
-    assert run_discards(
-        engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID
-    ) == [RunResultOutcome.RETRY_SCHEDULED]
+    assert run_discards(engine=database_engine, raw_store=raw) == [
+        RunResultOutcome.RETRY_SCHEDULED
+    ]
     with database_engine.begin() as connection:
         last_error = connection.execute(
             text(
@@ -300,9 +299,9 @@ def test_a_refusal_commits_a_discard_the_ledger_finishes_through_an_outage(
     assert key.root not in last_error
     assert filename not in caplog.text
     monkeypatch.setattr(raw, "purge_objects", purge)
-    assert run_discards(
-        engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID
-    ) == [RunResultOutcome.SUCCEEDED]
+    assert run_discards(engine=database_engine, raw_store=raw) == [
+        RunResultOutcome.SUCCEEDED
+    ]
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=key)
     assert discard_items(engine=database_engine) == [("succeeded", content_hash, None)]
@@ -346,7 +345,7 @@ def test_each_content_keeps_exactly_one_raw_object(
     second = _put(raw, "uploads/bbbbbbbbbbbbbbbb", _BODY)
     register(second)  # identical bytes under another key: that copy goes
     assert stored_keys() == {first.root, second.root}
-    run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
+    run_discards(engine=database_engine, raw_store=raw)
     assert stored_keys() == {first.root}
     # The ordinary entry point writes nothing for content already kept.
     ingestor.ingest(
@@ -407,17 +406,15 @@ def test_an_oversized_file_is_carded_without_reading_it(
             router=ConversionRouter(
                 routes={"text/markdown": MarkdownPassthroughConverter()}
             ),
+            deployment_id=_DEPLOYMENT_ID,
         ),
     )
     worker = Worker(
         ledger=WorkLedger(engine=database_engine, settings=WorkLedgerSettings()),
         registry=registry,
-    )
-    result = worker.run_one(
         deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.CONVERT,
-        lane=ProcessingLane.STEADY,
     )
+    result = worker.run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY)
     assert result.outcome is RunResultOutcome.SUCCEEDED
     assert _CountingStore.reads == 0
     (card,) = (tmp_path / "artifacts").rglob("document.md")
@@ -514,17 +511,15 @@ def test_an_oversized_file_reaches_a_url_route(
             raw_store=raw,
             artifact_store=artifacts,
             router=ConversionRouter(routes={mime: _UrlRoute()}),
+            deployment_id=_DEPLOYMENT_ID,
         ),
     )
     worker = Worker(
         ledger=WorkLedger(engine=database_engine, settings=WorkLedgerSettings()),
         registry=registry,
-    )
-    result = worker.run_one(
         deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.CONVERT,
-        lane=ProcessingLane.STEADY,
     )
+    result = worker.run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY)
     assert result.outcome is RunResultOutcome.SUCCEEDED
     assert _UrlRoute.calls == [(len(body), mime)]
     assert _PresigningStore.reads == 0
@@ -548,7 +543,7 @@ def test_a_refused_object_is_deleted_unless_a_content_keeps_it(
         )
     assert isinstance(failure.value.refusal, ContentDetectionError)
     assert failure.value.raw_object_deleted is True
-    run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
+    run_discards(engine=database_engine, raw_store=raw)
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=refused)
     # A discarded key is never kept: bytes landing there again are refused
@@ -564,7 +559,7 @@ def test_a_refused_object_is_deleted_unless_a_content_keeps_it(
         )
     assert isinstance(again.value.refusal, RawKeyDiscardedError)
     assert again.value.raw_object_deleted is True
-    run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
+    run_discards(engine=database_engine, raw_store=raw)
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=refused)
 
@@ -604,7 +599,7 @@ def test_a_refused_object_is_deleted_unless_a_content_keeps_it(
         for status, _, key in discard_items(engine=database_engine)
         if status == "pending"
     ] == [abandoned.root]
-    run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
+    run_discards(engine=database_engine, raw_store=raw)
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=abandoned)
     assert (
@@ -633,10 +628,7 @@ def test_a_forget_cannot_finish_a_discard_recorded_after_it_read_the_items(
     )
     with database_engine.connect() as connection:
         read = pending_discards_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            content_hashes=(),
-            doc_id=uuid4(),
+            connection=connection, content_hashes=(), doc_id=uuid4()
         )
     assert [item_key for _, item_key in read] == [key.root]
     raw.purge_objects(keys=(key,), prefixes=())  # the forget's purge
@@ -655,7 +647,7 @@ def test_a_forget_cannot_finish_a_discard_recorded_after_it_read_the_items(
         for status, _, key_held in discard_items(engine=database_engine)
         if status != "succeeded"
     ] == [("pending", key.root)]
-    run_discards(engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID)
+    run_discards(engine=database_engine, raw_store=raw)
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=key)
 
@@ -700,9 +692,6 @@ def test_a_re_recorded_key_keeps_every_forget_and_the_outage_backoff(
             assert [
                 item_key
                 for _, item_key in pending_discards_on(
-                    connection=connection,
-                    deployment_id=_DEPLOYMENT_ID,
-                    content_hashes=(forgotten,),
-                    doc_id=uuid4(),
+                    connection=connection, content_hashes=(forgotten,), doc_id=uuid4()
                 )
             ] == [key.root]

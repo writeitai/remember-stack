@@ -84,25 +84,21 @@ class RecordingFacts:
         self.upserts: list[dict[str, Any]] = []
         self.applications = RecordingApplications()
 
-    def active_predicates(self, *, deployment_id: object) -> dict[str, str | None]:
+    def active_predicates(self) -> dict[str, str | None]:
         """Expose the configured governed vocabulary."""
-        del deployment_id
         return self.predicates
 
-    def predicate_prompt_lines(self, *, deployment_id: object) -> str:
+    def predicate_prompt_lines(self) -> str:
         """Render the governed predicate names for the fixture prompt."""
-        del deployment_id
         return "\n".join(self.predicates)
 
-    def ensure_other_predicate(self, *, deployment_id: object, predicate: str) -> None:
+    def ensure_other_predicate(self, *, predicate: str) -> None:
         """Record other-predicate registration."""
-        del deployment_id
         self.other_ensured.append(predicate)
 
     def upsert_relation(
         self,
         *,
-        deployment_id: object,
         subject_entity_id: object,
         predicate: str,
         object_entity_id: object,
@@ -111,7 +107,7 @@ class RecordingFacts:
         normalizer_version: str,
     ) -> Any:
         """Record one upsert and return a created stub."""
-        del deployment_id, subject_entity_id, object_entity_id, claim_id, doc_id
+        del subject_entity_id, object_entity_id, claim_id, doc_id
         self.upserts.append(
             {"predicate": predicate, "normalizer_version": normalizer_version}
         )
@@ -156,7 +152,6 @@ def _claim() -> ClaimForNormalization:
     """Return one claim stub for unit normalization."""
     return ClaimForNormalization(
         claim_id=uuid4(),
-        deployment_id=uuid4(),
         doc_id=uuid4(),
         chunk_id=uuid4(),
         claim_text="The caching process stores hot keys.",
@@ -188,6 +183,7 @@ def _handler(
         model_provider=provider,
         settings=E3Settings(normalize_model="test-model"),
         chunker_version="test",
+        deployment_id=uuid4(),
     )
 
 

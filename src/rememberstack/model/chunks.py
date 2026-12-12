@@ -38,7 +38,6 @@ class ChunkSource(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     doc_id: UUID
     version_id: UUID
     representation_id: UUID
@@ -113,7 +112,6 @@ class ChunkRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     chunk_id: UUID
-    deployment_id: UUID
     doc_id: UUID
     version_id: UUID
     representation_id: UUID
@@ -243,7 +241,6 @@ class P1ChunkRow(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     chunk_id: UUID
-    deployment_id: UUID
     doc_id: UUID
     version_id: UUID
     section_role: str
@@ -285,7 +282,6 @@ class P1ClaimRow(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     claim_id: UUID
-    deployment_id: UUID
     doc_id: UUID
     chunk_id: UUID
     text: Annotated[str, Field(min_length=1)]
@@ -300,7 +296,6 @@ class P1FactRow(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     fact_id: UUID
-    deployment_id: UUID
     kind: Annotated[str, Field(min_length=1)]  # relation | observation
     label: Annotated[str, Field(min_length=1)]
     status: Annotated[str, Field(min_length=1)]  # active | invalidated

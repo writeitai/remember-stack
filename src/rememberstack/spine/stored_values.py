@@ -39,19 +39,23 @@ SURVIVOR_BATCH_SIZE: Final = 1_000
 
 _RECONCILE_SURVIVORS = text(
     "SELECT last_entity_id, repaired FROM reconcile_entity_survivors("
-    "CAST(:deployment_id AS uuid), CAST(:after AS uuid),"
-    " CAST(:batch_size AS integer))"
+    "CAST(:after AS uuid), CAST(:batch_size AS integer))"
 )
 
 
 class StoredValueReconciler:
     """Seed the daily slots and reconcile every stored value of a deployment."""
 
-    def __init__(self, *, engine: Engine) -> None:
-        """Bind the deployment's engine; every transaction runs READ COMMITTED."""
-        self._engine = engine.execution_options(isolation_level="READ COMMITTED")
+    def __init__(self, *, engine: Engine, deployment_id: UUID) -> None:
+        """Bind the deployment's engine; every transaction runs READ COMMITTED.
 
-    def schedule(self, *, deployment_id: UUID) -> None:
+        ``deployment_id`` is the slot targets' ``uuid5`` namespace and names the
+        deployment in drift reports; the database holds no other (D182).
+        """
+        self._engine = engine.execution_options(isolation_level="READ COMMITTED")
+        self._deployment_id = deployment_id
+
+    def schedule(self) -> None:
         """Seed the next :data:`SEEDED_SLOTS` daily runs in one transaction.
 
         Slot targets are deterministic, so seeding a slot that already has a
@@ -64,10 +68,9 @@ class StoredValueReconciler:
                 enqueue_on(
                     connection=connection,
                     work=EnqueueWork(
-                        deployment_id=deployment_id,
                         target_kind=ProcessingTarget.STORED_VALUES,
                         target_id=uuid5(
-                            deployment_id,
+                            self._deployment_id,
                             f"stored-values:{RECONCILE_INTERVAL_S}:{slot}",
                         ),
                         stage=PipelineStage.RECONCILE_STORED_VALUES,
@@ -80,11 +83,11 @@ class StoredValueReconciler:
                     ),
                 )
 
-    def reconcile(self, *, deployment_id: UUID) -> int:
+    def reconcile(self) -> int:
         """Reconcile every stored value; return the number of rows repaired."""
-        return self._reconcile_survivors(deployment_id=deployment_id)
+        return self._reconcile_survivors()
 
-    def _reconcile_survivors(self, *, deployment_id: UUID) -> int:
+    def _reconcile_survivors(self) -> int:
         """Check ``entity_survivors`` against the redirects, batch by batch.
 
         Each batch is its own transaction. The ERROR for a repaired batch is
@@ -98,22 +101,18 @@ class StoredValueReconciler:
             with self._engine.begin() as connection:
                 row = connection.execute(
                     _RECONCILE_SURVIVORS,
-                    {
-                        "deployment_id": deployment_id,
-                        "after": after,
-                        "batch_size": SURVIVOR_BATCH_SIZE,
-                    },
+                    {"after": after, "batch_size": SURVIVOR_BATCH_SIZE},
                 ).one()
                 if row.repaired:
                     _logger.error(
                         "stored value entity_survivors drifted from its authority;"
                         " repaired %d rows of deployment %s",
                         row.repaired,
-                        deployment_id,
+                        self._deployment_id,
                         extra={
                             "error_code": "stored_value_drift",
                             "stored_value": "entity_survivors",
-                            "deployment_id": str(deployment_id),
+                            "deployment_id": str(self._deployment_id),
                             "repaired": row.repaired,
                         },
                     )

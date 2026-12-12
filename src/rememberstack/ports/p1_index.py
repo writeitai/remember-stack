@@ -77,7 +77,6 @@ class ChunkIndexPort(Protocol):
     def chunk_vectors(
         self,
         *,
-        deployment_id: str,
         chunk_ids: tuple[str, ...],
         policy_generation: str | None = None,
         embedder_generation: str | None = None,
@@ -93,7 +92,6 @@ class ChunkIndexPort(Protocol):
     def match_chunk_embeddings(
         self,
         *,
-        deployment_id: str,
         chunk_ids: tuple[str, ...],
         policy_generation: str,
         embedder_generation: str,
@@ -119,7 +117,7 @@ class FactIndexPort(Protocol):
     """Write the P1 facts channel — relation/observation labels (D8)."""
 
     def upsert_facts(self, *, rows: tuple[P1FactRow, ...]) -> None:
-        """Insert or replace rows by (deployment_id, kind, fact_id); idempotent."""
+        """Stamp vectors onto rows by (kind, fact_id); idempotent."""
         ...
 
 
@@ -128,7 +126,7 @@ class ClaimVectorLookupPort(Protocol):
     """Read vectors for a bounded, authoritative claim-id candidate set."""
 
     def claim_vectors(
-        self, *, deployment_id: str, claim_ids: tuple[str, ...]
+        self, *, claim_ids: tuple[str, ...]
     ) -> dict[str, tuple[float, ...]]:
         """Stored vectors for a bounded, Postgres-selected claim-id set."""
         ...
@@ -141,7 +139,6 @@ class P1SearchPort(Protocol):
     def search_claims(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         current_only: bool,
@@ -158,7 +155,6 @@ class P1SearchPort(Protocol):
     def search_claims_lexical(
         self,
         *,
-        deployment_id: str,
         query: str,
         k: int,
         current_only: bool,
@@ -171,7 +167,6 @@ class P1SearchPort(Protocol):
     def search_chunks(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         policy_generation: str | None = None,
@@ -191,7 +186,6 @@ class P1SearchPort(Protocol):
     def search_chunks_lexical(
         self,
         *,
-        deployment_id: str,
         query: str,
         k: int,
         policy_generation: str | None = None,
@@ -205,7 +199,6 @@ class P1SearchPort(Protocol):
     def chunk_texts(
         self,
         *,
-        deployment_id: str,
         chunk_ids: tuple[str, ...],
         policy_generation: str | None = None,
         embedder_generation: str | None = None,
@@ -214,7 +207,7 @@ class P1SearchPort(Protocol):
         ...
 
     def search_facts(
-        self, *, deployment_id: str, vector: tuple[float, ...], k: int, kind: str | None
+        self, *, vector: tuple[float, ...], k: int, kind: str | None
     ) -> "P1SearchIds":
         """Ranked fact-id nominations from the facts channel."""
         ...
@@ -366,7 +359,6 @@ class P1ScoredSearchPort(Protocol):
     def search_claims_scored(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         current_only: bool,
@@ -382,7 +374,6 @@ class P1ScoredSearchPort(Protocol):
     def search_claims_lexical_scored(
         self,
         *,
-        deployment_id: str,
         query: str,
         k: int,
         current_only: bool,
@@ -398,7 +389,6 @@ class P1ScoredSearchPort(Protocol):
     def search_chunks_scored(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         policy_generation: str | None = None,
@@ -420,7 +410,6 @@ class P1ScoredSearchPort(Protocol):
     def search_chunks_lexical_scored(
         self,
         *,
-        deployment_id: str,
         query: str,
         k: int,
         policy_generation: str | None = None,
@@ -437,7 +426,6 @@ class P1ScoredSearchPort(Protocol):
     def search_facts_scored(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         kind: str | None,
@@ -458,12 +446,7 @@ class P1ScoredSearchPort(Protocol):
         ...
 
     def search_entities_scored(
-        self,
-        *,
-        deployment_id: str,
-        vector: tuple[float, ...],
-        k: int,
-        deadline: float | None = None,
+        self, *, vector: tuple[float, ...], k: int, deadline: float | None = None
     ) -> P1SearchResult:
         """Scored entity nominations over the profile/description vectors.
 
@@ -479,7 +462,7 @@ class EntityIndexPort(Protocol):
     """The T3 profile-embedding home: entity vectors in P1 (D8/D17)."""
 
     def entity_vectors(
-        self, *, deployment_id: str, entity_ids: tuple[str, ...]
+        self, *, entity_ids: tuple[str, ...]
     ) -> dict[str, tuple[float, ...]]:
         """Active-generation profile vectors; absent/mismatched ids are omitted."""
         ...

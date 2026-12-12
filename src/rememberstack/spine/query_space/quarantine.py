@@ -45,7 +45,6 @@ class QuarantineReport(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    deployment_id: str | None
     categories: tuple[QuarantineCategory, ...]
 
     @property
@@ -65,10 +64,6 @@ class _Probe(BaseModel):
     sql: str
 
 
-_DEPLOYMENT_FILTER: Final = (
-    "(CAST(:deployment_id AS uuid) IS NULL OR {alias}.deployment_id = :deployment_id)"
-)
-
 _PROBES: Final = (
     _Probe(
         category="claim_without_chunk",
@@ -78,10 +73,8 @@ _PROBES: Final = (
         ),
         repair="Re-run extraction for the claim's version, or purge the claim.",
         sql=(
-            "SELECT count(*) FROM claims c WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="c")
-            + " AND NOT EXISTS (SELECT 1 FROM chunks ch"
-            " WHERE ch.deployment_id = c.deployment_id AND ch.chunk_id = c.chunk_id)"
+            "SELECT count(*) FROM claims c WHERE NOT EXISTS (SELECT 1 FROM chunks ch"
+            " WHERE ch.chunk_id = c.chunk_id)"
         ),
     ),
     _Probe(
@@ -92,10 +85,8 @@ _PROBES: Final = (
         ),
         repair="Re-run the version's chain, or purge the orphaned chunks.",
         sql=(
-            "SELECT count(*) FROM chunks c WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="c")
-            + " AND NOT EXISTS (SELECT 1 FROM document_versions v"
-            " WHERE v.deployment_id = c.deployment_id AND v.version_id = c.version_id)"
+            "SELECT count(*) FROM chunks c WHERE NOT EXISTS"
+            " (SELECT 1 FROM document_versions v WHERE v.version_id = c.version_id)"
         ),
     ),
     _Probe(
@@ -110,10 +101,9 @@ _PROBES: Final = (
         ),
         sql=(
             "SELECT count(*) FROM document_sections s"
-            " JOIN document_representations r ON r.deployment_id = s.deployment_id"
-            " AND r.representation_id = s.representation_id WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="s")
-            + " AND r.current_structure_generation_id IS DISTINCT FROM"
+            " JOIN document_representations r"
+            " ON r.representation_id = s.representation_id"
+            " WHERE r.current_structure_generation_id IS DISTINCT FROM"
             " s.structure_generation_id"
         ),
     ),
@@ -125,10 +115,9 @@ _PROBES: Final = (
         ),
         repair="Re-run resolution for the mention's version, or purge the mention.",
         sql=(
-            "SELECT count(*) FROM mentions m WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="m")
-            + " AND (m.chunk_id IS NULL OR NOT EXISTS (SELECT 1 FROM chunks ch"
-            " WHERE ch.deployment_id = m.deployment_id AND ch.chunk_id = m.chunk_id))"
+            "SELECT count(*) FROM mentions m"
+            " WHERE m.chunk_id IS NULL OR NOT EXISTS (SELECT 1 FROM chunks ch"
+            " WHERE ch.chunk_id = m.chunk_id)"
         ),
     ),
     _Probe(
@@ -140,10 +129,8 @@ _PROBES: Final = (
         repair="Re-run the fact's normalization so the denormalized lineage agrees.",
         sql=(
             "SELECT count(*) FROM relation_evidence re JOIN claims c"
-            " ON c.deployment_id = re.deployment_id AND c.claim_id = re.claim_id"
-            " WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="re")
-            + " AND re.doc_id IS DISTINCT FROM c.doc_id"
+            " ON c.claim_id = re.claim_id"
+            " WHERE re.doc_id IS DISTINCT FROM c.doc_id"
         ),
     ),
     _Probe(
@@ -159,16 +146,14 @@ _PROBES: Final = (
         ),
         sql=(
             "SELECT count(*) FROM ("
-            " SELECT r.deployment_id, 'relation' AS fact_kind,"
+            " SELECT 'relation' AS fact_kind,"
             " r.relation_id AS fact_id FROM relations AS r"
             " UNION ALL"
-            " SELECT o.deployment_id, 'observation' AS fact_kind,"
+            " SELECT 'observation' AS fact_kind,"
             " o.observation_id AS fact_id FROM observations AS o"
-            ") AS candidate WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="candidate")
-            + " AND NOT EXISTS (SELECT 1 FROM v_memory_fact_visible AS visible"
-            " WHERE visible.deployment_id = candidate.deployment_id"
-            " AND visible.fact_kind = candidate.fact_kind"
+            ") AS candidate"
+            " WHERE NOT EXISTS (SELECT 1 FROM v_memory_fact_visible AS visible"
+            " WHERE visible.fact_kind = candidate.fact_kind"
             " AND visible.fact_id = candidate.fact_id)"
         ),
     ),
@@ -193,14 +178,12 @@ _PROBES: Final = (
         # absent because its merge chain never terminates is the next probe's
         # subject, not this one's.
         sql=(
-            "SELECT count(*) FROM entities e WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="e")
-            + " AND e.status = 'active'"
+            "SELECT count(*) FROM entities e WHERE e.status = 'active'"
             " AND EXISTS (SELECT 1 FROM v_memory_entity_survivor s"
-            " WHERE s.deployment_id = e.deployment_id AND s.entity_id = e.entity_id"
+            " WHERE s.entity_id = e.entity_id"
             " AND s.survivor_entity_id = e.entity_id)"
             " AND NOT EXISTS (SELECT 1 FROM memory_v1.entities_current c"
-            " WHERE c.deployment_id = e.deployment_id AND c.entity_id = e.entity_id)"
+            " WHERE c.entity_id = e.entity_id)"
         ),
     ),
     _Probe(
@@ -215,10 +198,8 @@ _PROBES: Final = (
             "a cycle means two merges were recorded in both directions."
         ),
         sql=(
-            "SELECT count(*) FROM entities e WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="e")
-            + " AND NOT EXISTS (SELECT 1 FROM v_memory_entity_survivor s"
-            " WHERE s.deployment_id = e.deployment_id AND s.entity_id = e.entity_id)"
+            "SELECT count(*) FROM entities e WHERE NOT EXISTS"
+            " (SELECT 1 FROM v_memory_entity_survivor s WHERE s.entity_id = e.entity_id)"
         ),
     ),
     _Probe(
@@ -232,13 +213,12 @@ _PROBES: Final = (
             "once the target exists."
         ),
         sql=(
-            "SELECT count(*) FROM document_crossrefs x WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="x")
-            + " AND (x.to_doc_id IS NULL OR NOT EXISTS (SELECT 1 FROM documents d"
-            " WHERE d.deployment_id = x.deployment_id AND d.doc_id = x.to_doc_id"
+            "SELECT count(*) FROM document_crossrefs x"
+            " WHERE x.to_doc_id IS NULL OR NOT EXISTS (SELECT 1 FROM documents d"
+            " WHERE d.doc_id = x.to_doc_id"
             " AND d.deleted_at IS NULL) OR NOT EXISTS (SELECT 1 FROM documents d"
-            " WHERE d.deployment_id = x.deployment_id AND d.doc_id = x.from_doc_id"
-            " AND d.deleted_at IS NULL))"
+            " WHERE d.doc_id = x.from_doc_id"
+            " AND d.deleted_at IS NULL)"
         ),
     ),
     _Probe(
@@ -249,12 +229,9 @@ _PROBES: Final = (
         ),
         repair="Recompile the page so its citation set matches visible evidence.",
         sql=(
-            "SELECT count(*) FROM knowledge_artifact_evidence e WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="e")
-            + " AND NOT EXISTS (SELECT 1"
-            " FROM v_memory_page_citation_visible visible"
-            " WHERE visible.deployment_id = e.deployment_id"
-            " AND visible.artifact_id = e.artifact_id"
+            "SELECT count(*) FROM knowledge_artifact_evidence e WHERE NOT EXISTS"
+            " (SELECT 1 FROM v_memory_page_citation_visible visible"
+            " WHERE visible.artifact_id = e.artifact_id"
             " AND visible.role = e.role::text"
             " AND visible.target_kind = CASE"
             "   WHEN e.claim_lineage_id IS NOT NULL THEN 'claim'"
@@ -278,12 +255,10 @@ _PROBES: Final = (
             "or retire it. A page that never cited anything was compiled wrongly."
         ),
         sql=(
-            "SELECT count(*) FROM knowledge_artifacts a WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="a")
-            + " AND a.status <> 'tombstoned'"
+            "SELECT count(*) FROM knowledge_artifacts a"
+            " WHERE a.status <> 'tombstoned'"
             " AND NOT EXISTS (SELECT 1 FROM v_memory_page_citation_visible c"
-            " WHERE c.deployment_id = a.deployment_id"
-            " AND c.artifact_id = a.artifact_id)"
+            " WHERE c.artifact_id = a.artifact_id)"
         ),
     ),
     _Probe(
@@ -294,11 +269,9 @@ _PROBES: Final = (
         ),
         repair="Expected after a forget; purge the events with the lineage.",
         sql=(
-            "SELECT count(*) FROM testimony_currency_events e WHERE "
-            + _DEPLOYMENT_FILTER.format(alias="e")
-            + " AND NOT EXISTS (SELECT 1 FROM documents d"
-            " WHERE d.deployment_id = e.deployment_id AND d.doc_id = e.doc_id"
-            " AND d.deleted_at IS NULL)"
+            "SELECT count(*) FROM testimony_currency_events e WHERE NOT EXISTS"
+            " (SELECT 1 FROM documents d"
+            " WHERE d.doc_id = e.doc_id AND d.deleted_at IS NULL)"
         ),
     ),
 )
@@ -307,26 +280,15 @@ _PROBES: Final = (
 QUARANTINE_CATEGORIES: tuple[str, ...] = tuple(probe.category for probe in _PROBES)
 
 
-def orphan_quarantine_report(
-    *, connection: Connection, deployment_id: str | None = None
-) -> QuarantineReport:
-    """Count rows that exist but can never reach the public query space.
-
-    Passing no deployment reports across the whole database, which is the
-    operator view; passing one scopes every probe to that deployment.
-    """
+def orphan_quarantine_report(*, connection: Connection) -> QuarantineReport:
+    """Count rows that exist but can never reach the public query space."""
     categories = tuple(
         QuarantineCategory(
             category=probe.category,
             explanation=probe.explanation,
             repair=probe.repair,
-            row_count=int(
-                connection.execute(
-                    statement=text(probe.sql),
-                    parameters={"deployment_id": deployment_id},
-                ).scalar_one()
-            ),
+            row_count=int(connection.execute(statement=text(probe.sql)).scalar_one()),
         )
         for probe in _PROBES
     )
-    return QuarantineReport(deployment_id=deployment_id, categories=categories)
+    return QuarantineReport(categories=categories)

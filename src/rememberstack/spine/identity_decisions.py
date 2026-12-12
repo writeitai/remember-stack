@@ -74,6 +74,8 @@ def decide_pair(
     naming the merge events to unmerge (:func:`unmerge` then separates
     them). ``merge`` merges the two roots into the older one, retiring the
     effective automatic cannot-links between their closures.
+    ``deployment_id`` reaches only the identity-check slot target and the
+    profile refresh after commit.
     """
     if decision not in ("merge", "keep_apart"):
         raise PairDecisionError(
@@ -88,15 +90,9 @@ def decide_pair(
     with engine.execution_options(
         isolation_level="READ COMMITTED"
     ).begin() as connection:
-        connection.execute(
-            LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
-        )
-        chain_a = _redirect_chain(
-            connection=connection, deployment_id=deployment_id, entity_id=entity_a
-        )
-        chain_b = _redirect_chain(
-            connection=connection, deployment_id=deployment_id, entity_id=entity_b
-        )
+        connection.execute(LOCK_IDENTITY_EXCLUSIVE, {"key": "identity-epoch"})
+        chain_a = _redirect_chain(connection=connection, entity_id=entity_a)
+        chain_b = _redirect_chain(connection=connection, entity_id=entity_b)
         if decision == "merge":
             result, targets = _merge(
                 connection=connection,
@@ -119,10 +115,7 @@ def decide_pair(
             )
         else:
             raise _refuse_one_closure(
-                connection=connection,
-                deployment_id=deployment_id,
-                chain_a=chain_a,
-                chain_b=chain_b,
+                connection=connection, chain_a=chain_a, chain_b=chain_b
             )
     if targets:
         refresh_after_identity_change(
@@ -135,13 +128,9 @@ def decide_pair(
     return result
 
 
-def _redirect_chain(
-    *, connection: Connection, deployment_id: UUID, entity_id: UUID
-) -> tuple[UUID, ...]:
+def _redirect_chain(*, connection: Connection, entity_id: UUID) -> tuple[UUID, ...]:
     """The id's redirect chain up to its active root, or a refusal."""
-    rows = connection.execute(
-        _SELECT_REDIRECT_CHAIN, {"deployment_id": deployment_id, "entity_id": entity_id}
-    ).all()
+    rows = connection.execute(_SELECT_REDIRECT_CHAIN, {"entity_id": entity_id}).all()
     if not rows:
         raise PairDecisionError(
             f"entity {entity_id} does not exist", code="unknown_entity"
@@ -172,33 +161,20 @@ def _merge(
     created = {
         UUID(str(row["entity_id"])): row["created_at"]
         for row in connection.execute(
-            LOCK_MERGE_ENTITIES,
-            {
-                "deployment_id": deployment_id,
-                "entity_ids": [entity_a, entity_b, root_a, root_b],
-            },
+            LOCK_MERGE_ENTITIES, {"entity_ids": [entity_a, entity_b, root_a, root_b]}
         ).mappings()
     }
     survivor = min((root_a, root_b), key=lambda root: (created[root], root.int))
     absorbed = root_b if survivor == root_a else root_a
-    survivor_members = _closure_members(
-        connection=connection, deployment_id=deployment_id, root_id=survivor
-    )
-    absorbed_members = _closure_members(
-        connection=connection, deployment_id=deployment_id, root_id=absorbed
-    )
+    survivor_members = _closure_members(connection=connection, root_id=survivor)
+    absorbed_members = _closure_members(connection=connection, root_id=absorbed)
     all_members = [*survivor_members, *absorbed_members]
     blast_radius = connection.execute(
         BLAST_RADIUS_MANY,
-        {
-            "deployment_id": deployment_id,
-            "set_numbers": [0] * len(all_members),
-            "member_ids": all_members,
-        },
+        {"set_numbers": [0] * len(all_members), "member_ids": all_members},
     ).one_or_none()
     merge_id = apply_merge(
         connection=connection,
-        deployment_id=deployment_id,
         survivor_id=survivor,
         absorbed_id=absorbed,
         trigger_lemmas=[],
@@ -217,7 +193,6 @@ def _merge(
     connection.execute(
         _RETIRE_AUTOMATIC_LINKS,
         {
-            "deployment_id": deployment_id,
             "left_ids": survivor_members,
             "right_ids": absorbed_members,
             "merge_id": merge_id,
@@ -230,9 +205,7 @@ def _merge(
         interval_s=identity_interval_s,
     )
     targets = profile_refresh_targets(
-        connection=connection,
-        deployment_id=deployment_id,
-        entity_ids=(survivor, absorbed),
+        connection=connection, entity_ids=(survivor, absorbed)
     )
     return PairDecisionResult(
         decision="merge", roots=(survivor,), merge_id=merge_id
@@ -251,15 +224,10 @@ def _keep_apart_roots(
 ) -> tuple[PairDecisionResult, tuple[UUID, ...]]:
     """Link the two named ids (not their roots); queue both roots."""
     connection.execute(
-        LOCK_MERGE_ENTITIES,
-        {
-            "deployment_id": deployment_id,
-            "entity_ids": [entity_a, entity_b, root_a, root_b],
-        },
+        LOCK_MERGE_ENTITIES, {"entity_ids": [entity_a, entity_b, root_a, root_b]}
     )
     upsert_explicit_cannot_link_on(
         connection=connection,
-        deployment_id=deployment_id,
         entity_a=entity_a,
         entity_b=entity_b,
         reason=KEEP_APART_REASON,
@@ -276,11 +244,7 @@ def _keep_apart_roots(
 
 
 def _refuse_one_closure(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    chain_a: tuple[UUID, ...],
-    chain_b: tuple[UUID, ...],
+    *, connection: Connection, chain_a: tuple[UUID, ...], chain_b: tuple[UUID, ...]
 ) -> PairDecisionError:
     """The ``already_merged`` refusal of a ``keep_apart`` inside one closure.
 
@@ -301,7 +265,6 @@ def _refuse_one_closure(
         for value in connection.execute(
             _SELECT_PATH_MERGE_IDS,
             {
-                "deployment_id": deployment_id,
                 "children": [child for child, _ in edges],
                 "parents": [parent for _, parent in edges],
             },
@@ -316,15 +279,12 @@ def _refuse_one_closure(
     )
 
 
-def _closure_members(
-    *, connection: Connection, deployment_id: UUID, root_id: UUID
-) -> list[UUID]:
+def _closure_members(*, connection: Connection, root_id: UUID) -> list[UUID]:
     """The root and every entity that redirects into it."""
     return [
         UUID(str(value))
         for value in connection.execute(
-            _SELECT_CLOSURE_MEMBERS,
-            {"deployment_id": deployment_id, "root_id": root_id},
+            _SELECT_CLOSURE_MEMBERS, {"root_id": root_id}
         ).scalars()
     ]
 
@@ -335,15 +295,12 @@ _SELECT_REDIRECT_CHAIN = text(
       SELECT 0, entity.entity_id, entity.status, entity.merged_into,
              ARRAY[entity.entity_id]
       FROM entities entity
-      WHERE entity.deployment_id = :deployment_id
-        AND entity.entity_id = :entity_id
+      WHERE entity.entity_id = :entity_id
       UNION ALL
       SELECT up.depth + 1, parent.entity_id, parent.status, parent.merged_into,
              up.path || parent.entity_id
       FROM up
-      JOIN entities parent
-        ON parent.deployment_id = :deployment_id
-       AND parent.entity_id = up.merged_into
+      JOIN entities parent ON parent.entity_id = up.merged_into
       WHERE up.status = 'merged'
         AND NOT parent.entity_id = ANY(up.path)
     )
@@ -360,8 +317,7 @@ _SELECT_CLOSURE_MEMBERS = text(
       SELECT child.entity_id, members.path || child.entity_id
       FROM members
       JOIN entities child
-        ON child.deployment_id = :deployment_id
-       AND child.merged_into = members.entity_id
+        ON child.merged_into = members.entity_id
        AND child.status = 'merged'
       WHERE NOT child.entity_id = ANY(members.path)
     )
@@ -375,14 +331,12 @@ _SELECT_PATH_MERGE_IDS = text(
     FROM unnest(CAST(:children AS uuid[]), CAST(:parents AS uuid[]))
          WITH ORDINALITY AS edge(child, parent, position)
     JOIN merge_events forward
-      ON forward.deployment_id = :deployment_id
-     AND forward.survivor_id = edge.parent
+      ON forward.survivor_id = edge.parent
      AND forward.absorbed_id = edge.child
      AND forward.reversed_by IS NULL
     WHERE NOT EXISTS (
       SELECT 1 FROM merge_events later
       WHERE later.reversed_by = forward.merge_id
-        AND later.deployment_id = forward.deployment_id
     )
     ORDER BY edge.position, forward.decided_at, forward.merge_id
     """
@@ -397,8 +351,7 @@ _RETIRE_AUTOMATIC_LINKS = text(
     WITH locked AS (
       SELECT x.entity_id_low, x.entity_id_high
       FROM resolution_exclusions x
-      WHERE x.deployment_id = :deployment_id
-        AND x.is_effective
+      WHERE x.is_effective
         AND x.basis IN ('supported_different', 'pair_different')
         AND ((x.entity_id_low = ANY(CAST(:left_ids AS uuid[]))
               AND x.entity_id_high = ANY(CAST(:right_ids AS uuid[])))
@@ -411,8 +364,7 @@ _RETIRE_AUTOMATIC_LINKS = text(
     SET is_effective = false, retired_at = now(),
         retired_by_decision_id = :merge_id
     FROM locked
-    WHERE x.deployment_id = :deployment_id
-      AND x.entity_id_low = locked.entity_id_low
+    WHERE x.entity_id_low = locked.entity_id_low
       AND x.entity_id_high = locked.entity_id_high
     """
 )

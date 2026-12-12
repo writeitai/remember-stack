@@ -68,7 +68,7 @@ class KnowledgePageCompiler(Protocol):
 class KnowledgeRedactionSync(Protocol):
     """The K sync's check of forgets waiting for authored redaction (D159 §3.4)."""
 
-    def sync_redactions(self, *, deployment_id: UUID, worktree: Path) -> None:
+    def sync_redactions(self, *, worktree: Path) -> None:
         """Finish waiting forgets whose listed files no longer cite the document."""
         ...
 
@@ -83,7 +83,6 @@ class KnowledgeRoutingDriver:
     def route_and_mark_stale(
         self,
         *,
-        deployment_id: UUID,
         delta: KnowledgeEvidenceDelta,
         contexts: Mapping[UUID, KnowledgeCompileContext],
         tombstone: bool = False,
@@ -95,25 +94,19 @@ class KnowledgeRoutingDriver:
         is the correctness gate, so a coarse match can never fabricate stale
         state.
         """
-        routed = self._control_plane.route_delta(
-            deployment_id=deployment_id, delta=delta
-        )
+        routed = self._control_plane.route_delta(delta=delta)
         stale = self._control_plane.stale_artifacts(
-            deployment_id=deployment_id, contexts=contexts, artifact_ids=routed
+            contexts=contexts, artifact_ids=routed
         )
         marked = self._control_plane.mark_stale(artifacts=stale)
-        self._control_plane.route_notifications(
-            deployment_id=deployment_id, delta=delta, tombstone=tombstone
-        )
+        self._control_plane.route_notifications(delta=delta, tombstone=tombstone)
         return marked
 
     def mark_all_manifest_drift(
-        self, *, deployment_id: UUID, contexts: Mapping[UUID, KnowledgeCompileContext]
+        self, *, contexts: Mapping[UUID, KnowledgeCompileContext]
     ) -> tuple[UUID, ...]:
         """Catch sidecar, summary, rule, or writer-version drift without an E delta."""
-        stale = self._control_plane.stale_artifacts(
-            deployment_id=deployment_id, contexts=contexts
-        )
+        stale = self._control_plane.stale_artifacts(contexts=contexts)
         return self._control_plane.mark_stale(artifacts=stale)
 
 
@@ -151,7 +144,9 @@ class KnowledgeCommitDriver:
         """Recover prior work, compile stale pages, publish once, then finalize.
 
         The sync step (pull, authored pages, the forget redaction check) runs
-        whether or not the facts layer compiles anything.
+        whether or not the facts layer compiles anything. ``deployment_id``
+        names the session-held K commit lease (``k-commit:<id>``, D182) and the
+        cycle's log records.
         """
         temporary = TemporaryDirectory(prefix="rememberstack-k-cycle-")
         try:
@@ -171,9 +166,7 @@ class KnowledgeCommitDriver:
             # filename from that failure into a second exception.
             try:
                 if (worktree / ".git").is_dir():
-                    self._redactions.sync_redactions(
-                        deployment_id=deployment_id, worktree=worktree
-                    )
+                    self._redactions.sync_redactions(worktree=worktree)
             except Exception as error:  # noqa: BLE001 — preserve the cycle failure
                 if failure is None:
                     raise
@@ -216,43 +209,29 @@ class KnowledgeCommitDriver:
         with self._control_plane.commit_lease(deployment_id=deployment_id):
             checkout = self._git_remote.checkout(destination=worktree)
             recovered = self._recover_pending_cycles(
-                deployment_id=deployment_id,
-                worktree=worktree,
-                git_revision=checkout.root,
+                worktree=worktree, git_revision=checkout.root
             )
             authored = self._authored.sync_checkout(
-                deployment_id=deployment_id,
-                worktree=worktree,
-                git_revision=checkout.root,
+                worktree=worktree, git_revision=checkout.root
             )
             self._control_plane.materialize_due_dispatches(
-                deployment_id=deployment_id, component_version=KNOWLEDGE_DRIVER_VERSION
+                component_version=KNOWLEDGE_DRIVER_VERSION
             )
-            pending_decisions = self._control_plane.pending_plan_decisions(
-                deployment_id=deployment_id
-            )
+            pending_decisions = self._control_plane.pending_plan_decisions()
             plan_files_changed = _reconcile_plan_files(
                 decisions=pending_decisions, worktree=worktree
             )
-            quarantined = self._quarantine_compiled_drift(
-                deployment_id=deployment_id, worktree=worktree
-            )
-            artifacts = self._control_plane.compile_artifacts(
-                deployment_id=deployment_id
-            )
+            quarantined = self._quarantine_compiled_drift(worktree=worktree)
+            artifacts = self._control_plane.compile_artifacts()
             schedule = knowledge_compile_order(artifacts=artifacts)
             if not schedule:
                 revision = checkout.root
                 # A pending decision may change a page's kind: publishing
                 # moves it between the snapshot and the branch.
                 if plan_files_changed or pending_decisions:
-                    revision = self._publish(
-                        deployment_id=deployment_id, worktree=worktree
-                    ).root
+                    revision = self._publish(worktree=worktree).root
                 stamped = self._control_plane.stamp_ready_plan_decisions(
-                    deployment_id=deployment_id,
-                    git_commit=revision,
-                    present_paths=_present_paths(worktree=worktree),
+                    git_commit=revision, present_paths=_present_paths(worktree=worktree)
                 )
                 return KnowledgeCommitCycleResult(
                     checkout_revision=checkout.root,
@@ -266,9 +245,7 @@ class KnowledgeCommitDriver:
                     synced_authored_artifact_ids=authored.synced_artifact_ids,
                     authored_lint_flag_artifact_ids=(authored.lint_flag_artifact_ids),
                 )
-            known_paths = self._control_plane.artifact_git_paths(
-                deployment_id=deployment_id
-            )
+            known_paths = self._control_plane.artifact_git_paths()
 
         compiled = self._compile_schedule(
             artifacts=artifacts,
@@ -288,12 +265,11 @@ class KnowledgeCommitDriver:
             self._control_plane.record_pending_compilations(
                 cycle_id=cycle_id, compilations=compilations
             )
-            published = self._publish(deployment_id=deployment_id, worktree=worktree)
+            published = self._publish(worktree=worktree)
             self._control_plane.commit_compilations(
                 compilations=compilations, git_commit=published.root
             )
             stamped = self._control_plane.stamp_ready_plan_decisions(
-                deployment_id=deployment_id,
                 git_commit=published.root,
                 present_paths=_present_paths(worktree=worktree),
             )
@@ -311,23 +287,17 @@ class KnowledgeCommitDriver:
             authored_lint_flag_artifact_ids=authored.lint_flag_artifact_ids,
         )
 
-    def _publish(self, *, deployment_id: UUID, worktree: Path) -> KRevision:
+    def _publish(self, *, worktree: Path) -> KRevision:
         """Publish the checkout: compiled pages as the snapshot, the rest as history."""
         return self._git_remote.publish(
             worktree=worktree,
-            compiled=compiled_paths(
-                control_plane=self._control_plane, deployment_id=deployment_id
-            ),
+            compiled=compiled_paths(control_plane=self._control_plane),
         )
 
-    def _quarantine_compiled_drift(
-        self, *, deployment_id: UUID, worktree: Path
-    ) -> tuple[UUID, ...]:
+    def _quarantine_compiled_drift(self, *, worktree: Path) -> tuple[UUID, ...]:
         """Preserve direct compiled-body changes before scheduling any compiler."""
         quarantined: list[UUID] = []
-        for state in self._control_plane.compiled_content_states(
-            deployment_id=deployment_id
-        ):
+        for state in self._control_plane.compiled_content_states():
             target = _worktree_target(worktree=worktree, git_path=state.git_path)
             if target.is_file():
                 try:
@@ -357,17 +327,15 @@ class KnowledgeCommitDriver:
         return tuple(quarantined)
 
     def _recover_pending_cycles(
-        self, *, deployment_id: UUID, worktree: Path, git_revision: str
+        self, *, worktree: Path, git_revision: str
     ) -> tuple[UUID, ...]:
         """Finalize cycles present at HEAD and abandon those never published."""
         artifacts = {
             artifact.artifact_id: artifact
-            for artifact in self._control_plane.compile_artifacts(
-                deployment_id=deployment_id
-            )
+            for artifact in self._control_plane.compile_artifacts()
         }
         recovered: list[UUID] = []
-        for cycle in self._control_plane.pending_cycles(deployment_id=deployment_id):
+        for cycle in self._control_plane.pending_cycles():
             if _pending_cycle_matches_worktree(
                 cycle=cycle, artifacts=artifacts, worktree=worktree
             ):
@@ -377,7 +345,6 @@ class KnowledgeCommitDriver:
                 recovered.append(cycle.cycle_id)
             else:
                 self._control_plane.fail_pending_cycle(
-                    deployment_id=deployment_id,
                     cycle_id=cycle.cycle_id,
                     failure="remote HEAD does not contain the pending cycle output",
                 )
@@ -524,8 +491,7 @@ class KnowledgeCommitDriver:
                 exclusions=exclusions,
             )
             self._control_plane.validate_citations(
-                deployment_id=artifact.deployment_id,
-                citations=output.compilation.citations,
+                citations=output.compilation.citations
             )
         except Exception as error:
             compilation = output.compilation
@@ -534,7 +500,6 @@ class KnowledgeCommitDriver:
                 self._control_plane.record_failed_compilation(
                     failure=KnowledgeCompilationFailure(
                         compilation_id=compilation.compilation_id,
-                        deployment_id=compilation.deployment_id,
                         artifact_id=compilation.artifact_id,
                         inputs_hash=compilation.inputs_hash,
                         candidate_count=compilation.candidate_count,
@@ -586,7 +551,6 @@ class KnowledgeCommitDriver:
                 self._control_plane.record_failed_compilation(
                     failure=KnowledgeCompilationFailure(
                         compilation_id=compilation.compilation_id,
-                        deployment_id=compilation.deployment_id,
                         artifact_id=compilation.artifact_id,
                         inputs_hash=compilation.inputs_hash,
                         candidate_count=compilation.candidate_count,

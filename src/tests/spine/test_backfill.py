@@ -27,6 +27,7 @@ from rememberstack.spine import WorkLedger
 from rememberstack.spine import WorkLedgerSettings
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("71000000-0000-0000-0000-000000000001")
@@ -59,7 +60,7 @@ def database_engine() -> Iterator[Engine]:
 def bootstrapped_deployment(database_engine: Engine) -> None:
     """Give each proof a fresh deployment and empty work ledger."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -82,7 +83,6 @@ def ledger(database_engine: Engine) -> WorkLedger:
 def _prior_work(*, target_id: UUID) -> EnqueueWork:
     """One completed old-version target eligible for a version bump."""
     return EnqueueWork(
-        deployment_id=_DEPLOYMENT_ID,
         target_kind=ProcessingTarget.DOCUMENT_VERSION,
         target_id=target_id,
         stage=PipelineStage.EXTRACT_CLAIMS,
@@ -99,9 +99,7 @@ def _complete_prior_work(*, ledger: WorkLedger, target_ids: tuple[UUID, ...]) ->
         ledger.enqueue(work=_prior_work(target_id=target_id))
     for _ in target_ids:
         claimed = ledger.claim_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.EXTRACT_CLAIMS,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
         )
         assert isinstance(claimed, ClaimedWork)
         ledger.complete(processing_id=claimed.processing_id, attempt=claimed.attempt)
@@ -117,9 +115,7 @@ def test_version_bump_is_bounded_resumable_and_cannot_starve_steady_work(
         engine=database_engine, settings=BackfillSeederSettings(batch_size=2)
     )
     request = BackfillSeedRequest(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        component_version=_NEW_VERSION,
+        stage=PipelineStage.EXTRACT_CLAIMS, component_version=_NEW_VERSION
     )
 
     first = seeder.seed_batch(request=request)
@@ -147,15 +143,10 @@ def test_version_bump_is_bounded_resumable_and_cannot_starve_steady_work(
                 text(
                     "SELECT target_id, lane::text AS lane, payload"
                     " FROM processing_state"
-                    " WHERE deployment_id = :deployment_id"
-                    " AND stage = :stage AND component_version = :version"
+                    " WHERE stage = :stage AND component_version = :version"
                     " ORDER BY target_id"
                 ),
-                {
-                    "deployment_id": _DEPLOYMENT_ID,
-                    "stage": PipelineStage.EXTRACT_CLAIMS.value,
-                    "version": _NEW_VERSION,
-                },
+                {"stage": PipelineStage.EXTRACT_CLAIMS.value, "version": _NEW_VERSION},
             )
             .mappings()
             .all()
@@ -174,16 +165,12 @@ def test_version_bump_is_bounded_resumable_and_cannot_starve_steady_work(
     # Separate route claims are the structural priority rule: backfill volume
     # cannot make a steady claim wait behind it.
     claimed_live = ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
     assert isinstance(claimed_live, ClaimedWork)
     assert claimed_live.target_id == target_ids[3]
     claimed_backfill = ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.BACKFILL,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.BACKFILL
     )
     assert isinstance(claimed_backfill, ClaimedWork)
     assert claimed_backfill.target_id in target_ids[:3]
@@ -197,7 +184,6 @@ def test_unlaned_stage_cannot_be_seeded_as_backfill(database_engine: Engine) -> 
     with pytest.raises(LaneRouteError):
         seeder.seed_batch(
             request=BackfillSeedRequest(
-                deployment_id=_DEPLOYMENT_ID,
                 stage=PipelineStage.COMPILE_KNOWLEDGE,
                 component_version="knowledge-writer-next",
             )

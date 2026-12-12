@@ -309,8 +309,9 @@ class CascadeResolver:
         candidate membership for the ordinary cascade
         (D151/D171). With a recognition ``coordinate`` both transactions first
         return any already-committed decision for the reference (§3.3.4).
+        ``deployment_id`` only seeds that reference's deterministic mention id.
         """
-        self._ensure_registered(deployment_id=deployment_id)
+        self._ensure_registered()
         lemma = normalized_lemma(surface=reference.name)
         mention_id = (
             recognition_mention_id(
@@ -323,21 +324,15 @@ class CascadeResolver:
         )
         for attempt in range(1, RESOLUTION_MAX_ATTEMPTS + 1):
             with self._resolution_transaction(
-                deployment_id=deployment_id, doc_id=claim.doc_id, lemma=lemma
+                doc_id=claim.doc_id, lemma=lemma
             ) as connection:
                 committed = self._committed(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    mention_id=mention_id,
-                    coordinate=coordinate,
+                    connection=connection, mention_id=mention_id, coordinate=coordinate
                 )
                 if committed is not None:
                     return committed
                 pair = self._document_pair(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    doc_id=claim.doc_id,
-                    lemma=lemma,
+                    connection=connection, doc_id=claim.doc_id, lemma=lemma
                 )
                 if len(pair.entities) == 1 and not pair.separated:
                     entity = pair.entities[0]
@@ -345,7 +340,6 @@ class CascadeResolver:
                         connection=connection,
                         decision_id=uuid4(),
                         mention_id=mention_id,
-                        deployment_id=deployment_id,
                         reference=reference,
                         claim=claim,
                         lemma=lemma,
@@ -366,10 +360,7 @@ class CascadeResolver:
                 if several:
                     default = pair.default
                     candidates = self._document_candidates(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        pair=pair,
-                        default_id=default.entity_id,
+                        connection=connection, pair=pair, default_id=default.entity_id
                     )
                     if not any(
                         state.candidate.has_profile_evidence
@@ -378,7 +369,6 @@ class CascadeResolver:
                         return self._record_document_default(
                             connection=connection,
                             mention_id=mention_id,
-                            deployment_id=deployment_id,
                             reference=reference,
                             claim=claim,
                             lemma=lemma,
@@ -389,7 +379,7 @@ class CascadeResolver:
                         )
                 else:
                     candidates = self._candidate_snapshot(
-                        connection=connection, deployment_id=deployment_id, lemma=lemma
+                        connection=connection, lemma=lemma
                     )
                     if not any(
                         state.candidate.has_profile_evidence
@@ -404,7 +394,6 @@ class CascadeResolver:
                             connection=connection,
                             decision_id=uuid4(),
                             mention_id=mention_id,
-                            deployment_id=deployment_id,
                             reference=reference,
                             claim=claim,
                             lemma=lemma,
@@ -421,7 +410,6 @@ class CascadeResolver:
                     candidates=candidates, document_pair=pair
                 )
             outcome = self._decide(
-                deployment_id=deployment_id,
                 reference=reference,
                 claim=claim,
                 snapshot=snapshot.candidates,
@@ -429,21 +417,15 @@ class CascadeResolver:
                 call_key=f"{call_key}:optimistic:{attempt}",
             )
             with self._resolution_transaction(
-                deployment_id=deployment_id, doc_id=claim.doc_id, lemma=lemma
+                doc_id=claim.doc_id, lemma=lemma
             ) as connection:
                 committed = self._committed(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    mention_id=mention_id,
-                    coordinate=coordinate,
+                    connection=connection, mention_id=mention_id, coordinate=coordinate
                 )
                 if committed is not None:
                     return committed
                 current_pair = self._document_pair(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    doc_id=claim.doc_id,
-                    lemma=lemma,
+                    connection=connection, doc_id=claim.doc_id, lemma=lemma
                 )
                 if (
                     current_pair.generation != pair.generation
@@ -461,8 +443,7 @@ class CascadeResolver:
                     canonical_id = selected_id
                     if not several:
                         canonical_id = connection.execute(
-                            _ACTIVE_CANONICAL_ENTITY,
-                            {"deployment_id": deployment_id, "entity_id": selected_id},
+                            _ACTIVE_CANONICAL_ENTITY, {"entity_id": selected_id}
                         ).scalar_one_or_none()
                         if canonical_id is None:
                             continue
@@ -470,7 +451,6 @@ class CascadeResolver:
                         connection=connection,
                         decision_id=uuid4(),
                         mention_id=mention_id,
-                        deployment_id=deployment_id,
                         reference=reference,
                         claim=claim,
                         lemma=lemma,
@@ -489,7 +469,6 @@ class CascadeResolver:
                     return self._record_document_default(
                         connection=connection,
                         mention_id=mention_id,
-                        deployment_id=deployment_id,
                         reference=reference,
                         claim=claim,
                         lemma=lemma,
@@ -497,17 +476,13 @@ class CascadeResolver:
                         features={**decision_features, "model_basis": outcome.basis},
                     )
                 if not self._candidate_membership_unchanged(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    lemma=lemma,
-                    snapshot=snapshot.candidates,
+                    connection=connection, lemma=lemma, snapshot=snapshot.candidates
                 ):
                     continue
                 return self._mint(
                     connection=connection,
                     decision_id=uuid4(),
                     mention_id=mention_id,
-                    deployment_id=deployment_id,
                     reference=reference,
                     claim=claim,
                     lemma=lemma,
@@ -529,7 +504,7 @@ class CascadeResolver:
 
     @contextmanager
     def _resolution_transaction(
-        self, *, deployment_id: UUID, doc_id: UUID, lemma: str
+        self, *, doc_id: UUID, lemma: str
     ) -> Iterator[Connection]:
         """Fence source deletion/forget and identity changes in global lock order.
 
@@ -545,21 +520,18 @@ class CascadeResolver:
             connection.begin(),
         ):
             present = connection.execute(
-                _LIVE_SOURCE, {"deployment_id": deployment_id, "doc_id": doc_id}
+                _LIVE_SOURCE, {"doc_id": doc_id}
             ).scalar_one_or_none()
             if present is None:
                 raise LookupError("resolution source is deleted or missing")
-            connection.execute(
-                _LOCK_IDENTITY_SHARED, {"key": f"{deployment_id}:identity-epoch"}
-            )
-            connection.execute(_LOCK_LEMMA, {"key": f"{deployment_id}:lemma:{lemma}"})
+            connection.execute(_LOCK_IDENTITY_SHARED, {"key": "identity-epoch"})
+            connection.execute(_LOCK_LEMMA, {"key": f"lemma:{lemma}"})
             yield connection
 
     def _committed(
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         mention_id: UUID | None,
         coordinate: RecognitionCoordinate | None,
     ) -> ResolvedEntity | None:
@@ -573,11 +545,7 @@ class CascadeResolver:
         row = (
             connection.execute(
                 _COMMITTED_DECISION,
-                {
-                    "deployment_id": deployment_id,
-                    "mention_id": mention_id,
-                    "normalized_at": coordinate.normalized_at,
-                },
+                {"mention_id": mention_id, "normalized_at": coordinate.normalized_at},
             )
             .mappings()
             .first()
@@ -591,16 +559,10 @@ class CascadeResolver:
         )
 
     def _candidate_membership_unchanged(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        lemma: str,
-        snapshot: _CandidateSnapshot,
+        self, *, connection: Connection, lemma: str, snapshot: _CandidateSnapshot
     ) -> bool:
         """Check the ordinary cascade's bounded candidate IDs before minting."""
         parameters = {
-            "deployment_id": deployment_id,
             "lemma": lemma,
             "floor": self._config.trigram_floor,
             "limit": self._config.blocking_limit + 1,
@@ -617,14 +579,13 @@ class CascadeResolver:
         return current_ids == previous_ids
 
     def _document_pair(
-        self, *, connection: Connection, deployment_id: UUID, doc_id: UUID, lemma: str
+        self, *, connection: Connection, doc_id: UUID, lemma: str
     ) -> _DocumentPair:
         """Read all counted live roots, then check explicit separation for a sole root."""
         rows = tuple(
             connection.execute(
                 _DOCUMENT_PAIR_ENTITIES,
                 {
-                    "deployment_id": deployment_id,
                     "doc_id": doc_id,
                     "lemma": lemma,
                     "contract": DOCUMENT_BINDING_GENERATION,
@@ -656,7 +617,6 @@ class CascadeResolver:
                 connection.execute(
                     _EXPLICITLY_SEPARATED,
                     {
-                        "deployment_id": deployment_id,
                         "doc_id": doc_id,
                         "lemma": lemma,
                         "anchored": entities[0].entity_id,
@@ -667,7 +627,7 @@ class CascadeResolver:
             generation=generation, entities=entities, separated=separated
         )
 
-    def _ensure_registered(self, *, deployment_id: UUID) -> None:
+    def _ensure_registered(self) -> None:
         """Verify the in-force config IS the registered resolver version.
 
         Registers on first use; a version whose stored definition differs
@@ -676,9 +636,7 @@ class CascadeResolver:
         """
         if self._registered:
             return
-        seed_resolver_version(
-            engine=self._engine, deployment_id=deployment_id, config=self._config
-        )
+        seed_resolver_version(engine=self._engine, config=self._config)
         self._registered = True
 
     def judge_pair(
@@ -776,40 +734,27 @@ class CascadeResolver:
         )
 
     def _candidate_snapshot(
-        self, *, connection: Connection, deployment_id: UUID, lemma: str
+        self, *, connection: Connection, lemma: str
     ) -> _CandidateSnapshot:
         """Load the exact tier when non-empty, otherwise the loose blockers."""
-        exact = self._exact_snapshot(
-            connection=connection, deployment_id=deployment_id, lemma=lemma
-        )
+        exact = self._exact_snapshot(connection=connection, lemma=lemma)
         if exact.states:
             return exact
-        return self._blocked_snapshot(
-            connection=connection, deployment_id=deployment_id, lemma=lemma
-        )
+        return self._blocked_snapshot(connection=connection, lemma=lemma)
 
     def _document_candidates(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        pair: _DocumentPair,
-        default_id: UUID,
+        self, *, connection: Connection, pair: _DocumentPair, default_id: UUID
     ) -> _CandidateSnapshot:
         """Load the pair's evidence before bounding it by default, evidence and id."""
         rows = (
             connection.execute(
-                _DOCUMENT_PAIR_CANDIDATES,
-                {"deployment_id": deployment_id, "entity_ids": list(pair.entity_ids)},
+                _DOCUMENT_PAIR_CANDIDATES, {"entity_ids": list(pair.entity_ids)}
             )
             .mappings()
             .all()
         )
         snapshot = self._snapshot_from_rows(
-            connection=connection,
-            deployment_id=deployment_id,
-            rows=rows,
-            search_complete=True,
+            connection=connection, rows=rows, search_complete=True
         )
         ordered = sorted(
             snapshot.states,
@@ -825,37 +770,31 @@ class CascadeResolver:
         )
 
     def _exact_snapshot(
-        self, *, connection: Connection, deployment_id: UUID, lemma: str
+        self, *, connection: Connection, lemma: str
     ) -> _CandidateSnapshot:
         """Load a bounded exact tier and say whether its result was truncated."""
         rows = (
             connection.execute(
                 _T0_CANDIDATES,
-                {
-                    "deployment_id": deployment_id,
-                    "lemma": lemma,
-                    "limit": self._config.blocking_limit + 1,
-                },
+                {"lemma": lemma, "limit": self._config.blocking_limit + 1},
             )
             .mappings()
             .all()
         )
         return self._snapshot_from_rows(
             connection=connection,
-            deployment_id=deployment_id,
             rows=rows[: self._config.blocking_limit],
             search_complete=len(rows) <= self._config.blocking_limit,
         )
 
     def _blocked_snapshot(
-        self, *, connection: Connection, deployment_id: UUID, lemma: str
+        self, *, connection: Connection, lemma: str
     ) -> _CandidateSnapshot:
         """Load loose blockers and report limit truncation without overclaiming recall."""
         rows = (
             connection.execute(
                 _T1_T2_BLOCK,
                 {
-                    "deployment_id": deployment_id,
                     "lemma": lemma,
                     "floor": self._config.trigram_floor,
                     "limit": self._config.blocking_limit + 1,
@@ -866,7 +805,6 @@ class CascadeResolver:
         )
         return self._snapshot_from_rows(
             connection=connection,
-            deployment_id=deployment_id,
             rows=rows[: self._config.blocking_limit],
             search_complete=len(rows) <= self._config.blocking_limit,
         )
@@ -875,14 +813,13 @@ class CascadeResolver:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         rows: Sequence[RowMapping],
         search_complete: bool,
     ) -> _CandidateSnapshot:
         """Attach current profile evidence and aliases to the supplied rows."""
         entity_ids = tuple(row["entity_id"] for row in rows)
         profiles = load_entity_profile_evidence_many(
-            connection=connection, deployment_id=deployment_id, entity_ids=entity_ids
+            connection=connection, entity_ids=entity_ids
         )
         aliases_by_entity: dict[UUID, list[str]] = {
             entity_id: [] for entity_id in entity_ids
@@ -891,7 +828,6 @@ class CascadeResolver:
             for alias_row in connection.execute(
                 _CANDIDATE_ALIASES,
                 {
-                    "deployment_id": deployment_id,
                     "entity_ids": list(entity_ids),
                     # the canonical name may be one; T4 shows the others
                     "limit": ALIASES_PER_CANDIDATE + 1,
@@ -941,7 +877,6 @@ class CascadeResolver:
     def _decide(
         self,
         *,
-        deployment_id: UUID,
         reference: EntityRef,
         claim: ClaimForNormalization,
         snapshot: _CandidateSnapshot,
@@ -951,7 +886,6 @@ class CascadeResolver:
         """Rank candidates by T3 and decide with one Jev T4 call."""
         candidates = snapshot.candidates
         scored = self._t3_scores(
-            deployment_id=deployment_id,
             reference=reference,
             claim=claim,
             states=snapshot.states,
@@ -983,7 +917,6 @@ class CascadeResolver:
         with self._engine.connect() as connection:
             mention_source, sources = recognition_sources(
                 connection=connection,
-                deployment_id=deployment_id,
                 mention_claim_id=claim.claim_id,
                 salient={
                     state.candidate.entity_id: state.salient_rows
@@ -1015,7 +948,6 @@ class CascadeResolver:
     def _t3_scores(
         self,
         *,
-        deployment_id: UUID,
         reference: EntityRef,
         claim: ClaimForNormalization,
         states: tuple[_CandidateState, ...],
@@ -1041,7 +973,6 @@ class CascadeResolver:
                 for row in connection.execute(
                     _ENTITY_VECTOR_SCORES,
                     {
-                        "deployment_id": deployment_id,
                         "entity_ids": [state.candidate.entity_id for state in states],
                         "embedding_model": self._embedding_model,
                         "input_policy": ENTITY_INPUT_POLICY,
@@ -1189,7 +1120,6 @@ class CascadeResolver:
         *,
         connection: Connection,
         mention_id: UUID | None,
-        deployment_id: UUID,
         reference: EntityRef,
         claim: ClaimForNormalization,
         lemma: str,
@@ -1201,7 +1131,6 @@ class CascadeResolver:
             connection=connection,
             decision_id=uuid4(),
             mention_id=mention_id,
-            deployment_id=deployment_id,
             reference=reference,
             claim=claim,
             lemma=lemma,
@@ -1222,7 +1151,6 @@ class CascadeResolver:
         connection: Connection,
         decision_id: UUID,
         mention_id: UUID | None,
-        deployment_id: UUID,
         reference: EntityRef,
         claim: ClaimForNormalization,
         lemma: str,
@@ -1236,7 +1164,6 @@ class CascadeResolver:
             _INSERT_ENTITY,
             {
                 "entity_id": entity_id,
-                "deployment_id": deployment_id,
                 "canonical_name": reference.name,
                 "normalized_name": lemma,
             },
@@ -1245,7 +1172,6 @@ class CascadeResolver:
             connection=connection,
             decision_id=decision_id,
             mention_id=mention_id,
-            deployment_id=deployment_id,
             reference=reference,
             claim=claim,
             lemma=lemma,
@@ -1262,7 +1188,6 @@ class CascadeResolver:
         connection: Connection,
         decision_id: UUID,
         mention_id: UUID | None,
-        deployment_id: UUID,
         reference: EntityRef,
         claim: ClaimForNormalization,
         lemma: str,
@@ -1289,7 +1214,6 @@ class CascadeResolver:
             _INSERT_MENTION,
             {
                 "mention_id": mention_id,
-                "deployment_id": deployment_id,
                 "surface_form": surface,
                 "lemma": surface_lemma,
                 "canonical_name_form": reference.name,
@@ -1300,7 +1224,6 @@ class CascadeResolver:
         )
         self._upsert_alias(
             connection=connection,
-            deployment_id=deployment_id,
             entity_id=entity_id,
             alias_text=reference.name,
             lemma=lemma,
@@ -1309,7 +1232,6 @@ class CascadeResolver:
         if source_text is not None:
             self._upsert_alias(
                 connection=connection,
-                deployment_id=deployment_id,
                 entity_id=entity_id,
                 alias_text=source_text,
                 lemma=normalized_lemma(surface=source_text),
@@ -1319,7 +1241,6 @@ class CascadeResolver:
             _INSERT_DECISION,
             {
                 "decision_id": decision_id,
-                "deployment_id": deployment_id,
                 "mention_id": mention_id,
                 "entity_id": entity_id,
                 "method": method,
@@ -1337,8 +1258,7 @@ class CascadeResolver:
             },
         )
         connection.execute(  # keep the blast-radius input warm (registries §6)
-            _BUMP_MENTION_COUNT,
-            {"deployment_id": deployment_id, "entity_id": entity_id},
+            _BUMP_MENTION_COUNT, {"entity_id": entity_id}
         )
         return ResolvedEntity(
             entity_id=entity_id, created=created, decision_id=decision_id
@@ -1348,7 +1268,6 @@ class CascadeResolver:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         entity_id: UUID,
         alias_text: str,
         lemma: str,
@@ -1359,7 +1278,6 @@ class CascadeResolver:
             _UPSERT_ALIAS,
             {
                 "alias_id": uuid4(),
-                "deployment_id": deployment_id,
                 "entity_id": entity_id,
                 "alias_text": alias_text,
                 "lemma": lemma,
@@ -1441,9 +1359,7 @@ def _classified_jev_failure(
     )
 
 
-def seed_resolver_version(
-    *, engine: Engine, deployment_id: UUID, config: ResolverConfig
-) -> None:
+def seed_resolver_version(*, engine: Engine, config: ResolverConfig) -> None:
     """Register the cascade configuration once (immutable per version, D22).
 
     Re-seeding an identical definition is a no-op; a DIFFERENT definition
@@ -1451,11 +1367,7 @@ def seed_resolver_version(
     a new version. Thresholds are starting points until curves exist.
     """
     definition = _config_definition(config=config)
-    stored = _stored_config(
-        engine=engine,
-        deployment_id=deployment_id,
-        resolver_version=config.resolver_version,
-    )
+    stored = _stored_config(engine=engine, resolver_version=config.resolver_version)
     if stored is not None:
         if stored != definition:
             raise ResolverVersionConflictError(
@@ -1466,23 +1378,18 @@ def seed_resolver_version(
     with engine.begin() as connection:
         connection.execute(
             _SEED_RESOLVER_VERSION,
-            {
-                "deployment_id": deployment_id,
-                "resolver_version": config.resolver_version,
-                **definition,
-            },
+            {"resolver_version": config.resolver_version, **definition},
         )
 
 
 def _stored_config(
-    *, engine: Engine, deployment_id: UUID, resolver_version: str
+    *, engine: Engine, resolver_version: str
 ) -> dict[str, object] | None:
     """The registered definition for a version, or None if unregistered."""
     with engine.connect() as connection:
         row = (
             connection.execute(
-                _SELECT_RESOLVER_VERSION,
-                {"deployment_id": deployment_id, "resolver_version": resolver_version},
+                _SELECT_RESOLVER_VERSION, {"resolver_version": resolver_version}
             )
             .mappings()
             .one_or_none()
@@ -1607,7 +1514,7 @@ _LOCK_IDENTITY_SHARED = text(
 _LIVE_SOURCE = text(
     """
     SELECT doc_id FROM documents
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
       AND deleted_at IS NULL
     FOR SHARE
     """
@@ -1617,8 +1524,7 @@ _COMMITTED_DECISION = text(
     """
     SELECT decision_id, entity_id, is_new_entity
     FROM resolution_decisions
-    WHERE deployment_id = :deployment_id
-      AND mention_id = :mention_id
+    WHERE mention_id = :mention_id
       AND superseded_by IS NULL
       AND decided_at >= :normalized_at
     ORDER BY decided_at DESC, decision_id
@@ -1635,13 +1541,12 @@ _ACTIVE_CANONICAL_ENTITY = text(
     WITH RECURSIVE chain AS (
       SELECT entity_id, merged_into, status, ARRAY[entity_id] AS path
       FROM entities
-      WHERE deployment_id = :deployment_id AND entity_id = :entity_id
+      WHERE entity_id = :entity_id
       UNION ALL
       SELECT entity.entity_id, entity.merged_into, entity.status,
              chain.path || entity.entity_id
       FROM entities entity JOIN chain ON entity.entity_id = chain.merged_into
-      WHERE entity.deployment_id = :deployment_id
-        AND chain.status = 'merged' AND NOT entity.entity_id = ANY(chain.path)
+      WHERE chain.status = 'merged' AND NOT entity.entity_id = ANY(chain.path)
     )
     SELECT entity_id FROM chain WHERE status = 'active' AND merged_into IS NULL
     """
@@ -1652,14 +1557,12 @@ _DOCUMENT_PAIR_ENTITIES: Final = text(
     WITH RECURSIVE deployment AS MATERIALIZED (
       SELECT document_binding_generation
       FROM deployments
-      WHERE deployment_id = :deployment_id
     ), counted_bindings AS MATERIALIZED (
       SELECT binding.entity_id, binding.anchor_decision_id, binding.anchor_decided_at
       FROM document_entity_bindings binding
       JOIN deployment
         ON deployment.document_binding_generation = :contract
-      WHERE binding.deployment_id = :deployment_id
-        AND binding.doc_id = :doc_id
+      WHERE binding.doc_id = :doc_id
         AND binding.canonical_lemma = :lemma
         AND binding.recorded_contract = ANY(CAST(:counted AS text[]))
     ), chain AS (
@@ -1668,14 +1571,12 @@ _DOCUMENT_PAIR_ENTITIES: Final = text(
              ARRAY[entity.entity_id] AS path
       FROM counted_bindings binding
       JOIN entities entity
-        ON entity.deployment_id = :deployment_id
-       AND entity.entity_id = binding.entity_id
+        ON entity.entity_id = binding.entity_id
       UNION ALL
       SELECT chain.bound_entity_id, entity.entity_id, entity.merged_into,
              entity.status, chain.path || entity.entity_id
       FROM entities entity JOIN chain ON entity.entity_id = chain.merged_into
-      WHERE entity.deployment_id = :deployment_id
-        AND chain.status = 'merged' AND NOT entity.entity_id = ANY(chain.path)
+      WHERE chain.status = 'merged' AND NOT entity.entity_id = ANY(chain.path)
     ), pair_entities AS (
       SELECT DISTINCT ON (chain.entity_id)
              chain.entity_id, source.decision_id AS anchor_decision_id,
@@ -1684,8 +1585,7 @@ _DOCUMENT_PAIR_ENTITIES: Final = text(
       FROM chain
       JOIN counted_bindings binding ON binding.entity_id = chain.bound_entity_id
       LEFT JOIN resolution_decisions source
-        ON source.deployment_id = :deployment_id
-       AND source.decision_id = binding.anchor_decision_id
+        ON source.decision_id = binding.anchor_decision_id
        AND source.decided_at = binding.anchor_decided_at
        AND source.superseded_by IS NULL
        AND source.decided_by = 'auto'
@@ -1698,10 +1598,8 @@ _DOCUMENT_PAIR_ENTITIES: Final = text(
          SELECT 1
          FROM mentions mention
          JOIN claims cl
-           ON cl.deployment_id = mention.deployment_id
-          AND cl.claim_id = mention.claim_id
-         WHERE mention.deployment_id = source.deployment_id
-           AND mention.mention_id = source.mention_id
+           ON cl.claim_id = mention.claim_id
+         WHERE mention.mention_id = source.mention_id
            AND {LIVE_CARRIAGE_SQL}
        )
       WHERE chain.status = 'active' AND chain.merged_into IS NULL
@@ -1726,8 +1624,7 @@ _EXPLICITLY_SEPARATED = text(
     WITH RECURSIVE others AS MATERIALIZED (
       SELECT DISTINCT binding.entity_id
       FROM document_entity_bindings binding
-      WHERE binding.deployment_id = :deployment_id
-        AND binding.doc_id = :doc_id
+      WHERE binding.doc_id = :doc_id
         AND binding.canonical_lemma = :lemma
         AND binding.entity_id <> :anchored
     ), up(entity_id, merged_into, status, path) AS (   -- each one's live root
@@ -1735,15 +1632,13 @@ _EXPLICITLY_SEPARATED = text(
              ARRAY[entity.entity_id]
       FROM others
       JOIN entities entity
-        ON entity.deployment_id = :deployment_id
-       AND entity.entity_id = others.entity_id
+        ON entity.entity_id = others.entity_id
       UNION ALL
       SELECT entity.entity_id, entity.merged_into, entity.status,
              up.path || entity.entity_id
       FROM up
       JOIN entities entity
-        ON entity.deployment_id = :deployment_id
-       AND entity.entity_id = up.merged_into
+        ON entity.entity_id = up.merged_into
       WHERE up.status = 'merged' AND NOT entity.entity_id = ANY(up.path)
     ), other_roots AS MATERIALIZED (
       SELECT DISTINCT entity_id AS root_id
@@ -1763,8 +1658,7 @@ _EXPLICITLY_SEPARATED = text(
       SELECT 1
       FROM members anchored_member
       JOIN resolution_exclusions x
-        ON x.deployment_id = :deployment_id
-       AND x.entity_id_low = anchored_member.entity_id
+        ON x.entity_id_low = anchored_member.entity_id
       JOIN members other_member
         ON other_member.entity_id = x.entity_id_high
        AND other_member.root_id <> :anchored
@@ -1775,8 +1669,7 @@ _EXPLICITLY_SEPARATED = text(
       SELECT 1
       FROM members anchored_member
       JOIN resolution_exclusions x
-        ON x.deployment_id = :deployment_id
-       AND x.entity_id_high = anchored_member.entity_id
+        ON x.entity_id_high = anchored_member.entity_id
       JOIN members other_member
         ON other_member.entity_id = x.entity_id_low
        AND other_member.root_id <> :anchored
@@ -1803,18 +1696,15 @@ _T0_CANDIDATES = text(
     WITH exact AS MATERIALIZED (
         SELECT aliases.entity_id, min(aliases.first_seen) AS first_seen
         FROM aliases
-        WHERE aliases.deployment_id = :deployment_id
-          AND aliases.normalized_lemma = :lemma
+        WHERE aliases.normalized_lemma = :lemma
         GROUP BY aliases.entity_id
     )
     SELECT entities.entity_id, entities.canonical_name,
            1.0::double precision AS trigram_score,
            'T0'::text AS blocking_tier
     FROM exact
-    JOIN entities ON entities.deployment_id = :deployment_id
-                 AND entities.entity_id = exact.entity_id
-    WHERE entities.deployment_id = :deployment_id
-      AND entities.status = 'active'
+    JOIN entities ON entities.entity_id = exact.entity_id
+    WHERE entities.status = 'active'
     ORDER BY exact.first_seen, entities.entity_id
     LIMIT :limit
     """
@@ -1825,8 +1715,7 @@ _DOCUMENT_PAIR_CANDIDATES: Final = text(
     SELECT entity_id, canonical_name, 1.0::double precision AS trigram_score,
            'T0'::text AS blocking_tier
     FROM entities
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+    WHERE entity_id = ANY(CAST(:entity_ids AS uuid[]))
     """
 )
 
@@ -1838,8 +1727,7 @@ _CANDIDATE_ALIASES = text(
                    PARTITION BY entity_id ORDER BY min(first_seen), alias_text
                ) AS position
         FROM aliases
-        WHERE deployment_id = :deployment_id
-          AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+        WHERE entity_id = ANY(CAST(:entity_ids AS uuid[]))
         GROUP BY entity_id, alias_text
     )
     SELECT entity_id, alias_text
@@ -1856,15 +1744,13 @@ _T1_T2_BLOCK = text(
                aliases.entity_id,
                similarity(aliases.normalized_lemma, :lemma) AS score
         FROM aliases
-        WHERE aliases.deployment_id = :deployment_id
-          AND similarity(aliases.normalized_lemma, :lemma) >= :floor
+        WHERE similarity(aliases.normalized_lemma, :lemma) >= :floor
         ORDER BY aliases.entity_id, score DESC
     ),
     t2 AS (
         SELECT DISTINCT aliases.entity_id
         FROM aliases
-        WHERE aliases.deployment_id = :deployment_id
-          AND daitch_mokotoff(aliases.normalized_lemma)
+        WHERE daitch_mokotoff(aliases.normalized_lemma)
               && daitch_mokotoff(:lemma)
     )
     SELECT entities.entity_id, entities.canonical_name,
@@ -1874,8 +1760,7 @@ _T1_T2_BLOCK = text(
     FROM entities
     LEFT JOIN t1 ON t1.entity_id = entities.entity_id
     LEFT JOIN t2 ON t2.entity_id = entities.entity_id
-    WHERE entities.deployment_id = :deployment_id
-      AND entities.status = 'active'
+    WHERE entities.status = 'active'
       AND (t1.entity_id IS NOT NULL OR t2.entity_id IS NOT NULL)
     ORDER BY coalesce(t1.score, 0.0) DESC,
              similarity(entities.normalized_name, :lemma) DESC,
@@ -1897,17 +1782,16 @@ _ENTITY_VECTOR_SCORES = text(
              ELSE NULL
            END AS score
     FROM entities
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+    WHERE entity_id = ANY(CAST(:entity_ids AS uuid[]))
     """
 )
 
 _INSERT_ENTITY = text(
     """
     INSERT INTO entities (
-        entity_id, deployment_id, canonical_name, normalized_name
+        entity_id, canonical_name, normalized_name
     ) VALUES (
-        :entity_id, :deployment_id, :canonical_name, :normalized_name
+        :entity_id, :canonical_name, :normalized_name
     )
     """
 )
@@ -1915,11 +1799,11 @@ _INSERT_ENTITY = text(
 _UPSERT_ALIAS = text(
     """
     INSERT INTO aliases (
-        alias_id, deployment_id, entity_id, alias_text, normalized_lemma, provenance
+        alias_id, entity_id, alias_text, normalized_lemma, provenance
     ) VALUES (
-        :alias_id, :deployment_id, :entity_id, :alias_text, :lemma, :provenance
+        :alias_id, :entity_id, :alias_text, :lemma, :provenance
     )
-    ON CONFLICT (deployment_id, entity_id, normalized_lemma, provenance)
+    ON CONFLICT (entity_id, normalized_lemma, provenance)
     DO UPDATE SET last_seen = now(), alias_text = EXCLUDED.alias_text
     """
 )
@@ -1927,10 +1811,10 @@ _UPSERT_ALIAS = text(
 _INSERT_MENTION = text(
     """
     INSERT INTO mentions (
-        mention_id, deployment_id, surface_form, normalized_lemma,
+        mention_id, surface_form, normalized_lemma,
         canonical_name_form, claim_id, chunk_id, doc_id
     ) VALUES (
-        :mention_id, :deployment_id, :surface_form, :lemma,
+        :mention_id, :surface_form, :lemma,
         :canonical_name_form, :claim_id, :chunk_id, :doc_id
     )
     """
@@ -1939,10 +1823,10 @@ _INSERT_MENTION = text(
 _INSERT_DECISION = text(
     """
     INSERT INTO resolution_decisions (
-        decision_id, deployment_id, mention_id, entity_id, method,
+        decision_id, mention_id, entity_id, method,
         confidence, is_new_entity, features, resolver_version
     ) VALUES (
-        :decision_id, :deployment_id, :mention_id, :entity_id, :method,
+        :decision_id, :mention_id, :entity_id, :method,
         :confidence, :is_new_entity, :features, :resolver_version
     )
     """
@@ -1951,25 +1835,24 @@ _INSERT_DECISION = text(
 _SEED_RESOLVER_VERSION = text(
     """
     INSERT INTO resolver_versions (
-        deployment_id, resolver_version, tier_config, thresholds
+        resolver_version, tier_config, thresholds
     ) VALUES (
-        :deployment_id, :resolver_version, :tier_config, :thresholds
+        :resolver_version, :tier_config, :thresholds
     )
-    ON CONFLICT (deployment_id, resolver_version) DO NOTHING
+    ON CONFLICT (resolver_version) DO NOTHING
     """
 ).bindparams(bindparam("tier_config", type_=JSON), bindparam("thresholds", type_=JSON))
 
 _SELECT_RESOLVER_VERSION = text(
     """
     SELECT tier_config, thresholds FROM resolver_versions
-    WHERE deployment_id = :deployment_id
-      AND resolver_version = :resolver_version
+    WHERE resolver_version = :resolver_version
     """
 )
 
 _BUMP_MENTION_COUNT = text(
     """
     UPDATE entities SET mention_count = mention_count + 1, updated_at = now()
-    WHERE deployment_id = :deployment_id AND entity_id = :entity_id
+    WHERE entity_id = :entity_id
     """
 )

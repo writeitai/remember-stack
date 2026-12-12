@@ -273,7 +273,6 @@ class KnowledgePlanDecisionCreate(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     decision_id: UUID
-    deployment_id: UUID
     scope_id: UUID | None = None
     action: KnowledgePlanAction
     payload: dict[str, JsonValue]
@@ -288,7 +287,6 @@ class KnowledgeArtifactCreate(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     artifact_id: UUID
-    deployment_id: UUID
     layer: KnowledgeLayer
     page_kind: KnowledgePageKind
     git_path: str
@@ -305,7 +303,6 @@ class KnowledgePageRuleCreate(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     rule_id: UUID
-    deployment_id: UUID
     artifact_id: UUID
     plan_decision_id: UUID
     params: KnowledgeRuleParams
@@ -389,7 +386,6 @@ class KnowledgeCompilationWrite(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     compilation_id: UUID
-    deployment_id: UUID
     artifact_id: UUID
     inputs_hash: SHA256
     candidate_count: int = Field(ge=0)
@@ -419,7 +415,6 @@ class KnowledgeCompilationFailure(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     compilation_id: UUID
-    deployment_id: UUID
     artifact_id: UUID
     inputs_hash: SHA256
     candidate_count: int = Field(ge=0)
@@ -502,7 +497,6 @@ class KnowledgeFactSheetSnapshot(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     artifact_id: UUID
-    deployment_id: UUID
     evidence_as_of: UTCDateTime
     input_snapshot: KnowledgeInputSnapshot
     facts: tuple[KnowledgeFactSheetFact, ...]
@@ -726,7 +720,6 @@ class KnowledgeCompileArtifact(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     artifact_id: UUID
-    deployment_id: UUID
     scope_id: UUID | None = None
     parent_artifact_id: UUID | None = None
     git_path: str
@@ -783,7 +776,6 @@ class KnowledgePendingCycle(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     cycle_id: UUID
-    deployment_id: UUID
     compilations: tuple[KnowledgeCompilationWrite, ...] = Field(min_length=1)
 
 

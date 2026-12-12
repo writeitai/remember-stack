@@ -20,8 +20,6 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 
-from rememberstack.model import DeploymentBootstrapInput
-from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
 
@@ -69,23 +67,31 @@ def migration_engine() -> Iterator[tuple[Engine, Config]]:
 
 
 def _seed_plain_rows(*, engine: Engine) -> tuple[UUID, UUID, UUID]:
-    """Bootstrap one deployment with two entities, one observation, and one relation."""
-    with engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
-    DeploymentBootstrapper(engine=engine).bootstrap_deployment(
-        deployment_input=DeploymentBootstrapInput(
-            deployment_id=_DEPLOYMENT_ID,
-            slug="d164-migration-test",
-            name="D164 migration proofs",
-            default_language="en",
-            raw_bucket="mem://raw",
-            artifacts_bucket="mem://artifacts",
-            corpusfs_bucket="mem://corpusfs",
-        )
-    )
+    """Seed one deployment with two entities, one observation, and one relation.
+
+    The rows are written in the pre-D182 shape of ``p9_60_0081``, which the
+    current bootstrapper no longer writes, so the deployment and the one
+    predicate the relation needs are inserted directly.
+    """
     e1, e2 = uuid4(), uuid4()
     obs_id, rel_id = uuid4(), uuid4()
     with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO deployments (deployment_id, slug, name, raw_bucket,"
+                " artifacts_bucket, corpusfs_bucket) VALUES (:d,"
+                " 'd164-migration-test', 'D164 migration proofs', 'mem://raw',"
+                " 'mem://artifacts', 'mem://corpusfs')"
+            ),
+            {"d": _DEPLOYMENT_ID},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO predicates (deployment_id, predicate, description, tier)"
+                " VALUES (:d, 'works_for', 'Employment.', 'core')"
+            ),
+            {"d": _DEPLOYMENT_ID},
+        )
         connection.execute(
             text(
                 "INSERT INTO entities (entity_id, deployment_id, canonical_name,"

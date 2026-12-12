@@ -31,7 +31,6 @@ from rememberstack.workers import ExtractClaimsHandler
 from rememberstack.workers import P1_EMBED_CLAIMS_VERSION
 from rememberstack.workers import P1Settings
 from tests.workers.test_reuse_lifecycle import _canned
-from tests.workers.test_reuse_lifecycle import _DEPLOYMENT_ID
 from tests.workers.test_reuse_lifecycle import _PARAMS
 from tests.workers.test_reuse_lifecycle import _ReuseRig
 from tests.workers.test_reuse_lifecycle import (
@@ -49,9 +48,7 @@ def test_strict_replay_compares_persisted_claims_and_occurrence_spans(
     item = rig.observe(content="Every traveler needs a receipt.")
     for stage in (PipelineStage.CONVERT, PipelineStage.STRUCTURE, PipelineStage.CHUNK):
         assert (
-            rig.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
-            ).outcome
+            rig.worker.run_one(stage=stage, lane=ProcessingLane.STEADY).outcome
             is RunResultOutcome.SUCCEEDED
         )
     with rig.engine.connect() as connection:
@@ -66,7 +63,6 @@ def test_strict_replay_compares_persisted_claims_and_occurrence_spans(
         representation_id=representation, chunker_version=generation
     )
     source = dict(
-        deployment_id=_DEPLOYMENT_ID,
         representation_id=representation,
         version_id=item.version_id,
         content_hash=item.content_hash,

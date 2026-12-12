@@ -127,9 +127,10 @@ class EntityProfileRefresher:
         transaction then closes before the provider call. A second locked
         transaction reconstructs the exact input; a changed hash discards the
         paid vector and retries instead of writing a stale projection.
+        ``deployment_id`` only derives the identity-check slot a write queues.
         """
         for attempt in range(1, PROFILE_REFRESH_MAX_ATTEMPTS + 1):
-            prepared = self._prepare(deployment_id=deployment_id, entity_id=entity_id)
+            prepared = self._prepare(entity_id=entity_id)
             if isinstance(prepared, ProfileRefreshResult):
                 return prepared
             response = self._model_provider.embed(
@@ -159,20 +160,14 @@ class EntityProfileRefresher:
             f"{PROFILE_REFRESH_MAX_ATTEMPTS} refresh attempts"
         )
 
-    def _prepare(
-        self, *, deployment_id: UUID, entity_id: UUID
-    ) -> _PreparedProfile | ProfileRefreshResult:
+    def _prepare(self, *, entity_id: UUID) -> _PreparedProfile | ProfileRefreshResult:
         """Snapshot one exact provider input or finish a no-provider outcome."""
         with self._engine.begin() as connection:
             entity, facts = _locked_profile_state(
-                connection=connection, deployment_id=deployment_id, entity_id=entity_id
+                connection=connection, entity_id=entity_id
             )
             terminal = _terminal_profile_result(
-                connection=connection,
-                deployment_id=deployment_id,
-                entity_id=entity_id,
-                entity=entity,
-                facts=facts,
+                connection=connection, entity_id=entity_id, entity=entity, facts=facts
             )
             if terminal is not None:
                 return terminal
@@ -193,9 +188,7 @@ class EntityProfileRefresher:
                 )
             # Provider failure must leave ambiguity, not a stale vector that
             # another identity path can consume before this work retries.
-            _clear_profile(
-                connection=connection, deployment_id=deployment_id, entity_id=entity_id
-            )
+            _clear_profile(connection=connection, entity_id=entity_id)
             return prepared
 
     def _commit_if_current(
@@ -209,14 +202,10 @@ class EntityProfileRefresher:
         """Write only when the locked current input still matches the snapshot."""
         with self._engine.begin() as connection:
             entity, facts = _locked_profile_state(
-                connection=connection, deployment_id=deployment_id, entity_id=entity_id
+                connection=connection, entity_id=entity_id
             )
             terminal = _terminal_profile_result(
-                connection=connection,
-                deployment_id=deployment_id,
-                entity_id=entity_id,
-                entity=entity,
-                facts=facts,
+                connection=connection, entity_id=entity_id, entity=entity, facts=facts
             )
             if terminal is not None:
                 return terminal
@@ -240,7 +229,6 @@ class EntityProfileRefresher:
             result = connection.execute(
                 _UPDATE_PROFILE,
                 {
-                    "deployment_id": deployment_id,
                     "entity_id": entity_id,
                     "profile_summary": current.profile_summary,
                     "embedding": vector_literal,
@@ -268,7 +256,7 @@ class EntityProfileRefresher:
             )
 
     def _prepare_batch(
-        self, *, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+        self, *, entity_ids: tuple[UUID, ...]
     ) -> tuple[dict[UUID, ProfileRefreshResult], list[tuple[UUID, _PreparedProfile]]]:
         """Prepare one bounded chunk, fail-closed clearing stale/empty profiles."""
         ordered_ids = tuple(dict.fromkeys(entity_ids))
@@ -279,16 +267,14 @@ class EntityProfileRefresher:
             _acquire_profile_lock(
                 connection=connection,
                 statement=_LOCK_IDENTITY_SHARED,
-                key=f"{deployment_id}:identity-epoch",
+                key="identity-epoch",
             )
             closures = _load_profile_member_closures(
-                connection=connection,
-                deployment_id=deployment_id,
-                entity_ids=ordered_ids,
+                connection=connection, entity_ids=ordered_ids
             )
             obs_keys = sorted(
                 {
-                    f"{deployment_id}:obs:{member_id}"
+                    f"obs:{member_id}"
                     for members in closures.values()
                     for member_id in members
                 }
@@ -297,7 +283,7 @@ class EntityProfileRefresher:
             entity_rows = (
                 connection.execute(
                     _SELECT_ENTITIES_FOR_NO_KEY_UPDATE,
-                    {"deployment_id": deployment_id, "entity_ids": list(ordered_ids)},
+                    {"entity_ids": list(ordered_ids)},
                 )
                 .mappings()
                 .all()
@@ -310,9 +296,7 @@ class EntityProfileRefresher:
                 and str(row["status"]) == "active"
             )
             facts_by_id = _load_salient_facts_many(
-                connection=connection,
-                deployment_id=deployment_id,
-                entity_ids=clusterable_ids,
+                connection=connection, entity_ids=clusterable_ids
             )
             completed: dict[UUID, ProfileRefreshResult] = {}
             prepared_items: list[tuple[UUID, _PreparedProfile]] = []
@@ -359,9 +343,7 @@ class EntityProfileRefresher:
                 prepared_items.append((entity_id, prepared))
             cleared_ids: frozenset[UUID] = (
                 _clear_profiles_many(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    entity_ids=tuple(to_clear_ids),
+                    connection=connection, entity_ids=tuple(to_clear_ids)
                 )
                 if to_clear_ids
                 else frozenset()
@@ -392,16 +374,14 @@ class EntityProfileRefresher:
             _acquire_profile_lock(
                 connection=connection,
                 statement=_LOCK_IDENTITY_SHARED,
-                key=f"{deployment_id}:identity-epoch",
+                key="identity-epoch",
             )
             closures = _load_profile_member_closures(
-                connection=connection,
-                deployment_id=deployment_id,
-                entity_ids=entity_ids,
+                connection=connection, entity_ids=entity_ids
             )
             obs_keys = sorted(
                 {
-                    f"{deployment_id}:obs:{member_id}"
+                    f"obs:{member_id}"
                     for members in closures.values()
                     for member_id in members
                 }
@@ -409,8 +389,7 @@ class EntityProfileRefresher:
             _acquire_profile_locks_batch(connection=connection, keys=obs_keys)
             entity_rows = (
                 connection.execute(
-                    _SELECT_ENTITIES_FOR_NO_KEY_UPDATE,
-                    {"deployment_id": deployment_id, "entity_ids": list(entity_ids)},
+                    _SELECT_ENTITIES_FOR_NO_KEY_UPDATE, {"entity_ids": list(entity_ids)}
                 )
                 .mappings()
                 .all()
@@ -423,9 +402,7 @@ class EntityProfileRefresher:
                 and str(row["status"]) == "active"
             )
             facts_by_id = _load_salient_facts_many(
-                connection=connection,
-                deployment_id=deployment_id,
-                entity_ids=clusterable_ids,
+                connection=connection, entity_ids=clusterable_ids
             )
             completed: dict[UUID, ProfileRefreshResult] = {}
             retry: list[UUID] = []
@@ -473,9 +450,7 @@ class EntityProfileRefresher:
                 to_update.append((entity_id, current, vector_literal))
             if empty_or_inactive_ids:
                 cleared_ids = _clear_profiles_many(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    entity_ids=tuple(empty_or_inactive_ids),
+                    connection=connection, entity_ids=tuple(empty_or_inactive_ids)
                 )
                 for entity_id in empty_or_inactive_ids:
                     completed[entity_id] = ProfileRefreshResult(
@@ -491,7 +466,6 @@ class EntityProfileRefresher:
                     for row_id in connection.execute(
                         _UPDATE_PROFILE_MANY,
                         {
-                            "deployment_id": deployment_id,
                             "entity_ids": [entity_id for entity_id, _, _ in to_update],
                             "profile_summaries": [
                                 current.profile_summary for _, current, _ in to_update
@@ -569,9 +543,7 @@ class EntityProfileRefresher:
         """Refresh live targets with bounded provider batches and revalidation."""
         with self._engine.connect() as connection:
             targets = profile_refresh_targets(
-                connection=connection,
-                deployment_id=deployment_id,
-                entity_ids=entity_ids,
+                connection=connection, entity_ids=entity_ids
             )
         if not targets:
             return ()
@@ -584,7 +556,7 @@ class EntityProfileRefresher:
                 chunk = pending[start : start + PROFILE_EMBED_BATCH_SIZE]
                 try:
                     chunk_completed, chunk_prepared = self._prepare_batch(
-                        deployment_id=deployment_id, entity_ids=chunk
+                        entity_ids=chunk
                     )
                 except ProfileRefreshContendedError as exc:
                     if first_contention is None:
@@ -653,7 +625,6 @@ class EntityProfileRefresher:
                 connection.execute(
                     _SELECT_FACT_ENTITY_IDS,
                     {
-                        "deployment_id": deployment_id,
                         "relation_ids": list(relation_ids),
                         "observation_ids": list(observation_ids),
                     },
@@ -695,11 +666,7 @@ class EntityProfileRefresher:
                 entity_ids = tuple(
                     connection.execute(
                         _SELECT_ACTIVE_ENTITY_PAGE,
-                        {
-                            "deployment_id": deployment_id,
-                            "after_id": after_id,
-                            "limit": batch_size,
-                        },
+                        {"after_id": after_id, "limit": batch_size},
                     ).scalars()
                 )
             if not entity_ids:
@@ -724,33 +691,28 @@ class EntityProfileRefresher:
 
 
 def load_entity_profile_evidence(
-    *, connection: Connection, deployment_id: UUID, entity_id: UUID
+    *, connection: Connection, entity_id: UUID
 ) -> EntityProfileEvidence | None:
     """Load one candidate's current summary and independently selected facts."""
     return load_entity_profile_evidence_many(
-        connection=connection, deployment_id=deployment_id, entity_ids=(entity_id,)
+        connection=connection, entity_ids=(entity_id,)
     ).get(entity_id)
 
 
 def load_entity_profile_evidence_many(
-    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+    *, connection: Connection, entity_ids: tuple[UUID, ...]
 ) -> dict[UUID, EntityProfileEvidence]:
     """Load current profile evidence for a candidate batch in two queries."""
     requested = tuple(sorted(set(entity_ids), key=str))
     if not requested:
         return {}
     rows = (
-        connection.execute(
-            _SELECT_ACTIVE_ENTITIES,
-            {"deployment_id": deployment_id, "entity_ids": list(requested)},
-        )
+        connection.execute(_SELECT_ACTIVE_ENTITIES, {"entity_ids": list(requested)})
         .mappings()
         .all()
     )
     facts_by_entity = load_salient_fact_rows_many(
-        connection=connection,
-        deployment_id=deployment_id,
-        entity_ids=tuple(row["entity_id"] for row in rows),
+        connection=connection, entity_ids=tuple(row["entity_id"] for row in rows)
     )
     return {
         row["entity_id"]: EntityProfileEvidence(
@@ -772,15 +734,14 @@ def profile_summary(*, salient_facts: tuple[str, ...]) -> str:
 
 
 def _load_profile_member_closures(
-    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+    *, connection: Connection, entity_ids: tuple[UUID, ...]
 ) -> dict[UUID, frozenset[UUID]]:
     """Load redirect-closure member IDs for a batch of entities in one query."""
     unique_ids = tuple(dict.fromkeys(entity_ids))
     if not unique_ids:
         return {}
     rows = connection.execute(
-        _SELECT_PROFILE_MEMBER_IDS_MANY,
-        {"deployment_id": deployment_id, "entity_ids": list(unique_ids)},
+        _SELECT_PROFILE_MEMBER_IDS_MANY, {"entity_ids": list(unique_ids)}
     ).all()
     grouped: dict[UUID, set[UUID]] = {}
     for profile_entity_id, member_entity_id in rows:
@@ -808,7 +769,7 @@ def _acquire_profile_locks_batch(*, connection: Connection, keys: list[str]) -> 
 
 
 def _clear_profiles_many(
-    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+    *, connection: Connection, entity_ids: tuple[UUID, ...]
 ) -> frozenset[UUID]:
     """Clear cached profile fields for a batch; return IDs whose rows changed."""
     unique_ids = tuple(dict.fromkeys(entity_ids))
@@ -817,18 +778,13 @@ def _clear_profiles_many(
     return frozenset(
         UUID(str(row_id))
         for row_id in connection.execute(
-            _CLEAR_PROFILE_MANY,
-            {"deployment_id": deployment_id, "entity_ids": list(unique_ids)},
+            _CLEAR_PROFILE_MANY, {"entity_ids": list(unique_ids)}
         ).scalars()
     )
 
 
 def _locked_profile_state(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    entity_id: UUID,
-    configure_timeouts: bool = True,
+    *, connection: Connection, entity_id: UUID, configure_timeouts: bool = True
 ) -> tuple[RowMapping | None, tuple[str, ...]]:
     """Load one current profile input under bounded identity/evidence locks."""
     if configure_timeouts:
@@ -837,14 +793,10 @@ def _locked_profile_state(
             text("SET LOCAL idle_in_transaction_session_timeout = '15s'")
         )
     _acquire_profile_lock(
-        connection=connection,
-        statement=_LOCK_IDENTITY_SHARED,
-        key=f"{deployment_id}:identity-epoch",
+        connection=connection, statement=_LOCK_IDENTITY_SHARED, key="identity-epoch"
     )
     entity = (
-        connection.execute(
-            _SELECT_ENTITY, {"deployment_id": deployment_id, "entity_id": entity_id}
-        )
+        connection.execute(_SELECT_ENTITY, {"entity_id": entity_id})
         .mappings()
         .one_or_none()
     )
@@ -852,29 +804,21 @@ def _locked_profile_state(
         return None, ()
     member_ids = tuple(
         connection.execute(
-            _SELECT_PROFILE_MEMBER_IDS,
-            {"deployment_id": deployment_id, "entity_id": entity_id},
+            _SELECT_PROFILE_MEMBER_IDS, {"entity_id": entity_id}
         ).scalars()
     )
     for member_id in sorted(set(member_ids), key=str):
         _acquire_profile_lock(
-            connection=connection,
-            statement=_LOCK_ENTITY,
-            key=f"{deployment_id}:obs:{member_id}",
+            connection=connection, statement=_LOCK_ENTITY, key=f"obs:{member_id}"
         )
     entity = (
-        connection.execute(
-            _SELECT_ENTITY_FOR_NO_KEY_UPDATE,
-            {"deployment_id": deployment_id, "entity_id": entity_id},
-        )
+        connection.execute(_SELECT_ENTITY_FOR_NO_KEY_UPDATE, {"entity_id": entity_id})
         .mappings()
         .one_or_none()
     )
     if entity is None or str(entity["status"]) != "active":
         return entity, ()
-    return entity, _load_salient_facts(
-        connection=connection, deployment_id=deployment_id, entity_id=entity_id
-    )
+    return entity, _load_salient_facts(connection=connection, entity_id=entity_id)
 
 
 def _acquire_profile_lock(
@@ -897,7 +841,6 @@ def _acquire_profile_lock(
 def _terminal_profile_result(
     *,
     connection: Connection,
-    deployment_id: UUID,
     entity_id: UUID,
     entity: RowMapping | None,
     facts: tuple[str, ...],
@@ -913,9 +856,7 @@ def _terminal_profile_result(
         )
     if str(entity["status"]) == "active" and facts:
         return None
-    updated = _clear_profile(
-        connection=connection, deployment_id=deployment_id, entity_id=entity_id
-    )
+    updated = _clear_profile(connection=connection, entity_id=entity_id)
     return ProfileRefreshResult(
         entity_id=entity_id,
         updated=updated,
@@ -969,42 +910,39 @@ def _profile_input_is_current(
 
 
 def profile_refresh_targets(
-    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+    *, connection: Connection, entity_ids: tuple[UUID, ...]
 ) -> tuple[UUID, ...]:
     """Return changed rows, merged intermediates, and live terminal survivors."""
     if not entity_ids:
         return ()
     return tuple(
         connection.execute(
-            _SELECT_PROFILE_REFRESH_TARGETS,
-            {"deployment_id": deployment_id, "entity_ids": list(entity_ids)},
+            _SELECT_PROFILE_REFRESH_TARGETS, {"entity_ids": list(entity_ids)}
         ).scalars()
     )
 
 
-def _load_salient_facts(
-    *, connection: Connection, deployment_id: UUID, entity_id: UUID
-) -> tuple[str, ...]:
+def _load_salient_facts(*, connection: Connection, entity_id: UUID) -> tuple[str, ...]:
     """Return current supported observation/relation prose in stable rank order."""
-    return _load_salient_facts_many(
-        connection=connection, deployment_id=deployment_id, entity_ids=(entity_id,)
-    ).get(entity_id, ())
+    return _load_salient_facts_many(connection=connection, entity_ids=(entity_id,)).get(
+        entity_id, ()
+    )
 
 
 def _load_salient_facts_many(
-    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+    *, connection: Connection, entity_ids: tuple[UUID, ...]
 ) -> dict[UUID, tuple[str, ...]]:
     """Return evidence-ranked statements for active survivor ids in one query."""
     return {
         entity_id: tuple(fact.statement for fact in facts)
         for entity_id, facts in load_salient_fact_rows_many(
-            connection=connection, deployment_id=deployment_id, entity_ids=entity_ids
+            connection=connection, entity_ids=entity_ids
         ).items()
     }
 
 
 def load_salient_fact_rows_many(
-    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+    *, connection: Connection, entity_ids: tuple[UUID, ...]
 ) -> dict[UUID, tuple[SalientFact, ...]]:
     """Return each profile's salient facts with the fact each statement came from.
 
@@ -1016,11 +954,7 @@ def load_salient_fact_rows_many(
         return {}
     rows = connection.execute(
         _SELECT_SALIENT_FACTS,
-        {
-            "deployment_id": deployment_id,
-            "entity_ids": list(unique_ids),
-            "limit": PROFILE_SALIENT_FACT_LIMIT * 2,
-        },
+        {"entity_ids": list(unique_ids), "limit": PROFILE_SALIENT_FACT_LIMIT * 2},
     ).all()
     unique: dict[UUID, dict[str, SalientFact]] = {}
     for (
@@ -1069,13 +1003,9 @@ def load_salient_fact_rows_many(
     }
 
 
-def _clear_profile(
-    *, connection: Connection, deployment_id: UUID, entity_id: UUID
-) -> bool:
+def _clear_profile(*, connection: Connection, entity_id: UUID) -> bool:
     """Clear every cached profile field; return whether stored state changed."""
-    result = connection.execute(
-        _CLEAR_PROFILE, {"deployment_id": deployment_id, "entity_id": entity_id}
-    )
+    result = connection.execute(_CLEAR_PROFILE, {"entity_id": entity_id})
     return result.rowcount == 1
 
 
@@ -1112,7 +1042,7 @@ _SELECT_ENTITY = text(
            embedding IS NOT NULL AS has_embedding, embedding_model,
            embedding_input_policy_version, embedding_text_hash
     FROM entities
-    WHERE deployment_id = :deployment_id AND entity_id = :entity_id
+    WHERE entity_id = :entity_id
     """
 )
 
@@ -1130,8 +1060,7 @@ _SELECT_ENTITIES_FOR_NO_KEY_UPDATE = text(
            embedding IS NOT NULL AS has_embedding, embedding_model,
            embedding_input_policy_version, embedding_text_hash
     FROM entities
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+    WHERE entity_id = ANY(CAST(:entity_ids AS uuid[]))
     ORDER BY entity_id
     FOR NO KEY UPDATE
     """
@@ -1146,16 +1075,14 @@ _SELECT_PROFILE_MEMBER_IDS_MANY = text(
       SELECT requested.entity_id, entity.entity_id, ARRAY[entity.entity_id]
       FROM requested
       JOIN entities entity
-        ON entity.deployment_id = :deployment_id
-       AND entity.entity_id = requested.entity_id
+        ON entity.entity_id = requested.entity_id
        AND entity.status = 'active'
       UNION ALL
       SELECT members.profile_entity_id, child.entity_id,
              members.path || child.entity_id
       FROM members
       JOIN entities child
-        ON child.deployment_id = :deployment_id
-       AND child.merged_into = members.entity_id
+        ON child.merged_into = members.entity_id
        AND child.status = 'merged'
       WHERE NOT child.entity_id = ANY(members.path)
     )
@@ -1169,8 +1096,7 @@ _SELECT_ACTIVE_ENTITIES = text(
     """
     SELECT entity_id, canonical_name, profile_summary
     FROM entities
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+    WHERE entity_id = ANY(CAST(:entity_ids AS uuid[]))
       AND status = 'active'
     ORDER BY entity_id
     """
@@ -1181,15 +1107,13 @@ _SELECT_PROFILE_MEMBER_IDS = text(
     WITH RECURSIVE members(entity_id, path) AS (
       SELECT entity.entity_id, ARRAY[entity.entity_id]
       FROM entities entity
-      WHERE entity.deployment_id = :deployment_id
-        AND entity.entity_id = :entity_id
+      WHERE entity.entity_id = :entity_id
         AND entity.status = 'active'
       UNION ALL
       SELECT child.entity_id, members.path || child.entity_id
       FROM members
       JOIN entities child
-        ON child.deployment_id = :deployment_id
-       AND child.merged_into = members.entity_id
+        ON child.merged_into = members.entity_id
        AND child.status = 'merged'
       WHERE NOT child.entity_id = ANY(members.path)
     )
@@ -1208,23 +1132,20 @@ _SELECT_PROFILE_REFRESH_TARGETS = text(
              entity.merged_into, ARRAY[entity.entity_id]
       FROM nominated
       JOIN entities entity
-        ON entity.deployment_id = :deployment_id
-       AND entity.entity_id = nominated.entity_id
+        ON entity.entity_id = nominated.entity_id
       UNION ALL
       SELECT up.origin_id, parent.entity_id, parent.status,
              parent.merged_into, up.path || parent.entity_id
       FROM up
       JOIN entities parent
-        ON parent.deployment_id = :deployment_id
-       AND parent.entity_id = up.merged_into
+        ON parent.entity_id = up.merged_into
       WHERE up.status = 'merged'
         AND NOT parent.entity_id = ANY(up.path)
     ), targets AS (
       SELECT entity.entity_id
       FROM nominated
       JOIN entities entity
-        ON entity.deployment_id = :deployment_id
-       AND entity.entity_id = nominated.entity_id
+        ON entity.entity_id = nominated.entity_id
       UNION
       SELECT up.entity_id FROM up WHERE up.status IN ('active', 'merged')
     )
@@ -1241,16 +1162,14 @@ _SELECT_SALIENT_FACTS = text(
       SELECT requested.entity_id, root.entity_id, ARRAY[root.entity_id]
       FROM requested
       JOIN entities root
-        ON root.deployment_id = :deployment_id
-       AND root.entity_id = requested.entity_id
+        ON root.entity_id = requested.entity_id
        AND root.status = 'active'
       UNION ALL
       SELECT members.profile_entity_id, child.entity_id,
              members.path || child.entity_id
       FROM identity_members members
       JOIN entities child
-        ON child.deployment_id = :deployment_id
-       AND child.merged_into = members.member_entity_id
+        ON child.merged_into = members.member_entity_id
        AND child.status = 'merged'
       WHERE NOT child.entity_id = ANY(members.path)
     ), observation_candidates AS (
@@ -1265,8 +1184,7 @@ _SELECT_SALIENT_FACTS = text(
         SELECT o.observation_id, o.statement, o.evidence_count, o.updated_at,
                o.valid_from, o.valid_until, o.valid_precision
         FROM observations o
-        WHERE o.deployment_id = :deployment_id
-          AND o.subject_entity_id = members.member_entity_id
+        WHERE o.subject_entity_id = members.member_entity_id
           AND o.invalidated_at IS NULL
           AND o.evidence_count > 0
         ORDER BY o.evidence_count DESC, o.updated_at DESC, o.observation_id
@@ -1290,8 +1208,7 @@ _SELECT_SALIENT_FACTS = text(
                   r.object_entity_id, r.evidence_count, r.updated_at,
                   r.valid_from, r.valid_until, r.valid_precision
            FROM relations r
-           WHERE r.deployment_id = :deployment_id
-             AND r.subject_entity_id = members.member_entity_id
+           WHERE r.subject_entity_id = members.member_entity_id
              AND r.invalidated_at IS NULL
              AND r.evidence_count > 0
            ORDER BY r.evidence_count DESC, r.updated_at DESC, r.relation_id
@@ -1301,8 +1218,7 @@ _SELECT_SALIENT_FACTS = text(
                   r.object_entity_id, r.evidence_count, r.updated_at,
                   r.valid_from, r.valid_until, r.valid_precision
            FROM relations r
-           WHERE r.deployment_id = :deployment_id
-             AND r.object_entity_id = members.member_entity_id
+           WHERE r.object_entity_id = members.member_entity_id
              AND r.invalidated_at IS NULL
              AND r.evidence_count > 0
            ORDER BY r.evidence_count DESC, r.updated_at DESC, r.relation_id
@@ -1338,8 +1254,7 @@ _SELECT_SALIENT_FACTS = text(
            selected.fact_id, selected.subject_entity_id, selected.object_entity_id
     FROM selected
     JOIN entities profile
-      ON profile.deployment_id = :deployment_id
-     AND profile.entity_id = selected.profile_entity_id
+      ON profile.entity_id = selected.profile_entity_id
     LEFT JOIN identity_members subject_member
       ON subject_member.profile_entity_id = selected.profile_entity_id
      AND subject_member.member_entity_id = selected.subject_entity_id
@@ -1353,45 +1268,39 @@ _SELECT_SALIENT_FACTS = text(
         SELECT entity.entity_id, entity.status, entity.merged_into,
                ARRAY[entity.entity_id]
         FROM entities entity
-        WHERE entity.deployment_id = :deployment_id
-          AND entity.entity_id = selected.subject_entity_id
+        WHERE entity.entity_id = selected.subject_entity_id
         UNION ALL
         SELECT parent.entity_id, parent.status, parent.merged_into,
                up.path || parent.entity_id
         FROM up
         JOIN entities parent
-          ON parent.deployment_id = :deployment_id
-         AND parent.entity_id = up.merged_into
+          ON parent.entity_id = up.merged_into
         WHERE up.status = 'merged'
           AND NOT parent.entity_id = ANY(up.path)
       )
       SELECT entity_id FROM up WHERE status = 'active' LIMIT 1
     ) subject_root ON selected.kind = 'relation'
     LEFT JOIN entities subject
-      ON subject.deployment_id = :deployment_id
-     AND subject.entity_id = subject_root.entity_id
+      ON subject.entity_id = subject_root.entity_id
     LEFT JOIN LATERAL (
       WITH RECURSIVE up(entity_id, status, merged_into, path) AS (
         SELECT entity.entity_id, entity.status, entity.merged_into,
                ARRAY[entity.entity_id]
         FROM entities entity
-        WHERE entity.deployment_id = :deployment_id
-          AND entity.entity_id = selected.object_entity_id
+        WHERE entity.entity_id = selected.object_entity_id
         UNION ALL
         SELECT parent.entity_id, parent.status, parent.merged_into,
                up.path || parent.entity_id
         FROM up
         JOIN entities parent
-          ON parent.deployment_id = :deployment_id
-         AND parent.entity_id = up.merged_into
+          ON parent.entity_id = up.merged_into
         WHERE up.status = 'merged'
           AND NOT parent.entity_id = ANY(up.path)
       )
       SELECT entity_id FROM up WHERE status = 'active' LIMIT 1
     ) object_root ON selected.kind = 'relation'
     LEFT JOIN entities object
-      ON object.deployment_id = :deployment_id
-     AND object.entity_id = object_root.entity_id
+      ON object.entity_id = object_root.entity_id
     WHERE selected.kind = 'observation'
        OR (subject.entity_id IS NOT NULL AND object.entity_id IS NOT NULL)
     ORDER BY selected.profile_entity_id, selected.ordinal
@@ -1402,8 +1311,7 @@ _SELECT_ACTIVE_ENTITY_PAGE = text(
     """
     SELECT entity_id
     FROM entities
-    WHERE deployment_id = :deployment_id
-      AND status IN ('active', 'merged')
+    WHERE status IN ('active', 'merged')
       AND (CAST(:after_id AS uuid) IS NULL OR entity_id > CAST(:after_id AS uuid))
     ORDER BY entity_id
     LIMIT :limit
@@ -1415,32 +1323,27 @@ _SELECT_FACT_ENTITY_IDS = text(
     WITH RECURSIVE affected AS (
       SELECT subject_entity_id AS entity_id
       FROM observations
-      WHERE deployment_id = :deployment_id
-        AND observation_id = ANY(CAST(:observation_ids AS uuid[]))
+      WHERE observation_id = ANY(CAST(:observation_ids AS uuid[]))
       UNION
       SELECT subject_entity_id AS entity_id
       FROM relations
-      WHERE deployment_id = :deployment_id
-        AND relation_id = ANY(CAST(:relation_ids AS uuid[]))
+      WHERE relation_id = ANY(CAST(:relation_ids AS uuid[]))
       UNION
       SELECT object_entity_id AS entity_id
       FROM relations
-      WHERE deployment_id = :deployment_id
-        AND relation_id = ANY(CAST(:relation_ids AS uuid[]))
+      WHERE relation_id = ANY(CAST(:relation_ids AS uuid[]))
     ), up(origin_id, entity_id, status, merged_into, path) AS (
       SELECT affected.entity_id, entity.entity_id, entity.status,
              entity.merged_into, ARRAY[entity.entity_id]
       FROM affected
       JOIN entities entity
-        ON entity.deployment_id = :deployment_id
-       AND entity.entity_id = affected.entity_id
+        ON entity.entity_id = affected.entity_id
       UNION ALL
       SELECT up.origin_id, parent.entity_id, parent.status,
              parent.merged_into, up.path || parent.entity_id
       FROM up
       JOIN entities parent
-        ON parent.deployment_id = :deployment_id
-       AND parent.entity_id = up.merged_into
+        ON parent.entity_id = up.merged_into
       WHERE up.status = 'merged'
         AND NOT parent.entity_id = ANY(up.path)
     )
@@ -1457,7 +1360,7 @@ _UPDATE_PROFILE = text(
       embedding_input_policy_version = :input_policy,
       embedding_text_hash = :text_hash,
       updated_at = now()
-    WHERE deployment_id = :deployment_id AND entity_id = :entity_id
+    WHERE entity_id = :entity_id
       AND status = 'active'
     """
 )
@@ -1477,8 +1380,7 @@ _UPDATE_PROFILE_MANY = text(
       CAST(:embeddings AS text[]),
       CAST(:text_hashes AS text[])
     ) AS payload(entity_id, profile_summary, embedding, text_hash)
-    WHERE entities.deployment_id = :deployment_id
-      AND entities.entity_id = payload.entity_id
+    WHERE entities.entity_id = payload.entity_id
       AND entities.status = 'active'
     RETURNING entities.entity_id
     """
@@ -1493,7 +1395,7 @@ _CLEAR_PROFILE = text(
       embedding_input_policy_version = NULL,
       embedding_text_hash = NULL,
       updated_at = now()
-    WHERE deployment_id = :deployment_id AND entity_id = :entity_id
+    WHERE entity_id = :entity_id
       AND num_nonnulls(
         profile_summary, embedding, embedding_model,
         embedding_input_policy_version, embedding_text_hash
@@ -1510,8 +1412,7 @@ _CLEAR_PROFILE_MANY = text(
       embedding_input_policy_version = NULL,
       embedding_text_hash = NULL,
       updated_at = now()
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+    WHERE entity_id = ANY(CAST(:entity_ids AS uuid[]))
       AND num_nonnulls(
         profile_summary, embedding, embedding_model,
         embedding_input_policy_version, embedding_text_hash

@@ -2,7 +2,7 @@
 
 One-hop neighborhoods execute a static relational join over the live edge
 views. Deeper neighborhoods and
-shortest entity or document paths execute deployment-first
+shortest entity or document paths execute bounded
 PostgreSQL helpers. Hydration shares one read-only repeatable-read transaction,
 so every answer is one MVCC cut and one temporal instant without snapshots.
 
@@ -90,7 +90,7 @@ def _deadline_timeout_ms(*, default_ms: int, deadline: float | None) -> int:
 
 
 class GraphQueries:
-    """Live entity and document traversal bound to one deployment."""
+    """Live entity and document traversal over the deployment's PostgreSQL."""
 
     def __init__(
         self,
@@ -101,7 +101,7 @@ class GraphQueries:
         max_concurrency: int = DEFAULT_GRAPH_CONCURRENCY,
         pool_wait_seconds: float = DEFAULT_GRAPH_POOL_WAIT_SECONDS,
     ) -> None:
-        """Bind the authoritative PostgreSQL pool and deployment scope."""
+        """Bind the PostgreSQL pool, the deployment cursors belong to, and limits."""
         if work_mem_kib <= 0:
             raise ValueError("graph work_mem_kib must be positive")
         if max_concurrency <= 0:
@@ -169,11 +169,7 @@ class GraphQueries:
         )
         with transaction as connection:
             evaluation = _evaluation_instant(connection=connection)
-            if not _entity_exists(
-                connection=connection,
-                deployment_id=self._deployment_id,
-                entity_id=entity_id,
-            ):
+            if not _entity_exists(connection=connection, entity_id=entity_id):
                 return self._unknown(identifier=entity_id, kind="entity", at=evaluation)
             if pinned_valid is not None and pinned_believed is not None:
                 applied_valid = pinned_valid
@@ -182,7 +178,6 @@ class GraphQueries:
                 applied_valid = valid_at or evaluation
                 applied_believed = believed_at or evaluation
             parameters: dict[str, object] = {
-                "deployment_id": self._deployment_id,
                 "max_depth": hops,
                 "predicates": list(predicates) or None,
                 "valid_at": applied_valid,
@@ -214,7 +209,6 @@ class GraphQueries:
             if include_paths:
                 paths = _hydrate_entity_paths(
                     connection=connection,
-                    deployment_id=self._deployment_id,
                     rows=selected,
                     valid_at=applied_valid,
                     believed_at=applied_believed,
@@ -222,11 +216,7 @@ class GraphQueries:
                 nodes = tuple(path.nodes[-1] for path in paths)
             else:
                 paths = ()
-                nodes = _hydrate_neighbor_nodes(
-                    connection=connection,
-                    deployment_id=self._deployment_id,
-                    rows=selected,
-                )
+                nodes = _hydrate_neighbor_nodes(connection=connection, rows=selected)
         truncated = bool(status["truncated"]) or more_visible
         if not nodes and after is None and not truncated:
             return self._empty(
@@ -293,11 +283,7 @@ class GraphQueries:
         with self._transaction() as connection:
             evaluation = _evaluation_instant(connection=connection)
             for identifier in (from_entity_id, to_entity_id):
-                if not _entity_exists(
-                    connection=connection,
-                    deployment_id=self._deployment_id,
-                    entity_id=identifier,
-                ):
+                if not _entity_exists(connection=connection, entity_id=identifier):
                     return self._unknown(
                         identifier=identifier, kind="entity", at=evaluation
                     )
@@ -307,7 +293,6 @@ class GraphQueries:
                 connection=connection,
                 statement=_PATH_HELPER,
                 parameters={
-                    "deployment_id": self._deployment_id,
                     "from_entity_id": from_entity_id,
                     "to_entity_id": to_entity_id,
                     "max_depth": max_hops,
@@ -323,7 +308,6 @@ class GraphQueries:
             data, status = _split_status(rows=raw)
             paths = _hydrate_entity_paths(
                 connection=connection,
-                deployment_id=self._deployment_id,
                 rows=data,
                 valid_at=applied_valid,
                 believed_at=applied_believed,
@@ -363,11 +347,7 @@ class GraphQueries:
         with self._transaction() as connection:
             evaluation = _evaluation_instant(connection=connection)
             for identifier in (from_doc_id, to_doc_id):
-                if not _document_exists(
-                    connection=connection,
-                    deployment_id=self._deployment_id,
-                    doc_id=identifier,
-                ):
+                if not _document_exists(connection=connection, doc_id=identifier):
                     return self._unknown(
                         identifier=identifier, kind="document", at=evaluation
                     )
@@ -375,7 +355,6 @@ class GraphQueries:
                 connection=connection,
                 statement=_CITATION_PATHS,
                 parameters={
-                    "deployment_id": self._deployment_id,
                     "from_doc_id": from_doc_id,
                     "to_doc_id": to_doc_id,
                     "max_depth": max_hops,
@@ -388,7 +367,6 @@ class GraphQueries:
             data, status = _split_status(rows=raw)
             paths = _hydrate_citation_paths(
                 connection=connection,
-                deployment_id=self._deployment_id,
                 rows=data,
                 edge_rows=cast(list[dict[str, object]], status["edge_rows"]),
             )
@@ -589,7 +567,7 @@ class GraphQueries:
 
 _NEIGHBORHOOD_HELPER = """
 SELECT * FROM memory_v1.graph_neighborhood(
-  :deployment_id, :entity_id, :max_depth, :predicates,
+  :entity_id, :max_depth, :predicates,
   :valid_at, :believed_at, :max_results, :expansion_budget,
   :frontier_budget, :time_budget_ms
 )
@@ -597,7 +575,7 @@ SELECT * FROM memory_v1.graph_neighborhood(
 
 _PATH_HELPER = """
 SELECT * FROM memory_v1.graph_path(
-  :deployment_id, :from_entity_id, :to_entity_id, :max_depth, :predicates,
+  :from_entity_id, :to_entity_id, :max_depth, :predicates,
   :valid_at, :believed_at, :max_paths, :expansion_budget,
   :frontier_budget, :time_budget_ms
 )
@@ -612,13 +590,13 @@ SELECT * FROM memory_v1.graph_path(
 # document_ids[i] to document_ids[i + 1]). OFFSET 0 keeps that lookup a
 # correlated subquery, so they are pushed below the aggregation and the read
 # starts from the citing lineage's in-force version instead of aggregating
-# every reference in the deployment. The hydrated edges ride on the terminal
+# every reference. The hydrated edges ride on the terminal
 # status row.
 _CITATION_PATHS = """
 WITH traversal AS MATERIALIZED (
   SELECT *
   FROM memory_v1.graph_citation_path(
-    :deployment_id, :from_doc_id, :to_doc_id, :max_depth, :max_paths,
+    :from_doc_id, :to_doc_id, :max_depth, :max_paths,
     :expansion_budget, :frontier_budget, :time_budget_ms
   ) WITH ORDINALITY AS helper
 ),
@@ -640,8 +618,7 @@ edges AS (
            group_edge.kind, group_edge.context, group_edge.bindings,
            group_edge.source_labels
     FROM rememberstack_graph_internal.crossrefs_live AS group_edge
-    WHERE group_edge.deployment_id = :deployment_id
-      AND group_edge.from_doc_id = returned.from_doc_id
+    WHERE group_edge.from_doc_id = returned.from_doc_id
       AND group_edge.to_doc_id = returned.to_doc_id
     OFFSET 0
   ) AS projected
@@ -665,7 +642,7 @@ _ENTITY_EXISTS = text(
     """
     SELECT EXISTS (
       SELECT 1 FROM memory_v1.entities_current
-      WHERE deployment_id = :deployment_id AND entity_id = :entity_id
+      WHERE entity_id = :entity_id
     )
     """
 )
@@ -674,7 +651,7 @@ _DOCUMENT_EXISTS = text(
     """
     SELECT EXISTS (
       SELECT 1 FROM memory_v1.documents_live
-      WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+      WHERE doc_id = :doc_id
     )
     """
 )
@@ -683,7 +660,7 @@ _ENTITY_ROWS = text(
     """
     SELECT entity_id, canonical_name
     FROM memory_v1.entities_current
-    WHERE deployment_id = :deployment_id AND entity_id IN :entity_ids
+    WHERE entity_id IN :entity_ids
     """
 ).bindparams(bindparam("entity_ids", expanding=True))
 
@@ -693,8 +670,7 @@ _EDGE_ROWS = text(
            fact_label, valid_from, valid_until, ingested_at, invalidated_at,
            evidence_count_current, support_state_current
     FROM memory_v1.graph_edges_visible_history
-    WHERE deployment_id = :deployment_id
-      AND relation_id IN :relation_ids
+    WHERE relation_id IN :relation_ids
       AND (ingested_at IS NULL OR ingested_at <= :believed_at)
       AND (invalidated_at IS NULL OR invalidated_at > :believed_at)
       AND rememberstack_graph_internal.fact_believed_at('relation', relation_id,
@@ -708,7 +684,7 @@ _DOCUMENT_ROWS = text(
     """
     SELECT doc_id, title
     FROM memory_v1.documents_live
-    WHERE deployment_id = :deployment_id AND doc_id IN :document_ids
+    WHERE doc_id IN :document_ids
     """
 ).bindparams(bindparam("document_ids", expanding=True))
 
@@ -852,32 +828,21 @@ def _evaluation_instant(*, connection: Connection) -> datetime:
     )
 
 
-def _entity_exists(
-    *, connection: Connection, deployment_id: UUID, entity_id: UUID
-) -> bool:
+def _entity_exists(*, connection: Connection, entity_id: UUID) -> bool:
     """Whether a survivor entity is visible in this transaction."""
     return bool(
-        connection.execute(
-            _ENTITY_EXISTS, {"deployment_id": deployment_id, "entity_id": entity_id}
-        ).scalar_one()
+        connection.execute(_ENTITY_EXISTS, {"entity_id": entity_id}).scalar_one()
     )
 
 
-def _document_exists(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID
-) -> bool:
+def _document_exists(*, connection: Connection, doc_id: UUID) -> bool:
     """Whether a live document is visible in this transaction."""
-    return bool(
-        connection.execute(
-            _DOCUMENT_EXISTS, {"deployment_id": deployment_id, "doc_id": doc_id}
-        ).scalar_one()
-    )
+    return bool(connection.execute(_DOCUMENT_EXISTS, {"doc_id": doc_id}).scalar_one())
 
 
 def _hydrate_entity_paths(
     *,
     connection: Connection,
-    deployment_id: UUID,
     rows: list[RowMapping],
     valid_at: datetime,
     believed_at: datetime,
@@ -895,16 +860,13 @@ def _hydrate_entity_paths(
         return ()
     nodes = {
         UUID(str(row["entity_id"])): row
-        for row in connection.execute(
-            _ENTITY_ROWS, {"deployment_id": deployment_id, "entity_ids": node_ids}
-        ).mappings()
+        for row in connection.execute(_ENTITY_ROWS, {"entity_ids": node_ids}).mappings()
     }
     edges = {
         UUID(str(row["relation_id"])): row
         for row in connection.execute(
             _EDGE_ROWS,
             {
-                "deployment_id": deployment_id,
                 "relation_ids": relation_ids,
                 "valid_at": valid_at,
                 "believed_at": believed_at,
@@ -939,7 +901,7 @@ def _hydrate_entity_paths(
 
 
 def _hydrate_neighbor_nodes(
-    *, connection: Connection, deployment_id: UUID, rows: list[RowMapping]
+    *, connection: Connection, rows: list[RowMapping]
 ) -> tuple[GraphNode, ...]:
     """Hydrate only terminal neighbors when the caller did not request paths."""
     terminal_hops: dict[UUID, int] = {}
@@ -952,7 +914,7 @@ def _hydrate_neighbor_nodes(
     authority = {
         UUID(str(row["entity_id"])): row
         for row in connection.execute(
-            _ENTITY_ROWS, {"deployment_id": deployment_id, "entity_ids": terminal_ids}
+            _ENTITY_ROWS, {"entity_ids": terminal_ids}
         ).mappings()
     }
     if any(identifier not in authority for identifier in terminal_ids):
@@ -972,7 +934,6 @@ def _hydrate_neighbor_nodes(
 def _hydrate_citation_paths(
     *,
     connection: Connection,
-    deployment_id: UUID,
     rows: list[RowMapping],
     edge_rows: list[dict[str, object]],
 ) -> tuple[GraphPath, ...]:
@@ -994,8 +955,7 @@ def _hydrate_citation_paths(
     documents = {
         UUID(str(row["doc_id"])): row
         for row in connection.execute(
-            _DOCUMENT_ROWS,
-            {"deployment_id": deployment_id, "document_ids": document_ids},
+            _DOCUMENT_ROWS, {"document_ids": document_ids}
         ).mappings()
     }
     crossrefs = {UUID(str(row["crossref_id"])): row for row in edge_rows}

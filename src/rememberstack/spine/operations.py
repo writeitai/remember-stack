@@ -1,7 +1,6 @@
 """Bounded read-only operational inspection over the durable Postgres truth."""
 
 import re
-from uuid import UUID
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
@@ -60,12 +59,9 @@ class OperationalCatalog:
         self._settings = settings
         self._identity_settings = identity_settings
 
-    def inspect(self, *, deployment_id: UUID) -> OperationalReport:
+    def inspect(self) -> OperationalReport:
         """Return aggregate truth plus bounded evidence in one repeatable-read view."""
-        parameters = {
-            "deployment_id": deployment_id,
-            "sample_limit": self._settings.sample_limit,
-        }
+        parameters: dict[str, object] = {"sample_limit": self._settings.sample_limit}
         with self._engine.connect().execution_options(
             isolation_level="REPEATABLE READ"
         ) as connection:
@@ -87,18 +83,15 @@ class OperationalCatalog:
                 ).mappings()
             )
             currency = self._currency(connection=connection, parameters=parameters)
-            states = layer_states_on(connection=connection, deployment_id=deployment_id)
+            states = layer_states_on(connection=connection)
             gaps = {
                 f"{row['layer']}_{row['kind']}": int(row["count"])
-                for row in connection.execute(_LAYER_GAPS, parameters).mappings()
+                for row in connection.execute(_LAYER_GAPS).mappings()
             }
             identity = identity_status_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                settings=self._identity_settings,
+                connection=connection, settings=self._identity_settings
             )
         return OperationalReport(
-            deployment_id=deployment_id,
             generated_at=generated_at,
             routes=routes,
             dead_letters=dead_letters,
@@ -204,7 +197,6 @@ _LAYER_GAPS = text(
                 ELSE 'open' END AS kind,
            count(*) AS count
     FROM processing_layer_gaps
-    WHERE deployment_id = :deployment_id
     GROUP BY 1, 2
     """
 )
@@ -221,7 +213,6 @@ _ROUTE_STATUS = text(
     """
     SELECT stage, lane, status, defer_reason, count(*) AS count
     FROM processing_state
-    WHERE deployment_id = :deployment_id
     GROUP BY stage, lane, status, defer_reason
     ORDER BY stage, lane NULLS FIRST, status, defer_reason NULLS FIRST
     """
@@ -235,7 +226,7 @@ _CLASSIFIED_DEAD_LETTERS = """
                    E'\\n', 1
                ))) AS last_line
         FROM processing_state
-        WHERE deployment_id = :deployment_id AND status = 'dead_letter'
+        WHERE status = 'dead_letter'
     ), classified AS (
         SELECT stage, component_version, enqueued_at, finished_at,
                CASE
@@ -251,7 +242,7 @@ _CLASSIFIED_DEAD_LETTERS = """
 _DLQ_TOTAL = text(
     """
     SELECT count(*) FROM processing_state
-    WHERE deployment_id = :deployment_id AND status = 'dead_letter'
+    WHERE status = 'dead_letter'
     """
 )
 
@@ -284,7 +275,7 @@ _DLQ_ITEMS = text(
            content_hash, lane, attempts, max_attempts, last_error, payload,
            enqueued_at, finished_at
     FROM processing_state
-    WHERE deployment_id = :deployment_id AND status = 'dead_letter'
+    WHERE status = 'dead_letter'
     ORDER BY finished_at DESC NULLS LAST, processing_id
     LIMIT :sample_limit
     """
@@ -295,7 +286,7 @@ _POISON_GROUPS = """
            count(DISTINCT component_version) AS component_version_total,
            count(*) AS dead_letters
     FROM processing_state
-    WHERE deployment_id = :deployment_id AND status = 'dead_letter'
+    WHERE status = 'dead_letter'
     GROUP BY target_kind, target_id, stage
     HAVING count(DISTINCT component_version) >= 2
 """
@@ -311,8 +302,7 @@ _POISON_ITEMS = text(
            ARRAY(
                SELECT DISTINCT versioned.component_version
                FROM processing_state versioned
-               WHERE versioned.deployment_id = :deployment_id
-                 AND versioned.status = 'dead_letter'
+               WHERE versioned.status = 'dead_letter'
                  AND versioned.target_kind = poison.target_kind
                  AND versioned.target_id = poison.target_id
                  AND versioned.stage = poison.stage
@@ -331,14 +321,13 @@ _LATEST_PROJECTIONS = text(
     SELECT snapshot_id, plane, version, gcs_uri AS store_uri, row_counts,
            built_at, published_at
     FROM projection_snapshots
-    WHERE deployment_id = :deployment_id
-      AND plane = 'P3_corpusfs'
+    WHERE plane = 'P3_corpusfs'
       AND is_latest
     ORDER BY plane
     """
 )
 
-_CLAIM_TOTAL = text("SELECT count(*) FROM claims WHERE deployment_id = :deployment_id")
+_CLAIM_TOTAL = text("SELECT count(*) FROM claims")
 
 _CURRENCY_TOTAL = text(
     "WITH mismatches AS ("

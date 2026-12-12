@@ -39,7 +39,6 @@ def _probe_source(*, source_timestamp: str | None) -> ChunkSource:
         else None
     )
     return ChunkSource(
-        deployment_id=_PROBE_ID,
         doc_id=_PROBE_ID,
         version_id=_PROBE_ID,
         representation_id=_PROBE_ID,

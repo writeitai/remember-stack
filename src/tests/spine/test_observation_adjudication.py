@@ -7,6 +7,7 @@ from sqlalchemy.engine import Engine
 from rememberstack.model.fact_application import AssertionKind
 from tests.fact_application_support import WriterCase
 from tests.spine.test_fact_application_writer import database_engine as database_engine
+from tests.spine.test_fact_application_writer import migrated_engine as migrated_engine
 
 
 @pytest.mark.parametrize("kind", ["relation", "observation"])
@@ -33,8 +34,7 @@ def test_identity_is_contextual_even_with_identical_words_or_disjoint_dates(
     table = "relations" if kind == "relation" else "observations"
     with database_engine.connect() as connection:
         assert connection.execute(
-            text(f"SELECT count(*) FROM {table} WHERE deployment_id=:dep"),
-            {"dep": case.dep},
+            text(f"SELECT count(*) FROM {table}")
         ).scalar_one() == (1 if same_identity else 2)
         # Attaching another claim does not implicitly rewrite the chosen date.
         assert (

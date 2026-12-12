@@ -81,8 +81,7 @@ _PAGE = text(
            -- serving at once because a later version had become ready.
            EXISTS (
              SELECT 1 FROM document_versions ready
-             WHERE ready.deployment_id = d.deployment_id
-               AND ready.doc_id = d.doc_id
+             WHERE ready.doc_id = d.doc_id
                AND ready.status = 'ready'
                AND ready.deleted_at IS NULL
            ) AS serving,
@@ -91,8 +90,7 @@ _PAGE = text(
     JOIN LATERAL (
       SELECT dv.version_id, dv.version_no, dv.status, dv.ingested_at, dv.error
       FROM document_versions dv
-      WHERE dv.deployment_id = d.deployment_id
-        AND dv.doc_id = d.doc_id
+      WHERE dv.doc_id = d.doc_id
         -- Tombstoned versions are not the document's current state. Deleting
         -- a version sets `deleted_at` and leaves `status` alone, so a deleted
         -- snapshot still reads `ready` — reporting it as the newest version
@@ -102,8 +100,7 @@ _PAGE = text(
       ORDER BY dv.version_no DESC
       LIMIT 1
     ) v ON TRUE
-    WHERE d.deployment_id = :deployment_id
-      AND d.deleted_at IS NULL
+    WHERE d.deleted_at IS NULL
       -- D159: an archived document is history, listed only on request.
       AND (CAST(:include_archived AS boolean) OR d.archived_at IS NULL)
       -- Every parameter is cast. PostgreSQL cannot infer the type of a bare
@@ -122,7 +119,7 @@ _PAGE = text(
 
 
 class DocumentInventory:
-    """Read the document lineages a deployment holds, newest lineage first."""
+    """Read the document lineages the deployment holds, newest lineage first."""
 
     def __init__(self, *, engine: Engine) -> None:
         """Bind the spine this inventory reads."""
@@ -161,7 +158,6 @@ class DocumentInventory:
                 connection.execute(
                     _PAGE,
                     {
-                        "deployment_id": deployment_id,
                         "limit": size + 1,
                         "status": status,
                         "include_archived": include_archived,
@@ -176,7 +172,6 @@ class DocumentInventory:
             pending_quotes = (
                 pending_processing_quotes_on(
                     connection=connection,
-                    deployment_id=deployment_id,
                     version_ids=tuple(row["version_id"] for row in page),
                 )
                 if include_pending_quote

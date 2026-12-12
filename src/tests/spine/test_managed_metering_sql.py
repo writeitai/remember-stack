@@ -336,9 +336,20 @@ def database_engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def bootstrapped(database_engine: Engine) -> None:
-    """Reset and bootstrap the exact deployment used by each proof."""
+    """Reset and bootstrap the exact deployment used by each proof.
+
+    Since D182 no data table references ``deployments``, so every table is
+    emptied explicitly rather than by cascade.
+    """
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')"
+                " FROM pg_tables WHERE schemaname = 'public'"
+                " AND tablename <> 'alembic_version'"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables}"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -580,9 +591,7 @@ class Rig:
     def convert(self) -> RunResultOutcome:
         """Run one convert attempt."""
         return self.worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.CONVERT,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY
         ).outcome
 
     def upload(self, *, name: str, mime: str, content: bytes) -> UUID:
@@ -615,6 +624,7 @@ def _rig(
             raw_store=raw_store,
             artifact_store=LocalFSObjectStore(root=tmp_path / "artifacts"),
             router=ConversionRouter(routes=routes),
+            deployment_id=_DEPLOYMENT_ID,
             meter_scope=scope,
         ),
     )
@@ -632,6 +642,7 @@ def _rig(
         ),
         meter=ManagedMeterCatalog(
             engine=engine,
+            deployment_id=_DEPLOYMENT_ID,
             receipts=receipts,
             deliver_provider_cost=lambda evidence: receipts.acknowledge_provider_cost(
                 evidence=evidence
@@ -641,6 +652,7 @@ def _rig(
         worker=Worker(
             ledger=ledger,
             registry=registry,
+            deployment_id=_DEPLOYMENT_ID,
             provider_dispatch=(
                 (lambda work: dispatch_for_work(engine=engine, work=work))
                 if scope.provider_cost_tariffs is not None
@@ -942,10 +954,6 @@ def test_v4_pending_quotes_match_each_exact_upload_on_both_polls(
     assert all(
         set(ref) == {"quote_id", "quote_digest", "expires_at"} for ref in refs.values()
     )
-    assert not inventory.list_documents(
-        deployment_id=uuid4(), include_pending_quote=True
-    ).documents
-
     with database_engine.begin() as connection:
         connection.execute(
             text(
@@ -1440,9 +1448,7 @@ def test_v4_dead_lettered_convert_cannot_use_an_unapplied_admission(
                 ),
                 {"version_id": version_id},
             )
-        (reaped,) = rig.ledger.reap_expired_leases(
-            deployment_id=_DEPLOYMENT_ID, stages={PipelineStage.CONVERT}
-        )
+        (reaped,) = rig.ledger.reap_expired_leases(stages={PipelineStage.CONVERT})
         assert not reaped.requeued
         with database_engine.connect() as connection:
             status = connection.execute(
@@ -1522,8 +1528,9 @@ def test_v4_migration_round_trips_v3_and_refuses_to_drop_v4(
 
     config = Config(str(_ROOT / "alembic.ini"))
     config.set_main_option("sqlalchemy.url", load_database_settings().sqlalchemy_url())
-    command.downgrade(config=config, revision="p9_61_0082")
-    command.upgrade(config=config, revision="head")
+    # D182 cannot be downgraded, so no evidence written at head can leave it.
+    with pytest.raises(RuntimeError, match="D182 is not reversible"):
+        command.downgrade(config=config, revision="p9_61_0082")
     with database_engine.begin() as connection:
         connection.execute(
             text(
@@ -1540,10 +1547,65 @@ def test_v4_migration_round_trips_v3_and_refuses_to_drop_v4(
     )
     current.upload(name="current.txt", mime="text/plain", content=b"current content")
     assert current.convert() is RunResultOutcome.ADMISSION_PARKED
+    with pytest.raises(RuntimeError, match="D182 is not reversible"):
+        command.downgrade(config=config, revision="p9_61_0082")
+    assert current.meter.drain_once().measurements_accepted == 1
+
+    # The v4 migration's own round trip, at its revision: v3 rows survive it
+    # and v4 evidence refuses it. Rows there still carry deployment_id.
+    reset_database(config=config)
+    command.upgrade(config=config, revision="p9_62_0083")
+    v3_id, v4_id = uuid4(), uuid4()
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO deployments (deployment_id, slug, name, raw_bucket,"
+                " artifacts_bucket, corpusfs_bucket) VALUES (:deployment,"
+                " 'managed-metering', 'Managed metering', 'mem://raw',"
+                " 'mem://artifacts', 'mem://corpusfs')"
+            ),
+            {"deployment": _DEPLOYMENT_ID},
+        )
+        for measurement_id, v4_measurement in ((v3_id, None), (v4_id, "{}")):
+            connection.execute(
+                text(
+                    "INSERT INTO managed_ingest_measurements (measurement_id,"
+                    " deployment_id, doc_id, version_id, ingest_attempt_id, org_id,"
+                    " project_id, opaque_lineage_id, opaque_source_version_id,"
+                    " native_quantity, canonical_source_bytes, classifier_version,"
+                    " measurement_algorithm_version, processing_profile_id,"
+                    " measured_at, convert_component_version, lane, cost_class, unit,"
+                    " format_family, v4_measurement) VALUES (:id, :deployment,"
+                    " gen_random_uuid(), gen_random_uuid(), 'old', :org, :project,"
+                    " :id, :id, 3, 3, 'old', 'old', 'doc-text-standard-v1',"
+                    " clock_timestamp(), 'old', 'steady', 'doc-text',"
+                    " 'normalized_character', 'text', CAST(:v4 AS jsonb))"
+                ),
+                {
+                    "id": measurement_id,
+                    "deployment": _DEPLOYMENT_ID,
+                    "org": _ORG_ID,
+                    "project": _PROJECT_ID,
+                    "v4": v4_measurement,
+                },
+            )
     with pytest.raises(DBAPIError, match="downgrade would discard v4 meter evidence"):
         command.downgrade(config=config, revision="p9_61_0082")
+    with database_engine.begin() as connection:
+        connection.execute(
+            text("DELETE FROM managed_ingest_measurements WHERE measurement_id=:id"),
+            {"id": v4_id},
+        )
+    command.downgrade(config=config, revision="p9_61_0082")
     command.upgrade(config=config, revision="head")
-    assert current.meter.drain_once().measurements_accepted == 1
+    database_engine.dispose()
+    with database_engine.connect() as connection:
+        assert connection.execute(
+            text(
+                "SELECT measurement_id FROM managed_ingest_measurements"
+                " WHERE v4_measurement IS NULL"
+            )
+        ).scalars().all() == [v3_id]
 
 
 def test_v4_conflicting_conversion_proof_fails_without_a_retry(
@@ -1900,7 +1962,7 @@ def test_v4_cards_reach_readiness_without_provider_dispatch(
     store_index = PostgresP1Index(
         engine=database_engine, embedding_model=P1Settings().embedding_model
     )
-    store_index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+    store_index.configure_channels()
     with database_engine.begin() as connection:
         raw = connection.connection.dbapi_connection
         assert isinstance(raw, psycopg.Connection)
@@ -1971,12 +2033,7 @@ def test_v4_cards_reach_readiness_without_provider_dispatch(
         assert passages["dropped_by_hydration"] == 0
         assert {row["version_id"] for row in passages["chunks"]} == versions
         chunk_ids = tuple(row["chunk_id"] for row in passages["chunks"])
-        assert (
-            store_index.chunk_vectors(
-                deployment_id=str(_DEPLOYMENT_ID), chunk_ids=chunk_ids
-            )
-            == {}
-        )
+        assert store_index.chunk_vectors(chunk_ids=chunk_ids) == {}
 
         for source_query, parameters in (
             ("fetch_chunk_bodies($1)", [list(chunk_ids)]),
@@ -2009,7 +2066,7 @@ def test_v4_cards_reach_readiness_without_provider_dispatch(
         indexed = connection.execute(
             text(
                 "SELECT version_id, embedding_ref, embedding IS NULL "
-                "FROM chunk_search JOIN chunks USING (deployment_id, chunk_id)"
+                "FROM chunk_search JOIN chunks USING (chunk_id)"
             )
         ).all()
         assert {str(row[0]) for row in indexed} == versions
@@ -2030,9 +2087,7 @@ def test_an_approval_that_wins_the_race_with_the_park_releases_the_claim(
     )
     version_id = rig.upload(name="race.txt", mime="text/plain", content=b"race")
     claimed = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.CONVERT,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY
     )
     assert isinstance(claimed, ClaimedWork)
     catalog = DocumentCatalog(engine=database_engine)
@@ -2220,11 +2275,14 @@ def test_a_by_url_pdf_is_counted_from_its_url(
         raw_store=store,
         artifact_store=LocalFSObjectStore(root=tmp_path / "artifacts"),
         router=ConversionRouter(routes={"application/pdf": pdf}),
+        deployment_id=_DEPLOYMENT_ID,
         meter_scope=_SCOPE,
     )
     registry = HandlerRegistry()
     registry.register(stage=PipelineStage.CONVERT, handler=handler)
-    rig.worker = Worker(ledger=rig.ledger, registry=registry)
+    rig.worker = Worker(
+        ledger=rig.ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+    )
     version_id = rig.upload(
         name="big.pdf",
         mime="application/pdf",
@@ -2315,9 +2373,7 @@ def _funded_cost_source(
     assert rig.meter.drain_once().measurements_accepted == 1
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     work = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.STRUCTURE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
     )
     assert isinstance(work, ClaimedWork)
     return rig, version_id, work
@@ -2341,10 +2397,9 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
     with database_engine.begin() as connection:
         connection.execute(
             text("""
-            INSERT INTO deployment_processing_layers (deployment_id, claims_enabled, facts_enabled, changed_at)
-            VALUES (:deployment, false, false, clock_timestamp())
-            """),
-            {"deployment": _DEPLOYMENT_ID},
+            INSERT INTO deployment_processing_layers (claims_enabled, facts_enabled, changed_at)
+            VALUES (false, false, clock_timestamp())
+            """)
         )
     version_id = rig.upload(
         name="sources-only.txt", mime="text/plain", content=b"a sources only document"
@@ -2353,15 +2408,11 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
     assert rig.meter.drain_once().measurements_accepted == 1
     if not historical:
         with database_engine.begin() as connection:
-            take_layer_fence_on(
-                connection=connection, deployment_id=_DEPLOYMENT_ID, exclusive=True
-            )
+            take_layer_fence_on(connection=connection, exclusive=True)
             connection.execute(
                 text("""
                 UPDATE deployment_processing_layers SET claims_enabled=true, facts_enabled=true
-                WHERE deployment_id=:deployment
-                """),
-                {"deployment": _DEPLOYMENT_ID},
+                """)
             )
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     proof_before = None
@@ -2398,9 +2449,7 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
                 },
             )
     source_job = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.STRUCTURE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
     )
     assert isinstance(source_job, ClaimedWork)
     source_dispatch = dispatch_for_work(engine=database_engine, work=source_job)
@@ -2420,10 +2469,7 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
             .endswith("-sources-v1")
         )
         connection.execute(
-            text(
-                "UPDATE deployment_processing_layers SET claims_enabled=true WHERE deployment_id=:deployment"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+            text("UPDATE deployment_processing_layers SET claims_enabled=true")
         )
         representation_id = connection.execute(
             text(
@@ -2444,12 +2490,9 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
             },
         ).scalar_one()
         if not historical:
-            take_layer_fence_on(connection=connection, deployment_id=_DEPLOYMENT_ID)
+            take_layer_fence_on(connection=connection)
             assert not claims_boundary_on(
-                connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
-                version_id=version_id,
-                lane=ProcessingLane.STEADY,
+                connection=connection, version_id=version_id, lane=ProcessingLane.STEADY
             )
             assert set(
                 connection.execute(
@@ -2461,7 +2504,6 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
             ) == {"claims", "facts"}
     rig.ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.CHUNK,
             target_id=chunk_id,
             stage=PipelineStage.EXTRACT_CLAIMS,
@@ -2475,9 +2517,7 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
         )
     )
     backfill = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.BACKFILL,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.BACKFILL
     )
     assert isinstance(backfill, ClaimedWork)
     if historical:
@@ -2523,7 +2563,6 @@ def test_claim_backfill_respects_the_original_sources_only_admission(
                 },
             )
             .inspect(
-                deployment_id=_DEPLOYMENT_ID,
                 version_ids=(version_id,),
                 require=ReadinessRequirements(
                     pipeline=True, p1=False, live_graph=False, p3=False
@@ -2553,10 +2592,9 @@ def test_claims_only_receipt_finishes_when_facts_are_enabled_before_convert_resu
     with database_engine.begin() as connection:
         connection.execute(
             text("""
-            INSERT INTO deployment_processing_layers (deployment_id, claims_enabled, facts_enabled, changed_at)
-            VALUES (:deployment, true, false, clock_timestamp())
-            """),
-            {"deployment": _DEPLOYMENT_ID},
+            INSERT INTO deployment_processing_layers (claims_enabled, facts_enabled, changed_at)
+            VALUES (true, false, clock_timestamp())
+            """)
         )
     version_id = rig.upload(
         name="claims-only.txt", mime="text/plain", content=b"a claims only document"
@@ -2564,14 +2602,9 @@ def test_claims_only_receipt_finishes_when_facts_are_enabled_before_convert_resu
     assert rig.convert() is RunResultOutcome.ADMISSION_PARKED
     assert rig.meter.drain_once().measurements_accepted == 1
     with database_engine.begin() as connection:
-        take_layer_fence_on(
-            connection=connection, deployment_id=_DEPLOYMENT_ID, exclusive=True
-        )
+        take_layer_fence_on(connection=connection, exclusive=True)
         connection.execute(
-            text(
-                "UPDATE deployment_processing_layers SET facts_enabled=true WHERE deployment_id=:deployment"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+            text("UPDATE deployment_processing_layers SET facts_enabled=true")
         )
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     with database_engine.connect() as connection:
@@ -2583,7 +2616,6 @@ def test_claims_only_receipt_finishes_when_facts_are_enabled_before_convert_resu
         ).scalar_one()
     embed = rig.ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=version_id,
             stage=PipelineStage.EMBED_CHUNK,
@@ -2597,9 +2629,7 @@ def test_claims_only_receipt_finishes_when_facts_are_enabled_before_convert_resu
         )
     )
     with database_engine.begin() as connection:
-        take_layer_fence_on(
-            connection=connection, deployment_id=_DEPLOYMENT_ID, exclusive=True
-        )
+        take_layer_fence_on(connection=connection, exclusive=True)
         connection.execute(
             text(
                 "UPDATE processing_state SET status='succeeded' WHERE processing_id=:embed"
@@ -2607,10 +2637,7 @@ def test_claims_only_receipt_finishes_when_facts_are_enabled_before_convert_resu
             {"embed": embed.processing_id},
         )
         tail = facts_boundary_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            version_id=version_id,
-            lane=ProcessingLane.STEADY,
+            connection=connection, version_id=version_id, lane=ProcessingLane.STEADY
         )
         assert (
             connection.execute(
@@ -2643,6 +2670,7 @@ def test_claims_only_receipt_finishes_when_facts_are_enabled_before_convert_resu
     _due(engine=database_engine)
     meter = ManagedMeterCatalog(
         engine=database_engine,
+        deployment_id=_DEPLOYMENT_ID,
         receipts=rig.receipts,
         readiness=PipelineReadinessCatalog(
             engine=database_engine,
@@ -2664,10 +2692,9 @@ def test_funded_stream_preserves_a_historical_backfill_membership(
     with database_engine.begin() as connection:
         connection.execute(
             text("""
-            INSERT INTO deployment_processing_layers (deployment_id, claims_enabled, facts_enabled, changed_at)
-            VALUES (:deployment, true, false, clock_timestamp())
-            """),
-            {"deployment": _DEPLOYMENT_ID},
+            INSERT INTO deployment_processing_layers (claims_enabled, facts_enabled, changed_at)
+            VALUES (true, false, clock_timestamp())
+            """)
         )
     historical = _rig(
         engine=database_engine,
@@ -2691,10 +2718,7 @@ def test_funded_stream_preserves_a_historical_backfill_membership(
     _, application = writer.stage(day=5)
     with database_engine.begin() as connection:
         connection.execute(
-            text(
-                "UPDATE deployment_processing_layers SET facts_enabled=true WHERE deployment_id=:deployment"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+            text("UPDATE deployment_processing_layers SET facts_enabled=true")
         )
         connection.execute(
             text("""
@@ -2712,24 +2736,21 @@ def test_funded_stream_preserves_a_historical_backfill_membership(
         connection.execute(
             text("""
             INSERT INTO obs_flush_entity_units (
-                unit_id,deployment_id,version_id,representation_id,subject_entity_id,
+                unit_id,version_id,representation_id,subject_entity_id,
                 content_hash,normalizer_version,chunker_version,extractor_version
-            ) SELECT :unit,:deployment,:version,representation_id,:subject,
+            ) SELECT :unit,:version,representation_id,:subject,
                        'test',:normalizer,'test','test'
               FROM document_representations WHERE version_id=:version
             """),
             {
                 "unit": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
                 "version": version_id,
                 "subject": writer.subject,
                 "normalizer": FACT_NORMALIZER_VERSION,
             },
         )
     with bind_provider_dispatch(scope=funded):
-        prepared = writer.writer.prepare(
-            deployment_id=_DEPLOYMENT_ID, subject_entity_id=writer.subject
-        )
+        prepared = writer.writer.prepare(subject_entity_id=writer.subject)
         assert prepared is not None and prepared.application_id == application
         with database_engine.connect() as connection:
             assert (
@@ -2765,7 +2786,7 @@ def test_deleted_source_can_neither_issue_a_slot_nor_freeze_success(
     with database_engine.begin() as deletion:
         doc_id = deletion.execute(
             text("""
-            SELECT doc_id FROM documents JOIN document_versions USING (deployment_id, doc_id)
+            SELECT doc_id FROM documents JOIN document_versions USING (doc_id)
             WHERE version_id=:version FOR UPDATE OF documents
             """),
             {"version": version_id},
@@ -3102,9 +3123,7 @@ def test_provider_read_timeout_and_successful_retry_keep_both_attempts(
                 {"id": work.processing_id},
             )
         retry = rig.ledger.claim_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.STRUCTURE,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
         )
         assert isinstance(retry, ClaimedWork) and retry.attempt == work.attempt + 1
         retry_scope = dispatch_for_work(engine=database_engine, work=retry)
@@ -3226,9 +3245,7 @@ def test_cross_source_native_identity_stays_exposure(
     assert rig.meter.drain_once().measurements_accepted == 1
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     second_work = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.STRUCTURE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
     )
     assert isinstance(second_work, ClaimedWork)
     second = dispatch_for_work(engine=database_engine, work=second_work)
@@ -3325,9 +3342,9 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
         connection.execute(
             text("""
             INSERT INTO normalize_observation_staging
-                (deployment_id,version_id,application_id,claim_id,subject_entity_id,
+                (version_id,application_id,claim_id,subject_entity_id,
                  statement,doc_id,normalizer_version)
-            SELECT deployment_id,:live,application_id,claim_id,subject_entity_id,
+            SELECT :live,application_id,claim_id,subject_entity_id,
                    statement,doc_id,normalizer_version
             FROM normalize_observation_staging WHERE application_id=:id
             """),
@@ -3343,7 +3360,6 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
         assert (
             writer.catalog.admit_head(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 members=[writer.subject],
                 normalizer_version=FACT_NORMALIZER_VERSION,
                 adjudicator_versions=(
@@ -3356,7 +3372,6 @@ def test_cross_source_fact_dispatch_and_publication_require_all_quotes(
     with database_engine.begin() as connection, bind_provider_dispatch(scope=scope):
         head = writer.catalog.admit_head(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             members=[writer.subject],
             normalizer_version=FACT_NORMALIZER_VERSION,
             adjudicator_versions=(
@@ -3387,10 +3402,9 @@ def test_historical_flush_respects_funded_head_and_its_admitted_layers(
         with database_engine.begin() as connection:
             connection.execute(
                 text("""
-                    INSERT INTO deployment_processing_layers (deployment_id, claims_enabled, facts_enabled, changed_at)
-                    VALUES (:dep, true, false, clock_timestamp())
-                """),
-                {"dep": _DEPLOYMENT_ID},
+                    INSERT INTO deployment_processing_layers (claims_enabled, facts_enabled, changed_at)
+                    VALUES (true, false, clock_timestamp())
+                """)
             )
     rig, funded_version, funded_work = _funded_cost_source(
         engine=database_engine, tmp_path=tmp_path / "funded"
@@ -3408,10 +3422,7 @@ def test_historical_flush_respects_funded_head_and_its_admitted_layers(
                 .endswith("-claims-v1")
             )
             connection.execute(
-                text(
-                    "UPDATE deployment_processing_layers SET facts_enabled=true WHERE deployment_id=:dep"
-                ),
-                {"dep": _DEPLOYMENT_ID},
+                text("UPDATE deployment_processing_layers SET facts_enabled=true")
             )
     historical = _rig(
         engine=database_engine,
@@ -3441,9 +3452,9 @@ def test_historical_flush_respects_funded_head_and_its_admitted_layers(
             connection.execute(
                 text("""
                     INSERT INTO normalize_observation_staging
-                        (deployment_id,version_id,application_id,claim_id,subject_entity_id,
+                        (version_id,application_id,claim_id,subject_entity_id,
                          statement,doc_id,normalizer_version)
-                    SELECT deployment_id,:historical,application_id,claim_id,subject_entity_id,
+                    SELECT :historical,application_id,claim_id,subject_entity_id,
                            statement,doc_id,normalizer_version
                     FROM normalize_observation_staging WHERE application_id=:app
                 """),
@@ -3459,13 +3470,12 @@ def test_historical_flush_respects_funded_head_and_its_admitted_layers(
         connection.execute(
             text("""
                 INSERT INTO obs_flush_entity_units(
-                    unit_id,deployment_id,version_id,representation_id,subject_entity_id,
+                    unit_id,version_id,representation_id,subject_entity_id,
                     normalizer_version,chunker_version,extractor_version,content_hash
-                ) VALUES (:unit,:dep,:version,:representation,:subject,:normalizer,'test','test','test')
+                ) VALUES (:unit,:version,:representation,:subject,:normalizer,'test','test','test')
             """),
             {
                 "unit": unit_id,
-                "dep": _DEPLOYMENT_ID,
                 "version": historical_version,
                 "representation": representation_id,
                 "subject": writer.subject,
@@ -3475,12 +3485,11 @@ def test_historical_flush_respects_funded_head_and_its_admitted_layers(
         connection.execute(
             text("""
                 INSERT INTO obs_flush_version_state(
-                    deployment_id,version_id,representation_id,normalizer_version,
+                    version_id,representation_id,normalizer_version,
                     chunker_version,extractor_version,content_hash,fanout_status
-                ) VALUES (:dep,:version,:representation,:normalizer,'test','test','test','materialized')
+                ) VALUES (:version,:representation,:normalizer,'test','test','test','materialized')
             """),
             {
-                "dep": _DEPLOYMENT_ID,
                 "version": historical_version,
                 "representation": representation_id,
                 "normalizer": FACT_NORMALIZER_VERSION,
@@ -3490,7 +3499,6 @@ def test_historical_flush_respects_funded_head_and_its_admitted_layers(
     lane = ProcessingLane.STEADY
     work = rig.ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.ENTITY,
             target_id=unit_id,
             stage=stage,
@@ -3510,17 +3518,17 @@ def test_historical_flush_respects_funded_head_and_its_admitted_layers(
             chunk_catalog=ChunkCatalog(engine=database_engine),
             claim_catalog=ClaimCatalog(engine=database_engine),
             chunker_version="test",
+            deployment_id=_DEPLOYMENT_ID,
         ),
     )
     queue = RecordingTaskQueue()
-    worker = Worker(ledger=rig.ledger, registry=registry, queue=queue)
+    worker = Worker(
+        ledger=rig.ledger, registry=registry, deployment_id=_DEPLOYMENT_ID, queue=queue
+    )
 
     def run_flush() -> RunResultOutcome:
         return worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=stage,
-            lane=lane,
-            processing_id=work.processing_id,
+            stage=stage, lane=lane, processing_id=work.processing_id
         ).outcome
 
     if claims_only:
@@ -3548,9 +3556,7 @@ def test_historical_flush_respects_funded_head_and_its_admitted_layers(
     scope = dispatch_for_work(engine=database_engine, work=funded_work)
     assert scope is not None
     with bind_provider_dispatch(scope=scope):
-        prepared = writer.writer.prepare(
-            deployment_id=_DEPLOYMENT_ID, subject_entity_id=writer.subject
-        )
+        prepared = writer.writer.prepare(subject_entity_id=writer.subject)
     assert prepared is not None and prepared.application_id == first
     assert run_flush() is RunResultOutcome.RETRY_SCHEDULED
     with database_engine.connect() as connection:
@@ -3625,9 +3631,9 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
         connection.execute(
             text("""
             INSERT INTO normalize_observation_staging
-                (deployment_id,version_id,application_id,claim_id,subject_entity_id,
+                (version_id,application_id,claim_id,subject_entity_id,
                  statement,doc_id,normalizer_version)
-            SELECT deployment_id,:other,application_id,claim_id,subject_entity_id,
+            SELECT :other,application_id,claim_id,subject_entity_id,
                    statement,doc_id,normalizer_version
             FROM normalize_observation_staging WHERE application_id=:id
             """),
@@ -3654,7 +3660,6 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
         barriers = []
         for source in (first_version, other_version):
             barrier = EntityObsFlushBarrier(
-                deployment_id=_DEPLOYMENT_ID,
                 version_id=source,
                 representation_id=uuid4(),
                 unit_id=uuid4(),
@@ -3671,10 +3676,10 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
                 connection.execute(
                     text("""
                     INSERT INTO obs_flush_entity_units(
-                        unit_id,deployment_id,version_id,representation_id,subject_entity_id,
+                        unit_id,version_id,representation_id,subject_entity_id,
                         normalizer_version,chunker_version,extractor_version,content_hash
                     ) VALUES (
-                        :unit_id,:deployment_id,:version_id,:representation_id,:subject_entity_id,
+                        :unit_id,:version_id,:representation_id,:subject_entity_id,
                         :normalizer_version,:chunker_version,:extractor_version,:content_hash
                     )
                     """),
@@ -3683,10 +3688,10 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
                 connection.execute(
                     text("""
                     INSERT INTO obs_flush_version_state(
-                        deployment_id,version_id,representation_id,normalizer_version,
+                        version_id,representation_id,normalizer_version,
                         chunker_version,extractor_version,content_hash,fanout_status
                     ) VALUES (
-                        :deployment_id,:version_id,:representation_id,:normalizer_version,
+                        :version_id,:representation_id,:normalizer_version,
                         :chunker_version,:extractor_version,:content_hash,'materialized'
                     )
                     """),
@@ -3694,7 +3699,6 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
                 )
             rig.ledger.enqueue(
                 work=EnqueueWork(
-                    deployment_id=_DEPLOYMENT_ID,
                     stage=PipelineStage.ADJUDICATE_OBSERVATIONS,
                     target_kind=ProcessingTarget.ENTITY,
                     target_id=barrier.unit_id,
@@ -3712,9 +3716,7 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
                 {"id": barriers[1].unit_id},
             )
         entity_work = rig.ledger.claim_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.ADJUDICATE_OBSERVATIONS,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.ADJUDICATE_OBSERVATIONS, lane=ProcessingLane.STEADY
         )
         assert isinstance(entity_work, ClaimedWork)
         if members in {"expired", "reaped", "retired"}:
@@ -3757,8 +3759,7 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
                         {"id": entity_work.processing_id},
                     )
                 (reaped,) = rig.ledger.reap_expired_leases(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stages=[PipelineStage.ADJUDICATE_OBSERVATIONS],
+                    stages=[PipelineStage.ADJUDICATE_OBSERVATIONS]
                 )
                 assert (
                     reaped.work.processing_id == entity_work.processing_id
@@ -3771,7 +3772,6 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
                 ):
                     writer.catalog.admit_head(
                         connection=connection,
-                        deployment_id=_DEPLOYMENT_ID,
                         members=[writer.subject],
                         normalizer_version=FACT_NORMALIZER_VERSION,
                         adjudicator_versions=(
@@ -3790,9 +3790,7 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
                     == other_version
                 )
             historical = rig.ledger.claim_one(
-                deployment_id=_DEPLOYMENT_ID,
-                stage=PipelineStage.ADJUDICATE_OBSERVATIONS,
-                lane=ProcessingLane.STEADY,
+                stage=PipelineStage.ADJUDICATE_OBSERVATIONS, lane=ProcessingLane.STEADY
             )
             assert isinstance(historical, ClaimedWork)
             assert historical.target_id == barriers[1].unit_id
@@ -3847,9 +3845,7 @@ def test_shared_fact_projection_requires_a_live_quote_at_operator_cost(
             )
         assert fact_id
     projection = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.LABEL_RELATION,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.LABEL_RELATION, lane=ProcessingLane.STEADY
     )
     assert isinstance(projection, ClaimedWork)
     assert projection.target_id == application
@@ -3911,14 +3907,9 @@ def test_terminal_success_rechecks_projection_dependencies(
     writer.version = version_id
     _, application_id = writer.stage(day=1)
     with database_engine.begin() as connection:
-        bind_projection_source_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            application_id=application_id,
-        )
+        bind_projection_source_on(connection=connection, application_id=application_id)
     rig.ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             stage=PipelineStage.LABEL_RELATION,
             target_kind=ProcessingTarget.FACT_APPLICATION,
             target_id=application_id,
@@ -3934,9 +3925,7 @@ def test_terminal_success_rechecks_projection_dependencies(
     assert (result.outcomes_accepted, result.costs_accepted) == (0, 0)
     assert not rig.receipts.v4_outcome_attempts
     projection = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.LABEL_RELATION,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.LABEL_RELATION, lane=ProcessingLane.STEADY
     )
     assert isinstance(projection, ClaimedWork)
     scope = dispatch_for_work(engine=database_engine, work=projection)
@@ -4055,9 +4044,7 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
     assert rig.meter.drain_once().measurements_accepted == 1
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     second_work = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.STRUCTURE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
     )
     assert isinstance(second_work, ClaimedWork)
     second = dispatch_for_work(engine=database_engine, work=second_work)
@@ -4083,18 +4070,17 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             connection.execute(
                 text("""
                 INSERT INTO normalize_observation_staging
-                    (deployment_id,version_id,application_id,claim_id,subject_entity_id,
+                    (version_id,application_id,claim_id,subject_entity_id,
                      doc_id,normalizer_version)
-                SELECT app.deployment_id,:version,app.application_id,app.claim_id,
+                SELECT :version,app.application_id,app.claim_id,
                        app.subject_entity_id,claim.doc_id,app.normalizer_version
-                FROM fact_applications app JOIN claims claim USING (deployment_id,claim_id)
+                FROM fact_applications app JOIN claims claim USING (claim_id)
                 WHERE app.application_id=:app
                 """),
                 {"version": version_id, "app": older},
             )
             register_reused_projection_dependencies_on(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 version_ids=[version_id],
                 normalizer_version=FACT_NORMALIZER_VERSION,
             )
@@ -4120,8 +4106,8 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             connection.execute(
                 text("""
                 INSERT INTO managed_provider_projection_facts
-                    (deployment_id, kind, fact_id, application_id, revision_digest)
-                SELECT deployment_id, kind, :other_fact, application_id, revision_digest
+                    (kind, fact_id, application_id, revision_digest)
+                SELECT kind, :other_fact, application_id, revision_digest
                 FROM managed_provider_projection_facts WHERE fact_id=:reused_fact
                 """),
                 {"reused_fact": fact_id, "other_fact": uuid4()},
@@ -4164,7 +4150,6 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             (None, False, ()),
         ):
             assert facts.projection_batch(
-                deployment_id=_DEPLOYMENT_ID,
                 application_id=app,
                 owned_only=owned_only,
                 relation_ids=(),
@@ -4178,7 +4163,6 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
     for version_id in (first_version, reused_version):
         rig.ledger.enqueue(
             work=EnqueueWork(
-                deployment_id=_DEPLOYMENT_ID,
                 stage=PipelineStage.LABEL_RELATION,
                 target_kind=ProcessingTarget.DOCUMENT_VERSION,
                 target_id=version_id,
@@ -4206,9 +4190,7 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
         pipeline=True, p1=False, live_graph=False, p3=False
     )
     report = readiness.inspect(
-        deployment_id=_DEPLOYMENT_ID,
-        version_ids=(first_version, reused_version),
-        require=requirements,
+        version_ids=(first_version, reused_version), require=requirements
     )
     assert len(report.versions) == 2
     assert all(not version.ready for version in report.versions)
@@ -4226,9 +4208,7 @@ def test_projection_revision_and_readiness_follow_the_latest_application(
             {"id": newer},
         )
     report = readiness.inspect(
-        deployment_id=_DEPLOYMENT_ID,
-        version_ids=(first_version, reused_version),
-        require=requirements,
+        version_ids=(first_version, reused_version), require=requirements
     )
     ready = {version.version_id: version.ready for version in report.versions}
     assert ready == {first_version: not original_failed, reused_version: True}
@@ -4288,9 +4268,7 @@ def test_attaching_existing_fact_waits_for_its_prior_projection(
     assert rig.meter.drain_once().measurements_accepted == 1
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     support_work = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.STRUCTURE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
     )
     assert isinstance(support_work, ClaimedWork)
     support_scope = dispatch_for_work(engine=database_engine, work=support_work)
@@ -4313,7 +4291,6 @@ def test_attaching_existing_fact_waits_for_its_prior_projection(
     label_version = "meter-attachment"
     rig.ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=supported_version,
             stage=PipelineStage.LABEL_RELATION,
@@ -4341,6 +4318,7 @@ def test_attaching_existing_fact_waits_for_its_prior_projection(
         )
     meter = ManagedMeterCatalog(
         engine=database_engine,
+        deployment_id=_DEPLOYMENT_ID,
         receipts=rig.receipts,
         deliver_provider_cost=lambda evidence: rig.receipts.acknowledge_provider_cost(
             evidence=evidence
@@ -4427,18 +4405,17 @@ def test_reused_projection_follows_current_support_after_a_split(
             connection.execute(
                 text("""
                 INSERT INTO normalize_observation_staging
-                    (deployment_id,version_id,application_id,claim_id,subject_entity_id,
+                    (version_id,application_id,claim_id,subject_entity_id,
                      doc_id,normalizer_version)
-                SELECT app.deployment_id,:version,app.application_id,app.claim_id,
+                SELECT :version,app.application_id,app.claim_id,
                        app.subject_entity_id,claim.doc_id,app.normalizer_version
-                FROM fact_applications app JOIN claims claim USING (deployment_id,claim_id)
+                FROM fact_applications app JOIN claims claim USING (claim_id)
                 WHERE app.application_id=:app
                 """),
                 {"version": reused_version, "app": later},
             )
             register_reused_projection_dependencies_on(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 version_ids=[reused_version],
                 normalizer_version=FACT_NORMALIZER_VERSION,
             )
@@ -4446,7 +4423,6 @@ def test_reused_projection_follows_current_support_after_a_split(
     version_label = "split-version-label"
     labels = rig.ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=reused_version,
             stage=PipelineStage.LABEL_RELATION,
@@ -4470,7 +4446,6 @@ def test_reused_projection_follows_current_support_after_a_split(
 
     def label_status() -> str:
         inspection = readiness.inspect(
-            deployment_id=_DEPLOYMENT_ID,
             version_ids=(reused_version,),
             require=ReadinessRequirements(
                 pipeline=True, p1=False, live_graph=False, p3=False
@@ -4535,7 +4510,6 @@ def test_reused_projection_follows_current_support_after_a_split(
                 {"split": split},
             ).scalar_one()
         pending = rig.ledger.claim_one(
-            deployment_id=_DEPLOYMENT_ID,
             stage=PipelineStage.LABEL_RELATION,
             lane=ProcessingLane.STEADY,
             processing_id=processing_id,
@@ -4680,7 +4654,6 @@ def test_normalization_terminal_check_skips_a_locked_claim_attempt(
     attempts = sorted(
         rig.ledger.enqueue(
             work=EnqueueWork(
-                deployment_id=_DEPLOYMENT_ID,
                 target_kind=ProcessingTarget.CLAIM,
                 target_id=claim,
                 stage=PipelineStage.NORMALIZE_RELATIONS,
@@ -4706,12 +4679,12 @@ def test_normalization_terminal_check_skips_a_locked_claim_attempt(
         with database_engine.begin() as meter:
             meter.exec_driver_sql("SET LOCAL lock_timeout='2s'")
             assert not readiness.normalization_failed_on(
-                connection=meter, deployment_id=_DEPLOYMENT_ID, version_id=version_id
+                connection=meter, version_id=version_id
             )
         fanout.execute(lock, {"id": attempts[0]})
     with database_engine.begin() as meter:
         assert readiness.normalization_failed_on(
-            connection=meter, deployment_id=_DEPLOYMENT_ID, version_id=version_id
+            connection=meter, version_id=version_id
         )
 
 
@@ -4755,7 +4728,7 @@ def test_sibling_normalization_finishes_staging_before_fencing_projections(
             for row in connection.execute(
                 text("""
                 SELECT version_id, representation_id, doc_id
-                FROM document_representations JOIN document_versions USING (deployment_id, version_id)
+                FROM document_representations JOIN document_versions USING (version_id)
                 WHERE version_id=ANY(:versions)
                 """),
                 {"versions": [first_version, second_version]},
@@ -4784,7 +4757,6 @@ def test_sibling_normalization_finishes_staging_before_fencing_projections(
             )
     first_source = source_rows[first_version]
     barrier = ClaimNormalizeBarrier(
-        deployment_id=_DEPLOYMENT_ID,
         version_id=first_version,
         representation_id=first_source["representation_id"],
         doc_id=first_source["doc_id"],
@@ -4797,7 +4769,6 @@ def test_sibling_normalization_finishes_staging_before_fencing_projections(
     )
     normalizer = rig.ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.CLAIM,
             target_id=claim,
             stage=PipelineStage.NORMALIZE_RELATIONS,
@@ -4807,7 +4778,6 @@ def test_sibling_normalization_finishes_staging_before_fencing_projections(
         )
     )
     running = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
         stage=PipelineStage.NORMALIZE_RELATIONS,
         lane=ProcessingLane.STEADY,
         processing_id=normalizer.processing_id,
@@ -4847,9 +4817,7 @@ def test_sibling_normalization_finishes_staging_before_fencing_projections(
             ):
                 with database_engine.begin() as publisher:
                     publisher.exec_driver_sql("SET LOCAL lock_timeout='2s'")
-                    lock_projection_dependencies_on(
-                        connection=publisher, deployment_id=_DEPLOYMENT_ID
-                    )
+                    lock_projection_dependencies_on(connection=publisher)
         finally:
             publication_finished.set()
         completion.result(timeout=10)
@@ -4926,12 +4894,11 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
         )
         original = connection.execute(
             text("""
-            SELECT output FROM normalization_outputs WHERE deployment_id=:dep AND claim_id=:claim
+            SELECT output FROM normalization_outputs WHERE claim_id=:claim
             """),
-            {"dep": _DEPLOYMENT_ID, "claim": claim_id},
+            {"claim": claim_id},
         ).scalar_one()
     old_work = EnqueueWork(
-        deployment_id=_DEPLOYMENT_ID,
         stage=PipelineStage.NORMALIZE_RELATIONS,
         target_kind=ProcessingTarget.CLAIM,
         target_id=claim_id,
@@ -4948,7 +4915,6 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
     )
     row = rig.ledger.enqueue(work=old_work)
     claimed = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
         stage=PipelineStage.NORMALIZE_RELATIONS,
         lane=ProcessingLane.STEADY,
         processing_id=row.processing_id,
@@ -4982,7 +4948,6 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
         assert rig.ledger.enqueue(work=new_work).processing_id == row.processing_id
         assert (
             rig.ledger.claim_one(
-                deployment_id=_DEPLOYMENT_ID,
                 stage=PipelineStage.NORMALIZE_RELATIONS,
                 lane=ProcessingLane.STEADY,
                 processing_id=row.processing_id,
@@ -4990,7 +4955,6 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
             is None
         )
         before_expiry = readiness.inspect(
-            deployment_id=_DEPLOYMENT_ID,
             version_ids=(new_version,),
             require=ReadinessRequirements(
                 pipeline=True, p1=False, live_graph=False, p3=False
@@ -5004,7 +4968,6 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
     if stale_readiness:
         inspect = readiness.inspect
         snapshot = inspect(
-            deployment_id=_DEPLOYMENT_ID,
             version_ids=(new_version,),
             require=ReadinessRequirements(
                 pipeline=True, p1=False, live_graph=False, p3=False
@@ -5079,7 +5042,10 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
         )
     if later_fanout:
         meter = ManagedMeterCatalog(
-            engine=database_engine, receipts=rig.receipts, readiness=readiness
+            engine=database_engine,
+            deployment_id=_DEPLOYMENT_ID,
+            receipts=rig.receipts,
+            readiness=readiness,
         )
         if fanout_before_expiry:
             # There is no second fan-out and the ordinary outcome is backed off.
@@ -5099,7 +5065,6 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
             is not None
         )
     resumed = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
         stage=PipelineStage.NORMALIZE_RELATIONS,
         lane=ProcessingLane.STEADY,
         processing_id=row.processing_id,
@@ -5136,10 +5101,8 @@ def test_expired_normalization_rebinds_to_an_admitted_reused_occurrence(
         )
         assert (
             connection.execute(
-                text(
-                    "SELECT output FROM normalization_outputs WHERE deployment_id=:dep AND claim_id=:claim"
-                ),
-                {"dep": _DEPLOYMENT_ID, "claim": claim_id},
+                text("SELECT output FROM normalization_outputs WHERE claim_id=:claim"),
+                {"claim": claim_id},
             ).scalar_one()
             == original
         )
@@ -5198,9 +5161,7 @@ def test_native_conflict_prevents_both_open_admissions_from_attesting(
     assert rig.meter.drain_once().measurements_accepted == 1
     assert rig.convert() is RunResultOutcome.SUCCEEDED
     second_work = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.STRUCTURE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
     )
     assert isinstance(second_work, ClaimedWork)
     second = dispatch_for_work(engine=database_engine, work=second_work)

@@ -13,7 +13,6 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
 import httpx
 
@@ -52,7 +51,6 @@ def main() -> None:
     command = commands.add_parser("extract", help="candidate pairs of one store")
     command.add_argument("--database-url", required=True)
     command.add_argument("--store", required=True, help="e.g. conv-26")
-    command.add_argument("--deployment-id", type=UUID)
     command.add_argument("--out", required=True, type=Path)
 
     command = commands.add_parser("synthesize", help="synthetic failure classes")
@@ -232,9 +230,7 @@ def _extract(args: argparse.Namespace) -> dict[str, Any]:
     from benchmarks.d166_calibration.extract import extract_store  # noqa: PLC0415
 
     records, summary = extract_store(
-        engine=create_engine(args.database_url, poolclass=NullPool),
-        store=args.store,
-        deployment_id=args.deployment_id,
+        engine=create_engine(args.database_url, poolclass=NullPool), store=args.store
     )
     write_jsonl(path=args.out, records=records)
     return summary

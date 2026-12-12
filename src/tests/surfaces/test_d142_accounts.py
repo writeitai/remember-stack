@@ -50,9 +50,7 @@ def _engine(index: object) -> QueryEngine:
 
 
 def test_public_chunk_search_discloses_a_capped_empty_search() -> None:
-    envelope = _engine(_CappedIndex()).search_chunks(
-        deployment_id=uuid4(), query="rare", channel="bm25"
-    )
+    envelope = _engine(_CappedIndex()).search_chunks(query="rare", channel="bm25")
     assert envelope.negative is not None
     assert envelope.negative.kind is NegativeKind.BOUNDARY
     assert envelope.truncation is not None
@@ -60,9 +58,7 @@ def test_public_chunk_search_discloses_a_capped_empty_search() -> None:
 
 
 def test_public_claim_search_discloses_a_capped_empty_search() -> None:
-    envelope = _engine(_CappedIndex()).search_claims(
-        deployment_id=uuid4(), query="rare", channel="bm25"
-    )
+    envelope = _engine(_CappedIndex()).search_claims(query="rare", channel="bm25")
     assert envelope.negative is not None
     assert envelope.negative.kind is NegativeKind.BOUNDARY
     assert envelope.truncation is not None
@@ -174,9 +170,7 @@ def test_a_capped_empty_entity_resolution_is_a_boundary_not_unknown(
 ) -> None:
     """Review r2 P1-4: an early-stopped T3 search never claims the name is
     unknown."""
-    envelope = _resolving_engine(monkeypatch, ()).resolve(
-        deployment_id=uuid4(), name="Zyxwvut"
-    )
+    envelope = _resolving_engine(monkeypatch, ()).resolve(name="Zyxwvut")
     assert envelope.negative is not None
     assert envelope.negative.kind is NegativeKind.BOUNDARY
     assert envelope.truncation is not None

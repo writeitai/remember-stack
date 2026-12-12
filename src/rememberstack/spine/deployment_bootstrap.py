@@ -1,7 +1,12 @@
-"""Transactional D69 deployment and universal-core bootstrap."""
+"""Transactional D69 deployment and universal-core bootstrap.
+
+A database serves exactly one deployment (D182): the ``deployments`` table
+holds at most one row, enforced by its ``deployments_one_row`` index, and that
+row is the only one that carries ``deployment_id``. Bootstrap creates the row
+and the core manifest on first setup and afterwards only verifies them.
+"""
 
 from collections.abc import Sequence
-from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -31,11 +36,8 @@ SELECT
     corpusfs_bucket,
     knowledge_repo_uri
 FROM deployments
-WHERE deployment_id = :deployment_id OR slug = :slug
 FOR UPDATE
 """
-
-_SELECT_ANY_DEPLOYMENT = "SELECT deployment_id FROM deployments LIMIT 1"
 
 _INSERT_DEPLOYMENT = """
 INSERT INTO deployments (
@@ -65,7 +67,6 @@ INSERT INTO deployments (
 
 _INSERT_ENTITY_TYPE = """
 INSERT INTO entity_types (
-    deployment_id,
     type,
     parent_type,
     description,
@@ -76,7 +77,6 @@ INSERT INTO entity_types (
     scope_id,
     status
 ) VALUES (
-    :deployment_id,
     :type,
     :parent_type,
     :description,
@@ -91,7 +91,6 @@ INSERT INTO entity_types (
 
 _INSERT_PREDICATE = """
 INSERT INTO predicates (
-    deployment_id,
     predicate,
     parent_predicate,
     description,
@@ -106,7 +105,6 @@ INSERT INTO predicates (
     exclude_from_graph_distance,
     status
 ) VALUES (
-    :deployment_id,
     :predicate,
     :parent_predicate,
     :description,
@@ -135,7 +133,7 @@ SELECT
     scope_id,
     status
 FROM entity_types
-WHERE deployment_id = :deployment_id AND tier = 'core'
+WHERE tier = 'core'
 FOR UPDATE
 """
 
@@ -155,45 +153,36 @@ SELECT
     exclude_from_graph_distance,
     status
 FROM predicates
-WHERE deployment_id = :deployment_id AND tier = 'core'
+WHERE tier = 'core'
 FOR UPDATE
 """
 
 
 class DeploymentBootstrapper:
-    """Create or verify one D68 deployment and its exact core-v1 manifest."""
+    """Create or verify the database's one deployment and its exact core-v1 manifest."""
 
     def __init__(self, *, engine: Engine) -> None:
         """Bind bootstrap to an explicitly composed SQLAlchemy engine."""
         self._engine = engine
 
     def bootstrap_deployment(
-        self,
-        *,
-        deployment_input: DeploymentBootstrapInput,
-        sole_deployment: bool = False,
+        self, *, deployment_input: DeploymentBootstrapInput
     ) -> DeploymentBootstrapResult:
         """Create or verify all bootstrap state in one owned transaction.
 
-        ``sole_deployment`` refuses to add a row to a database that already
-        holds a different deployment: a self-hosted database serves exactly
-        one, so a changed id must fail loudly instead of starting empty.
+        A database that already holds a different deployment is refused: it
+        serves exactly one, so a changed id must fail loudly instead of
+        starting empty.
         """
         with self._engine.begin() as connection:
             connection.execute(statement=text(_LOCK_DEPLOYMENT_BOOTSTRAP))
             deployment_created = _create_or_compare_deployment(
-                connection=connection,
-                deployment_input=deployment_input,
-                sole_deployment=sole_deployment,
+                connection=connection, deployment_input=deployment_input
             )
             if deployment_created:
-                _insert_core_manifest(
-                    connection=connection, deployment_id=deployment_input.deployment_id
-                )
+                _insert_core_manifest(connection=connection)
             else:
-                _compare_core_manifest(
-                    connection=connection, deployment_id=deployment_input.deployment_id
-                )
+                _compare_core_manifest(connection=connection)
 
             return DeploymentBootstrapResult(
                 deployment_id=deployment_input.deployment_id,
@@ -205,34 +194,14 @@ class DeploymentBootstrapper:
 
 
 def _create_or_compare_deployment(
-    *,
-    connection: Connection,
-    deployment_input: DeploymentBootstrapInput,
-    sole_deployment: bool,
+    *, connection: Connection, deployment_input: DeploymentBootstrapInput
 ) -> bool:
     """Insert an absent deployment or compare every mapped input field exactly."""
     expected = _deployment_values(deployment_input=deployment_input)
-    rows = (
-        connection.execute(
-            statement=text(_SELECT_DEPLOYMENT),
-            parameters={
-                "deployment_id": deployment_input.deployment_id,
-                "slug": deployment_input.slug,
-            },
-        )
-        .mappings()
-        .all()
+    stored = (
+        connection.execute(statement=text(_SELECT_DEPLOYMENT)).mappings().one_or_none()
     )
-    if not rows:
-        if sole_deployment:
-            existing = connection.execute(
-                statement=text(_SELECT_ANY_DEPLOYMENT)
-            ).scalar_one_or_none()
-            if existing is not None:
-                raise DeploymentConflictError(
-                    f"this database already holds deployment {existing}; "
-                    "the deployment id and slug cannot change after the first setup"
-                )
+    if stored is None:
         connection.execute(
             statement=text(_INSERT_DEPLOYMENT),
             parameters={
@@ -241,11 +210,12 @@ def _create_or_compare_deployment(
             },
         )
         return True
-    if len(rows) != 1:
+    if stored["deployment_id"] != deployment_input.deployment_id:
         raise DeploymentConflictError(
-            "the deployment id and slug belong to two different stored deployments"
+            f"this database already holds deployment {stored['deployment_id']}; "
+            "the deployment id and slug cannot change after the first setup"
         )
-    changed = sorted(key for key, value in expected.items() if rows[0][key] != value)
+    changed = sorted(key for key, value in expected.items() if stored[key] != value)
     if changed:
         raise DeploymentConflictError(
             "deployment identity or mapped profile values conflict: "
@@ -254,40 +224,31 @@ def _create_or_compare_deployment(
     return False
 
 
-def _insert_core_manifest(*, connection: Connection, deployment_id: UUID) -> None:
+def _insert_core_manifest(*, connection: Connection) -> None:
     """Insert the complete manifest in its binding foreign-key order."""
     connection.execute(
         statement=text(_INSERT_ENTITY_TYPE),
         parameters=[
-            _entity_type_values(deployment_id=deployment_id, definition=definition)
+            _entity_definition_values(definition)
             for definition in CORE_MANIFEST.entity_types
         ],
     )
     connection.execute(
         statement=text(_INSERT_PREDICATE),
         parameters=[
-            _predicate_values(deployment_id=deployment_id, definition=definition)
+            _predicate_definition_values(definition)
             for definition in CORE_MANIFEST.predicates
         ],
     )
 
 
-def _compare_core_manifest(*, connection: Connection, deployment_id: UUID) -> None:
+def _compare_core_manifest(*, connection: Connection) -> None:
     """Compare the complete stored core state without mutating a valid retry."""
-    parameters = {"deployment_id": deployment_id}
     entity_rows = (
-        connection.execute(
-            statement=text(_SELECT_CORE_ENTITY_TYPES), parameters=parameters
-        )
-        .mappings()
-        .all()
+        connection.execute(statement=text(_SELECT_CORE_ENTITY_TYPES)).mappings().all()
     )
     predicate_rows = (
-        connection.execute(
-            statement=text(_SELECT_CORE_PREDICATES), parameters=parameters
-        )
-        .mappings()
-        .all()
+        connection.execute(statement=text(_SELECT_CORE_PREDICATES)).mappings().all()
     )
 
     if _entity_state(rows=entity_rows) != _expected_entity_state():
@@ -313,13 +274,6 @@ def _deployment_values(
     }
 
 
-def _entity_type_values(
-    *, deployment_id: UUID, definition: EntityTypeDefinition
-) -> dict[str, object]:
-    """Map one immutable entity definition to bound SQL values."""
-    return {"deployment_id": deployment_id, **_entity_definition_values(definition)}
-
-
 def _entity_definition_values(definition: EntityTypeDefinition) -> dict[str, object]:
     """Map every behavior-bearing entity definition field."""
     return {
@@ -333,13 +287,6 @@ def _entity_definition_values(definition: EntityTypeDefinition) -> dict[str, obj
         "scope_id": definition.scope_id,
         "status": definition.status,
     }
-
-
-def _predicate_values(
-    *, deployment_id: UUID, definition: PredicateDefinition
-) -> dict[str, object]:
-    """Map one immutable predicate definition to bound SQL values."""
-    return {"deployment_id": deployment_id, **_predicate_definition_values(definition)}
 
 
 def _predicate_definition_values(definition: PredicateDefinition) -> dict[str, object]:

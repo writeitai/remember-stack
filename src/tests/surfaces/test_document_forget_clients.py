@@ -68,12 +68,10 @@ class _Forgets:
         )
         return self.record, True
 
-    def list_forgets(self, *, deployment_id: UUID) -> ForgetList:
-        assert deployment_id == _DEPLOYMENT_ID
+    def list_forgets(self) -> ForgetList:
         return ForgetList(forgets=() if self.record is None else (self.record,))
 
-    def get_forget(self, *, deployment_id: UUID, forget_id: UUID) -> Forget:
-        assert deployment_id == _DEPLOYMENT_ID
+    def get_forget(self, *, forget_id: UUID) -> Forget:
         if self.record is None or forget_id != self.record.forget_id:
             raise ForgetNotFoundError(str(forget_id))
         return self.record

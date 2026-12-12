@@ -57,6 +57,7 @@ from rememberstack.spine.settings import load_database_settings
 from rememberstack.surfaces import QueryEngine
 from rememberstack.surfaces.graph_queries import GraphQueries
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.surfaces.lineage_seed import LiveDocumentLineage
 from tests.surfaces.lineage_seed import seed_entity_mention
 from tests.surfaces.lineage_seed import seed_live_document_lineage
@@ -112,7 +113,7 @@ class _Rig:
 def rig(database_engine: Engine) -> _Rig:
     """A fresh deployment with every P1 channel configured."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -130,7 +131,7 @@ def rig(database_engine: Engine) -> _Rig:
     index = PostgresP1Index(
         engine=database_engine, embedding_model=_MODEL, read_pool=read_pool
     )
-    index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+    index.configure_channels()
     provider = MagicMock()
     provider.embed.return_value = SimpleNamespace(vectors=(_NEAR,), usage=None)
     return _Rig(
@@ -179,7 +180,6 @@ def _lineage(
         for number, chunks in enumerate(bodies, start=1):
             edition = seed_live_document_lineage(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=doc_id,
                 chunk_ids=tuple(uuid4() for _ in chunks),
                 label=f"{label}-{number}",
@@ -195,16 +195,11 @@ def _lineage(
             )
             connection.execute(
                 text(
-                    "INSERT INTO document_metadata (deployment_id, version_id, doc_id,"
-                    " family, metadata_mapping_version) VALUES (:d, :v, :doc,"
+                    "INSERT INTO document_metadata (version_id, doc_id,"
+                    " family, metadata_mapping_version) VALUES (:v, :doc,"
                     " :family, 'test')"
                 ),
-                {
-                    "d": _DEPLOYMENT_ID,
-                    "v": edition.version_id,
-                    "doc": doc_id,
-                    "family": family,
-                },
+                {"v": edition.version_id, "doc": doc_id, "family": family},
             )
             editions.append(edition)
         for number, edition in enumerate(editions, start=1):
@@ -223,7 +218,6 @@ def _lineage(
             rows.append(
                 P1ChunkRow(
                     chunk_id=chunk_id,
-                    deployment_id=_DEPLOYMENT_ID,
                     doc_id=doc_id,
                     version_id=edition.version_id,
                     section_role="body",
@@ -272,15 +266,14 @@ def _claim(
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, is_current_testimony, extractor_version,"
-                " ingested_at, asserted_at) VALUES (:claim, :d, :doc, :chunk, :body,"
+                " ingested_at, asserted_at) VALUES (:claim, :doc, :chunk, :body,"
                 " :body, :start, :end, true, true, true, 'd140-test', :at, :at)"
             ),
             {
                 "claim": claim_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": lineage.doc_id,
                 "chunk": origin,
                 "body": body,
@@ -292,13 +285,12 @@ def _claim(
         for chunk_id, (span_start, span_end) in occurrences.items():
             connection.execute(
                 text(
-                    "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                    " evidence_spans, source_locators, created_at) VALUES (:d,"
-                    " :chunk, :claim, CAST(:spans AS jsonb), CAST(:locators AS"
+                    "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                    " evidence_spans, source_locators, created_at) VALUES"
+                    " (:chunk, :claim, CAST(:spans AS jsonb), CAST(:locators AS"
                     " jsonb), :at)"
                 ),
                 {
-                    "d": _DEPLOYMENT_ID,
                     "chunk": chunk_id,
                     "claim": claim_id,
                     "spans": json.dumps(
@@ -312,7 +304,6 @@ def _claim(
         rows=(
             P1ClaimRow(
                 claim_id=claim_id,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=lineage.doc_id,
                 chunk_id=origin,
                 text=body,
@@ -352,11 +343,7 @@ def test_undeclared_lineage_reads_its_served_version_under_every_mode(
         HistoryReadTime(),
     ):
         answer = rig.query.search_chunks(
-            deployment_id=_DEPLOYMENT_ID,
-            query="harbour tariff",
-            k=5,
-            channel="bm25",
-            time=time,
+            query="harbour tariff", k=5, channel="bm25", time=time
         )
         assert [chunk.chunk_id for chunk in answer.chunks] == [lineage.chunk(1)]
         chunk = answer.chunks[0]
@@ -378,9 +365,7 @@ def test_current_scope_returns_the_edition_in_force_not_the_served_one(
     _declare(rig, lineage, 0, (_PAST, None))
     _declare(rig, lineage, 1, (_FUTURE, None))
 
-    current = rig.query.search_chunks(
-        deployment_id=_DEPLOYMENT_ID, query="daily allowance", k=5, channel="bm25"
-    )
+    current = rig.query.search_chunks(query="daily allowance", k=5, channel="bm25")
     assert [chunk.chunk_id for chunk in current.chunks] == [lineage.chunk(0)]
     chunk = current.chunks[0]
     assert chunk.version_id == lineage.version(0)
@@ -391,27 +376,18 @@ def test_current_scope_returns_the_edition_in_force_not_the_served_one(
     assert current.temporal_scope.mode == "current"
 
     later = rig.query.search_chunks(
-        deployment_id=_DEPLOYMENT_ID,
-        query="daily allowance",
-        k=5,
-        channel="bm25",
-        time=AtReadTime(at=_LATER),
+        query="daily allowance", k=5, channel="bm25", time=AtReadTime(at=_LATER)
     )
     assert [chunk.chunk_id for chunk in later.chunks] == [lineage.chunk(1)]
     assert later.chunks[0].served_version is True
     assert later.temporal_scope.mode == "at"
 
     history = rig.query.search_chunks(
-        deployment_id=_DEPLOYMENT_ID,
-        query="daily allowance",
-        k=5,
-        channel="bm25",
-        time=HistoryReadTime(),
+        query="daily allowance", k=5, channel="bm25", time=HistoryReadTime()
     )
     assert [chunk.chunk_id for chunk in history.chunks] == [lineage.chunk(0)]
 
     window = rig.query.search_chunks(
-        deployment_id=_DEPLOYMENT_ID,
         query="daily allowance",
         k=5,
         channel="bm25",
@@ -435,22 +411,16 @@ def test_out_of_force_candidate_never_displaces_an_in_force_chunk_from_top_k(
     )
     _declare(rig, lineage, 0, (_PAST, None))
     _declare(rig, lineage, 1, (_FUTURE, None))
-    deployment = str(_DEPLOYMENT_ID)
 
+    assert _ids(rig.index.search_chunks_scored(vector=_NEAR, k=1)) == [
+        str(lineage.chunk(0))
+    ]
     assert _ids(
-        rig.index.search_chunks_scored(deployment_id=deployment, vector=_NEAR, k=1)
-    ) == [str(lineage.chunk(0))]
-    assert _ids(
-        rig.index.search_chunks_lexical_scored(
-            deployment_id=deployment, query="allowance rules", k=1
-        )
+        rig.index.search_chunks_lexical_scored(query="allowance rules", k=1)
     ) == [str(lineage.chunk(0))]
     assert _ids(
         rig.index.search_chunks_scored(
-            deployment_id=deployment,
-            vector=_NEAR,
-            k=1,
-            time=_scope(AtReadTime(at=_LATER)),
+            vector=_NEAR, k=1, time=_scope(AtReadTime(at=_LATER))
         )
     ) == [str(lineage.chunk(1))]
 
@@ -463,9 +433,7 @@ def test_adjacent_chunks_reads_a_non_served_version_without_mixing_versions(
         label="adjacent",
         bodies=(("one a", "one b", "one c"), ("two a", "two b", "two c")),
     )
-    answer = rig.query.adjacent_chunks(
-        deployment_id=_DEPLOYMENT_ID, chunk_id=lineage.chunk(0, 1), window=1
-    )
+    answer = rig.query.adjacent_chunks(chunk_id=lineage.chunk(0, 1), window=1)
     assert [chunk.chunk_id for chunk in answer.chunks] == list(
         lineage.editions[0].chunk_ids
     )
@@ -491,7 +459,6 @@ def test_scope_pending_names_a_touched_lineage_whose_in_force_edition_is_not_rea
             {"v": lineage.version(1)},
         )
     answer = rig.query.search_chunks(
-        deployment_id=_DEPLOYMENT_ID,
         query="pending clause",
         k=5,
         channel="bm25",
@@ -503,7 +470,6 @@ def test_scope_pending_names_a_touched_lineage_whose_in_force_edition_is_not_rea
     assert answer.freshness.scope_pending.count == 1
     # the edition in force earlier is readable and nothing is pending then
     earlier = rig.query.search_chunks(
-        deployment_id=_DEPLOYMENT_ID,
         query="pending clause",
         k=5,
         channel="bm25",
@@ -539,9 +505,7 @@ def test_scoped_claim_search_returns_the_selected_editions_occurrence(
         occurrences={lineage.chunk(0): (13, 28), lineage.chunk(1): (20, 35)},
     )
 
-    current = rig.query.search_claims(
-        deployment_id=_DEPLOYMENT_ID, query="rate is ten", k=5, channel="bm25"
-    )
+    current = rig.query.search_claims(query="rate is ten", k=5, channel="bm25")
     assert [item.claim_id for item in current.evidence] == [claim_id]
     evidence = current.evidence[0]
     assert evidence.chunk_id == lineage.chunk(0)
@@ -556,17 +520,12 @@ def test_scoped_claim_search_returns_the_selected_editions_occurrence(
     assert evidence.effective[0].from_ == _PAST
 
     later = rig.query.search_claims(
-        deployment_id=_DEPLOYMENT_ID,
-        query="rate is ten",
-        k=5,
-        channel="bm25",
-        time=AtReadTime(at=_LATER),
+        query="rate is ten", k=5, channel="bm25", time=AtReadTime(at=_LATER)
     )
     assert later.evidence[0].chunk_id == lineage.chunk(1)
     assert (later.evidence[0].char_start, later.evidence[0].char_end) == (20, 35)
 
     both = rig.query.search_claims(
-        deployment_id=_DEPLOYMENT_ID,
         query="rate is ten",
         k=5,
         channel="bm25",
@@ -610,9 +569,7 @@ def test_claim_occurrence_survives_deletion_of_the_claims_origin_version(
             ),
             {"v": lineage.version(1)},
         )
-    answer = rig.query.search_claims(
-        deployment_id=_DEPLOYMENT_ID, query="notice period", k=5, channel="bm25"
-    )
+    answer = rig.query.search_claims(query="notice period", k=5, channel="bm25")
     assert [item.claim_id for item in answer.evidence] == [claim_id]
     evidence = answer.evidence[0]
     assert evidence.chunk_id == lineage.chunk(0)
@@ -631,11 +588,7 @@ def test_undeclared_claims_keep_their_origin_and_currency(rig: _Rig) -> None:
     )
     for time in (None, AtReadTime(at=_PAST), HistoryReadTime()):
         answer = rig.query.search_claims(
-            deployment_id=_DEPLOYMENT_ID,
-            query="cap is five",
-            k=5,
-            channel="bm25",
-            time=time,
+            query="cap is five", k=5, channel="bm25", time=time
         )
         assert [item.claim_id for item in answer.evidence] == [claim_id]
         assert answer.evidence[0].version_id is None
@@ -652,12 +605,10 @@ def test_claims_and_sources_context_reads_the_scope(rig: _Rig) -> None:
     )
     _declare(rig, lineage, 0, (_PAST, None))
     _declare(rig, lineage, 1, (_FUTURE, None))
-    answer = rig.query.claims_and_sources_context(
-        deployment_id=_DEPLOYMENT_ID, query="mileage rate"
-    )
+    answer = rig.query.claims_and_sources_context(query="mileage rate")
     assert [chunk.chunk_id for chunk in answer.chunks] == [lineage.chunk(0)]
     later = rig.query.claims_and_sources_context(
-        deployment_id=_DEPLOYMENT_ID, query="mileage rate", time=AtFactTime(at=_LATER)
+        query="mileage rate", time=AtFactTime(at=_LATER)
     )
     assert [chunk.chunk_id for chunk in later.chunks] == [lineage.chunk(1)]
     assert later.temporal_scope.mode == "at"
@@ -899,24 +850,23 @@ def _gate_corpus(rig: _Rig) -> _Facts:
         ):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                    " normalized_name) VALUES (:e, :d, :name, lower(:name))"
+                    "INSERT INTO entities (entity_id, canonical_name,"
+                    " normalized_name) VALUES (:e, :name, lower(:name))"
                 ),
-                {"e": entity_id, "d": _DEPLOYMENT_ID, "name": name},
+                {"e": entity_id, "name": name},
             )
         for key, fact_id in facts.items():
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id,"
                     " normalizer_version, fact_label, ingested_at, valid_from,"
-                    " valid_precision, window_claim_ids) VALUES (:fact, :d,"
+                    " valid_precision, window_claim_ids) VALUES (:fact,"
                     " :subject, 'works_for', :object, 'd140-test', :label, :at,"
                     " :valid_from, 'open', :witnesses)"
                 ),
                 {
                     "fact": fact_id,
-                    "d": _DEPLOYMENT_ID,
                     "subject": subject,
                     "object": objects[key],
                     "label": f"Subject rule {key}",
@@ -942,12 +892,11 @@ def _gate_corpus(rig: _Rig) -> _Facts:
                 }[claim_key]
                 connection.execute(
                     text(
-                        "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                        "INSERT INTO relation_evidence (relation_id,"
                         " claim_id, doc_id, stance, normalizer_version) VALUES"
-                        " (:d, :fact, :claim, :doc, 'supports', 'd140-test')"
+                        " (:fact, :claim, :doc, 'supports', 'd140-test')"
                     ),
                     {
-                        "d": _DEPLOYMENT_ID,
                         "fact": fact_id,
                         "claim": claims[claim_key],
                         "doc": lineage.doc_id,
@@ -956,7 +905,6 @@ def _gate_corpus(rig: _Rig) -> _Facts:
                 for entity_id in (subject, objects[key]):
                     seed_entity_mention(
                         connection=connection,
-                        deployment_id=_DEPLOYMENT_ID,
                         entity_id=entity_id,
                         doc_id=lineage.doc_id,
                         chunk_id=chunk,
@@ -969,7 +917,6 @@ def _gate_corpus(rig: _Rig) -> _Facts:
         rows=tuple(
             P1FactRow(
                 fact_id=fact_id,
-                deployment_id=_DEPLOYMENT_ID,
                 kind="relation",
                 label=f"Subject rule {key}",
                 status="active",
@@ -994,19 +941,14 @@ def _gate_corpus(rig: _Rig) -> _Facts:
 
 def test_out_of_force_facts_never_displace_in_force_facts_from_top_k(rig: _Rig) -> None:
     corpus = _gate_corpus(rig)
-    deployment = str(_DEPLOYMENT_ID)
     in_scope = {str(corpus.facts[key]) for key in ("in_force", "mixed", "memo")}
     for method in (rig.index.search_facts_scored, rig.index.nominate_facts_scored):
-        top = _ids(method(deployment_id=deployment, vector=_NEAR, k=3, kind="relation"))
+        top = _ids(method(vector=_NEAR, k=3, kind="relation"))
         assert set(top) == in_scope
     future = set(
         _ids(
             rig.index.search_facts_scored(
-                deployment_id=deployment,
-                vector=_NEAR,
-                k=10,
-                kind="relation",
-                time=AtFactTime(at=_LATER),
+                vector=_NEAR, k=10, kind="relation", time=AtFactTime(at=_LATER)
             )
         )
     )
@@ -1018,7 +960,6 @@ def test_out_of_force_facts_never_displace_in_force_facts_from_top_k(rig: _Rig) 
     past = set(
         _ids(
             rig.index.search_facts_scored(
-                deployment_id=deployment,
                 vector=_NEAR,
                 k=10,
                 kind="relation",
@@ -1032,7 +973,6 @@ def test_out_of_force_facts_never_displace_in_force_facts_from_top_k(rig: _Rig) 
     revised = set(
         _ids(
             rig.index.search_facts_scored(
-                deployment_id=deployment,
                 vector=_NEAR,
                 k=10,
                 kind="relation",
@@ -1049,9 +989,7 @@ def test_facts_context_gates_confirmation_and_shows_in_scope_evidence(
     rig: _Rig,
 ) -> None:
     corpus = _gate_corpus(rig)
-    answer = rig.query.facts_context(
-        deployment_id=_DEPLOYMENT_ID, query="subject rule", k=10, evidence_per_fact=3
-    )
+    answer = rig.query.facts_context(query="subject rule", k=10, evidence_per_fact=3)
     returned = {fact.fact_id for fact in answer.facts}
     assert returned == {corpus.facts[key] for key in ("in_force", "mixed", "memo")}
     shown = {item.claim_id for item in answer.evidence}
@@ -1070,10 +1008,7 @@ def test_facts_context_gates_confirmation_and_shows_in_scope_evidence(
     assert mixed_total.total == 1
 
     later = rig.query.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
-        query="subject rule",
-        k=10,
-        time=AtFactTime(at=_LATER),
+        query="subject rule", k=10, time=AtFactTime(at=_LATER)
     )
     assert corpus.facts["future"] in {fact.fact_id for fact in later.facts}
     assert corpus.facts["in_force"] not in {fact.fact_id for fact in later.facts}
@@ -1103,11 +1038,7 @@ def test_relation_lookup_and_one_hop_graph_apply_the_gate(rig: _Rig) -> None:
         objects: dict[UUID, UUID] = {
             row.relation_id: row.object_entity_id
             for row in connection.execute(
-                text(
-                    "SELECT relation_id, object_entity_id FROM relations"
-                    " WHERE deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                text("SELECT relation_id, object_entity_id FROM relations")
             )
         }
     assert objects[corpus.facts["in_force"]] in reached
@@ -1121,20 +1052,14 @@ def test_undeclared_corpus_facts_are_unaffected(rig: _Rig) -> None:
         count = connection.execute(
             text(
                 "SELECT count(*) FROM document_version_scope"
-                " WHERE deployment_id = :d AND doc_id = :doc AND periodised"
+                " WHERE doc_id = :doc AND periodised"
             ),
-            {"d": _DEPLOYMENT_ID, "doc": corpus.lineages["memo"].doc_id},
+            {"doc": corpus.lineages["memo"].doc_id},
         ).scalar_one()
     assert count == 0
     for time in (None, AtFactTime(at=_PAST), AtFactTime(at=_LATER)):
         assert str(corpus.facts["memo"]) in _ids(
-            rig.index.search_facts_scored(
-                deployment_id=str(_DEPLOYMENT_ID),
-                vector=_FAR,
-                k=10,
-                kind="relation",
-                time=time,
-            )
+            rig.index.search_facts_scored(vector=_FAR, k=10, kind="relation", time=time)
         )
 
 
@@ -1162,23 +1087,22 @@ def _relation(
         for entity_id, name in entities:
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                    " normalized_name) VALUES (:e, :d, :name, lower(:name))"
+                    "INSERT INTO entities (entity_id, canonical_name,"
+                    " normalized_name) VALUES (:e, :name, lower(:name))"
                 ),
-                {"e": entity_id, "d": _DEPLOYMENT_ID, "name": name},
+                {"e": entity_id, "name": name},
             )
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id,"
                 " normalizer_version, fact_label, ingested_at, valid_from,"
-                " valid_precision, window_claim_ids) VALUES (:fact, :d,"
+                " valid_precision, window_claim_ids) VALUES (:fact,"
                 " :subject, 'works_for', :object, 'd140-test', :label, :at, :at,"
                 " 'open', :witnesses)"
             ),
             {
                 "fact": fact_id,
-                "d": _DEPLOYMENT_ID,
                 "subject": subject,
                 "object": obj,
                 "label": label,
@@ -1189,13 +1113,12 @@ def _relation(
         for claim_id, lineage, chunk in support:
             connection.execute(
                 text(
-                    "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                    "INSERT INTO relation_evidence (relation_id,"
                     " claim_id, doc_id, stance, normalizer_version) VALUES"
-                    " (:d, :fact, :claim, :doc, CAST(:stance AS evidence_stance),"
+                    " (:fact, :claim, :doc, CAST(:stance AS evidence_stance),"
                     " 'd140-test')"
                 ),
                 {
-                    "d": _DEPLOYMENT_ID,
                     "fact": fact_id,
                     "claim": claim_id,
                     "doc": lineage.doc_id,
@@ -1205,7 +1128,6 @@ def _relation(
             for entity_id in (subject, obj):
                 seed_entity_mention(
                     connection=connection,
-                    deployment_id=_DEPLOYMENT_ID,
                     entity_id=entity_id,
                     doc_id=lineage.doc_id,
                     chunk_id=chunk,
@@ -1218,7 +1140,6 @@ def _relation(
         rows=(
             P1FactRow(
                 fact_id=fact_id,
-                deployment_id=_DEPLOYMENT_ID,
                 kind="relation",
                 label=label,
                 status="active",
@@ -1241,12 +1162,11 @@ def _swap_reading(rig: _Rig, version_id: UUID) -> UUID:
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, markdown_uri, status) VALUES"
-                " (:r, :d, :v, 'digital', :uri, 'ready')"
+                " version_id, route, markdown_uri, status) VALUES"
+                " (:r, :v, 'digital', :uri, 'ready')"
             ),
             {
                 "r": representation_id,
-                "d": _DEPLOYMENT_ID,
                 "v": version_id,
                 "uri": f"mem://artifacts/{representation_id}.md",
             },
@@ -1263,28 +1183,21 @@ def _swap_reading(rig: _Rig, version_id: UUID) -> UUID:
 
 def _fact_ids_everywhere(rig: _Rig, *, subject_query: str) -> dict[str, set[UUID]]:
     """The fact ids each read path returns at the default (current) scope."""
-    deployment = str(_DEPLOYMENT_ID)
     scored = {
         UUID(item)
         for item in _ids(
-            rig.index.search_facts_scored(
-                deployment_id=deployment, vector=_NEAR, k=20, kind="relation"
-            )
+            rig.index.search_facts_scored(vector=_NEAR, k=20, kind="relation")
         )
     }
     nominated = {
         UUID(item)
         for item in _ids(
-            rig.index.nominate_facts_scored(
-                deployment_id=deployment, vector=_NEAR, k=20, kind="relation"
-            )
+            rig.index.nominate_facts_scored(vector=_NEAR, k=20, kind="relation")
         )
     }
     context = {
         fact.fact_id
-        for fact in rig.query.facts_context(
-            deployment_id=_DEPLOYMENT_ID, query=subject_query, k=20
-        ).facts
+        for fact in rig.query.facts_context(query=subject_query, k=20).facts
     }
     return {"scored": scored, "nominated": nominated, "context": context}
 
@@ -1294,10 +1207,9 @@ def _support_function(rig: _Rig, fact_id: UUID) -> bool:
         return bool(
             connection.execute(
                 text(
-                    "SELECT memory_v1.fact_in_scope_support(:d, 'relation', :f,"
-                    " 'current')"
+                    "SELECT memory_v1.fact_in_scope_support('relation', :f, 'current')"
                 ),
-                {"d": _DEPLOYMENT_ID, "f": fact_id},
+                {"f": fact_id},
             ).scalar_one()
         )
 
@@ -1433,9 +1345,7 @@ def test_facts_context_shows_a_reused_claim_after_its_origin_version_is_deleted(
             ),
             {"v": statute.version(1)},
         )
-    answer = rig.query.facts_context(
-        deployment_id=_DEPLOYMENT_ID, query="notice governs", k=10, evidence_per_fact=3
-    )
+    answer = rig.query.facts_context(query="notice governs", k=10, evidence_per_fact=3)
     assert fact_id in {fact.fact_id for fact in answer.facts}
     evidence = [item for item in answer.evidence if item.claim_id == claim_id]
     assert len(evidence) == 1
@@ -1467,11 +1377,8 @@ def test_a_first_page_never_misses_a_correction_stamped_before_its_belief(
     def write() -> None:
         with rig.engine.begin() as connection:
             connection.execute(
-                text(
-                    "SELECT doc_id FROM documents WHERE deployment_id = :d"
-                    " AND doc_id = :doc FOR UPDATE"
-                ),
-                {"d": _DEPLOYMENT_ID, "doc": corrected.doc_id},
+                text("SELECT doc_id FROM documents WHERE doc_id = :doc FOR UPDATE"),
+                {"doc": corrected.doc_id},
             )
             declare_at_ingest_on(
                 connection=connection,
@@ -1504,11 +1411,10 @@ def test_a_first_page_never_misses_a_correction_stamped_before_its_belief(
     with rig.engine.connect() as connection:
         selected_at_pin = connection.execute(
             text(
-                "SELECT count(*) FROM memory_v1.versions_in_scope(:d, 'current',"
+                "SELECT count(*) FROM memory_v1.versions_in_scope('current',"
                 " NULL, NULL, NULL, :pin, :pin, CAST(:docs AS uuid[]))"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "pin": page.as_of,  # type: ignore[attr-defined]
                 "docs": [str(corrected.doc_id)],
             },
@@ -1554,9 +1460,9 @@ def test_lookup_pages_wait_for_a_stamped_uncommitted_correction(
         with rig.engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO observations (observation_id, deployment_id,"
+                    "INSERT INTO observations (observation_id,"
                     " subject_entity_id, statement, normalizer_version, ingested_at,"
-                    " valid_from, valid_precision, window_claim_ids) SELECT relation_id, deployment_id, subject_entity_id,"
+                    " valid_from, valid_precision, window_claim_ids) SELECT relation_id, subject_entity_id,"
                     " fact_label, normalizer_version, ingested_at, valid_from, valid_precision, window_claim_ids"
                     " FROM relations WHERE subject_entity_id = :subject"
                 ),
@@ -1564,9 +1470,9 @@ def test_lookup_pages_wait_for_a_stamped_uncommitted_correction(
             )
             connection.execute(
                 text(
-                    "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                    "INSERT INTO observation_evidence (observation_id,"
                     " claim_id, doc_id, stance, normalizer_version)"
-                    " SELECT e.deployment_id, e.relation_id, e.claim_id, e.doc_id,"
+                    " SELECT e.relation_id, e.claim_id, e.doc_id,"
                     " e.stance, e.normalizer_version FROM relation_evidence e"
                     " JOIN relations r ON r.relation_id = e.relation_id"
                     " WHERE r.subject_entity_id = :subject"
@@ -1685,15 +1591,9 @@ def test_an_empty_answer_names_the_pending_lineage_the_query_reaches(rig: _Rig) 
                 {"v": item.version(1)},
             )
 
-    chunks = rig.query.search_chunks(
-        deployment_id=_DEPLOYMENT_ID, query="quartz allowance", k=5, channel="bm25"
-    )
-    claims = rig.query.search_claims(
-        deployment_id=_DEPLOYMENT_ID, query="quartz allowance", k=5, channel="bm25"
-    )
-    context = rig.query.claims_and_sources_context(
-        deployment_id=_DEPLOYMENT_ID, query="quartz allowance", k=5
-    )
+    chunks = rig.query.search_chunks(query="quartz allowance", k=5, channel="bm25")
+    claims = rig.query.search_claims(query="quartz allowance", k=5, channel="bm25")
+    context = rig.query.claims_and_sources_context(query="quartz allowance", k=5)
     for name, answer in (("chunks", chunks), ("claims", claims), ("context", context)):
         assert answer.chunks == () and answer.evidence == (), name
         assert answer.freshness.scope_pending is not None, name
@@ -1843,9 +1743,7 @@ def test_a_semantic_only_match_names_its_pending_lineage(rig: _Rig) -> None:
         rig, label="vehicle", body="automobile parking", vector=_NEAR
     )
     _pending_pair(rig, label="unrelated", body="garden hedges", vector=_FAR)
-    answer = rig.query.search_chunks(
-        deployment_id=_DEPLOYMENT_ID, query="vehicle rules", k=1, channel="semantic"
-    )
+    answer = rig.query.search_chunks(query="vehicle rules", k=1, channel="semantic")
     assert answer.chunks == ()
     assert answer.freshness.scope_pending is not None
     assert answer.freshness.scope_pending.doc_ids == (reached.doc_id,)
@@ -1869,9 +1767,7 @@ def test_a_claim_text_only_match_names_its_pending_lineage(rig: _Rig) -> None:
         body="hedges are trimmed",
         occurrences={unrelated.chunk(0): (0, 6)},
     )
-    answer = rig.query.search_claims(
-        deployment_id=_DEPLOYMENT_ID, query="tenure requirement", k=5, channel="bm25"
-    )
+    answer = rig.query.search_claims(query="tenure requirement", k=5, channel="bm25")
     assert answer.evidence == ()
     assert answer.freshness.scope_pending is not None
     assert answer.freshness.scope_pending.doc_ids == (reached.doc_id,)
@@ -2003,14 +1899,13 @@ def test_an_entity_scoped_context_names_a_lineage_reached_only_on_an_older_editi
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:e, :d, 'Acme', 'acme')"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:e, 'Acme', 'acme')"
             ),
-            {"e": entity, "d": _DEPLOYMENT_ID},
+            {"e": entity},
         )
         seed_entity_mention(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             entity_id=entity,
             doc_id=lineage.doc_id,
             chunk_id=lineage.chunk(0),
@@ -2032,7 +1927,7 @@ def test_an_entity_scoped_context_names_a_lineage_reached_only_on_an_older_editi
             {"v": lineage.version(2)},
         )
     answer = rig.query.claims_and_sources_context(
-        deployment_id=_DEPLOYMENT_ID, query="renewal terms", entity_ids=(entity,), k=5
+        query="renewal terms", entity_ids=(entity,), k=5
     )
     assert answer.chunks == () and answer.evidence == ()
     pending = answer.freshness.scope_pending

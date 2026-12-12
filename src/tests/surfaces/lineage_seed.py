@@ -51,7 +51,6 @@ class LiveDocumentLineage:
 def seed_live_document_lineage(
     *,
     connection: Connection,
-    deployment_id: UUID,
     doc_id: UUID | None = None,
     chunk_ids: tuple[UUID, ...] | None = None,
     content_hash: str | None = None,
@@ -81,37 +80,30 @@ def seed_live_document_lineage(
     if create_document:
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                " source_ref, title) VALUES (:doc, :deployment, 'upload', :ref,"
-                " :title)"
+                "INSERT INTO documents (doc_id, source_kind, source_ref, title)"
+                " VALUES (:doc, 'upload', :ref, :title)"
             ),
             {
                 "doc": doc_id,
-                "deployment": deployment_id,
                 "ref": source_ref or f"{label}-{doc_id}",
                 "title": title or f"Lineage {label}",
             },
         )
     connection.execute(
         text(
-            "INSERT INTO content_objects (deployment_id, content_hash, mime,"
-            " raw_uri) VALUES (:deployment, :hash, 'text/markdown', :uri)"
+            "INSERT INTO content_objects (content_hash, mime, raw_uri)"
+            " VALUES (:hash, 'text/markdown', :uri)"
         ),
-        {
-            "deployment": deployment_id,
-            "hash": content_hash,
-            "uri": f"mem://raw/{content_hash}",
-        },
+        {"hash": content_hash, "uri": f"mem://raw/{content_hash}"},
     )
     connection.execute(
         text(
-            "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
-            " content_hash, version_no, status, source_modified_at) VALUES"
-            " (:version, :deployment, :doc, :hash, :number, 'ready', :at)"
+            "INSERT INTO document_versions (version_id, doc_id, content_hash,"
+            " version_no, status, source_modified_at) VALUES"
+            " (:version, :doc, :hash, :number, 'ready', :at)"
         ),
         {
             "version": version_id,
-            "deployment": deployment_id,
             "doc": doc_id,
             "hash": content_hash,
             "at": stamp,
@@ -121,12 +113,11 @@ def seed_live_document_lineage(
     connection.execute(
         text(
             "INSERT INTO document_representations (representation_id,"
-            " deployment_id, version_id, route, markdown_uri, status) VALUES"
-            " (:representation, :deployment, :version, 'digital', :uri, 'ready')"
+            " version_id, route, markdown_uri, status) VALUES"
+            " (:representation, :version, 'digital', :uri, 'ready')"
         ),
         {
             "representation": representation_id,
-            "deployment": deployment_id,
             "version": version_id,
             "uri": f"mem://artifacts/{content_hash}.md",
         },
@@ -134,17 +125,16 @@ def seed_live_document_lineage(
     connection.execute(
         text(
             "INSERT INTO document_structure_generations"
-            " (structure_generation_id, deployment_id, doc_id, version_id,"
+            " (structure_generation_id, doc_id, version_id,"
             " representation_id, skeleton_version, skeleton_hash,"
             " skeleton_producer_family, roles_version, route_tag,"
             " candidate_skeleton_hash, stats_version, stats) VALUES"
-            " (:generation, :deployment, :doc, :version, :representation,"
+            " (:generation, :doc, :version, :representation,"
             " :label, 'skeleton', 'deterministic', :label, 'parser',"
             " 'candidate', :label, '{}'::jsonb)"
         ),
         {
             "generation": generation_id,
-            "deployment": deployment_id,
             "doc": doc_id,
             "version": version_id,
             "representation": representation_id,
@@ -153,15 +143,14 @@ def seed_live_document_lineage(
     )
     connection.execute(
         text(
-            "INSERT INTO document_sections (section_id, deployment_id, doc_id,"
+            "INSERT INTO document_sections (section_id, doc_id,"
             " version_id, representation_id, node_path, block_start, block_end,"
             " role, char_start, char_end, ordinal, structure_generation_id)"
-            " VALUES (:section, :deployment, :doc, :version, :representation,"
+            " VALUES (:section, :doc, :version, :representation,"
             " '0', 0, :block_end, 'body', 0, :char_end, 0, :generation)"
         ),
         {
             "section": section_id,
-            "deployment": deployment_id,
             "doc": doc_id,
             "version": version_id,
             "representation": representation_id,
@@ -192,17 +181,16 @@ def seed_live_document_lineage(
     for ordinal, chunk_id in enumerate(chunks):
         connection.execute(
             text(
-                "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                 " representation_id, section_id, ordinal, block_start, block_end,"
                 " chunk_content_hash, extraction_input_hash, char_start, char_end,"
-                " context_prefix, created_at) VALUES (:chunk, :deployment, :doc,"
+                " context_prefix, created_at) VALUES (:chunk, :doc,"
                 " :version, :representation, :section, :ordinal, :ordinal,"
                 " :ordinal, :content_hash, :input_hash, :start, :end, :prefix,"
                 " :at)"
             ),
             {
                 "chunk": chunk_id,
-                "deployment": deployment_id,
                 "doc": doc_id,
                 "version": version_id,
                 "representation": representation_id,
@@ -229,7 +217,6 @@ def seed_live_document_lineage(
 def seed_entity_mention(
     *,
     connection: Connection,
-    deployment_id: UUID,
     entity_id: UUID,
     doc_id: UUID,
     chunk_id: UUID,
@@ -251,14 +238,13 @@ def seed_entity_mention(
     lemma = normalized_lemma if normalized_lemma is not None else surface_form.lower()
     connection.execute(
         text(
-            "INSERT INTO mentions (mention_id, deployment_id, surface_form,"
+            "INSERT INTO mentions (mention_id, surface_form,"
             " normalized_lemma, chunk_id, claim_id, doc_id, created_at) VALUES"
-            " (:mention, :deployment, :surface, :lemma, :chunk, :claim, :doc,"
+            " (:mention, :surface, :lemma, :chunk, :claim, :doc,"
             " :at)"
         ),
         {
             "mention": mention_id,
-            "deployment": deployment_id,
             "surface": surface_form,
             "lemma": lemma,
             "chunk": chunk_id,
@@ -269,14 +255,13 @@ def seed_entity_mention(
     )
     connection.execute(
         text(
-            "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+            "INSERT INTO resolution_decisions (decision_id,"
             " mention_id, entity_id, method, confidence, resolver_version,"
-            " decided_at) VALUES (:decision, :deployment, :mention, :entity,"
+            " decided_at) VALUES (:decision, :mention, :entity,"
             " 'T0', 1.0, :version, :at)"
         ),
         {
             "decision": uuid4(),
-            "deployment": deployment_id,
             "mention": mention_id,
             "entity": entity_id,
             "version": resolver_version,

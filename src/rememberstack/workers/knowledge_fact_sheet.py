@@ -109,7 +109,6 @@ class KnowledgeFactSheetCompiler:
         return KnowledgePageCompileOutput(
             compilation=KnowledgeCompilationWrite(
                 compilation_id=uuid4(),
-                deployment_id=artifact.deployment_id,
                 artifact_id=artifact.artifact_id,
                 inputs_hash=knowledge_inputs_hash(snapshot=snapshot.input_snapshot),
                 candidate_count=candidate_count,

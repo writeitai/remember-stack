@@ -18,7 +18,6 @@ def digest(content: bytes) -> str:
 def document(number: int = 1, **changes: object) -> CorpusDocument:
     """Stable identifiers and source date, never generated export timestamps."""
     source = CorpusDocument(
-        deployment_id=UUID(int=1),
         doc_id=UUID(int=1000 + number),
         version_id=UUID(int=2000 + number),
         representation_id=UUID(int=3000 + number),

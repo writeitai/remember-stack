@@ -152,11 +152,10 @@ VIEW_CONTRACTS: Final = (
         grain="one live document lineage",
         grain_tag="document_lineage_live",
         clock_semantics="source_observation_instants",
-        row_key=("deployment_id", "doc_id"),
+        row_key=("doc_id",),
         join_keys=(),
         not_null=frozenset(
             {
-                "deployment_id",
                 "doc_id",
                 "source_kind",
                 "versioning_mode",
@@ -171,7 +170,6 @@ VIEW_CONTRACTS: Final = (
             "current_version_status": _DOCUMENT_STATUS,
         },
         column_types={
-            "deployment_id": "uuid",
             "doc_id": "uuid",
             "source_kind": "text",
             "source_ref": "text",
@@ -200,15 +198,10 @@ VIEW_CONTRACTS: Final = (
         grain="one visible version of a live lineage",
         grain_tag="document_version_visible",
         clock_semantics="ingest_and_supersession_instants",
-        row_key=("deployment_id", "version_id"),
-        join_keys=(
-            JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
-        ),
+        row_key=("version_id",),
+        join_keys=(JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),),
         not_null=frozenset(
             {
-                "deployment_id",
                 "version_id",
                 "doc_id",
                 "version_no",
@@ -220,7 +213,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={"status": _DOCUMENT_STATUS},
         column_types={
-            "deployment_id": "uuid",
             "version_id": "uuid",
             "doc_id": "uuid",
             "version_no": "integer",
@@ -244,19 +236,15 @@ VIEW_CONTRACTS: Final = (
         grain="one section in a current ready representation",
         grain_tag="section_current_content",
         clock_semantics="none",
-        row_key=("deployment_id", "section_id"),
+        row_key=("section_id",),
         join_keys=(
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
             JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "version_id"),
-                target="memory_v1.document_versions_visible",
+                columns=("version_id",), target="memory_v1.document_versions_visible"
             ),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "section_id",
                 "doc_id",
                 "version_id",
@@ -274,7 +262,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={"role": _SECTION_ROLE},
         column_types={
-            "deployment_id": "uuid",
             "section_id": "uuid",
             "doc_id": "uuid",
             "version_id": "uuid",
@@ -307,23 +294,16 @@ VIEW_CONTRACTS: Final = (
         grain="one chunk coordinate in a current ready representation",
         grain_tag="chunk_current_content",
         clock_semantics="none",
-        row_key=("deployment_id", "chunk_id"),
+        row_key=("chunk_id",),
         join_keys=(
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
             JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
+                columns=("version_id",), target="memory_v1.document_versions_visible"
             ),
-            JoinKey(
-                columns=("deployment_id", "version_id"),
-                target="memory_v1.document_versions_visible",
-            ),
-            JoinKey(
-                columns=("deployment_id", "section_id"),
-                target="memory_v1.sections_live",
-            ),
+            JoinKey(columns=("section_id",), target="memory_v1.sections_live"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "chunk_id",
                 "doc_id",
                 "version_id",
@@ -340,7 +320,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={},
         column_types={
-            "deployment_id": "uuid",
             "chunk_id": "uuid",
             "doc_id": "uuid",
             "version_id": "uuid",
@@ -377,19 +356,15 @@ VIEW_CONTRACTS: Final = (
         ),
         grain_tag="chunk_any_ready_version",
         clock_semantics="none",
-        row_key=("deployment_id", "chunk_id"),
+        row_key=("chunk_id",),
         join_keys=(
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
             JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "version_id"),
-                target="memory_v1.document_versions_visible",
+                columns=("version_id",), target="memory_v1.document_versions_visible"
             ),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "chunk_id",
                 "doc_id",
                 "version_id",
@@ -406,7 +381,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={},
         column_types={
-            "deployment_id": "uuid",
             "chunk_id": "uuid",
             "doc_id": "uuid",
             "version_id": "uuid",
@@ -440,19 +414,15 @@ VIEW_CONTRACTS: Final = (
         grain="one currently known declared effective period",
         grain_tag="document_effective_period_live",
         clock_semantics="declared_effective_periods",
-        row_key=("deployment_id", "period_id"),
+        row_key=("period_id",),
         join_keys=(
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
             JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "version_id"),
-                target="memory_v1.document_versions_visible",
+                columns=("version_id",), target="memory_v1.document_versions_visible"
             ),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "period_id",
                 "doc_id",
                 "version_id",
@@ -463,7 +433,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={},
         column_types={
-            "deployment_id": "uuid",
             "period_id": "uuid",
             "doc_id": "uuid",
             "version_id": "uuid",
@@ -484,19 +453,15 @@ VIEW_CONTRACTS: Final = (
         grain="one historically visible claim with surviving lineage",
         grain_tag="claim_visible_history",
         clock_semantics="claim_validity_immutable",
-        row_key=("deployment_id", "claim_id"),
+        row_key=("claim_id",),
         join_keys=(
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
             JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "version_id"),
-                target="memory_v1.document_versions_visible",
+                columns=("version_id",), target="memory_v1.document_versions_visible"
             ),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "claim_id",
                 "doc_id",
                 "version_id",
@@ -525,7 +490,6 @@ VIEW_CONTRACTS: Final = (
             "claim_valid_kind": _CLAIM_VALID_KIND,
         },
         column_types={
-            "deployment_id": "uuid",
             "claim_id": "uuid",
             "doc_id": "uuid",
             "version_id": "uuid",
@@ -563,19 +527,15 @@ VIEW_CONTRACTS: Final = (
         ),
         grain_tag="claim_visible_history_canonical",
         clock_semantics="claim_validity_immutable",
-        row_key=("deployment_id", "claim_id"),
+        row_key=("claim_id",),
         join_keys=(
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
             JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "version_id"),
-                target="memory_v1.document_versions_visible",
+                columns=("version_id",), target="memory_v1.document_versions_visible"
             ),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "claim_id",
                 "doc_id",
                 "version_id",
@@ -604,7 +564,6 @@ VIEW_CONTRACTS: Final = (
             "claim_valid_kind": _CLAIM_VALID_KIND,
         },
         column_types={
-            "deployment_id": "uuid",
             "claim_id": "uuid",
             "doc_id": "uuid",
             "version_id": "uuid",
@@ -641,19 +600,15 @@ VIEW_CONTRACTS: Final = (
         grain="one current-testimony claim",
         grain_tag="claim_current_testimony",
         clock_semantics="claim_validity_immutable",
-        row_key=("deployment_id", "claim_id"),
+        row_key=("claim_id",),
         join_keys=(
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
             JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "version_id"),
-                target="memory_v1.document_versions_visible",
+                columns=("version_id",), target="memory_v1.document_versions_visible"
             ),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "claim_id",
                 "doc_id",
                 "version_id",
@@ -681,7 +636,6 @@ VIEW_CONTRACTS: Final = (
             "claim_valid_kind": _CLAIM_VALID_KIND,
         },
         column_types={
-            "deployment_id": "uuid",
             "claim_id": "uuid",
             "doc_id": "uuid",
             "version_id": "uuid",
@@ -715,19 +669,13 @@ VIEW_CONTRACTS: Final = (
         grain="one current claim occurrence",
         grain_tag="claim_occurrence_current_content",
         clock_semantics="none",
-        row_key=("deployment_id", "claim_id", "chunk_id", "derivation_kind"),
+        row_key=("claim_id", "chunk_id", "derivation_kind"),
         join_keys=(
-            JoinKey(
-                columns=("deployment_id", "claim_id"),
-                target="memory_v1.claims_visible_history",
-            ),
-            JoinKey(
-                columns=("deployment_id", "chunk_id"), target="memory_v1.chunks_live"
-            ),
+            JoinKey(columns=("claim_id",), target="memory_v1.claims_visible_history"),
+            JoinKey(columns=("chunk_id",), target="memory_v1.chunks_live"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "claim_id",
                 "chunk_id",
                 "doc_id",
@@ -739,7 +687,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={},
         column_types={
-            "deployment_id": "uuid",
             "claim_id": "uuid",
             "chunk_id": "uuid",
             "derivation_kind": "text",
@@ -761,23 +708,17 @@ VIEW_CONTRACTS: Final = (
         grain="one visible D54 transition",
         grain_tag="testimony_currency_event_visible",
         clock_semantics="transaction_time_event",
-        row_key=("deployment_id", "event_id"),
+        row_key=("event_id",),
         join_keys=(
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
+            JoinKey(columns=("claim_id",), target="memory_v1.claims_visible_history"),
             JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "claim_id"),
-                target="memory_v1.claims_visible_history",
-            ),
-            JoinKey(
-                columns=("deployment_id", "from_version_id"),
+                columns=("from_version_id",),
                 target="memory_v1.document_versions_visible",
             ),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "event_id",
                 "claim_id",
                 "doc_id",
@@ -796,7 +737,6 @@ VIEW_CONTRACTS: Final = (
             )
         },
         column_types={
-            "deployment_id": "uuid",
             "event_id": "uuid",
             "claim_id": "uuid",
             "doc_id": "uuid",
@@ -816,19 +756,13 @@ VIEW_CONTRACTS: Final = (
         grain="one survivor entity × live document",
         grain_tag="entity_document_mention_live",
         clock_semantics="mention_observation_instants",
-        row_key=("deployment_id", "entity_id", "doc_id"),
+        row_key=("entity_id", "doc_id"),
         join_keys=(
-            JoinKey(
-                columns=("deployment_id", "entity_id"),
-                target="memory_v1.entities_current",
-            ),
-            JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
+            JoinKey(columns=("entity_id",), target="memory_v1.entities_current"),
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "entity_id",
                 "doc_id",
                 "mention_count",
@@ -838,7 +772,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={},
         column_types={
-            "deployment_id": "uuid",
             "entity_id": "uuid",
             "doc_id": "uuid",
             "mention_count": "bigint",
@@ -861,11 +794,10 @@ VIEW_CONTRACTS: Final = (
         grain="one externally visible survivor entity",
         grain_tag="entity_survivor_current",
         clock_semantics="registry_maintenance_instants",
-        row_key=("deployment_id", "entity_id"),
+        row_key=("entity_id",),
         join_keys=(),
         not_null=frozenset(
             {
-                "deployment_id",
                 "entity_id",
                 "canonical_name",
                 "normalized_name",
@@ -878,7 +810,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={},
         column_types={
-            "deployment_id": "uuid",
             "entity_id": "uuid",
             "entity_type": "text",
             "canonical_name": "text",
@@ -900,16 +831,12 @@ VIEW_CONTRACTS: Final = (
         grain="one current alias-to-survivor mapping",
         grain_tag="entity_alias_current",
         clock_semantics="observation_instants",
-        row_key=("deployment_id", "alias_id"),
+        row_key=("alias_id",),
         join_keys=(
-            JoinKey(
-                columns=("deployment_id", "entity_id"),
-                target="memory_v1.entities_current",
-            ),
+            JoinKey(columns=("entity_id",), target="memory_v1.entities_current"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "alias_id",
                 "source_entity_id",
                 "entity_id",
@@ -922,7 +849,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={"provenance": ("source", "llm_canonical")},
         column_types={
-            "deployment_id": "uuid",
             "alias_id": "uuid",
             "source_entity_id": "uuid",
             "entity_id": "uuid",
@@ -942,26 +868,17 @@ VIEW_CONTRACTS: Final = (
         grain="one mention in current content",
         grain_tag="mention_current_content",
         clock_semantics="none",
-        row_key=("deployment_id", "mention_id"),
+        row_key=("mention_id",),
         join_keys=(
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
+            JoinKey(columns=("chunk_id",), target="memory_v1.chunks_live"),
             JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
+                columns=("resolved_entity_id",), target="memory_v1.entities_current"
             ),
-            JoinKey(
-                columns=("deployment_id", "chunk_id"), target="memory_v1.chunks_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "resolved_entity_id"),
-                target="memory_v1.entities_current",
-            ),
-            JoinKey(
-                columns=("deployment_id", "claim_id"),
-                target="memory_v1.claims_visible_history",
-            ),
+            JoinKey(columns=("claim_id",), target="memory_v1.claims_visible_history"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "mention_id",
                 "doc_id",
                 "version_id",
@@ -974,7 +891,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={"resolution_method": _DECISION_METHOD},
         column_types={
-            "deployment_id": "uuid",
             "mention_id": "uuid",
             "doc_id": "uuid",
             "version_id": "uuid",
@@ -1012,20 +928,13 @@ VIEW_CONTRACTS: Final = (
         grain="one visible resolution/merge/split event",
         grain_tag="identity_event_visible",
         clock_semantics="transaction_time_event",
-        row_key=("deployment_id", "object_kind", "event_id"),
+        row_key=("object_kind", "event_id"),
         join_keys=(
-            JoinKey(
-                columns=("deployment_id", "entity_id"),
-                target="memory_v1.entities_current",
-            ),
-            JoinKey(
-                columns=("deployment_id", "mention_id"),
-                target="memory_v1.mentions_live",
-            ),
+            JoinKey(columns=("entity_id",), target="memory_v1.entities_current"),
+            JoinKey(columns=("mention_id",), target="memory_v1.mentions_live"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "object_kind",
                 "event_id",
                 "entity_id",
@@ -1043,7 +952,6 @@ VIEW_CONTRACTS: Final = (
             "decided_by": ("auto", "human"),
         },
         column_types={
-            "deployment_id": "uuid",
             "object_kind": "text",
             "event_id": "uuid",
             "entity_id": "uuid",
@@ -1065,22 +973,17 @@ VIEW_CONTRACTS: Final = (
         grain="one current claim-to-fact association",
         grain_tag="fact_claim_evidence_live",
         clock_semantics="claim_validity_immutable",
-        row_key=("deployment_id", "fact_kind", "fact_id", "claim_id", "stance"),
+        row_key=("fact_kind", "fact_id", "claim_id", "stance"),
         join_keys=(
             JoinKey(
-                columns=("deployment_id", "fact_kind", "fact_id"),
+                columns=("fact_kind", "fact_id"),
                 target="memory_v1.facts_visible_history",
             ),
-            JoinKey(
-                columns=("deployment_id", "claim_id"), target="memory_v1.claims_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
+            JoinKey(columns=("claim_id",), target="memory_v1.claims_live"),
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "fact_kind",
                 "fact_id",
                 "claim_id",
@@ -1099,7 +1002,6 @@ VIEW_CONTRACTS: Final = (
             "claim_valid_kind": _CLAIM_VALID_KIND,
         },
         column_types={
-            "deployment_id": "uuid",
             "fact_kind": "text",
             "fact_id": "uuid",
             "claim_id": "uuid",
@@ -1128,23 +1030,19 @@ VIEW_CONTRACTS: Final = (
         grain="one fact × current-testimony document lineage × stance",
         grain_tag="evidence_lineage",
         clock_semantics="assertion_event_range",
-        row_key=("deployment_id", "fact_kind", "fact_id", "doc_id", "stance"),
+        row_key=("fact_kind", "fact_id", "doc_id", "stance"),
         join_keys=(
             JoinKey(
-                columns=("deployment_id", "fact_kind", "fact_id"),
+                columns=("fact_kind", "fact_id"),
                 target="memory_v1.facts_visible_history",
             ),
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
             JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "representative_claim_id"),
-                target="memory_v1.claims_live",
+                columns=("representative_claim_id",), target="memory_v1.claims_live"
             ),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "fact_kind",
                 "fact_id",
                 "doc_id",
@@ -1157,7 +1055,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={"fact_kind": _FACT_KIND, "stance": _STANCE},
         column_types={
-            "deployment_id": "uuid",
             "fact_kind": "text",
             "fact_id": "uuid",
             "doc_id": "uuid",
@@ -1178,24 +1075,18 @@ VIEW_CONTRACTS: Final = (
         grain="one historically visible relation or observation",
         grain_tag="fact_visible_history",
         clock_semantics="bitemporal_raw",
-        row_key=("deployment_id", "fact_kind", "fact_id"),
+        row_key=("fact_kind", "fact_id"),
         join_keys=(
             JoinKey(
-                columns=("deployment_id", "subject_entity_id"),
-                target="memory_v1.entities_current",
+                columns=("subject_entity_id",), target="memory_v1.entities_current"
             ),
+            JoinKey(columns=("object_entity_id",), target="memory_v1.entities_current"),
             JoinKey(
-                columns=("deployment_id", "object_entity_id"),
-                target="memory_v1.entities_current",
-            ),
-            JoinKey(
-                columns=("deployment_id", "fact_kind", "fact_id"),
-                target="memory_v1.evidence_lineage",
+                columns=("fact_kind", "fact_id"), target="memory_v1.evidence_lineage"
             ),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "fact_kind",
                 "fact_id",
                 "valid_precision",
@@ -1208,7 +1099,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={"fact_kind": _FACT_KIND, "support_state_current": _SUPPORT_STATE},
         column_types={
-            "deployment_id": "uuid",
             "fact_kind": "text",
             "fact_id": "uuid",
             "subject_entity_id": "uuid",
@@ -1242,24 +1132,19 @@ VIEW_CONTRACTS: Final = (
         grain="one currently valid relation or observation",
         grain_tag="fact_current",
         clock_semantics="bitemporal_current_at_evaluated_at",
-        row_key=("deployment_id", "fact_kind", "fact_id"),
+        row_key=("fact_kind", "fact_id"),
         join_keys=(
             JoinKey(
-                columns=("deployment_id", "subject_entity_id"),
-                target="memory_v1.entities_current",
+                columns=("subject_entity_id",), target="memory_v1.entities_current"
             ),
+            JoinKey(columns=("object_entity_id",), target="memory_v1.entities_current"),
             JoinKey(
-                columns=("deployment_id", "object_entity_id"),
-                target="memory_v1.entities_current",
-            ),
-            JoinKey(
-                columns=("deployment_id", "fact_kind", "fact_id"),
+                columns=("fact_kind", "fact_id"),
                 target="memory_v1.fact_claim_evidence_live",
             ),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "fact_kind",
                 "fact_id",
                 "valid_precision",
@@ -1273,7 +1158,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={"fact_kind": _FACT_KIND, "support_state": _SUPPORT_STATE},
         column_types={
-            "deployment_id": "uuid",
             "fact_kind": "text",
             "fact_id": "uuid",
             "subject_entity_id": "uuid",
@@ -1301,16 +1185,12 @@ VIEW_CONTRACTS: Final = (
         grain="one current contradiction-group member",
         grain_tag="contradiction_member_current",
         clock_semantics="bitemporal_current_at_evaluated_at",
-        row_key=("deployment_id", "contradiction_group", "fact_kind", "fact_id"),
+        row_key=("contradiction_group", "fact_kind", "fact_id"),
         join_keys=(
-            JoinKey(
-                columns=("deployment_id", "fact_kind", "fact_id"),
-                target="memory_v1.facts_current",
-            ),
+            JoinKey(columns=("fact_kind", "fact_id"), target="memory_v1.facts_current"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "contradiction_group",
                 "fact_kind",
                 "fact_id",
@@ -1323,7 +1203,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={"fact_kind": _FACT_KIND, "support_state": _SUPPORT_STATE},
         column_types={
-            "deployment_id": "uuid",
             "contradiction_group": "uuid",
             "fact_kind": "text",
             "fact_id": "uuid",
@@ -1345,20 +1224,15 @@ VIEW_CONTRACTS: Final = (
         grain="one current relation edge",
         grain_tag="graph_edge_current",
         clock_semantics="bitemporal_current_at_evaluated_at",
-        row_key=("deployment_id", "relation_id"),
+        row_key=("relation_id",),
         join_keys=(
             JoinKey(
-                columns=("deployment_id", "subject_entity_id"),
-                target="memory_v1.entities_current",
+                columns=("subject_entity_id",), target="memory_v1.entities_current"
             ),
-            JoinKey(
-                columns=("deployment_id", "object_entity_id"),
-                target="memory_v1.entities_current",
-            ),
+            JoinKey(columns=("object_entity_id",), target="memory_v1.entities_current"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "relation_id",
                 "subject_entity_id",
                 "object_entity_id",
@@ -1372,7 +1246,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={"support_state": _SUPPORT_STATE},
         column_types={
-            "deployment_id": "uuid",
             "relation_id": "uuid",
             "subject_entity_id": "uuid",
             "object_entity_id": "uuid",
@@ -1401,20 +1274,15 @@ VIEW_CONTRACTS: Final = (
         grain="one historically visible relation edge",
         grain_tag="graph_edge_visible_history",
         clock_semantics="bitemporal_raw",
-        row_key=("deployment_id", "relation_id"),
+        row_key=("relation_id",),
         join_keys=(
             JoinKey(
-                columns=("deployment_id", "subject_entity_id"),
-                target="memory_v1.entities_current",
+                columns=("subject_entity_id",), target="memory_v1.entities_current"
             ),
-            JoinKey(
-                columns=("deployment_id", "object_entity_id"),
-                target="memory_v1.entities_current",
-            ),
+            JoinKey(columns=("object_entity_id",), target="memory_v1.entities_current"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "relation_id",
                 "subject_entity_id",
                 "object_entity_id",
@@ -1427,7 +1295,6 @@ VIEW_CONTRACTS: Final = (
         ),
         enum_values={"support_state_current": _SUPPORT_STATE},
         column_types={
-            "deployment_id": "uuid",
             "relation_id": "uuid",
             "subject_entity_id": "uuid",
             "object_entity_id": "uuid",
@@ -1452,24 +1319,17 @@ VIEW_CONTRACTS: Final = (
         grain="one live, resolved reference made by a live source version",
         grain_tag="document_crossref_live",
         clock_semantics="none",
-        row_key=("deployment_id", "crossref_id"),
+        row_key=("crossref_id",),
         join_keys=(
+            JoinKey(columns=("from_doc_id",), target="memory_v1.documents_live"),
             JoinKey(
-                columns=("deployment_id", "from_doc_id"),
-                target="memory_v1.documents_live",
-            ),
-            JoinKey(
-                columns=("deployment_id", "from_version_id"),
+                columns=("from_version_id",),
                 target="memory_v1.document_versions_visible",
             ),
-            JoinKey(
-                columns=("deployment_id", "to_doc_id"),
-                target="memory_v1.documents_live",
-            ),
+            JoinKey(columns=("to_doc_id",), target="memory_v1.documents_live"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "crossref_id",
                 "from_doc_id",
                 "to_doc_id",
@@ -1494,7 +1354,6 @@ VIEW_CONTRACTS: Final = (
             "origin": ("extracted", "supplied"),
         },
         column_types={
-            "deployment_id": "uuid",
             "crossref_id": "uuid",
             "from_doc_id": "uuid",
             "to_doc_id": "uuid",
@@ -1519,21 +1378,13 @@ VIEW_CONTRACTS: Final = (
         grain="one registered document tag",
         grain_tag="tag_registered",
         clock_semantics="registry_maintenance_instants",
-        row_key=("deployment_id", "tag_id"),
+        row_key=("tag_id",),
         join_keys=(),
         not_null=frozenset(
-            {
-                "deployment_id",
-                "tag_id",
-                "name",
-                "description",
-                "created_at",
-                "updated_at",
-            }
+            {"tag_id", "name", "description", "created_at", "updated_at"}
         ),
         enum_values={},
         column_types={
-            "deployment_id": "uuid",
             "tag_id": "uuid",
             "name": "text",
             "description": "text",
@@ -1549,21 +1400,14 @@ VIEW_CONTRACTS: Final = (
         grain="one tag assignment on a live document lineage",
         grain_tag="document_tag_live",
         clock_semantics="registry_maintenance_instants",
-        row_key=("deployment_id", "doc_id", "tag_id"),
+        row_key=("doc_id", "tag_id"),
         join_keys=(
-            JoinKey(
-                columns=("deployment_id", "doc_id"), target="memory_v1.documents_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "tag_id"), target="memory_v1.tags_current"
-            ),
+            JoinKey(columns=("doc_id",), target="memory_v1.documents_live"),
+            JoinKey(columns=("tag_id",), target="memory_v1.tags_current"),
         ),
-        not_null=frozenset(
-            {"deployment_id", "doc_id", "tag_id", "name", "assigned_at"}
-        ),
+        not_null=frozenset({"doc_id", "tag_id", "name", "assigned_at"}),
         enum_values={},
         column_types={
-            "deployment_id": "uuid",
             "doc_id": "uuid",
             "tag_id": "uuid",
             "name": "text",
@@ -1578,16 +1422,12 @@ VIEW_CONTRACTS: Final = (
         grain="one visible K artifact",
         grain_tag="k_artifact_compiled_grain",
         clock_semantics="compilation_instants",
-        row_key=("deployment_id", "artifact_id"),
+        row_key=("artifact_id",),
         join_keys=(
-            JoinKey(
-                columns=("deployment_id", "parent_artifact_id"),
-                target="memory_v1.pages_live",
-            ),
+            JoinKey(columns=("parent_artifact_id",), target="memory_v1.pages_live"),
         ),
         not_null=frozenset(
             {
-                "deployment_id",
                 "artifact_id",
                 "layer",
                 "page_kind",
@@ -1604,7 +1444,6 @@ VIEW_CONTRACTS: Final = (
             "status": ("active", "stale", "quarantined"),
         },
         column_types={
-            "deployment_id": "uuid",
             "artifact_id": "uuid",
             "layer": "text",
             "page_kind": "text",
@@ -1634,36 +1473,20 @@ VIEW_CONTRACTS: Final = (
         grain="one visible K artifact-to-target association",
         grain_tag="k_artifact_evidence_visible",
         clock_semantics="none",
-        row_key=("deployment_id", "artifact_id", "role", "target_kind", "target_id"),
+        row_key=("artifact_id", "role", "target_kind", "target_id"),
         join_keys=(
-            JoinKey(
-                columns=("deployment_id", "artifact_id"), target="memory_v1.pages_live"
-            ),
-            JoinKey(
-                columns=("deployment_id", "target_id"),
-                target="memory_v1.documents_live",
-            ),
-            JoinKey(
-                columns=("deployment_id", "target_id"),
-                target="memory_v1.facts_visible_history",
-            ),
+            JoinKey(columns=("artifact_id",), target="memory_v1.pages_live"),
+            JoinKey(columns=("target_id",), target="memory_v1.documents_live"),
+            JoinKey(columns=("target_id",), target="memory_v1.facts_visible_history"),
         ),
         not_null=frozenset(
-            {
-                "deployment_id",
-                "artifact_id",
-                "role",
-                "target_kind",
-                "target_id",
-                "link_count",
-            }
+            {"artifact_id", "role", "target_kind", "target_id", "link_count"}
         ),
         enum_values={
             "role": ("supports", "contradicts", "cites"),
             "target_kind": ("claim", "relation", "document"),
         },
         column_types={
-            "deployment_id": "uuid",
             "artifact_id": "uuid",
             "role": "text",
             "target_kind": "text",
@@ -1685,29 +1508,14 @@ VIEW_CONTRACTS: Final = (
         grain="one externally visible change event",
         grain_tag="change_event_visible",
         clock_semantics="transaction_time_event",
-        row_key=("deployment_id", "object_kind", "event_id"),
+        row_key=("object_kind", "event_id"),
         join_keys=(
-            JoinKey(
-                columns=("deployment_id", "object_id"),
-                target="memory_v1.facts_visible_history",
-            ),
-            JoinKey(
-                columns=("deployment_id", "object_id"),
-                target="memory_v1.claims_visible_history",
-            ),
-            JoinKey(
-                columns=("deployment_id", "object_id"), target="memory_v1.pages_live"
-            ),
+            JoinKey(columns=("object_id",), target="memory_v1.facts_visible_history"),
+            JoinKey(columns=("object_id",), target="memory_v1.claims_visible_history"),
+            JoinKey(columns=("object_id",), target="memory_v1.pages_live"),
         ),
         not_null=frozenset(
-            {
-                "deployment_id",
-                "object_kind",
-                "event_id",
-                "object_id",
-                "occurred_at",
-                "label",
-            }
+            {"object_kind", "event_id", "object_id", "occurred_at", "label"}
         ),
         enum_values={
             "object_kind": (
@@ -1722,7 +1530,6 @@ VIEW_CONTRACTS: Final = (
             )
         },
         column_types={
-            "deployment_id": "uuid",
             "object_kind": "text",
             "event_id": "uuid",
             "object_id": "uuid",

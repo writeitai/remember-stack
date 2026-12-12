@@ -78,7 +78,6 @@ class ClaimCatalog:
     def prior_extracted_chunk(
         self,
         *,
-        deployment_id: UUID,
         doc_id: UUID,
         version_id: UUID,
         extraction_input_hash: str,
@@ -101,7 +100,6 @@ class ClaimCatalog:
             return connection.execute(
                 _SELECT_PRIOR_EXTRACTED,
                 {
-                    "deployment_id": deployment_id,
                     "doc_id": doc_id,
                     "version_id": version_id,
                     "extraction_input_hash": extraction_input_hash,
@@ -135,7 +133,6 @@ class ClaimCatalog:
     def attach_reused_claims(
         self,
         *,
-        deployment_id: UUID,
         chunk_id: UUID,
         prior_chunk_id: UUID,
         claimify_input_hash: str,
@@ -162,9 +159,7 @@ class ClaimCatalog:
             raise ValueError("Claimify reuse requires an input hash")
         with read_committed(self._engine) as connection:
             require_extraction_sources_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                chunk_ids=(chunk_id, prior_chunk_id),
+                connection=connection, chunk_ids=(chunk_id, prior_chunk_id)
             )
             prior_links = connection.execute(
                 _COUNT_CHUNK_CLAIMS, {"chunk_id": prior_chunk_id}
@@ -180,9 +175,7 @@ class ClaimCatalog:
                     raise ValueError("Claimify completion has different inputs")
                 return prior_links
             require_reusable_chunks_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                chunk_ids=(chunk_id, prior_chunk_id),
+                connection=connection, chunk_ids=(chunk_id, prior_chunk_id)
             )
             if prior_links:
                 claim_ids = connection.execute(
@@ -205,7 +198,6 @@ class ClaimCatalog:
                     connection.execute(
                         _INSERT_CHUNK_CLAIM,
                         _chunk_claim_params(
-                            deployment_id=deployment_id,
                             chunk_id=chunk_id,
                             claim_id=claim_uuid,
                             provenance=provenance,
@@ -272,17 +264,13 @@ class ClaimCatalog:
             )
 
     def version_ids_with_claim_occurrence(
-        self, *, claim_id: UUID, deployment_id: UUID, extractor_version: str
+        self, *, claim_id: UUID, extractor_version: str
     ) -> tuple[UUID, ...]:
         """Document versions that currently list this claim via chunk_claims (D56)."""
         with self._engine.connect() as connection:
             rows = connection.execute(
                 _VERSION_IDS_WITH_CLAIM_OCCURRENCE,
-                {
-                    "claim_id": claim_id,
-                    "deployment_id": deployment_id,
-                    "extractor_version": extractor_version,
-                },
+                {"claim_id": claim_id, "extractor_version": extractor_version},
             ).all()
         return tuple(row[0] for row in rows)
 
@@ -328,9 +316,7 @@ class ClaimCatalog:
         with self._engine.begin() as connection:
             if claimify_input_hash is not None:
                 require_extraction_sources_on(
-                    connection=connection,
-                    deployment_id=owner.deployment_id,
-                    chunk_ids=(owner.chunk_id,),
+                    connection=connection, chunk_ids=(owner.chunk_id,)
                 )
                 # A retry or concurrent helper cannot publish a second set of claims.
                 existing = connection.execute(
@@ -364,7 +350,6 @@ class ClaimCatalog:
                 connection.execute(
                     _INSERT_CHUNK_CLAIM,
                     _chunk_claim_params(
-                        deployment_id=claim.deployment_id,
                         chunk_id=claim.chunk_id,
                         claim_id=claim.claim_id,
                         provenance=provenance,
@@ -376,7 +361,6 @@ class ClaimCatalog:
                 )
             if archive is not None and archive["archived_at"] is not None and claims:
                 LifecycleCatalog.on_connection(connection=connection).apply_transitions(
-                    deployment_id=owner.deployment_id,
                     reconciliation_id=archive_reconciliation_id(
                         doc_id=owner.doc_id, archived_at=archive["archived_at"]
                     ),
@@ -433,8 +417,7 @@ _SELECT_PRIOR_EXTRACTED = text(
     SELECT c.chunk_id
     FROM chunks c
     JOIN document_versions cv ON cv.version_id = c.version_id
-    WHERE c.deployment_id = :deployment_id
-      AND c.doc_id = :doc_id
+    WHERE c.doc_id = :doc_id
       AND c.extraction_input_hash = :extraction_input_hash
       AND (CAST(:claimify_input_hash AS text) IS NULL
            OR c.claimify_input_hash = :claimify_input_hash)
@@ -483,7 +466,7 @@ _SELECT_CLAIMS_FOR_OCCURRENCE_REUSE = text(
 _INSERT_CLAIM = text(
     """
     INSERT INTO claims (
-        claim_id, deployment_id, doc_id, chunk_id, section_id,
+        claim_id, doc_id, chunk_id, section_id,
         claim_text, source_span, char_start, char_end, added_context,
         is_attributed, anchor_ok, window_membership_ok,
         entailment_self_verdict, kept_flagged, extractor_version,
@@ -491,7 +474,7 @@ _INSERT_CLAIM = text(
         claim_valid_from, claim_valid_until, claim_valid_precision, claim_valid_kind,
         own_document_name_span
     ) VALUES (
-        :claim_id, :deployment_id, :doc_id, :chunk_id, :section_id,
+        :claim_id, :doc_id, :chunk_id, :section_id,
         :claim_text, :source_span, :char_start, :char_end, :added_context,
         :is_attributed, true, true,
         :entailment_self_verdict, :kept_flagged, :extractor_version,
@@ -508,10 +491,10 @@ _INSERT_CLAIM = text(
 _INSERT_CHUNK_CLAIM = text(
     """
     INSERT INTO chunk_claims (
-        deployment_id, chunk_id, claim_id,
+        chunk_id, claim_id,
         derivation_kind, evidence_mode, source_locators, evidence_spans
     )
-    SELECT :deployment_id, :chunk_id, :claim_id,
+    SELECT :chunk_id, :claim_id,
            :derivation_kind, :evidence_mode, :source_locators, :evidence_spans
     WHERE NOT EXISTS (
         SELECT 1 FROM chunk_claims existing
@@ -527,11 +510,11 @@ _INSERT_CHUNK_CLAIM = text(
 _INSERT_DECISION = text(
     """
     INSERT INTO claim_extraction_decisions (
-        decision_id, deployment_id, doc_id, chunk_id, claim_id,
+        decision_id, doc_id, chunk_id, claim_id,
         decision_type, source_span, reason, edit_detail,
         protected_class, extractor_version
     ) VALUES (
-        :decision_id, :deployment_id, :doc_id, :chunk_id, :claim_id,
+        :decision_id, :doc_id, :chunk_id, :claim_id,
         :decision_type, :source_span, :reason, :edit_detail,
         :protected_class, :extractor_version
     )
@@ -545,11 +528,11 @@ _COPY_CHUNK_DECISIONS = text(
     -- survives reuse. Fresh ids and decided_at=now(): this row records when
     -- THIS occurrence adopted the outcome, on the current partition.
     INSERT INTO claim_extraction_decisions (
-        decision_id, deployment_id, doc_id, chunk_id, claim_id,
+        decision_id, doc_id, chunk_id, claim_id,
         decision_type, source_span, reason, edit_detail,
         protected_class, extractor_version
     )
-    SELECT gen_random_uuid(), deployment_id, doc_id, :chunk_id, claim_id,
+    SELECT gen_random_uuid(), doc_id, :chunk_id, claim_id,
            decision_type, source_span, reason, edit_detail,
            protected_class, extractor_version
     FROM claim_extraction_decisions
@@ -559,7 +542,7 @@ _COPY_CHUNK_DECISIONS = text(
 
 _SELECT_CLAIMS_FOR_CHUNKS = text(
     """
-    SELECT cl.claim_id, cl.deployment_id, cl.doc_id, cl.chunk_id, cl.claim_text,
+    SELECT cl.claim_id, cl.doc_id, cl.chunk_id, cl.claim_text,
            cl.is_attributed, cl.extractor_version, cl.asserted_at, cl.claim_valid_from,
            cl.claim_valid_until, cl.claim_valid_precision::text, cl.claim_valid_kind::text,
            lower(cl.own_document_name_span) AS own_document_name_start,
@@ -573,7 +556,7 @@ _SELECT_CLAIMS_FOR_CHUNKS = text(
 
 _SELECT_CLAIM_FOR_NORMALIZE = text(
     """
-    SELECT claim_id, deployment_id, doc_id, chunk_id, claim_text, is_attributed,
+    SELECT claim_id, doc_id, chunk_id, claim_text, is_attributed,
            extractor_version, asserted_at, claim_valid_from, claim_valid_until,
            claim_valid_precision::text, claim_valid_kind::text,
            lower(own_document_name_span) AS own_document_name_start,
@@ -599,7 +582,6 @@ _VERSION_IDS_WITH_CLAIM_OCCURRENCE = text(
     JOIN chunks c ON c.chunk_id = cc.chunk_id
     JOIN claims cl ON cl.claim_id = cc.claim_id
     WHERE cc.claim_id = :claim_id
-      AND c.deployment_id = :deployment_id
       AND cl.extractor_version = :extractor_version
     ORDER BY c.version_id
     """
@@ -623,7 +605,6 @@ _SELECT_CLAIMS_FOR_EMBEDDING = text(
 
 def _chunk_claim_params(
     *,
-    deployment_id: UUID,
     chunk_id: UUID,
     claim_id: UUID,
     provenance: OccurrenceProvenance | None,
@@ -638,7 +619,6 @@ def _chunk_claim_params(
     if not evidence_spans:
         raise ValueError("occurrence evidence_spans must be nonempty")
     return {
-        "deployment_id": deployment_id,
         "chunk_id": chunk_id,
         "claim_id": claim_id,
         "derivation_kind": None if provenance is None else provenance.derivation_kind,

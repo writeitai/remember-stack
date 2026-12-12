@@ -225,47 +225,6 @@
                         },
                         {
                           "@": "String",
-                          "sval": "deployment_id"
-                        }
-                      ]
-                    },
-                    "name": [
-                      {
-                        "@": "String",
-                        "sval": "="
-                      }
-                    ],
-                    "rexpr": {
-                      "@": "ColumnRef",
-                      "fields": [
-                        {
-                          "@": "String",
-                          "sval": "c"
-                        },
-                        {
-                          "@": "String",
-                          "sval": "deployment_id"
-                        }
-                      ]
-                    },
-                    "rexpr_list_end": 0,
-                    "rexpr_list_start": 0
-                  },
-                  {
-                    "@": "A_Expr",
-                    "kind": {
-                      "#": "A_Expr_Kind",
-                      "name": "AEXPR_OP"
-                    },
-                    "lexpr": {
-                      "@": "ColumnRef",
-                      "fields": [
-                        {
-                          "@": "String",
-                          "sval": "d"
-                        },
-                        {
-                          "@": "String",
                           "sval": "doc_id"
                         }
                       ]
@@ -373,7 +332,7 @@
           "name": "NO_CHECK_OPTION"
         }
       },
-      "definition": "CREATE VIEW memory_v1.example (a) AS SELECT c.chunk_id FROM chunks AS c JOIN documents AS d ON d.deployment_id = c.deployment_id AND d.doc_id = c.doc_id AND d.deleted_at IS NULL;",
+      "definition": "CREATE VIEW memory_v1.example (a) AS SELECT c.chunk_id FROM chunks AS c JOIN documents AS d ON d.doc_id = c.doc_id AND d.deleted_at IS NULL;",
       "name": "inner_join_authorization_chain"
     },
     {

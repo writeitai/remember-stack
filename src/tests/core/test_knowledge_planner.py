@@ -21,7 +21,6 @@ from rememberstack.model import KnowledgePlanningSnapshot
 from rememberstack.model import KnowledgePlanRunKind
 from rememberstack.model import KnowledgePlanTrigger
 
-_DEPLOYMENT_ID = UUID("65000000-0000-0000-0000-000000000001")
 _ENTITY_ID = UUID("65000000-0000-0000-0000-000000000002")
 _ARTIFACT_ID = UUID("65000000-0000-0000-0000-000000000003")
 
@@ -40,7 +39,6 @@ def _page() -> KnowledgePlannedPage:
 def test_planning_snapshot_hash_and_trigger_are_canonical() -> None:
     """Set ordering cannot perturb replay identity or the primary ledger trigger."""
     first = KnowledgePlanningSnapshot(
-        deployment_id=_DEPLOYMENT_ID,
         artifacts=(),
         orphan_aggregates=(
             KnowledgeOrphanAggregate(
@@ -50,7 +48,6 @@ def test_planning_snapshot_hash_and_trigger_are_canonical() -> None:
         ),
     )
     second = KnowledgePlanningSnapshot(
-        deployment_id=_DEPLOYMENT_ID,
         artifacts=(),
         orphan_aggregates=(
             KnowledgeOrphanAggregate(

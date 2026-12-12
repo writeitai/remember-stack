@@ -333,10 +333,10 @@ class UploadIngestor:
             source_kind=UPLOAD_SOURCE_KIND,
             source_ref=content_hash,
         )
-        self._check_tags(deployment_id=deployment_id, doc_id=doc_id, upload=upload)
+        self._check_tags(doc_id=doc_id, upload=upload)
         return self._store_and_register(
+            deployment_id=deployment_id,
             record=UploadRecord(
-                deployment_id=deployment_id,
                 doc_id=doc_id,
                 source_kind=UPLOAD_SOURCE_KIND,
                 source_ref=content_hash,
@@ -510,7 +510,6 @@ class UploadIngestor:
             routable = routable | {detected}
         try:
             record = UploadRecord(
-                deployment_id=deployment_id,
                 doc_id=doc_id,
                 source_kind=UPLOAD_SOURCE_KIND,
                 source_ref=content_hash,
@@ -536,6 +535,7 @@ class UploadIngestor:
             ) from refusal
         try:
             return self._catalog.record_upload(
+                deployment_id=deployment_id,
                 record=record,
                 convert_component_version=E0_CONVERT_VERSION,
                 lane=lane,
@@ -554,7 +554,7 @@ class UploadIngestor:
             raise StoredObjectRefusedError(
                 refusal=refusal,
                 raw_object_deleted=not self._catalog.raw_object_registered(
-                    deployment_id=deployment_id, key=key.root
+                    key=key.root
                 ),
             ) from refusal
 
@@ -628,9 +628,8 @@ class UploadIngestor:
         doc_id = self._admission.lineage_doc_id(
             deployment_id=deployment_id, source_kind=source_kind, source_ref=source_ref
         )
-        self._check_tags(deployment_id=deployment_id, doc_id=doc_id, upload=upload)
+        self._check_tags(doc_id=doc_id, upload=upload)
         record = UploadRecord(
-            deployment_id=deployment_id,
             doc_id=doc_id,
             source_kind=source_kind,
             source_ref=source_ref,
@@ -656,10 +655,17 @@ class UploadIngestor:
             tags=upload.tags,
             allow_forgotten=upload.allow_forgotten,
         )
-        return self._store_and_register(record=record, lane=lane, upload=upload)
+        return self._store_and_register(
+            deployment_id=deployment_id, record=record, lane=lane, upload=upload
+        )
 
     def _store_and_register(
-        self, *, record: UploadRecord, lane: ProcessingLane, upload: DocumentUpload
+        self,
+        *,
+        deployment_id: UUID,
+        record: UploadRecord,
+        lane: ProcessingLane,
+        upload: DocumentUpload,
     ) -> IngestedVersion:
         """Write the original only if needed, then register it (D165 §6.2).
 
@@ -677,10 +683,12 @@ class UploadIngestor:
         self._catalog.check_registration(record=record)
         base = record.raw_uri
         for _ in range(_REGISTRATION_ATTEMPTS):
-            kept = self._catalog.raw_object_key(
-                deployment_id=record.deployment_id, content_hash=record.content_hash
+            kept = self._catalog.raw_object_key(content_hash=record.content_hash)
+            key = (
+                base
+                if kept is not None
+                else self._undiscarded_key(deployment_id=deployment_id, record=record)
             )
-            key = base if kept is not None else self._undiscarded_key(record=record)
             if kept is None:
                 try:
                     self._raw_store.write_bytes(
@@ -694,6 +702,7 @@ class UploadIngestor:
                     pass  # an earlier attempt stored these bytes at this key
             try:
                 return self._catalog.record_upload(
+                    deployment_id=deployment_id,
                     record=record.model_copy(update={"raw_uri": key}),
                     convert_component_version=E0_CONVERT_VERSION,
                     lane=lane,
@@ -705,19 +714,17 @@ class UploadIngestor:
                 continue
         raise RuntimeError("the original's registration did not settle; retry")
 
-    def _undiscarded_key(self, *, record: UploadRecord) -> str:
+    def _undiscarded_key(self, *, deployment_id: UUID, record: UploadRecord) -> str:
         """The original's key, or a fresh one when that key was discarded (§6.3)."""
         if not self._catalog.discarded_keys(
-            deployment_id=record.deployment_id, keys=(record.raw_uri,)
+            deployment_id=deployment_id, keys=(record.raw_uri,)
         ):
             return record.raw_uri
         owner, content_hash, name = record.raw_uri.split("/")
         # Under the lineage's prefix, so the lineage's forget sweeps it.
         return f"{owner}/{content_hash}/{uuid4().hex}/{name}"
 
-    def _check_tags(
-        self, *, deployment_id: UUID, doc_id: UUID, upload: DocumentUpload
-    ) -> None:
+    def _check_tags(self, *, doc_id: UUID, upload: DocumentUpload) -> None:
         """D156: refuse unknown tags or a tag limit before bytes or rows are stored.
 
         The write transaction checks both again. If a tag is deleted or the
@@ -726,9 +733,7 @@ class UploadIngestor:
         same bytes writes a fresh key, because a discarded key is never kept.
         """
         if upload.tags:
-            self._catalog.check_tags(
-                deployment_id=deployment_id, doc_id=doc_id, tags=upload.tags
-            )
+            self._catalog.check_tags(doc_id=doc_id, tags=upload.tags)
 
     def _detect_upload(self, *, upload: DocumentUpload) -> DocumentUpload:
         """Use byte classes first and registry hints within compatible families."""
@@ -847,14 +852,17 @@ class ConvertHandler:
         raw_store: ObjectStorePort,
         artifact_store: ObjectStorePort,
         router: ConversionRouter,
+        deployment_id: UUID,
         meter_scope: ManagedMeterScope | None = None,
     ) -> None:
         """Bind the handler to its catalog, both stores, and the route table.
 
         ``meter_scope`` makes this a metered deployment: each new version is
         measured here and waits for the control plane's approval before any
-        work that calls a model provider.
+        work that calls a model provider. ``deployment_id`` is the identity
+        those measurements report (D182: the rows no longer carry it).
         """
+        self._deployment_id = deployment_id
         self._catalog = catalog
         self._raw_store = raw_store
         self._artifact_store = artifact_store
@@ -1282,7 +1290,6 @@ class ConvertHandler:
 
         record = RepresentationRecord(
             representation_id=representation_id,
-            deployment_id=source.deployment_id,
             version_id=source.version_id,
             route=converter.name,
             converter_name=converter.name,
@@ -1506,7 +1513,6 @@ class ConvertHandler:
                     else algorithm_version
                 ),
                 processing_profile_id=self._processing_profile_id(
-                    source=source,
                     cost_class=cost_class,
                     converter_version=token_operands.converter_version
                     if token_operands is not None
@@ -1522,7 +1528,7 @@ class ConvertHandler:
                 else None,
                 token_operands=token_operands,
             ),
-            deployment_id=source.deployment_id,
+            deployment_id=self._deployment_id,
             doc_id=source.doc_id,
             version_id=source.version_id,
             convert_component_version=work.component_version,
@@ -1532,7 +1538,6 @@ class ConvertHandler:
     def _processing_profile_id(
         self,
         *,
-        source: ConvertSource,
         cost_class: CostClass,
         converter_version: str | None,
         include_supplier_tariffs: bool = True,
@@ -1540,7 +1545,7 @@ class ConvertHandler:
     ) -> str:
         """Bind v4 dispatch to the same converter, layers and finite PDF profile."""
         layer_profile = measured_layer_profile or self._catalog.processing_profile_id(
-            deployment_id=source.deployment_id, cost_class=cost_class
+            cost_class=cost_class
         )
         if converter_version is None:
             return layer_profile
@@ -1590,7 +1595,7 @@ class ConvertHandler:
             profile is None
             or measurement.org_id != scope.org_id
             or measurement.project_id != scope.project_id
-            or measurement.deployment_id != source.deployment_id
+            or measurement.deployment_id != self._deployment_id
             or measurement.canonical_source_bytes != source.byte_size
             or measurement.converter_version != converter.version
             or measurement.tokenizer_version != TOKENIZER_VERSION
@@ -1600,7 +1605,6 @@ class ConvertHandler:
             or not layer_profile.startswith(f"{measurement.cost_class}-")
             or measurement.processing_profile_id
             != self._processing_profile_id(
-                source=source,
                 cost_class=measurement.cost_class,
                 converter_version=converter.version,
                 include_supplier_tariffs=approval.cost_scoped,
@@ -1733,7 +1737,6 @@ class ConvertHandler:
         return HandlerOutcome(
             follow_up=(
                 EnqueueWork(
-                    deployment_id=work.deployment_id,
                     target_kind=work.target_kind,
                     target_id=work.target_id,
                     stage=PipelineStage.STRUCTURE,
@@ -2403,7 +2406,6 @@ class StructureHandler:
             record=SkeletonCheckRecord(
                 check_id=check_id,
                 processing_id=work.processing_id,
-                deployment_id=source.deployment_id,
                 doc_id=source.doc_id,
                 version_id=source.version_id,
                 representation_id=source.representation_id,
@@ -2550,7 +2552,6 @@ class StructureHandler:
         )
         persisted = self._catalog.record_section_tree(
             record=SectionTreeRecord(
-                deployment_id=source.deployment_id,
                 doc_id=source.doc_id,
                 version_id=source.version_id,
                 representation_id=source.representation_id,
@@ -2643,7 +2644,6 @@ def _chunk_outcome(*, work: ClaimedWork, source: StructureSource) -> HandlerOutc
     return HandlerOutcome(
         follow_up=(
             EnqueueWork(
-                deployment_id=work.deployment_id,
                 target_kind=work.target_kind,
                 target_id=work.target_id,
                 stage=PipelineStage.CHUNK,

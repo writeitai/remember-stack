@@ -171,16 +171,11 @@ class _Corpus:
             self.entity[key] = entity_id
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name, mention_count, graph_degree)"
-                    " VALUES (:entity, :deployment, :name, lower(:name), 0, 3)"
+                    " VALUES (:entity, :name, lower(:name), 0, 3)"
                 ),
-                {
-                    "entity": entity_id,
-                    "deployment": _DEPLOYMENT_ID,
-                    "type": entity_type,
-                    "name": name,
-                },
+                {"entity": entity_id, "type": entity_type, "name": name},
             )
         connection.execute(
             text(
@@ -198,14 +193,13 @@ class _Corpus:
             self.alias[key] = alias_id
             connection.execute(
                 text(
-                    "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                    "INSERT INTO aliases (alias_id, entity_id,"
                     " alias_text, normalized_lemma, provenance)"
-                    " VALUES (:alias, :deployment, :entity, :text, lower(:text),"
+                    " VALUES (:alias, :entity, :text, lower(:text),"
                     " 'llm_canonical')"
                 ),
                 {
                     "alias": alias_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "entity": self.entity[entity_key],
                     "text": alias_text,
                 },
@@ -249,15 +243,14 @@ class _Corpus:
             connection.execute(
                 text(
                     "INSERT INTO document_reference_generations (generation_id,"
-                    " deployment_id, doc_id, version_id, origin, input_hash,"
+                    " doc_id, version_id, origin, input_hash,"
                     " request_seq, artifact_uri, status)"
-                    " SELECT :generation, :deployment, v.doc_id, v.version_id,"
+                    " SELECT :generation, v.doc_id, v.version_id,"
                     " 'supplied', :hash, 1, 'mem://artifacts/refs.ndjson', 'active'"
                     " FROM document_versions v WHERE v.version_id = :version"
                 ),
                 {
                     "generation": generation_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "hash": f"refs-{version_key}",
                     "version": self.version[version_key],
                 },
@@ -271,17 +264,16 @@ class _Corpus:
             self.crossref[key] = crossref_id
             connection.execute(
                 text(
-                    "INSERT INTO document_crossrefs (crossref_id, deployment_id,"
+                    "INSERT INTO document_crossrefs (crossref_id,"
                     " from_doc_id, from_version_id, generation_id, to_doc_id, kind,"
                     " origin, raw_citation, context, resolved)"
-                    " SELECT :crossref, :deployment, v.doc_id, v.version_id,"
+                    " SELECT :crossref, v.doc_id, v.version_id,"
                     " :generation, :target, 'cites', 'supplied', 'raw citation text',"
                     " 'surrounding context', :resolved"
                     " FROM document_versions v WHERE v.version_id = :version"
                 ),
                 {
                     "crossref": crossref_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "version": self.version[source],
                     "generation": generations[source],
                     "target": None if target is None else self.doc[target],
@@ -300,15 +292,14 @@ class _Corpus:
             connection.execute(
                 text(
                     "INSERT INTO document_effective_periods (period_id,"
-                    " deployment_id, doc_id, version_id, effective_from,"
+                    " doc_id, version_id, effective_from,"
                     " declared_at, declared_by, retracted_at)"
-                    " SELECT :period, :deployment, v.doc_id, v.version_id, :start,"
+                    " SELECT :period, v.doc_id, v.version_id, :start,"
                     " :declared, 'period_api', :retracted"
                     " FROM document_versions v WHERE v.version_id = :version"
                 ),
                 {
                     "period": period_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "version": self.version[version_key],
                     "start": start,
                     "declared": _PAST,
@@ -334,11 +325,10 @@ class _Corpus:
             self.tag[key] = tag_id
             connection.execute(
                 text(
-                    "INSERT INTO tags (deployment_id, tag_id, name, description)"
-                    " VALUES (:deployment, :tag, :name, :description)"
+                    "INSERT INTO tags (tag_id, name, description)"
+                    " VALUES (:tag, :name, :description)"
                 ),
                 {
-                    "deployment": _DEPLOYMENT_ID,
                     "tag": tag_id,
                     "name": f"project:{key}",
                     "description": f"Fixture tag {key}.",
@@ -347,14 +337,9 @@ class _Corpus:
             for lineage in lineages:
                 connection.execute(
                     text(
-                        "INSERT INTO document_tags (deployment_id, doc_id, tag_id)"
-                        " VALUES (:deployment, :doc, :tag)"
+                        "INSERT INTO document_tags (doc_id, tag_id) VALUES (:doc, :tag)"
                     ),
-                    {
-                        "deployment": _DEPLOYMENT_ID,
-                        "doc": self.doc[lineage],
-                        "tag": tag_id,
-                    },
+                    {"doc": self.doc[lineage], "tag": tag_id},
                 )
         connection.execute(
             text("DELETE FROM tags WHERE tag_id = :tag"), {"tag": self.tag["retired"]}
@@ -372,13 +357,12 @@ class _Corpus:
         self.doc[key] = doc_id
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind, source_ref,"
+                "INSERT INTO documents (doc_id, source_kind, source_ref,"
                 " source_uri, title, first_seen_at, last_observed_at)"
-                " VALUES (:doc, :deployment, 'upload', :ref, :uri, :title, :seen, :seen)"
+                " VALUES (:doc, 'upload', :ref, :uri, :title, :seen, :seen)"
             ),
             {
                 "doc": doc_id,
-                "deployment": _DEPLOYMENT_ID,
                 "ref": f"qs-{key}",
                 "uri": f"mem://{key}",
                 "title": f"Query space {key}",
@@ -389,29 +373,24 @@ class _Corpus:
             content_hash = f"qs-{key}-{version_key}"
             connection.execute(
                 text(
-                    "INSERT INTO content_objects (deployment_id, content_hash, mime,"
+                    "INSERT INTO content_objects (content_hash, mime,"
                     " byte_size, raw_uri)"
-                    " VALUES (:deployment, :hash, 'text/markdown', 10, :uri)"
+                    " VALUES (:hash, 'text/markdown', 10, :uri)"
                 ),
-                {
-                    "deployment": _DEPLOYMENT_ID,
-                    "hash": content_hash,
-                    "uri": f"mem://raw/{content_hash}",
-                },
+                {"hash": content_hash, "uri": f"mem://raw/{content_hash}"},
             )
             version_id = uuid4()
             self.version[f"{key}.{version_key}"] = version_id
             connection.execute(
                 text(
-                    "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+                    "INSERT INTO document_versions (version_id, doc_id,"
                     " content_hash, version_no, status, ingested_at, source_modified_at,"
                     " published_at, language, superseded_at)"
-                    " VALUES (:version, :deployment, :doc, :hash, :no, 'ready', :at,"
+                    " VALUES (:version, :doc, :hash, :no, 'ready', :at,"
                     " :at, :at, 'en', :superseded)"
                 ),
                 {
                     "version": version_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "doc": doc_id,
                     "hash": content_hash,
                     "no": version_no,
@@ -454,13 +433,12 @@ class _Corpus:
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, markdown_uri, markdown_hash,"
-                " status) VALUES (:rep, :deployment, :version, 'passthrough',"
+                " version_id, route, markdown_uri, markdown_hash,"
+                " status) VALUES (:rep, :version, 'passthrough',"
                 " :uri, :hash, 'ready')"
             ),
             {
                 "rep": representation_id,
-                "deployment": _DEPLOYMENT_ID,
                 "version": version_id,
                 "uri": f"mem://artifacts/{representation_id}/document.md",
                 "hash": f"markdown-{key}",
@@ -471,16 +449,15 @@ class _Corpus:
         connection.execute(
             text(
                 "INSERT INTO document_structure_generations (structure_generation_id,"
-                " deployment_id, doc_id, version_id, representation_id,"
+                " doc_id, version_id, representation_id,"
                 " skeleton_version, skeleton_hash, skeleton_producer_family,"
                 " route_tag, candidate_skeleton_hash, stats_version, stats)"
-                " SELECT :generation, :deployment, v.doc_id, :version, :rep,"
+                " SELECT :generation, v.doc_id, :version, :rep,"
                 " 'skeleton-1', :hash, 'parser', 'parser', :hash, 'v1', '{}'::jsonb"
                 " FROM document_versions v WHERE v.version_id = :version"
             ),
             {
                 "generation": generation_id,
-                "deployment": _DEPLOYMENT_ID,
                 "version": version_id,
                 "rep": representation_id,
                 "hash": f"skeleton-{key}",
@@ -503,17 +480,16 @@ class _Corpus:
         connection.execute(
             text(
                 "INSERT INTO document_structure_generations (structure_generation_id,"
-                " deployment_id, doc_id, version_id, representation_id,"
+                " doc_id, version_id, representation_id,"
                 " skeleton_version, skeleton_hash, skeleton_producer_family,"
                 " route_tag, candidate_skeleton_hash, stats_version, stats)"
-                " SELECT :generation, :deployment, v.doc_id, r.version_id, :rep,"
+                " SELECT :generation, v.doc_id, r.version_id, :rep,"
                 " 'skeleton-0', :hash, 'parser', 'parser', :hash, 'v1', '{}'::jsonb"
                 " FROM document_representations r JOIN document_versions v"
                 " ON v.version_id = r.version_id WHERE r.representation_id = :rep"
             ),
             {
                 "generation": generation_id,
-                "deployment": _DEPLOYMENT_ID,
                 "rep": self.representation[key],
                 "hash": f"skeleton-superseded-{key}",
             },
@@ -522,11 +498,11 @@ class _Corpus:
         self.section[f"{key}.superseded"] = section_id
         connection.execute(
             text(
-                "INSERT INTO document_sections (section_id, deployment_id, doc_id,"
+                "INSERT INTO document_sections (section_id, doc_id,"
                 " version_id, representation_id, node_path, block_start, block_end,"
                 " title, role, char_start, char_end, ordinal,"
                 " structure_generation_id, normalized_title)"
-                " SELECT :section, :deployment, v.doc_id, r.version_id, :rep, '0', 0, 1,"
+                " SELECT :section, v.doc_id, r.version_id, :rep, '0', 0, 1,"
                 " 'Superseded section', 'body', 0, 100, 0, :generation,"
                 " 'superseded section'"
                 " FROM document_representations r JOIN document_versions v"
@@ -534,7 +510,6 @@ class _Corpus:
             ),
             {
                 "section": section_id,
-                "deployment": _DEPLOYMENT_ID,
                 "rep": self.representation[key],
                 "generation": generation_id,
             },
@@ -554,17 +529,16 @@ class _Corpus:
         self.section[key] = section_id
         connection.execute(
             text(
-                "INSERT INTO document_sections (section_id, deployment_id, doc_id,"
+                "INSERT INTO document_sections (section_id, doc_id,"
                 " version_id, representation_id, node_path, block_start, block_end,"
                 " title, role, char_start, char_end, ordinal, summary,"
                 " structure_generation_id, normalized_title)"
-                " VALUES (:section, :deployment, :doc, :version, :rep, '0', 0, 1,"
+                " VALUES (:section, :doc, :version, :rep, '0', 0, 1,"
                 " :title, 'body', 0, 200, 0, 'Orientation summary.', :generation,"
                 " :normalized)"
             ),
             {
                 "section": section_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "version": version_id,
                 "rep": representation_id,
@@ -577,20 +551,19 @@ class _Corpus:
         self.chunk[key] = chunk_id
         connection.execute(
             text(
-                "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                 " representation_id, section_id, ordinal, block_start, block_end,"
                 " chunk_content_hash, extraction_input_hash, char_start, char_end,"
                 " token_count, embedding_text_hash, location_header,"
                 " embedding_input_policy_version, policy_generation, embedding_version,"
                 " chunker_version, created_at)"
-                " VALUES (:chunk, :deployment, :doc, :version, :rep, :section, 0, 0, 1,"
+                " VALUES (:chunk, :doc, :version, :rep, :section, 0, 0, 1,"
                 " :content_hash, :input_hash, 0, 200, 40, :embed_hash,"
                 " 'Document > Section', 'policy-1', 'policy-gen-1', 'embed-1',"
                 " 'chunker-1', :at)"
             ),
             {
                 "chunk": chunk_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "version": version_id,
                 "rep": representation_id,
@@ -608,18 +581,17 @@ class _Corpus:
         self.chunk[f"{key}{suffix}"] = chunk_id
         connection.execute(
             text(
-                "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                 " representation_id, section_id, ordinal, block_start, block_end,"
                 " chunk_content_hash, extraction_input_hash, char_start, char_end,"
                 " created_at)"
-                " SELECT :chunk, :deployment, c.doc_id, c.version_id,"
+                " SELECT :chunk, c.doc_id, c.version_id,"
                 " c.representation_id, c.section_id, 1, 2, 3, :content_hash,"
                 " :input_hash, 200, 400, :at"
                 " FROM chunks c WHERE c.chunk_id = :source"
             ),
             {
                 "chunk": chunk_id,
-                "deployment": _DEPLOYMENT_ID,
                 "content_hash": f"chunk-hash-{key}{suffix}",
                 "input_hash": f"input-hash-{key}{suffix}",
                 "at": _PAST,
@@ -644,19 +616,18 @@ class _Corpus:
         doc_key = chunk_key.split(".", maxsplit=1)[0]
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version, is_current_testimony,"
                 " asserted_at, claim_valid_from, claim_valid_until,"
                 " claim_valid_precision, claim_valid_kind, temporal_class, ingested_at)"
-                " VALUES (:claim, :deployment, :doc, :chunk, :body, :body, 0, 40,"
+                " VALUES (:claim, :doc, :chunk, :body, :body, 0, 40,"
                 " true, true, 'extractor-1', :current, :asserted, :valid_from,"
                 " :valid_until, CAST(:precision AS claim_valid_precision),"
                 " 'proposition_validity', 'static', :ingested)"
             ),
             {
                 "claim": claim_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": self.doc[doc_key],
                 "chunk": self.chunk[chunk_key],
                 "body": f"Claim body for {key}.",
@@ -710,15 +681,14 @@ class _Corpus:
         ):
             connection.execute(
                 text(
-                    "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
+                    "INSERT INTO chunk_claims (chunk_id, claim_id,"
                     " derivation_kind, evidence_mode, source_locators,"
                     " evidence_spans, created_at)"
-                    " VALUES (:deployment, :chunk, :claim, :derivation,"
+                    " VALUES (:chunk, :claim, :derivation,"
                     " 'source_expression', '[]'::jsonb,"
                     " CAST(:spans AS jsonb), :at)"
                 ),
                 {
-                    "deployment": _DEPLOYMENT_ID,
                     "chunk": self.chunk[chunk_key],
                     "claim": self.claim[claim_key],
                     "derivation": derivation,
@@ -736,15 +706,14 @@ class _Corpus:
             self.currency_event[key] = event_id
             connection.execute(
                 text(
-                    "INSERT INTO testimony_currency_events (event_id, deployment_id,"
+                    "INSERT INTO testimony_currency_events (event_id,"
                     " claim_id, doc_id, reconciliation_id, became_current, reason,"
                     " from_extractor_version, from_version_id, occurred_at)"
-                    " VALUES (:event, :deployment, :claim, :doc, :reconciliation,"
+                    " VALUES (:event, :claim, :doc, :reconciliation,"
                     " false, 'reextracted', 'extractor-0', NULL, :at)"
                 ),
                 {
                     "event": event_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "claim": self.claim[claim_key],
                     "doc": self.doc[doc_key],
                     "reconciliation": uuid4(),
@@ -769,15 +738,14 @@ class _Corpus:
             doc_key = chunk_key.split(".", maxsplit=1)[0]
             connection.execute(
                 text(
-                    "INSERT INTO mentions (mention_id, deployment_id, surface_form,"
+                    "INSERT INTO mentions (mention_id, surface_form,"
                     " normalized_lemma, canonical_name_form, language,"
                     " claim_id, chunk_id, doc_id, char_start, char_end, created_at)"
-                    " VALUES (:mention, :deployment, :surface, lower(:surface),"
+                    " VALUES (:mention, :surface, lower(:surface),"
                     " :surface, 'en', :claim, :chunk, :doc, 0, 5, :at)"
                 ),
                 {
                     "mention": mention_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "surface": f"Mention {key}",
                     "claim": None if claim_key is None else self.claim[claim_key],
                     "chunk": self.chunk[chunk_key],
@@ -791,15 +759,14 @@ class _Corpus:
             self.decision[key] = decision_id
             connection.execute(
                 text(
-                    "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+                    "INSERT INTO resolution_decisions (decision_id,"
                     " mention_id, entity_id, method, confidence, is_new_entity,"
                     " resolver_version, decided_at)"
-                    " VALUES (:decision, :deployment, :mention, :entity, 'T0', 0.9,"
+                    " VALUES (:decision, :mention, :entity, 'T0', 0.9,"
                     " false, 'resolver-1', :at)"
                 ),
                 {
                     "decision": decision_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "mention": mention_id,
                     "entity": self.entity[entity_key],
                     "at": _PAST,
@@ -810,15 +777,14 @@ class _Corpus:
         self.decision["superseded"] = superseded_id
         connection.execute(
             text(
-                "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+                "INSERT INTO resolution_decisions (decision_id,"
                 " mention_id, entity_id, method, confidence, is_new_entity,"
                 " resolver_version, decided_at, superseded_by)"
-                " VALUES (:decision, :deployment, :mention, :entity, 'T3', 0.4, true,"
+                " VALUES (:decision, :mention, :entity, 'T3', 0.4, true,"
                 " 'resolver-0', :at, :live)"
             ),
             {
                 "decision": superseded_id,
-                "deployment": _DEPLOYMENT_ID,
                 "mention": self.mention["alice"],
                 "entity": self.entity["alice"],
                 "at": _ANCIENT,
@@ -831,14 +797,13 @@ class _Corpus:
             self.merge[key] = merge_id
             connection.execute(
                 text(
-                    "INSERT INTO merge_events (merge_id, deployment_id, survivor_id,"
+                    "INSERT INTO merge_events (merge_id, survivor_id,"
                     " absorbed_id, pre_merge_membership_snapshot, decided_at)"
-                    " VALUES (:merge, :deployment, :survivor, :absorbed, '{}'::jsonb,"
+                    " VALUES (:merge, :survivor, :absorbed, '{}'::jsonb,"
                     " :at)"
                 ),
                 {
                     "merge": merge_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "survivor": self.entity["alice"],
                     "absorbed": self.entity["alice_dup"],
                     "at": _PAST,
@@ -867,17 +832,16 @@ class _Corpus:
         self.fact[key] = relation_id
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id, subject_entity_id,"
+                "INSERT INTO relations (relation_id, subject_entity_id,"
                 " predicate, object_entity_id, valid_from, valid_until, ingested_at,"
                 " invalidated_at, confidence, contradiction_group, fact_label,"
                 " normalizer_version, valid_precision, window_claim_ids)"
-                " VALUES (:relation, :deployment, :subject, :predicate, :object,"
+                " VALUES (:relation, :subject, :predicate, :object,"
                 " :valid_from, :valid_until, :ingested, :invalidated, 0.8, :group,"
                 " :label, 'normalizer-1', CAST(:precision AS claim_valid_precision), ARRAY[:witness]::uuid[])"
             ),
             {
                 "relation": relation_id,
-                "deployment": _DEPLOYMENT_ID,
                 "subject": self.entity["alice"],
                 "predicate": predicate,
                 "object": self.entity[object_key],
@@ -903,13 +867,12 @@ class _Corpus:
         column = "relation_id" if table == "relation_evidence" else "observation_id"
         connection.execute(
             text(
-                f"INSERT INTO {table} (deployment_id, {column}, claim_id, doc_id,"  # noqa: S608 -- both names come from the fixed literals above
+                f"INSERT INTO {table} ({column}, claim_id, doc_id,"  # noqa: S608 -- both names come from the fixed literals above
                 " stance, normalizer_version, created_at)"
-                " VALUES (:deployment, :fact, :claim, :doc,"
+                " VALUES (:fact, :claim, :doc,"
                 " CAST(:stance AS evidence_stance), 'normalizer-1', :at)"
             ),
             {
-                "deployment": _DEPLOYMENT_ID,
                 "fact": self.fact[fact_key],
                 "claim": self.claim[claim_key],
                 "doc": self.doc[doc_key],
@@ -1038,17 +1001,16 @@ class _Corpus:
         self.fact["observation"] = observation_id
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, valid_from, valid_until, ingested_at,"
                 " confidence, obs_label, normalizer_version, valid_precision, window_claim_ids)"
-                " VALUES (:observation, :deployment, :subject,"
+                " VALUES (:observation, :subject,"
                 " 'Alice holds the title VP of Engineering.', :valid_from, NULL, :at,"
                 " 0.7, 'Alice is VP of Engineering.', 'normalizer-1', 'open', ARRAY[:witness]::uuid[])"
             ),
             {
                 "observation": observation_id,
                 "witness": self.claim["a"],
-                "deployment": _DEPLOYMENT_ID,
                 "subject": self.entity["alice"],
                 "valid_from": _PAST,
                 "at": _PAST,
@@ -1091,14 +1053,13 @@ class _Corpus:
             self.adjudication[key] = adjudication_id
             connection.execute(
                 text(
-                    f"INSERT INTO {table} (adjudication_id, deployment_id, {column},"  # noqa: S608 -- both names come from the fixed literals above
+                    f"INSERT INTO {table} (adjudication_id, {column},"  # noqa: S608 -- both names come from the fixed literals above
                     " outcome, method, confidence, adjudicator_version, decided_at)"
-                    " VALUES (:adjudication, :deployment, :fact, 'supersede', 'exact',"
+                    " VALUES (:adjudication, :fact, 'supersede', 'exact',"
                     " 0.9, 'adjudicator-1', :at)"
                 ),
                 {
                     "adjudication": adjudication_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "fact": self.fact[fact_key],
                     "at": _MID,
                 },
@@ -1122,17 +1083,16 @@ class _Corpus:
             self.artifact[key] = artifact_id
             connection.execute(
                 text(
-                    "INSERT INTO knowledge_artifacts (artifact_id, deployment_id,"
+                    "INSERT INTO knowledge_artifacts (artifact_id,"
                     " layer, page_kind, git_path, kind, page_summary, content_hash,"
                     " inputs_hash, writer_version, last_compiled_at, status)"
-                    " VALUES (:artifact, :deployment, 'K1',"
+                    " VALUES (:artifact, 'K1',"
                     " CAST(:page_kind AS knowledge_page_kind), :path, 'summary',"
                     " 'Compiled orientation summary.', 'content-1', 'inputs-1',"
                     " :writer, :at, CAST(:status AS knowledge_artifact_status))"
                 ),
                 {
                     "artifact": artifact_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "page_kind": page_kind,
                     "path": f"k/{key}.md",
                     "writer": "writer-1" if page_kind == "compiled" else None,
@@ -1152,29 +1112,23 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO knowledge_refresh_queue (refresh_id, deployment_id,"
+                "INSERT INTO knowledge_refresh_queue (refresh_id,"
                 " artifact_id, trigger, payload, status, enqueued_at)"
-                " VALUES (:refresh, :deployment, :artifact, 'authored_review',"
+                " VALUES (:refresh, :artifact, 'authored_review',"
                 " '{\"redaction_required\": true}'::jsonb, 'pending', :at)"
             ),
-            {
-                "refresh": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
-                "artifact": self.artifact["authored"],
-                "at": _MID,
-            },
+            {"refresh": uuid4(), "artifact": self.artifact["authored"], "at": _MID},
         )
         connection.execute(
             text(
-                "INSERT INTO knowledge_compilations (compilation_id, deployment_id,"
+                "INSERT INTO knowledge_compilations (compilation_id,"
                 " artifact_id, inputs_hash, candidate_count, cited_count,"
                 " uncited_count, writer_version, compiled_at)"
-                " VALUES (:compilation, :deployment, :artifact, 'inputs-1', 3, 2, 1,"
+                " VALUES (:compilation, :artifact, 'inputs-1', 3, 2, 1,"
                 " 'writer-1', :at)"
             ),
             {
                 "compilation": self.compilation_id,
-                "deployment": _DEPLOYMENT_ID,
                 "artifact": self.artifact["compiled"],
                 "at": _MID,
             },
@@ -1192,14 +1146,13 @@ class _Corpus:
             connection.execute(
                 text(
                     "INSERT INTO knowledge_artifact_evidence (evidence_link_id,"
-                    " deployment_id, artifact_id, claim_lineage_id,"
+                    " artifact_id, claim_lineage_id,"
                     " claim_chunk_content_hash, relation_id, doc_id, role)"
-                    " VALUES (:link, :deployment, :artifact, :lineage, :hash,"
+                    " VALUES (:link, :artifact, :lineage, :hash,"
                     " :relation, :doc, CAST(:role AS knowledge_evidence_role))"
                 ),
                 {
                     "link": uuid4(),
-                    "deployment": _DEPLOYMENT_ID,
                     "artifact": self.artifact[artifact_key],
                     "lineage": None if chunk_hash is None else self.doc[str(lineage)],
                     "hash": chunk_hash,
@@ -1707,7 +1660,6 @@ def test_query_space_exposes_no_undocumented_grants(corpus: _Corpus) -> None:
     } == {
         ("relations", column, "SELECT")
         for column in (
-            "deployment_id",
             "relation_id",
             "subject_entity_id",
             "object_entity_id",
@@ -1720,7 +1672,7 @@ def test_query_space_exposes_no_undocumented_grants(corpus: _Corpus) -> None:
         )
     } | {
         ("v_memory_entity_survivor", column, "SELECT")
-        for column in ("deployment_id", "entity_id", "survivor_entity_id")
+        for column in ("entity_id", "survivor_entity_id")
     }
     assert graph_public_table_grants == []
 
@@ -1926,28 +1878,23 @@ def _apply_deletion(*, connection: Connection, corpus: _Corpus, target_id: str) 
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, status)"
-                " VALUES (:rep, :deployment, :version, 'passthrough', 'ready')"
+                " version_id, route, status)"
+                " VALUES (:rep, :version, 'passthrough', 'ready')"
             ),
-            {
-                "rep": replacement,
-                "deployment": _DEPLOYMENT_ID,
-                "version": corpus.version["repcase.v1"],
-            },
+            {"rep": replacement, "version": corpus.version["repcase.v1"]},
         )
         connection.execute(
             text(
                 "INSERT INTO document_structure_generations (structure_generation_id,"
-                " deployment_id, doc_id, version_id, representation_id,"
+                " doc_id, version_id, representation_id,"
                 " skeleton_version, skeleton_hash, skeleton_producer_family,"
                 " route_tag, candidate_skeleton_hash, stats_version, stats)"
-                " VALUES (:generation, :deployment, :doc, :version, :rep,"
+                " VALUES (:generation, :doc, :version, :rep,"
                 " 'skeleton-2', 'skeleton-hash-2', 'parser', 'parser',"
                 " 'skeleton-hash-2', 'v1', '{}'::jsonb)"
             ),
             {
                 "generation": generation,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": corpus.doc["repcase"],
                 "version": corpus.version["repcase.v1"],
                 "rep": replacement,
@@ -2029,23 +1976,22 @@ def _seed_carried_matrix_claim(*, connection: Connection, corpus: _Corpus) -> No
         "version": corpus.version["forgotten.v1"],
         "chunk": corpus.chunk["forgotten.v1"],
         "template_claim": corpus.claim["forgotten"],
-        "deployment": _DEPLOYMENT_ID,
     }
     connection.execute(
         text(
-            "INSERT INTO document_effective_time_events(deployment_id,doc_id,event_at,event)"
-            " VALUES (:deployment,:doc,:at,'declared')"
+            "INSERT INTO document_effective_time_events(doc_id,event_at,event)"
+            " VALUES (:doc,:at,'declared')"
         ),
-        {"deployment": _DEPLOYMENT_ID, "doc": corpus.doc["forgotten"], "at": _PAST},
+        {"doc": corpus.doc["forgotten"], "at": _PAST},
     )
     connection.execute(
-        text("SELECT refresh_document_version_scope(:deployment,:doc)"),
-        {"deployment": _DEPLOYMENT_ID, "doc": corpus.doc["forgotten"]},
+        text("SELECT refresh_document_version_scope(:doc)"),
+        {"doc": corpus.doc["forgotten"]},
     )
     connection.execute(
         text(
-            "INSERT INTO document_representations(representation_id,deployment_id,version_id,route,status)"
-            " VALUES (:representation,:deployment,:version,'passthrough','failed')"
+            "INSERT INTO document_representations(representation_id,version_id,route,status)"
+            " VALUES (:representation,:version,'passthrough','failed')"
         ),
         parameters,
     )
@@ -2187,10 +2133,9 @@ def test_a_path_with_one_invalid_edge_returns_no_partial_row(corpus: _Corpus) ->
     audit = (
         "SELECT count(*) FROM memory_v1.facts_current AS f"
         " JOIN memory_v1.fact_claim_evidence_live AS e"
-        " USING (deployment_id, fact_kind, fact_id)"
-        " JOIN memory_v1.claims_live AS c USING (deployment_id, claim_id)"
-        " JOIN memory_v1.documents_live AS d"
-        " ON d.deployment_id = c.deployment_id AND d.doc_id = c.doc_id"
+        " USING (fact_kind, fact_id)"
+        " JOIN memory_v1.claims_live AS c USING (claim_id)"
+        " JOIN memory_v1.documents_live AS d ON d.doc_id = c.doc_id"
         " WHERE f.fact_id = :fact AND d.doc_id = :doc"
     )
     with corpus.engine.begin() as connection:
@@ -2639,13 +2584,12 @@ def test_evidence_for_a_nonexistent_fact_is_never_public(corpus: _Corpus) -> Non
     with corpus.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                "INSERT INTO relation_evidence (relation_id,"
                 " claim_id, doc_id, stance, normalizer_version, created_at)"
-                " VALUES (:deployment, :fact, :claim, :doc, 'supports',"
+                " VALUES (:fact, :claim, :doc, 'supports',"
                 " 'normalizer-1', :at)"
             ),
             {
-                "deployment": _DEPLOYMENT_ID,
                 "fact": missing_fact,
                 "claim": corpus.claim["a"],
                 "doc": corpus.doc["primary"],
@@ -2683,17 +2627,16 @@ def test_an_orphan_claim_cannot_authorize_a_fact_or_any_sibling(
     with corpus.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version, is_current_testimony,"
                 " asserted_at, ingested_at)"
-                " VALUES (:claim, :deployment, :doc, :chunk, 'orphan claim',"
+                " VALUES (:claim, :doc, :chunk, 'orphan claim',"
                 " 'orphan claim', 0, 12, true, true, 'extractor-1', true,"
                 " :at, :at)"
             ),
             {
                 "claim": orphan_claim,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": corpus.doc["primary"],
                 "chunk": missing_chunk,
                 "at": _PAST,
@@ -2701,10 +2644,10 @@ def test_an_orphan_claim_cannot_authorize_a_fact_or_any_sibling(
         )
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id, ingested_at,"
                 " contradiction_group, fact_label, normalizer_version)"
-                " SELECT :fact, deployment_id, subject_entity_id, predicate,"
+                " SELECT :fact, subject_entity_id, predicate,"
                 " object_entity_id, :at, :group, 'orphan-backed fact',"
                 " 'normalizer-1' FROM relations WHERE relation_id = :source"
             ),
@@ -2717,13 +2660,12 @@ def test_an_orphan_claim_cannot_authorize_a_fact_or_any_sibling(
         )
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                "INSERT INTO relation_evidence (relation_id,"
                 " claim_id, doc_id, stance, normalizer_version, created_at)"
-                " VALUES (:deployment, :fact, :claim, :doc, 'supports',"
+                " VALUES (:fact, :claim, :doc, 'supports',"
                 " 'normalizer-1', :at)"
             ),
             {
-                "deployment": _DEPLOYMENT_ID,
                 "fact": fact,
                 "claim": orphan_claim,
                 "doc": corpus.doc["primary"],
@@ -2786,9 +2728,7 @@ def test_a_fact_with_an_invisible_endpoint_is_absent_from_fact_and_evidence_view
             )
             == 0
         )
-        before_report = orphan_quarantine_report(
-            connection=connection, deployment_id=str(_DEPLOYMENT_ID)
-        )
+        before_report = orphan_quarantine_report(connection=connection)
         connection.execute(
             text(
                 "UPDATE relations SET object_entity_id = :ghost"
@@ -2812,9 +2752,7 @@ def test_a_fact_with_an_invisible_endpoint_is_absent_from_fact_and_evidence_view
             ),
             fact=corpus.fact["current"],
         )
-        after_report = orphan_quarantine_report(
-            connection=connection, deployment_id=str(_DEPLOYMENT_ID)
-        )
+        after_report = orphan_quarantine_report(connection=connection)
         connection.rollback()
 
     before_counts = {
@@ -2893,13 +2831,12 @@ def test_corrupt_coordinates_leak_no_identifier_through_any_surface(
         )
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                "INSERT INTO relation_evidence (relation_id,"
                 " claim_id, doc_id, stance, normalizer_version, created_at)"
-                " VALUES (:deployment, :fact, :claim, :doc, 'supports',"
+                " VALUES (:fact, :claim, :doc, 'supports',"
                 " 'normalizer-1', :at)"
             ),
             {
-                "deployment": _DEPLOYMENT_ID,
                 "fact": missing_fact,
                 "claim": corpus.claim["old"],
                 "doc": corpus.doc["primary"],
@@ -2972,8 +2909,7 @@ def test_every_mention_count_equals_the_mentions_it_can_show(corpus: _Corpus) ->
             sql=(
                 "SELECT edm.entity_id, edm.doc_id, edm.mention_count,"
                 " (SELECT count(*) FROM memory_v1.mentions_live AS m"
-                "  WHERE m.deployment_id = edm.deployment_id"
-                "    AND m.resolved_entity_id = edm.entity_id"
+                "  WHERE m.resolved_entity_id = edm.entity_id"
                 "    AND m.doc_id = edm.doc_id) AS transcript_rows"
                 " FROM memory_v1.entity_document_mentions AS edm"
             ),
@@ -2982,7 +2918,7 @@ def test_every_mention_count_equals_the_mentions_it_can_show(corpus: _Corpus) ->
             connection=connection,
             sql=(
                 "SELECT count(*) FROM mentions m JOIN chunks c"
-                " ON c.deployment_id = m.deployment_id AND c.chunk_id = m.chunk_id"
+                " ON c.chunk_id = m.chunk_id"
                 " WHERE c.version_id = :version"
             ),
             version=corpus.version["primary.v1"],
@@ -3060,9 +2996,7 @@ def test_the_uncited_page_is_absent_but_countable(corpus: _Corpus) -> None:
             ),
             page=corpus.artifact["uncited"],
         )
-        report = orphan_quarantine_report(
-            connection=connection, deployment_id=str(_DEPLOYMENT_ID)
-        )
+        report = orphan_quarantine_report(connection=connection)
 
     counts = {category.category: category.row_count for category in report.categories}
     assert exists_in_base == 1, "the page really exists and is really active"
@@ -3084,11 +3018,11 @@ def test_a_merge_cycle_resolves_to_no_survivor_at_all(corpus: _Corpus) -> None:
         for entity_id, name in ((first, "Cycle One"), (second, "Cycle Two")):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name, mention_count, graph_degree)"
-                    " VALUES (:entity, :deployment, :name, lower(:name), 0, 0)"
+                    " VALUES (:entity, :name, lower(:name), 0, 0)"
                 ),
-                {"entity": entity_id, "deployment": _DEPLOYMENT_ID, "name": name},
+                {"entity": entity_id, "name": name},
             )
         for entity_id, other in ((first, second), (second, first)):
             # the schema records a merge as a redirect plus the merged status;
@@ -3143,9 +3077,7 @@ def test_a_merge_cycle_resolves_to_no_survivor_at_all(corpus: _Corpus) -> None:
             ),
             fact=corpus.fact["current"],
         )
-        quarantined = orphan_quarantine_report(
-            connection=connection, deployment_id=str(_DEPLOYMENT_ID)
-        )
+        quarantined = orphan_quarantine_report(connection=connection)
         connection.rollback()
 
     assert survivors == 0, "a cycle must resolve to nothing"
@@ -3167,15 +3099,11 @@ def test_a_long_acyclic_merge_chain_resolves_without_a_guessed_depth_bound(
         for position, entity_id in enumerate(chain):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name, mention_count, graph_degree)"
-                    " VALUES (:entity, :deployment, :name, lower(:name), 0, 0)"
+                    " VALUES (:entity, :name, lower(:name), 0, 0)"
                 ),
-                {
-                    "entity": entity_id,
-                    "deployment": _DEPLOYMENT_ID,
-                    "name": f"Chain {position}",
-                },
+                {"entity": entity_id, "name": f"Chain {position}"},
             )
         for position, entity_id in enumerate(chain[:-1]):
             connection.execute(
@@ -3507,17 +3435,16 @@ def _add_supporting_claim(
     claim_id = uuid4()
     connection.execute(
         text(
-            "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+            "INSERT INTO claims (claim_id, doc_id, chunk_id,"
             " claim_text, source_span, char_start, char_end, anchor_ok,"
             " window_membership_ok, extractor_version, is_current_testimony,"
             " asserted_at, claim_valid_precision, ingested_at)"
-            " VALUES (:claim, :deployment, :doc, :chunk, 'Another assertion.',"
+            " VALUES (:claim, :doc, :chunk, 'Another assertion.',"
             " 'Another assertion.', 0, 18, true, true, 'extractor-2', true, :at,"
             " 'unknown', :at)"
         ),
         {
             "claim": claim_id,
-            "deployment": _DEPLOYMENT_ID,
             "doc": corpus.doc[doc_key],
             "chunk": corpus.chunk[chunk_key],
             "at": _MID,
@@ -3525,13 +3452,12 @@ def _add_supporting_claim(
     )
     connection.execute(
         text(
-            "INSERT INTO relation_evidence (deployment_id, relation_id, claim_id,"
+            "INSERT INTO relation_evidence (relation_id, claim_id,"
             " doc_id, stance, normalizer_version)"
-            " VALUES (:deployment, :relation, :claim, :doc, 'supports',"
+            " VALUES (:relation, :claim, :doc, 'supports',"
             " 'normalizer-1')"
         ),
         {
-            "deployment": _DEPLOYMENT_ID,
             "relation": corpus.fact["current"],
             "claim": claim_id,
             "doc": corpus.doc[doc_key],
@@ -3631,18 +3557,14 @@ def test_processing_loss_alone_opens_the_withdrawn_state(corpus: _Corpus) -> Non
         review_id = uuid4()
         connection.execute(
             text(
-                "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
+                "INSERT INTO review_queue (review_id, item_kind,"
                 " candidate, blast_radius, confidence, expected_impact, status)"
-                " VALUES (:review, :deployment, 'support_withdrawn',"
+                " VALUES (:review, 'support_withdrawn',"
                 " jsonb_build_object('fact_kind', 'relation', 'fact_id',"
                 " CAST(:fact AS text)), 1, 0.5, 0.5,"
                 " 'pending')"
             ),
-            {
-                "review": review_id,
-                "deployment": _DEPLOYMENT_ID,
-                "fact": str(corpus.fact["current"]),
-            },
+            {"review": review_id, "fact": str(corpus.fact["current"])},
         )
         flagged = _counts(connection=connection, fact_id=corpus.fact["current"])
         history_state = _scalar(
@@ -3690,15 +3612,14 @@ def test_withdrawal_is_bound_to_fact_kind_when_uuids_collide(corpus: _Corpus) ->
     with corpus.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, valid_from, ingested_at,"
                 " confidence, obs_label, normalizer_version, valid_precision, window_claim_ids)"
-                " VALUES (:fact, :deployment, :subject, 'Colliding observation',"
+                " VALUES (:fact, :subject, 'Colliding observation',"
                 " :at, :at, 0.7, 'Colliding observation', 'normalizer-1', 'open', ARRAY[:claim]::uuid[])"
             ),
             {
                 "fact": fact_id,
-                "deployment": _DEPLOYMENT_ID,
                 "subject": corpus.entity["alice"],
                 "at": _PAST,
                 "claim": corpus.claim["a"],
@@ -3706,13 +3627,12 @@ def test_withdrawal_is_bound_to_fact_kind_when_uuids_collide(corpus: _Corpus) ->
         )
         connection.execute(
             text(
-                "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                "INSERT INTO observation_evidence (observation_id,"
                 " claim_id, doc_id, stance, normalizer_version, created_at)"
-                " VALUES (:deployment, :fact, :claim, :doc, 'supports',"
+                " VALUES (:fact, :claim, :doc, 'supports',"
                 " 'normalizer-1', :at)"
             ),
             {
-                "deployment": _DEPLOYMENT_ID,
                 "fact": fact_id,
                 "claim": corpus.claim["a"],
                 "doc": corpus.doc["primary"],
@@ -3721,13 +3641,13 @@ def test_withdrawal_is_bound_to_fact_kind_when_uuids_collide(corpus: _Corpus) ->
         )
         connection.execute(
             text(
-                "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
+                "INSERT INTO review_queue (review_id, item_kind,"
                 " candidate, blast_radius, confidence, expected_impact, status)"
-                " VALUES (:review, :deployment, 'support_withdrawn',"
+                " VALUES (:review, 'support_withdrawn',"
                 " jsonb_build_object('fact_kind', 'relation', 'fact_id',"
                 " CAST(:fact AS text)), 1, 0.5, 0.5, 'pending')"
             ),
-            {"review": uuid4(), "deployment": _DEPLOYMENT_ID, "fact": fact_id},
+            {"review": uuid4(), "fact": fact_id},
         )
         states = {
             str(row["fact_kind"]): str(row["support_state_current"])
@@ -3735,9 +3655,9 @@ def test_withdrawal_is_bound_to_fact_kind_when_uuids_collide(corpus: _Corpus) ->
                 text(
                     "SELECT fact_kind, support_state_current"
                     " FROM memory_v1.facts_visible_history"
-                    " WHERE deployment_id = :deployment AND fact_id = :fact"
+                    " WHERE fact_id = :fact"
                 ),
-                {"deployment": _DEPLOYMENT_ID, "fact": fact_id},
+                {"fact": fact_id},
             )
             .mappings()
             .all()
@@ -3793,18 +3713,14 @@ def test_history_keeps_a_processing_withdrawn_fact_with_zero_support(
         )
         connection.execute(
             text(
-                "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
+                "INSERT INTO review_queue (review_id, item_kind,"
                 " candidate, blast_radius, confidence, expected_impact, status)"
-                " VALUES (:review, :deployment, 'support_withdrawn',"
+                " VALUES (:review, 'support_withdrawn',"
                 " jsonb_build_object('fact_kind', 'relation', 'fact_id',"
                 " CAST(:fact AS text)), 1, 0.5, 0.5,"
                 " 'deferred')"
             ),
-            {
-                "review": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
-                "fact": str(corpus.fact["current"]),
-            },
+            {"review": uuid4(), "fact": str(corpus.fact["current"])},
         )
         row = _rows(
             connection=connection,
@@ -3826,9 +3742,7 @@ def test_history_keeps_a_processing_withdrawn_fact_with_zero_support(
 def test_quarantine_report_counts_what_the_public_views_omit(corpus: _Corpus) -> None:
     """Orphans stay out of every public path but stay countable for operators."""
     with corpus.engine.connect() as connection:
-        report = orphan_quarantine_report(
-            connection=connection, deployment_id=str(_DEPLOYMENT_ID)
-        )
+        report = orphan_quarantine_report(connection=connection)
 
     counts = {category.category: category.row_count for category in report.categories}
     assert tuple(counts) == QUARANTINE_CATEGORIES
@@ -3945,15 +3859,11 @@ def test_an_entity_seen_only_in_superseded_content_stays_a_member(
                         "SELECT ch.chunk_id, ch.doc_id, cc.claim_id"
                         " FROM chunks ch"
                         " JOIN documents d ON d.doc_id = ch.doc_id"
-                        "  AND d.deployment_id = ch.deployment_id"
                         " JOIN chunk_claims cc ON cc.chunk_id = ch.chunk_id"
-                        "  AND cc.deployment_id = ch.deployment_id"
-                        " WHERE d.deployment_id = :deployment"
-                        "   AND d.deleted_at IS NULL"
+                        " WHERE d.deleted_at IS NULL"
                         "   AND ch.version_id <> d.current_version_id"
                         " LIMIT 1"
-                    ),
-                    {"deployment": _DEPLOYMENT_ID},
+                    )
                 )
                 .mappings()
                 .first()
@@ -3961,25 +3871,24 @@ def test_an_entity_seen_only_in_superseded_content_stays_a_member(
             assert superseded is not None, "the corpus must contain superseded content"
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name) VALUES (:entity,"
-                    " :deployment, 'Superseded Only', 'superseded only')"
+                    " 'Superseded Only', 'superseded only')"
                 ),
-                {"entity": entity_id, "deployment": _DEPLOYMENT_ID},
+                {"entity": entity_id},
             )
             connection.execute(
                 text(
-                    "INSERT INTO mentions (mention_id, deployment_id,"
+                    "INSERT INTO mentions (mention_id,"
                     " surface_form, normalized_lemma, canonical_name_form,"
                     " language, claim_id, chunk_id, doc_id,"
                     " char_start, char_end, created_at)"
-                    " VALUES (:mention, :deployment, 'Superseded Only',"
+                    " VALUES (:mention, 'Superseded Only',"
                     " 'superseded only', 'Superseded Only', 'en',"
                     " :claim, :chunk, :doc, 0, 5, now())"
                 ),
                 {
                     "mention": mention_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "claim": superseded["claim_id"],
                     "chunk": superseded["chunk_id"],
                     "doc": superseded["doc_id"],
@@ -3988,17 +3897,12 @@ def test_an_entity_seen_only_in_superseded_content_stays_a_member(
             connection.execute(
                 text(
                     "INSERT INTO resolution_decisions (decision_id,"
-                    " deployment_id, mention_id, entity_id, method, confidence,"
+                    " mention_id, entity_id, method, confidence,"
                     " resolver_version, decided_at) VALUES (:decision,"
-                    " :deployment, :mention, :entity, 'T0', 1.0,"
+                    " :mention, :entity, 'T0', 1.0,"
                     " 'batch-a-proofs', now())"
                 ),
-                {
-                    "decision": uuid4(),
-                    "deployment": _DEPLOYMENT_ID,
-                    "mention": mention_id,
-                    "entity": entity_id,
-                },
+                {"decision": uuid4(), "mention": mention_id, "entity": entity_id},
             )
 
             published = (
@@ -4006,10 +3910,9 @@ def test_an_entity_seen_only_in_superseded_content_stays_a_member(
                     text(
                         "SELECT live_mention_count, live_document_count"
                         " FROM memory_v1.entities_current"
-                        " WHERE deployment_id = :deployment"
-                        "   AND entity_id = :entity"
+                        " WHERE entity_id = :entity"
                     ),
-                    {"deployment": _DEPLOYMENT_ID, "entity": entity_id},
+                    {"entity": entity_id},
                 )
                 .mappings()
                 .all()
@@ -4017,9 +3920,9 @@ def test_an_entity_seen_only_in_superseded_content_stays_a_member(
             rows = connection.execute(
                 text(
                     "SELECT count(*) FROM memory_v1.entity_document_mentions"
-                    " WHERE deployment_id = :deployment AND entity_id = :entity"
+                    " WHERE entity_id = :entity"
                 ),
-                {"deployment": _DEPLOYMENT_ID, "entity": entity_id},
+                {"entity": entity_id},
             ).scalar_one()
         finally:
             transaction.rollback()
@@ -4045,9 +3948,9 @@ def test_identity_reads_skip_unrequested_entity_count_aggregates(
                     "EXPLAIN (VERBOSE, FORMAT JSON) SELECT "
                     + columns
                     + " FROM memory_v1.entities_current"
-                    + " WHERE deployment_id = :deployment AND entity_id = :entity"
+                    + " WHERE entity_id = :entity"
                 ),
-                {"deployment": _DEPLOYMENT_ID, "entity": corpus.entity["alice"]},
+                {"entity": corpus.entity["alice"]},
             ).scalar_one()
             plans[name] = json.dumps(plan).lower()
     assert "sum(" not in plans["identity"]
@@ -4074,9 +3977,7 @@ def test_mention_count_plan_keys_survivor_walk(corpus: _Corpus) -> None:
             text("""
                 EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON, TIMING OFF)
                 SELECT count(*) FROM memory_v1.entity_document_mentions
-                WHERE deployment_id = :deployment
-                """),
-            {"deployment": _DEPLOYMENT_ID},
+                """)
         ).scalar_one()[0]["Plan"]
     nodes = tuple(_plan_nodes(node=plan))
     # The stored survivor view (D181): one probe keyed by the resolution.
@@ -4087,7 +3988,6 @@ def test_mention_count_plan_keys_survivor_walk(corpus: _Corpus) -> None:
     ]
     assert survivor_lookups
     for conditions in survivor_lookups:
-        assert "stored.deployment_id = m.deployment_id" in conditions
         assert "stored.member_entity_id = rd.entity_id" in conditions
 
 
@@ -4104,9 +4004,9 @@ def test_fact_identity_reads_skip_unrequested_evidence_counts(corpus: _Corpus) -
                     "EXPLAIN (VERBOSE, FORMAT JSON) SELECT "
                     + columns
                     + " FROM memory_v1.facts_visible_history"
-                    + " WHERE deployment_id = :deployment AND fact_id = :fact"
+                    + " WHERE fact_id = :fact"
                 ),
-                {"deployment": _DEPLOYMENT_ID, "fact": corpus.fact["current"]},
+                {"fact": corpus.fact["current"]},
             ).scalar_one()
             plans[name] = json.dumps(plan).lower()
     assert "count(*) filter" not in plans["identity"]

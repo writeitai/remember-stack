@@ -10,7 +10,9 @@ periodised.
 It uses only APIs both trees have (``PostgresP1Index`` upserts and
 ``QueryEngine.search_chunks`` / ``claims_and_sources_context`` /
 ``facts_context``) and SQL against tables both schemas share, so the identical
-script runs in either checkout:
+script ran in either checkout. Since D182 its SQL and calls follow the schema
+without ``deployment_id`` on data rows, so it no longer runs against a
+checkout from before D182:
 
     REMEMBERSTACK_DATABASE_URL=... uv run python -m benchmarks.d140_scope.undated \\
         --conversations 1000 --turns 60 --out undated_main.json
@@ -74,20 +76,20 @@ def _sentence(rng: random.Random, words: int) -> str:
 
 
 _INSERT_CHUNK = text(
-    "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+    "INSERT INTO chunks (chunk_id, doc_id, version_id,"
     " representation_id, ordinal, block_start, block_end, chunk_content_hash,"
-    " extraction_input_hash, char_start, char_end, created_at) VALUES (:c, :d,"
+    " extraction_input_hash, char_start, char_end, created_at) VALUES (:c,"
     " :doc, :v, :r, :n, :n, :n, :c, :c, :s, :e, now())"
 )
 _INSERT_CLAIM = text(
-    "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id, claim_text,"
+    "INSERT INTO claims (claim_id, doc_id, chunk_id, claim_text,"
     " source_span, char_start, char_end, anchor_ok, window_membership_ok,"
     " is_current_testimony, extractor_version, ingested_at, asserted_at) VALUES"
-    " (:claim, :d, :doc, :c, :t, :t, 0, 10, true, true, true, 'undated', :at, :at)"
+    " (:claim, :doc, :c, :t, :t, 0, 10, true, true, true, 'undated', :at, :at)"
 )
 _INSERT_OCCURRENCE = text(
-    "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id, evidence_spans)"
-    ' VALUES (:d, :c, :claim, \'[{"char_start": 0, "char_end": 10}]\'::jsonb)'
+    "INSERT INTO chunk_claims (chunk_id, claim_id, evidence_spans)"
+    ' VALUES (:c, :claim, \'[{"char_start": 0, "char_end": 10}]\'::jsonb)'
 )
 
 
@@ -115,15 +117,15 @@ def seed(
             corpusfs_bucket="mem://corpusfs",
         )
     )
-    index.configure_channels(deployment_id=DEPLOYMENT)
+    index.configure_channels()
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) SELECT e, :d, 'Person ' || n, 'person ' || n"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) SELECT e, 'Person ' || n, 'person ' || n"
                 " FROM unnest(CAST(:ids AS uuid[])) WITH ORDINALITY AS t(e, n)"
             ),
-            {"d": DEPLOYMENT, "ids": [str(_id("entity", n)) for n in range(entities)]},
+            {"ids": [str(_id("entity", n)) for n in range(entities)]},
         )
     for conversation in range(conversations):
         doc, version, representation = (
@@ -137,44 +139,37 @@ def seed(
         with engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                    " source_ref, title) VALUES (:doc, :d, 'conversation', :ref, :t)"
+                    "INSERT INTO documents (doc_id, source_kind,"
+                    " source_ref, title) VALUES (:doc, 'conversation', :ref, :t)"
                 ),
                 {
                     "doc": doc,
-                    "d": DEPLOYMENT,
                     "ref": f"chat/{conversation}",
                     "t": f"Session {conversation}",
                 },
             )
             connection.execute(
                 text(
-                    "INSERT INTO content_objects (deployment_id, content_hash, mime,"
-                    " raw_uri) VALUES (:d, :h, 'text/markdown', 'mem://raw/' || :h)"
+                    "INSERT INTO content_objects (content_hash, mime,"
+                    " raw_uri) VALUES (:h, 'text/markdown', 'mem://raw/' || :h)"
                 ),
-                {"d": DEPLOYMENT, "h": f"undated-{conversation}"},
+                {"h": f"undated-{conversation}"},
             )
             connection.execute(
                 text(
-                    "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+                    "INSERT INTO document_versions (version_id, doc_id,"
                     " content_hash, version_no, status, source_modified_at) VALUES"
-                    " (:v, :d, :doc, :h, 1, 'ready', :at)"
+                    " (:v, :doc, :h, 1, 'ready', :at)"
                 ),
-                {
-                    "v": version,
-                    "d": DEPLOYMENT,
-                    "doc": doc,
-                    "h": f"undated-{conversation}",
-                    "at": AT,
-                },
+                {"v": version, "doc": doc, "h": f"undated-{conversation}", "at": AT},
             )
             connection.execute(
                 text(
                     "INSERT INTO document_representations (representation_id,"
-                    " deployment_id, version_id, route, status) VALUES"
-                    " (:r, :d, :v, 'passthrough', 'ready')"
+                    " version_id, route, status) VALUES"
+                    " (:r, :v, 'passthrough', 'ready')"
                 ),
-                {"r": representation, "d": DEPLOYMENT, "v": version},
+                {"r": representation, "v": version},
             )
             connection.execute(
                 text(
@@ -197,7 +192,6 @@ def seed(
                 chunk_params.append(
                     {
                         "c": chunk,
-                        "d": DEPLOYMENT,
                         "doc": doc,
                         "v": version,
                         "r": representation,
@@ -209,7 +203,6 @@ def seed(
                 chunk_rows.append(
                     P1ChunkRow(
                         chunk_id=chunk,
-                        deployment_id=DEPLOYMENT,
                         doc_id=doc,
                         version_id=version,
                         section_role="body",
@@ -228,7 +221,6 @@ def seed(
                     claim_params.append(
                         {
                             "claim": claim,
-                            "d": DEPLOYMENT,
                             "doc": doc,
                             "c": chunk,
                             "t": claim_text,
@@ -239,7 +231,6 @@ def seed(
                     claim_rows.append(
                         P1ClaimRow(
                             claim_id=claim,
-                            deployment_id=DEPLOYMENT,
                             doc_id=doc,
                             chunk_id=chunk,
                             text=claim_text,
@@ -292,15 +283,14 @@ def _seed_facts(
             obj = _id("entity", rng.randrange(entities))
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id,"
                     " normalizer_version, fact_label, ingested_at, valid_from,"
-                    " valid_precision, window_claim_ids) VALUES (:f, :d, :s,"
+                    " valid_precision, window_claim_ids) VALUES (:f, :s,"
                     " 'works_for', :o, 'undated', :label, :at, :at, 'open', :w)"
                 ),
                 {
                     "f": fact,
-                    "d": DEPLOYMENT,
                     "s": subject,
                     "o": obj,
                     "label": label,
@@ -312,11 +302,11 @@ def _seed_facts(
         else:
             connection.execute(
                 text(
-                    "INSERT INTO observations (observation_id, deployment_id,"
+                    "INSERT INTO observations (observation_id,"
                     " subject_entity_id, statement, normalizer_version, ingested_at)"
-                    " VALUES (:f, :d, :s, :label, 'undated', :at)"
+                    " VALUES (:f, :s, :label, 'undated', :at)"
                 ),
-                {"f": fact, "d": DEPLOYMENT, "s": subject, "label": label, "at": AT},
+                {"f": fact, "s": subject, "label": label, "at": AT},
             )
             table, column, kind = (
                 "observation_evidence",
@@ -326,16 +316,15 @@ def _seed_facts(
         for claim, _chunk in support:
             connection.execute(
                 text(
-                    f"INSERT INTO {table} (deployment_id, {column}, claim_id, doc_id,"  # noqa: S608
-                    " stance, normalizer_version) VALUES (:d, :f, :c, :doc,"
+                    f"INSERT INTO {table} ({column}, claim_id, doc_id,"  # noqa: S608
+                    " stance, normalizer_version) VALUES (:f, :c, :doc,"
                     " 'supports', 'undated')"
                 ),
-                {"d": DEPLOYMENT, "f": fact, "c": claim, "doc": doc},
+                {"f": fact, "c": claim, "doc": doc},
             )
         rows.append(
             P1FactRow(
                 fact_id=fact,
-                deployment_id=DEPLOYMENT,
                 kind=kind,
                 label=label,
                 status="active",
@@ -391,17 +380,15 @@ def measure(*, engine: Engine, queries: int, repeats: int) -> dict[str, Any]:
     )
     paths: dict[str, Callable[[str], object]] = {
         "search_chunks_bm25": lambda q: query.search_chunks(
-            deployment_id=DEPLOYMENT, query=q, k=20, channel="bm25"
+            query=q, k=20, channel="bm25"
         ),
         "search_chunks_semantic": lambda q: query.search_chunks(
-            deployment_id=DEPLOYMENT, query=q, k=20, channel="semantic"
+            query=q, k=20, channel="semantic"
         ),
         "claims_and_sources_context": lambda q: query.claims_and_sources_context(
-            deployment_id=DEPLOYMENT, query=q
+            query=q
         ),
-        "facts_context": lambda q: query.facts_context(
-            deployment_id=DEPLOYMENT, query=q
-        ),
+        "facts_context": lambda q: query.facts_context(query=q),
     }
     results: dict[str, Any] = {}
     for name, call in paths.items():

@@ -51,7 +51,6 @@ from rememberstack.model.route_custody import VerifiedRead
 from rememberstack.spine.document_catalog import DocumentCatalog
 from tests.adapters.test_document_family_converters import _pdf
 from tests.adapters.test_mistral_ocr import _converter as _ocr_converter
-from tests.spine.test_managed_metering_sql import _DEPLOYMENT_ID
 from tests.spine.test_managed_metering_sql import _due
 from tests.spine.test_managed_metering_sql import _measurement
 from tests.spine.test_managed_metering_sql import _PNG
@@ -305,9 +304,7 @@ def _failure(*, engine: Engine, version_id: UUID) -> tuple[str, str | None]:
 
 def _finish_structure(*, rig: Rig) -> None:
     work = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.STRUCTURE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
     )
     assert isinstance(work, ClaimedWork)
     rig.ledger.complete(processing_id=work.processing_id, attempt=work.attempt)

@@ -54,9 +54,17 @@ def database_engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def empty_deployment_state(database_engine: Engine) -> None:
-    """Give every proof a fresh post-head deployment/core data boundary."""
+    """Give every proof an empty post-head database (D182: nothing cascades from deployments)."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            statement=text(
+                "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')"
+                " FROM pg_tables WHERE schemaname = 'public'"
+                " AND tablename NOT IN ('alembic_version',"
+                " 'part_config', 'part_config_sub')"
+            )
+        ).scalar_one()
+        connection.execute(statement=text(f"TRUNCATE TABLE {tables}"))
 
 
 def test_fresh_head_bootstrap_commits_exact_deployment_and_manifest(
@@ -118,7 +126,7 @@ def test_fresh_head_bootstrap_commits_exact_deployment_and_manifest(
         assert deployment["document_binding_generation"] == "document-t0-v2"
         assert isinstance(deployment["created_at"], datetime)
         assert deployment["created_at"] == deployment["updated_at"]
-        _assert_live_manifest(connection=connection, deployment_id=_DEPLOYMENT_ID)
+        _assert_live_manifest(connection=connection)
 
 
 def test_identical_retry_is_noop_and_preserves_usage_count(
@@ -134,10 +142,9 @@ def test_identical_retry_is_noop_and_preserves_usage_count(
                 """
                 UPDATE predicates
                 SET usage_count = 37
-                WHERE deployment_id = :deployment_id AND predicate = 'works_for'
+                WHERE predicate = 'works_for'
                 """
-            ),
-            parameters={"deployment_id": _DEPLOYMENT_ID},
+            )
         )
     before = _state_hash(engine=database_engine)
 
@@ -158,10 +165,9 @@ def test_identical_retry_is_noop_and_preserves_usage_count(
                     """
                 SELECT usage_count
                 FROM predicates
-                WHERE deployment_id = :deployment_id AND predicate = 'works_for'
+                WHERE predicate = 'works_for'
                 """
-                ),
-                parameters={"deployment_id": _DEPLOYMENT_ID},
+                )
             ).scalar_one()
             == 37
         )
@@ -194,15 +200,11 @@ def test_deployment_conflicts_are_typed_and_do_not_mutate_state(
 
 
 def test_sole_deployment_refuses_a_second_row(database_engine: Engine) -> None:
-    """A self-host database keeps one deployment: a new id and slug fail loudly."""
+    """A database keeps one deployment (D182): a new id and slug fail loudly."""
     deployment_input = _deployment_input()
     bootstrapper = DeploymentBootstrapper(engine=database_engine)
-    bootstrapper.bootstrap_deployment(
-        deployment_input=deployment_input, sole_deployment=True
-    )
-    bootstrapper.bootstrap_deployment(
-        deployment_input=deployment_input, sole_deployment=True
-    )
+    bootstrapper.bootstrap_deployment(deployment_input=deployment_input)
+    bootstrapper.bootstrap_deployment(deployment_input=deployment_input)
     expected_hash = _state_hash(engine=database_engine)
 
     with pytest.raises(DeploymentConflictError, match=str(_DEPLOYMENT_ID)):
@@ -212,8 +214,7 @@ def test_sole_deployment_refuses_a_second_row(database_engine: Engine) -> None:
                     "deployment_id": UUID("20000000-0000-0000-0000-000000000003"),
                     "slug": "another-deployment",
                 }
-            ),
-            sole_deployment=True,
+            )
         )
     assert _state_hash(engine=database_engine) == expected_hash
 
@@ -242,10 +243,9 @@ def test_changed_core_definition_conflicts_without_other_mutation(
                 """
                 UPDATE entity_types
                 SET description = 'conflicting definition'
-                WHERE deployment_id = :deployment_id AND type = 'Person'
+                WHERE type = 'Person'
                 """
-            ),
-            parameters={"deployment_id": _DEPLOYMENT_ID},
+            )
         )
     expected_hash = _state_hash(engine=database_engine)
 
@@ -266,10 +266,9 @@ def test_changed_core_predicate_conflicts_without_other_mutation(
                 """
                 UPDATE predicates
                 SET synonyms = ARRAY['conflicting_synonym']
-                WHERE deployment_id = :deployment_id AND predicate = 'works_for'
+                WHERE predicate = 'works_for'
                 """
-            ),
-            parameters={"deployment_id": _DEPLOYMENT_ID},
+            )
         )
     expected_hash = _state_hash(engine=database_engine)
 
@@ -290,10 +289,9 @@ def test_negative_usage_count_conflicts_without_other_mutation(
                 """
                 UPDATE predicates
                 SET usage_count = -1
-                WHERE deployment_id = :deployment_id AND predicate = 'works_for'
+                WHERE predicate = 'works_for'
                 """
-            ),
-            parameters={"deployment_id": _DEPLOYMENT_ID},
+            )
         )
     expected_hash = _state_hash(engine=database_engine)
 
@@ -313,7 +311,6 @@ def test_non_core_extension_rows_do_not_conflict_or_change_on_retry(
             statement=text(
                 """
                 INSERT INTO entity_types (
-                    deployment_id,
                     type,
                     parent_type,
                     description,
@@ -322,7 +319,6 @@ def test_non_core_extension_rows_do_not_conflict_or_change_on_retry(
                     tier,
                     status
                 ) VALUES (
-                    :deployment_id,
                     'ResearchPaper',
                     'Document',
                     'An extension document type.',
@@ -332,14 +328,12 @@ def test_non_core_extension_rows_do_not_conflict_or_change_on_retry(
                     'active'
                 )
                 """
-            ),
-            parameters={"deployment_id": _DEPLOYMENT_ID},
+            )
         )
         connection.execute(
             statement=text(
                 """
                 INSERT INTO predicates (
-                    deployment_id,
                     predicate,
                     parent_predicate,
                     description,
@@ -348,7 +342,6 @@ def test_non_core_extension_rows_do_not_conflict_or_change_on_retry(
                     tier,
                     status
                 ) VALUES (
-                    :deployment_id,
                     'cites',
                     'related_to',
                     'An extension citation relation.',
@@ -358,8 +351,7 @@ def test_non_core_extension_rows_do_not_conflict_or_change_on_retry(
                     'active'
                 )
                 """
-            ),
-            parameters={"deployment_id": _DEPLOYMENT_ID},
+            )
         )
     expected_hash = _state_hash(engine=database_engine)
 
@@ -445,7 +437,7 @@ def _bootstrapped(*, database_engine: Engine) -> DeploymentBootstrapper:
     return bootstrapper
 
 
-def _assert_live_manifest(*, connection: Connection, deployment_id: UUID) -> None:
+def _assert_live_manifest(*, connection: Connection) -> None:
     """Compare every behavior-bearing live core field to the packaged manifest."""
     entity_rows = connection.execute(
         statement=text(
@@ -461,10 +453,9 @@ def _assert_live_manifest(*, connection: Connection, deployment_id: UUID) -> Non
                 scope_id,
                 status
             FROM entity_types
-            WHERE deployment_id = :deployment_id AND tier = 'core'
+            WHERE tier = 'core'
             """
-        ),
-        parameters={"deployment_id": deployment_id},
+        )
     ).mappings()
     assert {str(row["type"]): dict(row) for row in entity_rows} == {
         definition.type: {
@@ -499,10 +490,9 @@ def _assert_live_manifest(*, connection: Connection, deployment_id: UUID) -> Non
                 exclude_from_graph_distance,
                 status
             FROM predicates
-            WHERE deployment_id = :deployment_id AND tier = 'core'
+            WHERE tier = 'core'
             """
-        ),
-        parameters={"deployment_id": deployment_id},
+        )
     ).mappings()
     assert {str(row["predicate"]): dict(row) for row in predicate_rows} == {
         definition.predicate: {
@@ -533,12 +523,11 @@ def _state_hash(*, engine: Engine) -> str:
                 query="SELECT * FROM deployments ORDER BY deployment_id",
             ),
             "entity_types": _rows(
-                connection=connection,
-                query=("SELECT * FROM entity_types ORDER BY deployment_id, type"),
+                connection=connection, query="SELECT * FROM entity_types ORDER BY type"
             ),
             "predicates": _rows(
                 connection=connection,
-                query=("SELECT * FROM predicates ORDER BY deployment_id, predicate"),
+                query="SELECT * FROM predicates ORDER BY predicate",
             ),
         }
     encoded = json.dumps(

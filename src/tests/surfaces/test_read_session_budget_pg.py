@@ -34,6 +34,7 @@ from rememberstack.surfaces import GraphQueries
 from rememberstack.surfaces.operation_executor import OperationExecutor
 from rememberstack.surfaces.query_engine import QueryEngine
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("22222222-2222-2222-2222-222222222222")
@@ -54,7 +55,7 @@ def database_url() -> Iterator[str]:
     setup = create_engine(url)
     try:
         with setup.begin() as connection:
-            connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+            truncate_data(connection=connection)
         DeploymentBootstrapper(engine=setup).bootstrap_deployment(
             deployment_input=DeploymentBootstrapInput(
                 deployment_id=_DEPLOYMENT_ID,
@@ -67,7 +68,7 @@ def database_url() -> Iterator[str]:
             )
         )
         PostgresP1Index(engine=setup, embedding_model=_MODEL).configure_channels(
-            deployment_id=_DEPLOYMENT_ID, include_entity=True
+            include_entity=True
         )
     finally:
         setup.dispose()
@@ -118,9 +119,7 @@ def test_reads_complete_with_one_session(database_url: str) -> None:
             model_provider=provider,
             embedding_model=_MODEL,
             fact_read_pool=read_pool,
-            surface_cost=SqlSurfaceCostRecorder(
-                engine=single, deployment_id=_DEPLOYMENT_ID
-            ),
+            surface_cost=SqlSurfaceCostRecorder(engine=single),
         )
         graph = GraphQueries(
             engine=single, deployment_id=_DEPLOYMENT_ID, pool_wait_seconds=3.0
@@ -132,26 +131,10 @@ def test_reads_complete_with_one_session(database_url: str) -> None:
 
         answers: list[object] = []
         for channel in ("semantic", "bm25"):
-            answers.append(
-                query.search_claims(
-                    deployment_id=_DEPLOYMENT_ID, query="claims", channel=channel
-                )
-            )
-            answers.append(
-                query.search_chunks(
-                    deployment_id=_DEPLOYMENT_ID, query="chunks", channel=channel
-                )
-            )
-        answers.append(
-            query.nominate_claims(
-                deployment_id=_DEPLOYMENT_ID, query="nominated claims"
-            )
-        )
-        answers.append(
-            query.nominate_chunks(
-                deployment_id=_DEPLOYMENT_ID, query="nominated chunks"
-            )
-        )
+            answers.append(query.search_claims(query="claims", channel=channel))
+            answers.append(query.search_chunks(query="chunks", channel=channel))
+        answers.append(query.nominate_claims(query="nominated claims"))
+        answers.append(query.nominate_chunks(query="nominated chunks"))
         answers.append(
             query.lookup_observations(
                 deployment_id=_DEPLOYMENT_ID,
@@ -159,13 +142,11 @@ def test_reads_complete_with_one_session(database_url: str) -> None:
                 property_query="headcount",
             )
         )
-        answers.append(query.resolve(deployment_id=_DEPLOYMENT_ID, name="Acme"))
+        answers.append(query.resolve(name="Acme"))
         for name in ("claims_and_sources_context", "facts_context", "combined_context"):
             answers.append(
                 executor.execute(
-                    deployment_id=_DEPLOYMENT_ID,
-                    operation=operations[name],
-                    arguments={"query": f"{name} question"},
+                    operation=operations[name], arguments={"query": f"{name} question"}
                 )
             )
         answers.append(graph.neighborhood(entity_id=uuid4()))
@@ -207,7 +188,7 @@ def test_receipts_are_written_after_the_snapshot_is_released(database_url: str) 
         read_pool = BoundedPostgresReadPool(
             engine=engine, max_concurrency=2, pool_wait_seconds=3.0
         )
-        recorder = SqlSurfaceCostRecorder(engine=engine, deployment_id=_DEPLOYMENT_ID)
+        recorder = SqlSurfaceCostRecorder(engine=engine)
         provider = FakeModelProvider()
         query = QueryEngine(
             engine=engine,
@@ -228,7 +209,7 @@ def test_receipts_are_written_after_the_snapshot_is_released(database_url: str) 
             persist(parameters=parameters)
 
         recorder.persist = observed  # type: ignore[method-assign]
-        query.search_claims(deployment_id=_DEPLOYMENT_ID, query="held receipt")
+        query.search_claims(query="held receipt")
         with engine.connect() as connection:
             receipts = connection.execute(
                 text("SELECT count(*) FROM surface_cost_ledger")

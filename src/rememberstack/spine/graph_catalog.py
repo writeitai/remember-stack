@@ -32,19 +32,31 @@ _GRAPH_SOURCE_VIEWS: Final = (
 _EXPECTED_HELPERS: Final = {
     (
         "graph_citation_path",
-        "[0:7]={uuid,uuid,uuid,integer,integer,integer,integer,integer}",
+        "[0:6]={uuid,uuid,integer,integer,integer,integer,integer}",
     ),
     (
         "graph_neighborhood",
-        '[0:9]={uuid,uuid,integer,text[],"timestamp with time zone",'
+        '[0:8]={uuid,integer,text[],"timestamp with time zone",'
         '"timestamp with time zone",integer,integer,integer,integer}',
     ),
     (
         "graph_path",
-        '[0:10]={uuid,uuid,uuid,integer,text[],"timestamp with time zone",'
+        '[0:9]={uuid,uuid,integer,text[],"timestamp with time zone",'
         '"timestamp with time zone",integer,integer,integer,integer}',
     ),
 }
+
+_CITATION_PROJECTION_COLUMNS: Final = (
+    ("crossref_id", "uuid"),
+    ("from_doc_id", "uuid"),
+    ("to_doc_id", "uuid"),
+    ("kind", "text"),
+    ("context", "text"),
+    ("created_at", "timestamp with time zone"),
+    ("bindings", "text[]"),
+    ("source_labels", "text[]"),
+)
+"""The citation projection's columns and types, in order (D182)."""
 
 _EXPECTED_HELPER_CONFIG: Final = {
     "graph_neighborhood": {"enable_seqscan=off", "search_path=memory_v1, pg_catalog"},
@@ -73,6 +85,25 @@ _EXPECTED_GRAPH_ROLE_CONFIG: Final = {
     "transaction_timeout=6000",
     "work_mem=16384kB",
 }
+
+_AUTHORED_GRAPH_DDL: Final = (
+    "CREATE VIEW rememberstack_graph_internal.",
+    "CREATE OR REPLACE FUNCTION rememberstack_graph_internal.",
+    "COMMENT ON FUNCTION rememberstack_graph_internal.",
+    "CREATE OR REPLACE FUNCTION memory_v1.graph_",
+    "COMMENT ON FUNCTION memory_v1.graph_",
+)
+"""Statement prefixes that pick the graph's objects out of D182's authored DDL:
+the five graph views, the evidence gate, the three traversal helpers (with
+their planner settings) and the gate's and helpers' comments."""
+
+_HEAD_HELPER_SIGNATURES: Final = (
+    "memory_v1.graph_citation_path(uuid, uuid, integer, integer, integer, integer, integer)",
+    "memory_v1.graph_path(uuid, uuid, integer, text[], timestamptz, timestamptz,"
+    " integer, integer, integer, integer)",
+    "memory_v1.graph_neighborhood(uuid, integer, text[], timestamptz, timestamptz,"
+    " integer, integer, integer, integer)",
+)
 
 
 @dataclass(frozen=True)
@@ -221,14 +252,17 @@ def _check_citation_traversal(*, connection: Connection, problems: list[str]) ->
 
     The helper's identity, attributes and comment are the same as the
     per-reference helper it replaced (p9_40_0061), so only its source and the
-    projection's qualifier columns tell the two apart.
+    projection's qualifier columns tell the two apart. D182 authored the
+    current source.
     """
-    from rememberstack.spine.migrations.versions.p9_40_0061_citation_path_projection import (
-        citation_path_helper_body,
+    from rememberstack.spine.migrations.versions.p9_80_0101_drop_deployment_id import (
+        D182_FUNCTION_DDL,
     )
-    from rememberstack.spine.migrations.versions.p9_40_0061_citation_path_projection import (
-        PROJECTION_COLUMNS,
-    )
+
+    authored = D182_FUNCTION_DDL.split(
+        "CREATE OR REPLACE FUNCTION memory_v1.graph_citation_path(", maxsplit=1
+    )[1]
+    expected_source = authored.split("$function$")[1]
 
     sources = (
         connection.execute(
@@ -241,7 +275,7 @@ def _check_citation_traversal(*, connection: Connection, problems: list[str]) ->
         .scalars()
         .all()
     )
-    if sources and any(source != citation_path_helper_body() for source in sources):
+    if sources and any(source != expected_source for source in sources):
         problems.append(
             "helper contract mismatch for graph_citation_path: it does not "
             "traverse the current reference projection"
@@ -258,9 +292,9 @@ def _check_citation_traversal(*, connection: Connection, problems: list[str]) ->
             )
         )
     )
-    if columns != PROJECTION_COLUMNS:
+    if columns != _CITATION_PROJECTION_COLUMNS:
         problems.append(
-            f"citation projection columns expected {PROJECTION_COLUMNS!r}, "
+            f"citation projection columns expected {_CITATION_PROJECTION_COLUMNS!r}, "
             f"observed {columns!r}"
         )
 
@@ -361,14 +395,14 @@ def _check_role(*, connection: Connection, problems: list[str]) -> None:
                 "AND (SELECT bool_and(has_column_privilege("
                 "'rememberstack_graph_' || current_database(), "
                 "'public.relations', required.name, 'SELECT')) "
-                "FROM unnest(ARRAY['deployment_id', 'relation_id', "
+                "FROM unnest(ARRAY['relation_id', "
                 "'subject_entity_id', 'object_entity_id', 'predicate', "
                 "'valid_from', 'valid_until', 'valid_precision', 'ingested_at', 'invalidated_at']) "
                 "AS required(name)) "
                 "AND (SELECT bool_and(has_column_privilege("
                 "'rememberstack_graph_' || current_database(), "
                 "'public.v_memory_entity_survivor', required.name, 'SELECT')) "
-                "FROM unnest(ARRAY['deployment_id', 'entity_id', "
+                "FROM unnest(ARRAY['entity_id', "
                 "'survivor_entity_id']) AS required(name)) "
                 "AND NOT has_table_privilege("
                 "'rememberstack_graph_' || current_database(), "
@@ -414,7 +448,85 @@ def _check_node_view(*, connection: Connection, problems: list[str]) -> None:
 
 
 def _replay_graph_catalog(*, connection: Connection) -> None:
-    """Repair derived graph metadata with the current chosen-window contract."""
-    from rememberstack.spine.fact_graph_contract import rebuild_fact_graphs
+    """Drop and recreate the graph schema, helpers and grants as head has them.
 
-    rebuild_fact_graphs(connection=connection)
+    The views, the evidence gate and the helpers are D182's authored DDL
+    (p9_80_0101). The belief predicate (D159), the graph role, the role limits
+    and the grants (including D140's query-role grants) are the earlier
+    migrations' statements; the grants gain
+    D118's ``valid_precision`` and lose the leading deployment argument and
+    the ``deployment_id`` column D182 removed. The schema holds nothing else
+    and no object outside it depends on it, so the cascade drops only what
+    this recreates.
+    Migrations before D182 rebuild with ``rebuild_fact_graphs`` instead.
+    """
+    from rememberstack.spine.migrations._helpers import _split_sql
+    from rememberstack.spine.migrations.versions import (
+        p9_17_0038_postgres19_live_graph as graph,
+    )
+    from rememberstack.spine.migrations.versions.p9_38_0059_d140_effective_time import (
+        GRAPH_GATE_GRANTS,
+    )
+    from rememberstack.spine.migrations.versions.p9_38_0059_d140_effective_time import (
+        QUERY_ROLE_GRANTS,
+    )
+    from rememberstack.spine.migrations.versions.p9_55_0076_archive import (
+        FACT_BELIEVED_AT_DDL,
+    )
+    from rememberstack.spine.migrations.versions.p9_55_0076_archive import (
+        FACT_BELIEVED_AT_GRANTS,
+    )
+    from rememberstack.spine.migrations.versions.p9_80_0101_drop_deployment_id import (
+        D182_FUNCTION_DDL,
+    )
+    from rememberstack.spine.migrations.versions.p9_80_0101_drop_deployment_id import (
+        D182_VIEW_DDL,
+    )
+    from rememberstack.spine.postgres_graph_sql import _replace_exact
+
+    authored = tuple(
+        statement
+        for statement in _split_sql(sql=D182_VIEW_DDL + D182_FUNCTION_DDL)
+        if statement.startswith(_AUTHORED_GRAPH_DDL)
+    )
+    grants = graph._GRANTS
+    for old, new, count in (
+        ("SELECT (deployment_id, ", "SELECT (", 2),
+        ("valid_until, ingested_at", "valid_until, valid_precision, ingested_at", 1),
+        ("memory_v1.graph_neighborhood(uuid, ", "memory_v1.graph_neighborhood(", 2),
+        ("memory_v1.graph_path(uuid, ", "memory_v1.graph_path(", 2),
+        ("memory_v1.graph_citation_path(uuid, ", "memory_v1.graph_citation_path(", 2),
+    ):
+        grants = _replace_exact(statement=grants, old=old, new=new, count=count)
+    gate_grants = _replace_exact(
+        statement=GRAPH_GATE_GRANTS,
+        old="relation_evidence_in_scope(uuid, ",
+        new="relation_evidence_in_scope(",
+        count=3,
+    )
+    query_role_grants = QUERY_ROLE_GRANTS
+    for name in ("effective_intervals", "versions_in_scope", "fact_in_scope_support"):
+        query_role_grants = _replace_exact(
+            statement=query_role_grants,
+            old=f"memory_v1.{name}(uuid, ",
+            new=f"memory_v1.{name}(",
+            count=1,
+        )
+    statements = (
+        *(f"DROP FUNCTION IF EXISTS {helper}" for helper in _HEAD_HELPER_SIGNATURES),
+        "DROP SCHEMA IF EXISTS rememberstack_graph_internal CASCADE",
+        "CREATE SCHEMA rememberstack_graph_internal",
+        "REVOKE ALL ON SCHEMA rememberstack_graph_internal FROM PUBLIC",
+        FACT_BELIEVED_AT_DDL,
+        *authored,
+        "REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA memory_v1 FROM PUBLIC",
+        graph._GRAPH_ROLE,
+        graph._ROLE_LIMITS,
+        grants,
+        query_role_grants,
+        gate_grants,
+        FACT_BELIEVED_AT_GRANTS,
+    )
+    for ddl in statements:
+        for statement in _split_sql(sql=ddl):
+            connection.exec_driver_sql(statement.replace("%", "%%"))

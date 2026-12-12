@@ -59,6 +59,7 @@ from tests.adapters.test_selfhost_git import _commit
 from tests.adapters.test_selfhost_git import _git
 from tests.adapters.test_selfhost_git import _output
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("62000000-0000-0000-0000-000000000002")
@@ -86,7 +87,7 @@ def database_engine() -> Iterator[Engine]:
 def graph(database_engine: Engine) -> "_CompileGraph":
     """Give each proof one deployment and a stale model/child/parent/root graph."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -113,10 +114,10 @@ class _CompileGraph:
         with engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO scopes (scope_id, deployment_id, slug, name, git_path)"
-                    " VALUES (:scope, :deployment, 'work', 'Work', 'work')"
+                    "INSERT INTO scopes (scope_id, slug, name, git_path)"
+                    " VALUES (:scope, 'work', 'Work', 'work')"
                 ),
-                {"scope": self.scope_id, "deployment": _DEPLOYMENT_ID},
+                {"scope": self.scope_id},
             )
 
         self.model = self._page(git_path="work/model.md", kind="model_page")
@@ -161,7 +162,6 @@ class _CompileGraph:
         self.control.create_artifact(
             artifact=KnowledgeArtifactCreate(
                 artifact_id=artifact_id,
-                deployment_id=_DEPLOYMENT_ID,
                 layer=KnowledgeLayer.K1,
                 page_kind=KnowledgePageKind.COMPILED,
                 scope_id=self.scope_id,
@@ -237,7 +237,6 @@ class _Compiler:
         return KnowledgePageCompileOutput(
             compilation=KnowledgeCompilationWrite(
                 compilation_id=uuid4(),
-                deployment_id=artifact.deployment_id,
                 artifact_id=artifact.artifact_id,
                 inputs_hash=knowledge_content_hash(
                     markdown=f"inputs:{artifact.artifact_id}"
@@ -301,8 +300,8 @@ class _FailFirstFinalizeControlPlane(KnowledgeControlPlane):
 class _NoRedactions:
     """No forget waits in these proofs; the real check has its own tests."""
 
-    def sync_redactions(self, *, deployment_id: UUID, worktree: Path) -> None:
-        del deployment_id, worktree
+    def sync_redactions(self, *, worktree: Path) -> None:
+        del worktree
 
 
 def _run(
@@ -428,16 +427,11 @@ def test_disjoint_sibling_writers_run_in_one_bounded_parallel_wave(
         artifacts = connection.execute(
             text(
                 "SELECT artifact_id, status::text AS status, page_summary"
-                " FROM knowledge_artifacts WHERE deployment_id = :deployment"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+                " FROM knowledge_artifacts"
+            )
         ).mappings()
         transcripts = connection.execute(
-            text(
-                "SELECT cycle_id, git_commit FROM knowledge_compilations"
-                " WHERE deployment_id = :deployment"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+            text("SELECT cycle_id, git_commit FROM knowledge_compilations")
         ).mappings()
         artifact_rows = {row["artifact_id"]: row for row in artifacts}
         transcript_rows = list(transcripts)
@@ -701,8 +695,7 @@ def test_finalize_rejects_partial_cycle_without_partial_live_state(
     """The control plane cannot finalize a subset of one recorded publish batch."""
     compiler = _Compiler()
     artifacts = {
-        artifact.artifact_id: artifact
-        for artifact in graph.control.compile_artifacts(deployment_id=_DEPLOYMENT_ID)
+        artifact.artifact_id: artifact for artifact in graph.control.compile_artifacts()
     }
     compilations = tuple(
         compiler.compile_page(
@@ -936,9 +929,7 @@ def test_authored_sync_rejects_markdown_symlink_escape(
 
     with pytest.raises(KnowledgeCompilationError, match="escapes worktree"):
         KnowledgeAuthoredSynchronizer(control_plane=graph.control).sync_checkout(
-            deployment_id=_DEPLOYMENT_ID,
-            worktree=worktree,
-            git_revision="symlink-revision",
+            worktree=worktree, git_revision="symlink-revision"
         )
 
     with graph.engine.connect() as connection:
@@ -946,9 +937,8 @@ def test_authored_sync_rejects_markdown_symlink_escape(
             connection.execute(
                 text(
                     "SELECT count(*) FROM knowledge_artifacts"
-                    " WHERE deployment_id = :deployment_id AND git_path = 'evil.md'"
-                ),
-                {"deployment_id": _DEPLOYMENT_ID},
+                    " WHERE git_path = 'evil.md'"
+                )
             ).scalar_one()
             == 0
         )
@@ -962,7 +952,6 @@ def test_driver_reconciles_move_and_stamps_its_single_git_revision(
     result = graph.control.record_plan_proposals(
         run=KnowledgePlanRunWrite(
             run_id=run_id,
-            deployment_id=_DEPLOYMENT_ID,
             scope_id=graph.scope_id,
             run_kind=KnowledgePlanRunKind.PLANNER,
             trigger=KnowledgePlanTrigger.HUMAN,
@@ -1034,6 +1023,7 @@ def _redactions(graph: _CompileGraph, repository: Path) -> ForgetKnowledgeEraser
         catalog=ForgetCatalog(engine=graph.engine),
         control_plane=graph.control,
         repository=_local(repository),
+        deployment_id=_DEPLOYMENT_ID,
     )
 
 
@@ -1165,14 +1155,13 @@ def _waiting_forget(
     with graph.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO forgets (forget_id, deployment_id, doc_id, version_ids,"
+                "INSERT INTO forgets (forget_id, doc_id, version_ids,"
                 " content_hashes, collected, blocking_k_paths, status)"
-                " VALUES (:f, :d, :doc, '{}', '{}', CAST(:collected AS jsonb),"
+                " VALUES (:f, :doc, '{}', '{}', CAST(:collected AS jsonb),"
                 " ARRAY[CAST(:path AS text)], 'waiting_for_redaction')"
             ),
             {
                 "f": forget_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "collected": f'{{"fact_ids": ["{fact_id}"]}}',
                 "path": path,
@@ -1215,11 +1204,10 @@ def test_k_sync_finishes_the_authored_wait_after_the_owner_edits(
         with graph.engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO deployment_processing_layers (deployment_id,"
-                    " claims_enabled, facts_enabled, changed_at)"
-                    " VALUES (:d, true, false, now())"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                    "INSERT INTO deployment_processing_layers"
+                    " (claims_enabled, facts_enabled, changed_at)"
+                    " VALUES (true, false, now())"
+                )
             )
     forget_id = _waiting_forget(graph=graph, doc_id=doc_id, fact_id=fact_id, path=page)
 

@@ -68,6 +68,7 @@ from tests.adapters.test_minio_forget_acceptance import _Buckets
 from tests.adapters.test_minio_forget_acceptance import _DEPLOYMENT_ID
 from tests.adapters.test_minio_forget_acceptance import _Stack
 from tests.adapters.test_minio_forget_acceptance import buckets as buckets
+from tests.adapters.test_minio_forget_acceptance import truncate_data
 from tests.adapters.test_minio_object_operations import minio_settings as minio_settings
 from tests.corpus_export_support import authority
 from tests.corpus_export_support import digest
@@ -78,6 +79,9 @@ from tests.storage_capture_support import FIXTURES
 from tests.storage_capture_support import SyntheticProvider
 from tests.workers.test_corpus_reader_export_pg import _seed
 from tests.workers.test_corpus_reader_export_pg import engine as engine
+
+# The deployment the live tree bootstraps; the capture bindings name it.
+_LIVE_DEPLOYMENT_ID = UUID(int=1)
 
 
 @dataclass
@@ -307,19 +311,17 @@ def live_tree(
         storage_class="cold",
     )
     engine = roles.engine
-    with engine.begin() as connection:
-        connection.execute(text("TRUNCATE deployments CASCADE"))
+    truncate_data(engine)
     DeploymentBootstrapper(engine=engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
-            deployment_id=source.deployment_id,
+            deployment_id=_LIVE_DEPLOYMENT_ID,
             slug="live-capture",
             name="Live capture",
             default_language="en",
             raw_bucket="s3://" + stores["raw"].filesystem,
             artifacts_bucket="s3://" + stores["artifacts"].filesystem,
             corpusfs_bucket="s3://" + stores["corpus"].filesystem,
-        ),
-        sole_deployment=True,
+        )
     )
     for number in range(4):
         _seed(
@@ -342,29 +344,28 @@ def live_tree(
         # This historical operations row must never become a corpus locator.
         connection.execute(
             text("""INSERT INTO projection_snapshots
-            (snapshot_id, deployment_id, plane, version, gcs_uri, status, is_latest)
-            VALUES (:snapshot, :deployment, 'P3_corpusfs', 'retired',
+            (snapshot_id, plane, version, gcs_uri, status, is_latest)
+            VALUES (:snapshot, 'P3_corpusfs', 'retired',
                     'snapshots/P3/retired', 'published', true)"""),
-            {"snapshot": uuid4(), "deployment": source.deployment_id},
+            {"snapshot": uuid4()},
         )
     readers = CorpusReaderCatalog(engine=engine)
     publisher = CorpusPublisher(
+        deployment_id=_LIVE_DEPLOYMENT_ID,
         catalog=CorpusPublicationCatalog(engine=engine),
         readers=readers,
         raw_store=stores["raw"].store,
         artifact_store=stores["artifacts"].store,
         corpus_store=stores["corpus"].store,
     )
-    with readers.documents(deployment_id=source.deployment_id) as rows:
+    with readers.documents() as rows:
         documents = tuple(rows)
     for document in documents:
-        assert publisher.publish_corpus(
-            deployment_id=source.deployment_id, doc_id=document.doc_id
-        )
-    with readers.documents(deployment_id=source.deployment_id) as rows:
+        assert publisher.publish_corpus(doc_id=document.doc_id)
+    with readers.documents() as rows:
         documents = tuple(rows)
     profile = _capture_profile(
-        deployment_id=source.deployment_id, engine=engine, stores=stores
+        deployment_id=_LIVE_DEPLOYMENT_ID, engine=engine, stores=stores
     )
     try:
         yield LiveTree(
@@ -425,7 +426,6 @@ def test_capture_during_and_after_real_forget(
         shared.doc_id != control.doc_id and shared.content_hash == control.content_hash
     )
     ReferenceCatalog(engine=engine, artifact_store=stack.artifacts).set_references(
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=target.doc_id,
         version_id=target.version_id,
         body=b'{"kind":"cites","target":{"source_kind":"upload","source_ref":"policy"}}\n',
@@ -495,7 +495,7 @@ def test_capture_during_and_after_real_forget(
     forgets = ForgetCatalog(engine=engine)
     # Commit the real sweeps' PostgreSQL steps while all objects are still stored.
     for forget_id in forget_ids:
-        forget = forgets.record(deployment_id=_DEPLOYMENT_ID, forget_id=forget_id)
+        forget = forgets.record(forget_id=forget_id)
         assert forgets.sweep_postgres(forget=forget).removed
     for completed in (False, True):
         if completed:
@@ -631,7 +631,7 @@ def test_live_tree_classes_and_separate_original_quantities(
         state = replace(
             state,
             profile=_capture_profile(
-                deployment_id=published.deployment_id,
+                deployment_id=_LIVE_DEPLOYMENT_ID,
                 engine=state.roles.engine,
                 stores=state.stores,
                 split=True,
@@ -1000,74 +1000,77 @@ def test_capture_helpers_refuse_any_other_schema_head(live_tree: LiveTree) -> No
 
 
 def test_d163_collector_handoff(
-    live_tree: LiveTree, monkeypatch: pytest.MonkeyPatch
+    native_roles: NativeRoles, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The old helpers refuse admission after the first real DDL commit."""
+    """The old helpers refuse admission after the first real DDL commit.
+
+    D182 cannot be downgraded, so the pre-D163 schema is a scratch database
+    migrated up to it rather than the live database migrated down.
+    """
     from alembic import command
 
     from rememberstack.spine import storage_capture_catalog
     from rememberstack.spine import storage_capture_guard
     from tests.spine.test_d163_eligibility_pg import migration_config
+    from tests.spine.test_d163_eligibility_pg import scratch_database
 
-    state = live_tree
-    engine = state.roles.engine
-    config = migration_config(engine)
-    dsn = engine.url.set(drivername="postgresql").render_as_string(hide_password=False)
-    with psycopg.connect(dsn, autocommit=True) as admin:
-        owner = admin.execute("""
+    roles = native_roles
+    live_dsn = roles.engine.url.set(drivername="postgresql").render_as_string(
+        hide_password=False
+    )
+    with psycopg.connect(live_dsn, autocommit=True) as live:
+        owner = live.execute("""
             SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid=to_regprocedure(
               'rememberstack_capture_internal.guard_relation_allocation(bigint)')
         """).fetchone()
-        assert owner is not None
-
-        def install() -> None:
-            install_native_relation_guard(
-                connection=admin,
-                definer_role=owner[0],
-                collector_role=state.roles.collector,
+    assert owner is not None
+    with scratch_database("p9_55_0076") as scratch:
+        dsn = scratch.url.set(drivername="postgresql").render_as_string(
+            hide_password=False
+        )
+        with psycopg.connect(dsn, autocommit=True) as admin:
+            admin.execute(
+                sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                    sql.Identifier(str(scratch.url.database)),
+                    sql.Identifier(roles.collector),
+                )
             )
-            install_native_capture_catalog(
-                connection=admin,
-                definer_role=owner[0],
-                collector_role=state.roles.collector,
-            )
-
-        command.downgrade(config=config, revision="p9_55_0076")
-        try:
             # D163 changes only the schema-head literals in these shipped helpers.
             with monkeypatch.context() as old:
                 for module in (storage_capture_guard, storage_capture_catalog):
                     old.setattr(
                         module,
                         "_BODY",
-                        module._BODY.replace("p9_79_0100", "p9_55_0076"),
+                        module._BODY.replace("p9_80_0101", "p9_55_0076"),
                     )
-                install()
-            command.upgrade(config=config, revision="p9_56_0077")
-            with state.roles.connect() as collector:
-                with pytest.raises(
-                    psycopg.errors.ObjectNotInPrerequisiteState,
-                    match="native_guard_schema",
-                ):
-                    collector.execute(
-                        "SELECT rememberstack_capture_internal.guard_relation_allocation("
-                        "floor(extract(epoch FROM clock_timestamp())*1000000)::bigint+9000000)"
-                    )
-                collector.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                with pytest.raises(
-                    psycopg.errors.ObjectNotInPrerequisiteState,
-                    match="native_catalog_scope",
-                ):
-                    collector.execute(
-                        "SELECT rememberstack_capture_internal.read_capture_catalog('bind','','',1)"
-                    )
-                collector.execute("ROLLBACK")
-        finally:
-            command.upgrade(config=config, revision="head")
-            install()
-        admin.execute("VACUUM (ANALYZE) pg_class, pg_namespace, pg_proc, pg_extension")
-    catalog, request, _ = state.capture()
-    assert list(catalog.capture_once(request=request).iter_page_bytes())
+                install_native_relation_guard(
+                    connection=admin,
+                    definer_role=owner[0],
+                    collector_role=roles.collector,
+                )
+                install_native_capture_catalog(
+                    connection=admin,
+                    definer_role=owner[0],
+                    collector_role=roles.collector,
+                )
+        command.upgrade(config=migration_config(scratch), revision="p9_56_0077")
+        with NativeRoles(scratch, roles.collector).connect() as collector:
+            with pytest.raises(
+                psycopg.errors.ObjectNotInPrerequisiteState, match="native_guard_schema"
+            ):
+                collector.execute(
+                    "SELECT rememberstack_capture_internal.guard_relation_allocation("
+                    "floor(extract(epoch FROM clock_timestamp())*1000000)::bigint+9000000)"
+                )
+            collector.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            with pytest.raises(
+                psycopg.errors.ObjectNotInPrerequisiteState,
+                match="native_catalog_scope",
+            ):
+                collector.execute(
+                    "SELECT rememberstack_capture_internal.read_capture_catalog('bind','','',1)"
+                )
+            collector.execute("ROLLBACK")
 
 
 def test_corpus_catalog_keeps_original_view_across_pages(

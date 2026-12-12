@@ -179,7 +179,6 @@ class ExtractChunkBarrier(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     version_id: UUID
     representation_id: UUID
     chunker_version: str
@@ -198,7 +197,6 @@ class ClaimNormalizeBarrier(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     version_id: UUID
     representation_id: UUID
     doc_id: UUID
@@ -215,7 +213,6 @@ class EntityObsFlushBarrier(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     version_id: UUID
     representation_id: UUID
     unit_id: UUID
@@ -234,7 +231,6 @@ class EmptyObsFlushComplete(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     version_id: UUID
     representation_id: UUID
     doc_id: UUID | None
@@ -255,7 +251,6 @@ class ClaimsBoundary(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     version_id: UUID
     lane: ProcessingLane | None
 
@@ -466,6 +461,7 @@ class Worker:
         *,
         ledger: WorkLedger,
         registry: HandlerRegistry,
+        deployment_id: UUID,
         queue: TaskQueuePort | None = None,
         telemetry: TelemetryPort | None = None,
         provider_dispatch: Callable[[ClaimedWork], ProviderDispatchScope | None]
@@ -473,11 +469,14 @@ class Worker:
     ) -> None:
         """Bind the runner to its ledger, handler registry, and optional queue port.
 
+        ``deployment_id`` names the deployment this worker serves in its
+        telemetry events; work rows carry no deployment (D182).
         When a queue port is provided, scheduled retries are re-announced
         through it (packaging §3: retry paths call the port in both profiles).
         """
         self._ledger = ledger
         self._registry = registry
+        self._deployment_id = deployment_id
         self._queue = queue
         self._telemetry = telemetry
         self._provider_dispatch = provider_dispatch
@@ -485,7 +484,6 @@ class Worker:
     def run_one(
         self,
         *,
-        deployment_id: UUID,
         stage: PipelineStage,
         lane: ProcessingLane | None,
         processing_id: UUID | None = None,
@@ -501,10 +499,7 @@ class Worker:
         self._registry.handler_for(stage=stage)  # before any claim:
         # an unregistered stage must never strand a claimed row as running.
         claimed = self._ledger.claim_one(
-            deployment_id=deployment_id,
-            stage=stage,
-            lane=lane,
-            processing_id=processing_id,
+            stage=stage, lane=lane, processing_id=processing_id
         )
         if claimed is None:
             return RunResult(processing_id=None, outcome=RunResultOutcome.NO_WORK)
@@ -513,13 +508,13 @@ class Worker:
                 self._queue.announce(
                     processing_id=claimed.processing_id,
                     route_snapshot=QueueRoute(
-                        deployment_id=deployment_id, stage=stage, lane=lane
+                        deployment_id=self._deployment_id, stage=stage, lane=lane
                     ),
                     not_before_snapshot=claimed.resume_at,
                 )
             self._export_event(
                 event=_worker_event(
-                    deployment_id=deployment_id,
+                    deployment_id=self._deployment_id,
                     processing_id=claimed.processing_id,
                     stage=stage,
                     lane=lane,
@@ -649,7 +644,7 @@ class Worker:
                     self._queue.announce(
                         processing_id=claimed.processing_id,
                         route_snapshot=QueueRoute(
-                            deployment_id=claimed.deployment_id,
+                            deployment_id=self._deployment_id,
                             stage=claimed.stage,
                             lane=claimed.lane,
                         ),
@@ -660,7 +655,7 @@ class Worker:
             return self._lease_lost(claimed=claimed, started_ns=started_ns)
         self._export_event(
             event=_worker_event(
-                deployment_id=claimed.deployment_id,
+                deployment_id=self._deployment_id,
                 processing_id=claimed.processing_id,
                 stage=claimed.stage,
                 lane=claimed.lane,
@@ -741,7 +736,7 @@ class Worker:
                 self._queue.announce(
                     processing_id=claimed.processing_id,
                     route_snapshot=QueueRoute(
-                        deployment_id=claimed.deployment_id,
+                        deployment_id=self._deployment_id,
                         stage=claimed.stage,
                         lane=claimed.lane,
                     ),
@@ -749,7 +744,7 @@ class Worker:
                 )
         self._export_failure(
             event=_worker_event(
-                deployment_id=claimed.deployment_id,
+                deployment_id=self._deployment_id,
                 processing_id=claimed.processing_id,
                 stage=claimed.stage,
                 lane=claimed.lane,
@@ -818,7 +813,7 @@ class Worker:
             return self._lease_lost(claimed=claimed, started_ns=started_ns)
         self._export_event(
             event=_worker_event(
-                deployment_id=claimed.deployment_id,
+                deployment_id=self._deployment_id,
                 processing_id=claimed.processing_id,
                 stage=claimed.stage,
                 lane=claimed.lane,
@@ -831,16 +826,14 @@ class Worker:
             processing_id=claimed.processing_id, outcome=RunResultOutcome.SUCCEEDED
         )
 
-    def reap_expired_leases(self, *, deployment_id: UUID) -> tuple[ExpiredLease, ...]:
+    def reap_expired_leases(self) -> tuple[ExpiredLease, ...]:
         """Take back expired claims on this worker's stages and act on each.
 
         A requeued row is announced like a scheduled retry; a dead-lettered one
         gets its handler's terminal-failure finalizer, like any other attempt
         that ended the work.
         """
-        expired = self._ledger.reap_expired_leases(
-            deployment_id=deployment_id, stages=self._registry.stages
-        )
+        expired = self._ledger.reap_expired_leases(stages=self._registry.stages)
         for lease in expired:
             work = lease.work
             if not lease.requeued:
@@ -874,7 +867,7 @@ class Worker:
                 self._queue.announce(
                     processing_id=work.processing_id,
                     route_snapshot=QueueRoute(
-                        deployment_id=work.deployment_id,
+                        deployment_id=self._deployment_id,
                         stage=work.stage,
                         lane=work.lane,
                     ),
@@ -915,7 +908,7 @@ class Worker:
         )
         self._export_event(
             event=_worker_event(
-                deployment_id=claimed.deployment_id,
+                deployment_id=self._deployment_id,
                 processing_id=claimed.processing_id,
                 stage=claimed.stage,
                 lane=claimed.lane,

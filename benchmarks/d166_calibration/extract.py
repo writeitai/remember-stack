@@ -48,7 +48,7 @@ class _NoProviderCalls:
 
 
 def extract_store(
-    *, engine: Engine, store: str, deployment_id: UUID | None
+    *, engine: Engine, store: str
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Nominate and render every askable pair of one store; return pairs and counts.
 
@@ -62,11 +62,8 @@ def extract_store(
         engine=engine, settings=settings, embedding_model=embedding_model
     )
     with engine.begin() as connection:
-        deployment_id = deployment_id or UUID(
-            str(connection.execute(_ONE_DEPLOYMENT).scalar_one())
-        )
+        deployment_id = UUID(str(connection.execute(_ONE_DEPLOYMENT).scalar_one()))
         params = {
-            "deployment_id": deployment_id,
             "embedding_model": embedding_model,
             "input_policy": ENTITY_INPUT_POLICY,
         }
@@ -77,20 +74,18 @@ def extract_store(
             entity_ids=[UUID(str(value)) for value in profiled_ids or ()],
             interval_s=settings.interval_s,
         )
-    batch = job._take_batch(
-        deployment_id=deployment_id, taken=set(), ignore_retry_after=True
-    )
+    batch = job._take_batch(taken=set(), ignore_retry_after=True)
     sources = {
         request.entity_id: request.lemmas
         for request in batch
         if request.status == "active" and request.profiled
     }
-    roots, pairs = job._nominate(deployment_id=deployment_id, sources=sources)
+    roots, pairs = job._nominate(sources=sources)
     involved = sorted(
         set(sources) & set(roots) | {node for key in pairs for node in key},
         key=lambda value: value.int,
     )
-    salient = job._load_salient(deployment_id=deployment_id, root_ids=involved)
+    salient = job._load_salient(root_ids=involved)
     unattested = {
         root_id
         for root_id in involved
@@ -107,23 +102,16 @@ def extract_store(
     with engine.connect() as connection:
         root_ids = {node for key in keys for node in key}
         aliases = _load_closure_aliases(
-            connection=connection,
-            deployment_id=deployment_id,
-            roots=roots,
-            root_ids=root_ids,
+            connection=connection, roots=roots, root_ids=root_ids
         )
         fact_sources = _fact_sources(
-            connection=connection,
-            deployment_id=deployment_id,
-            salient=salient,
-            root_ids=root_ids,
+            connection=connection, salient=salient, root_ids=root_ids
         )
         pending = _awaiting_withdrawal(
             sources=fact_sources, salient=salient, root_ids=root_ids
         )
         built = job._build_states(
             connection=connection,
-            deployment_id=deployment_id,
             roots=roots,
             aliases=aliases,
             salient=salient,
@@ -135,11 +123,7 @@ def extract_store(
             root_id: int(
                 connection.execute(
                     _COUNT_CLOSURE_DOCUMENTS,
-                    {
-                        "deployment_id": deployment_id,
-                        "member_ids": list(roots[root_id].members),
-                        "limit": _ALL_ROOTS,
-                    },
+                    {"member_ids": list(roots[root_id].members), "limit": _ALL_ROOTS},
                 ).scalar_one()
             )
             for root_id in {node for key in asked for node in key}
@@ -147,9 +131,7 @@ def extract_store(
         spelling = _spelling_similarity(
             connection=connection, keys=asked, lemmas=sources
         )
-        vector = _vector_similarity(
-            connection=connection, deployment_id=deployment_id, keys=asked
-        )
+        vector = _vector_similarity(connection=connection, keys=asked)
     records = []
     for index, key in enumerate(asked):
         low, high = (roots[node] for node in key)
@@ -283,7 +265,7 @@ def _spelling_similarity(
 
 
 def _vector_similarity(
-    *, connection: Any, deployment_id: UUID, keys: list[tuple[UUID, UUID]]
+    *, connection: Any, keys: list[tuple[UUID, UUID]]
 ) -> dict[int, float]:
     """Cosine similarity of the two published profile vectors, per pair index."""
     if not keys:
@@ -293,7 +275,6 @@ def _vector_similarity(
         for index, similarity in connection.execute(
             _VECTOR_SIMILARITY,
             {
-                "deployment_id": deployment_id,
                 "i": list(range(len(keys))),
                 "low": [key[0] for key in keys],
                 "high": [key[1] for key in keys],
@@ -302,7 +283,8 @@ def _vector_similarity(
     }
 
 
-_ONE_DEPLOYMENT = text("SELECT DISTINCT deployment_id FROM entities")
+_ONE_DEPLOYMENT = text("SELECT deployment_id FROM deployments")
+"""The store's own deployment (D182: only the ``deployments`` row carries it)."""
 
 _PROFILED_ROOTS = text(
     """
@@ -314,7 +296,7 @@ _PROFILED_ROOTS = text(
                AND embedding_model = :embedding_model
                AND embedding_input_policy_version = :input_policy)
     FROM entities
-    WHERE deployment_id = :deployment_id AND status = 'active'
+    WHERE status = 'active'
     """
 )
 
@@ -333,9 +315,7 @@ _VECTOR_SIMILARITY = text(
     SELECT pair.i, 1.0 - (low.embedding <=> high.embedding)
     FROM unnest(CAST(:i AS integer[]), CAST(:low AS uuid[]), CAST(:high AS uuid[]))
          AS pair(i, low_id, high_id)
-    JOIN entities low
-      ON low.deployment_id = :deployment_id AND low.entity_id = pair.low_id
-    JOIN entities high
-      ON high.deployment_id = :deployment_id AND high.entity_id = pair.high_id
+    JOIN entities low ON low.entity_id = pair.low_id
+    JOIN entities high ON high.entity_id = pair.high_id
     """
 )

@@ -64,7 +64,6 @@ def test_supersession_followup_does_not_adjudicate_twice() -> None:
     """An idempotent adjudication replay still repairs a failed profile refresh."""
     relation_id = uuid4()
     closed_relation_id = uuid4()
-    deployment_id = uuid4()
 
     class _Adjudicator:
         calls: list[UUID]
@@ -82,10 +81,10 @@ def test_supersession_followup_does_not_adjudicate_twice() -> None:
     handler = AdjudicateSupersessionHandler(
         adjudicator=adjudicator,  # type: ignore[arg-type]
         profile_refresher=refresher,
+        deployment_id=uuid4(),
     )
     work = ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=deployment_id,
         target_kind=ProcessingTarget.DOCUMENT_VERSION,
         target_id=uuid4(),
         stage=PipelineStage.ADJUDICATE_SUPERSESSION,

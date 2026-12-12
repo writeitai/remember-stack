@@ -44,15 +44,9 @@ from rememberstack.model.processing_layers import profile_layers
 from rememberstack.model.processing_layers import UNCONFIGURED
 
 
-def layer_configuration_on(
-    *, connection: Connection, deployment_id: UUID
-) -> LayerConfiguration:
+def layer_configuration_on(*, connection: Connection) -> LayerConfiguration:
     """Read the deployment's layer configuration (no row: unconfigured, all on)."""
-    row = (
-        connection.execute(_SELECT_CONFIGURATION, {"deployment_id": deployment_id})
-        .mappings()
-        .first()
-    )
+    row = connection.execute(_SELECT_CONFIGURATION).mappings().first()
     if row is None:
         return UNCONFIGURED
     return LayerConfiguration(
@@ -62,24 +56,17 @@ def layer_configuration_on(
     )
 
 
-def take_layer_fence_on(
-    *, connection: Connection, deployment_id: UUID, exclusive: bool = False
-) -> None:
+def take_layer_fence_on(*, connection: Connection, exclusive: bool = False) -> None:
     """Serialize layer decisions against a configuration change (D143 §3.3).
 
     The fence is an advisory lock, so it exists before any configuration row
     does: a boundary deciding under the old configuration cannot commit under
     the new one.
     """
-    connection.execute(
-        _EXCLUSIVE_FENCE if exclusive else _SHARED_FENCE,
-        {"key": f"processing-layers:{deployment_id}"},
-    )
+    connection.execute(_EXCLUSIVE_FENCE if exclusive else _SHARED_FENCE)
 
 
-def facts_entered_on(
-    *, connection: Connection, deployment_id: UUID, version_id: UUID
-) -> bool:
+def facts_entered_on(*, connection: Connection, version_id: UUID) -> bool:
     """Whether the version may run fact work: it has no unentered facts gap.
 
     A version admitted to facts carries ``entered_at`` until its frontier
@@ -88,25 +75,18 @@ def facts_entered_on(
     advance (§4.3, §5.2), whatever other version's work would release it.
     """
     return not connection.execute(
-        _UNENTERED_FACTS_GAP_EXISTS,
-        {"deployment_id": deployment_id, "version_id": version_id},
+        _UNENTERED_FACTS_GAP_EXISTS, {"version_id": version_id}
     ).scalar_one()
 
 
 def claims_boundary_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    version_id: UUID,
-    lane: ProcessingLane | None,
+    *, connection: Connection, version_id: UUID, lane: ProcessingLane | None
 ) -> list[EnqueueOutcome]:
     """Decide the claims layer for a version whose ``embed_chunk`` just completed.
 
     Only called for configured deployments. Returns the work it enqueued.
     """
-    configuration = layer_configuration_on(
-        connection=connection, deployment_id=deployment_id
-    )
+    configuration = layer_configuration_on(connection=connection)
     lineage = _lock_lineage_of_version(connection=connection, version_id=version_id)
     deleted = lineage.deleted(version_id=version_id)
     if (
@@ -118,7 +98,6 @@ def claims_boundary_on(
         for layer in () if deleted else (ProcessingLayer.CLAIMS, ProcessingLayer.FACTS):
             _record_gap(
                 connection=connection,
-                deployment_id=deployment_id,
                 version_id=version_id,
                 doc_id=lineage.doc_id,
                 layer=layer,
@@ -126,34 +105,21 @@ def claims_boundary_on(
             )
         return []
     if deleted:
-        return _enter_claims(
-            connection=connection,
-            deployment_id=deployment_id,
-            version_id=version_id,
-            lane=lane,
-        )
+        return _enter_claims(connection=connection, version_id=version_id, lane=lane)
     _record_gap(
         connection=connection,
-        deployment_id=deployment_id,
         version_id=version_id,
         doc_id=lineage.doc_id,
         layer=ProcessingLayer.CLAIMS,
         lane=lane or ProcessingLane.STEADY,
     )
     return advance_on(
-        connection=connection,
-        deployment_id=deployment_id,
-        doc_id=lineage.doc_id,
-        layer=ProcessingLayer.CLAIMS,
+        connection=connection, doc_id=lineage.doc_id, layer=ProcessingLayer.CLAIMS
     )
 
 
 def facts_boundary_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    version_id: UUID,
-    lane: ProcessingLane | None,
+    *, connection: Connection, version_id: UUID, lane: ProcessingLane | None
 ) -> list[EnqueueOutcome]:
     """Decide the facts layer for a version whose claim occurrences are complete.
 
@@ -161,28 +127,19 @@ def facts_boundary_on(
     keeps an open facts gap and gets its claims tail once no earlier version of
     its lineage has fact work in flight (D143 §4.3).
     """
-    configuration = layer_configuration_on(
-        connection=connection, deployment_id=deployment_id
-    )
+    configuration = layer_configuration_on(connection=connection)
     lineage = _lock_lineage_of_version(connection=connection, version_id=version_id)
     if lineage.deleted(version_id=version_id):
         if configuration.facts_enabled:
-            return _enter_facts(
-                connection=connection,
-                deployment_id=deployment_id,
-                version_id=version_id,
-                lane=lane,
-            )
+            return _enter_facts(connection=connection, version_id=version_id, lane=lane)
         return _open_claims_tail(
             connection=connection,
-            deployment_id=deployment_id,
             version_id=version_id,
             doc_id=lineage.doc_id,
             lane=lane,
         )
     _record_gap(
         connection=connection,
-        deployment_id=deployment_id,
         version_id=version_id,
         doc_id=lineage.doc_id,
         layer=ProcessingLayer.FACTS,
@@ -191,17 +148,13 @@ def facts_boundary_on(
         else ProcessingLane.BACKFILL,
     )
     return advance_on(
-        connection=connection,
-        deployment_id=deployment_id,
-        doc_id=lineage.doc_id,
-        layer=ProcessingLayer.FACTS,
+        connection=connection, doc_id=lineage.doc_id, layer=ProcessingLayer.FACTS
     )
 
 
 def frontier_reached_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     version_id: UUID,
     layer: ProcessingLayer,
     delete_gap: bool = True,
@@ -215,69 +168,44 @@ def frontier_reached_on(
     """
     lineage = _lock_lineage_of_version(connection=connection, version_id=version_id)
     if delete_gap:
-        connection.execute(
-            _DELETE_GAP,
-            {"deployment_id": deployment_id, "version_id": version_id, "layer": layer},
-        )
-    return advance_on(
-        connection=connection,
-        deployment_id=deployment_id,
-        doc_id=lineage.doc_id,
-        layer=layer,
-    )
+        connection.execute(_DELETE_GAP, {"version_id": version_id, "layer": layer})
+    return advance_on(connection=connection, doc_id=lineage.doc_id, layer=layer)
 
 
-def lock_lineage_for_layers_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID
-) -> None:
+def lock_lineage_for_layers_on(*, connection: Connection, doc_id: UUID) -> None:
     """Take the layer fence, then the lineage lock, before changing a lineage.
 
     Deletion takes both before its tombstone so its gap wake-up
     (:func:`lineage_changed_on`) commits with the repoint, in the lock order
     every boundary uses.
     """
-    take_layer_fence_on(connection=connection, deployment_id=deployment_id)
+    take_layer_fence_on(connection=connection)
     _lock_lineage(connection=connection, doc_id=doc_id)
 
 
-def lineage_changed_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID
-) -> list[EnqueueOutcome]:
+def lineage_changed_on(*, connection: Connection, doc_id: UUID) -> list[EnqueueOutcome]:
     """A version of the lineage was deleted or the current version moved.
 
     Deletes the gaps of deleted versions and advances both layers, so a deleted
     head never blocks its successors and a repointed living lineage processes
     its new current version. A no-op for unconfigured deployments.
     """
-    if not layer_configuration_on(
-        connection=connection, deployment_id=deployment_id
-    ).configured:
+    if not layer_configuration_on(connection=connection).configured:
         return []
-    take_layer_fence_on(connection=connection, deployment_id=deployment_id)
+    take_layer_fence_on(connection=connection)
     _lock_lineage(connection=connection, doc_id=doc_id)
-    connection.execute(
-        _DELETE_GAPS_OF_DELETED_VERSIONS,
-        {"deployment_id": deployment_id, "doc_id": doc_id},
-    )
+    connection.execute(_DELETE_GAPS_OF_DELETED_VERSIONS, {"doc_id": doc_id})
     outcomes = advance_on(
-        connection=connection,
-        deployment_id=deployment_id,
-        doc_id=doc_id,
-        layer=ProcessingLayer.CLAIMS,
+        connection=connection, doc_id=doc_id, layer=ProcessingLayer.CLAIMS
     )
     outcomes.extend(
-        advance_on(
-            connection=connection,
-            deployment_id=deployment_id,
-            doc_id=doc_id,
-            layer=ProcessingLayer.FACTS,
-        )
+        advance_on(connection=connection, doc_id=doc_id, layer=ProcessingLayer.FACTS)
     )
     return outcomes
 
 
 def advance_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID, layer: ProcessingLayer
+    *, connection: Connection, doc_id: UUID, layer: ProcessingLayer
 ) -> list[EnqueueOutcome]:
     """Enter the lineage's next version into ``layer`` when its order allows (§5.2).
 
@@ -293,18 +221,12 @@ def advance_on(
        version reached the frontier (or was discharged), and — for facts — its
        claim occurrences are complete.
     """
-    configuration = layer_configuration_on(
-        connection=connection, deployment_id=deployment_id
-    )
-    lineage = _read_lineage(
-        connection=connection, deployment_id=deployment_id, doc_id=doc_id
-    )
+    configuration = layer_configuration_on(connection=connection)
+    lineage = _read_lineage(connection=connection, doc_id=doc_id)
     if lineage.living and _reopen_current_gaps(
         connection=connection, lineage=lineage, layer=layer
     ):
-        lineage = _read_lineage(
-            connection=connection, deployment_id=deployment_id, doc_id=doc_id
-        )
+        lineage = _read_lineage(connection=connection, doc_id=doc_id)
     if not configuration.enabled(layer=layer):
         if layer is ProcessingLayer.FACTS:
             # §4.4: claims work that already entered drains through its tail
@@ -318,9 +240,7 @@ def advance_on(
         return []
     if lineage.living:
         _discharge_superseded_gaps(connection=connection, lineage=lineage, layer=layer)
-        lineage = _read_lineage(
-            connection=connection, deployment_id=deployment_id, doc_id=doc_id
-        )
+        lineage = _read_lineage(connection=connection, doc_id=doc_id)
     target = lineage.target(layer=layer)
     admitted = (
         target
@@ -340,12 +260,7 @@ def advance_on(
     if admitted is None:
         return outcomes
     connection.execute(
-        _STAMP_ENTERED,
-        {
-            "deployment_id": deployment_id,
-            "version_id": admitted.version_id,
-            "layer": layer,
-        },
+        _STAMP_ENTERED, {"version_id": admitted.version_id, "layer": layer}
     )
     # A connector cycle that finalized while this version waited outside the
     # layer must evaluate its closure again once the resumed work is done.
@@ -354,19 +269,13 @@ def advance_on(
     if layer is ProcessingLayer.CLAIMS:
         outcomes.extend(
             _enter_claims(
-                connection=connection,
-                deployment_id=deployment_id,
-                version_id=admitted.version_id,
-                lane=lane,
+                connection=connection, version_id=admitted.version_id, lane=lane
             )
         )
     else:
         outcomes.extend(
             _enter_facts(
-                connection=connection,
-                deployment_id=deployment_id,
-                version_id=admitted.version_id,
-                lane=lane,
+                connection=connection, version_id=admitted.version_id, lane=lane
             )
         )
     return outcomes
@@ -387,22 +296,19 @@ class ProcessingLayerCatalog:
         """Bind the catalog to the spine."""
         self._engine = engine
 
-    def configuration(self, *, deployment_id: UUID) -> LayerConfiguration:
+    def configuration(self) -> LayerConfiguration:
         """The deployment's current layer configuration."""
         with self._engine.connect() as connection:
-            return layer_configuration_on(
-                connection=connection, deployment_id=deployment_id
-            )
+            return layer_configuration_on(connection=connection)
 
-    def states(self, *, deployment_id: UUID) -> ProcessingLayerStates:
+    def states(self) -> ProcessingLayerStates:
         """Each switchable layer's state: enabled, backfilling or disabled."""
         with self._engine.connect() as connection:
-            return layer_states_on(connection=connection, deployment_id=deployment_id)
+            return layer_states_on(connection=connection)
 
     def admission(
         self,
         *,
-        deployment_id: UUID,
         channels: frozenset[ProcessingLayer],
         requested: frozenset[ProcessingLayer] | None,
         mandatory: frozenset[ProcessingLayer] = frozenset(),
@@ -411,14 +317,13 @@ class ProcessingLayerCatalog:
         with self._engine.connect() as connection:
             return admit_layers_on(
                 connection=connection,
-                deployment_id=deployment_id,
                 channels=channels,
                 requested=requested,
                 mandatory=mandatory,
             )
 
     def reconcile_settings(
-        self, *, deployment_id: UUID, claims_enabled: bool, facts_enabled: bool
+        self, *, claims_enabled: bool, facts_enabled: bool
     ) -> tuple[LayerChange, ...]:
         """Write the configured layers if they differ from the stored ones (§3.4).
 
@@ -431,12 +336,8 @@ class ProcessingLayerCatalog:
                 "REMEMBERSTACK_SELFHOST_CLAIMS_LAYER=true: facts are built from claims"
             )
         with self._engine.begin() as connection:
-            take_layer_fence_on(
-                connection=connection, deployment_id=deployment_id, exclusive=True
-            )
-            current = layer_configuration_on(
-                connection=connection, deployment_id=deployment_id
-            )
+            take_layer_fence_on(connection=connection, exclusive=True)
+            current = layer_configuration_on(connection=connection)
             if (current.claims_enabled, current.facts_enabled) == (
                 claims_enabled,
                 facts_enabled,
@@ -444,11 +345,7 @@ class ProcessingLayerCatalog:
                 return ()
             connection.execute(
                 _UPSERT_CONFIGURATION,
-                {
-                    "deployment_id": deployment_id,
-                    "claims_enabled": claims_enabled,
-                    "facts_enabled": facts_enabled,
-                },
+                {"claims_enabled": claims_enabled, "facts_enabled": facts_enabled},
             )
             return tuple(
                 LayerChange(layer=layer, enabled=after)
@@ -459,7 +356,7 @@ class ProcessingLayerCatalog:
                 if before != after
             )
 
-    def seed(self, *, deployment_id: UUID, batch_size: int) -> int:
+    def seed(self, *, batch_size: int) -> int:
         """Advance every lineage with an open unentered gap of an enabled layer.
 
         Runs one bounded transaction per lineage and layer, in batches, and is
@@ -471,9 +368,7 @@ class ProcessingLayerCatalog:
             after: UUID | None = None
             while True:
                 with self._engine.connect() as connection:
-                    configuration = layer_configuration_on(
-                        connection=connection, deployment_id=deployment_id
-                    )
+                    configuration = layer_configuration_on(connection=connection)
                     if not configuration.configured:
                         return advanced
                     if not configuration.enabled(layer=layer):
@@ -483,50 +378,30 @@ class ProcessingLayerCatalog:
                     doc_ids = tuple(
                         connection.execute(
                             _SELECT_LINEAGES_WITH_UNENTERED_GAPS,
-                            {
-                                "deployment_id": deployment_id,
-                                "layer": layer,
-                                "after": after,
-                                "limit": batch_size,
-                            },
+                            {"layer": layer, "after": after, "limit": batch_size},
                         ).scalars()
                     )
                 if not doc_ids:
                     break
                 for doc_id in doc_ids:
                     with self._engine.begin() as connection:
-                        take_layer_fence_on(
-                            connection=connection, deployment_id=deployment_id
-                        )
+                        take_layer_fence_on(connection=connection)
                         _lock_lineage(connection=connection, doc_id=doc_id)
-                        advance_on(
-                            connection=connection,
-                            deployment_id=deployment_id,
-                            doc_id=doc_id,
-                            layer=layer,
-                        )
+                        advance_on(connection=connection, doc_id=doc_id, layer=layer)
                     advanced += 1
                 after = doc_ids[-1]
         return advanced
 
-    def gap_counts(self, *, deployment_id: UUID) -> Mapping[str, int]:
+    def gap_counts(self) -> Mapping[str, int]:
         """Open, entered and discharged gap counts per layer, for operators."""
         with self._engine.connect() as connection:
-            rows = (
-                connection.execute(_GAP_COUNTS, {"deployment_id": deployment_id})
-                .mappings()
-                .all()
-            )
+            rows = connection.execute(_GAP_COUNTS).mappings().all()
         return {f"{row['layer']}_{row['kind']}": int(row["count"]) for row in rows}
 
 
-def layer_states_on(
-    *, connection: Connection, deployment_id: UUID
-) -> ProcessingLayerStates:
+def layer_states_on(*, connection: Connection) -> ProcessingLayerStates:
     """Derive each switchable layer's state from the configuration and open gaps."""
-    configuration = layer_configuration_on(
-        connection=connection, deployment_id=deployment_id
-    )
+    configuration = layer_configuration_on(connection=connection)
 
     def state(layer: ProcessingLayer) -> ProcessingLayerState:
         if not configuration.enabled(layer=layer):
@@ -534,7 +409,7 @@ def layer_states_on(
         if not configuration.configured:
             return "enabled"
         backfilling = connection.execute(
-            _OPEN_GAP_EXISTS, {"deployment_id": deployment_id, "layer": layer}
+            _OPEN_GAP_EXISTS, {"layer": layer}
         ).scalar_one()
         return "backfilling" if backfilling else "enabled"
 
@@ -546,7 +421,6 @@ def layer_states_on(
 def admit_layers_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     channels: frozenset[ProcessingLayer],
     requested: frozenset[ProcessingLayer] | None,
     mandatory: frozenset[ProcessingLayer] = frozenset(),
@@ -559,7 +433,7 @@ def admit_layers_on(
     (422). A deployment without a configuration row serves everything, so an
     unconfigured read with no selection consults every channel unchanged.
     """
-    states = layer_states_on(connection=connection, deployment_id=deployment_id)
+    states = layer_states_on(connection=connection)
 
     def served(layer: ProcessingLayer) -> bool:
         if layer is ProcessingLayer.CLAIMS:
@@ -618,14 +492,12 @@ def admit_layers_on(
     )
 
 
-def hold_window_reviews_on(*, connection: Connection, deployment_id: UUID) -> bool:
+def hold_window_reviews_on(*, connection: Connection) -> bool:
     """Whether facts-only deployment work is held because facts are disabled.
 
     Holds ``review_fact_windows`` (D143 §4.4) and ``converge_identities`` (D166).
     """
-    return not layer_configuration_on(
-        connection=connection, deployment_id=deployment_id
-    ).facts_enabled
+    return not layer_configuration_on(connection=connection).facts_enabled
 
 
 def occurrences_complete_on(*, connection: Connection, version_id: UUID) -> bool:
@@ -642,7 +514,6 @@ def occurrences_complete_on(*, connection: Connection, version_id: UUID) -> bool
         return False
     return extract_barrier_ready_on(
         connection=connection,
-        deployment_id=embed.deployment_id,
         representation_id=embed.representation_id,
         chunker_version=_grid_generation(
             connection=connection, representation_id=embed.representation_id
@@ -708,7 +579,6 @@ class _VersionState:
 class _Lineage:
     """A locked lineage's versions, mode and current version."""
 
-    deployment_id: UUID
     doc_id: UUID
     living: bool
     lineage_deleted: bool
@@ -765,9 +635,7 @@ class _Lineage:
         return True
 
 
-def _read_lineage(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID
-) -> _Lineage:
+def _read_lineage(*, connection: Connection, doc_id: UUID) -> _Lineage:
     """Load the ordering state of every version of one lineage."""
     from rememberstack.workers.p1 import P1_EMBED_CLAIMS_VERSION
     from rememberstack.workers.reconcile import RECONCILE_CLAIMS_VERSION
@@ -775,11 +643,7 @@ def _read_lineage(
 
     head = connection.execute(_SELECT_LINEAGE, {"doc_id": doc_id}).mappings().one()
     gap_rows = (
-        connection.execute(
-            _SELECT_LINEAGE_GAPS, {"deployment_id": deployment_id, "doc_id": doc_id}
-        )
-        .mappings()
-        .all()
+        connection.execute(_SELECT_LINEAGE_GAPS, {"doc_id": doc_id}).mappings().all()
     )
     gaps: dict[UUID, dict[ProcessingLayer, _Gap]] = {}
     for row in gap_rows:
@@ -793,7 +657,6 @@ def _read_lineage(
         connection.execute(
             _SELECT_LINEAGE_VERSIONS,
             {
-                "deployment_id": deployment_id,
                 "doc_id": doc_id,
                 "embed_version": _embed_version(),
                 "embed_claim_version": P1_EMBED_CLAIMS_VERSION,
@@ -827,7 +690,6 @@ def _read_lineage(
             )
         )
     return _Lineage(
-        deployment_id=deployment_id,
         doc_id=doc_id,
         living=str(head["versioning_mode"]) == "living",
         lineage_deleted=head["deleted_at"] is not None,
@@ -904,12 +766,7 @@ def _reopen_current_gaps(
         return False
     for reopened in _dependent_layers(layer=layer):
         connection.execute(
-            _REOPEN_CURRENT_GAP,
-            {
-                "deployment_id": lineage.deployment_id,
-                "version_id": current.version_id,
-                "layer": reopened,
-            },
+            _REOPEN_CURRENT_GAP, {"version_id": current.version_id, "layer": reopened}
         )
     return True
 
@@ -936,7 +793,6 @@ def _discharge_superseded_gaps(
             connection.execute(
                 _DISCHARGE_GAP,
                 {
-                    "deployment_id": lineage.deployment_id,
                     "version_id": version.version_id,
                     "doc_id": lineage.doc_id,
                     "layer": discharged,
@@ -1006,7 +862,6 @@ def _open_owed_claims_tails(
             outcomes.extend(
                 _open_claims_tail(
                     connection=connection,
-                    deployment_id=lineage.deployment_id,
                     version_id=version.version_id,
                     doc_id=lineage.doc_id,
                     # §5.5: the tail is the version's claims work, so it
@@ -1025,18 +880,13 @@ def _open_owed_claims_tails(
 class _EmbedRow:
     """The version's ``embed_chunk`` work row: the sources layer's last stage."""
 
-    deployment_id: UUID
     representation_id: UUID
     content_hash: str
     status: str
 
 
 def _enter_claims(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    version_id: UUID,
-    lane: ProcessingLane | None,
+    *, connection: Connection, version_id: UUID, lane: ProcessingLane | None
 ) -> list[EnqueueOutcome]:
     """Enqueue what the claims boundary enqueues today for the version.
 
@@ -1059,16 +909,12 @@ def _enter_claims(
     )
     if not chunk_ids:
         return facts_boundary_on(
-            connection=connection,
-            deployment_id=deployment_id,
-            version_id=version_id,
-            lane=lane,
+            connection=connection, version_id=version_id, lane=lane
         )
     return [
         enqueue_on(
             connection=connection,
             work=EnqueueWork(
-                deployment_id=deployment_id,
                 target_kind=ProcessingTarget.CHUNK,
                 target_id=chunk_id,
                 stage=PipelineStage.EXTRACT_CLAIMS,
@@ -1087,11 +933,7 @@ def _enter_claims(
 
 
 def _enter_facts(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    version_id: UUID,
-    lane: ProcessingLane | None,
+    *, connection: Connection, version_id: UUID, lane: ProcessingLane | None
 ) -> list[EnqueueOutcome]:
     """Open the ordinary E3 fan-out (or the empty observation flush) for the version."""
     from rememberstack.spine.work_ledger import enqueue_claim_normalize_fanout_on
@@ -1100,7 +942,6 @@ def _enter_facts(
     embed = _require_embed_row(connection=connection, version_id=version_id)
     return enqueue_claim_normalize_fanout_on(
         connection=connection,
-        deployment_id=deployment_id,
         version_id=version_id,
         representation_id=embed.representation_id,
         chunker_version=_grid_generation(
@@ -1116,7 +957,6 @@ def _enter_facts(
 def _open_claims_tail(
     *,
     connection: Connection,
-    deployment_id: UUID,
     version_id: UUID,
     doc_id: UUID,
     lane: ProcessingLane | None,
@@ -1135,7 +975,6 @@ def _open_claims_tail(
         enqueue_on(
             connection=connection,
             work=EnqueueWork(
-                deployment_id=deployment_id,
                 target_kind=ProcessingTarget.DOCUMENT_VERSION,
                 target_id=version_id,
                 stage=PipelineStage.EMBED_CLAIM,
@@ -1148,7 +987,6 @@ def _open_claims_tail(
         enqueue_on(
             connection=connection,
             work=EnqueueWork(
-                deployment_id=deployment_id,
                 target_kind=ProcessingTarget.DOCUMENT_VERSION,
                 target_id=version_id,
                 stage=PipelineStage.RECONCILE,
@@ -1164,7 +1002,6 @@ def _open_claims_tail(
 def _record_gap(
     *,
     connection: Connection,
-    deployment_id: UUID,
     version_id: UUID,
     doc_id: UUID,
     layer: ProcessingLayer,
@@ -1173,13 +1010,7 @@ def _record_gap(
     """Insert the version's gap once; an existing gap keeps its lane and state."""
     connection.execute(
         _INSERT_GAP,
-        {
-            "deployment_id": deployment_id,
-            "version_id": version_id,
-            "doc_id": doc_id,
-            "layer": layer,
-            "lane": lane,
-        },
+        {"version_id": version_id, "doc_id": doc_id, "layer": layer, "lane": lane},
     )
 
 
@@ -1197,7 +1028,6 @@ def _embed_row(*, connection: Connection, version_id: UUID) -> _EmbedRow | None:
         return None
     payload = row["payload"] or {}
     return _EmbedRow(
-        deployment_id=row["deployment_id"],
         representation_id=UUID(str(payload["representation_id"])),
         content_hash=str(row["content_hash"]),
         status=str(row["status"]),
@@ -1243,24 +1073,27 @@ _SELECT_CONFIGURATION = text(
     """
     SELECT claims_enabled, facts_enabled
     FROM deployment_processing_layers
-    WHERE deployment_id = :deployment_id
     """
 )
 
 _UPSERT_CONFIGURATION = text(
     """
     INSERT INTO deployment_processing_layers (
-      deployment_id, claims_enabled, facts_enabled, changed_at
-    ) VALUES (:deployment_id, :claims_enabled, :facts_enabled, now())
-    ON CONFLICT (deployment_id) DO UPDATE SET
+      claims_enabled, facts_enabled, changed_at
+    ) VALUES (:claims_enabled, :facts_enabled, now())
+    ON CONFLICT (singleton) DO UPDATE SET
       claims_enabled = EXCLUDED.claims_enabled,
       facts_enabled = EXCLUDED.facts_enabled,
       changed_at = EXCLUDED.changed_at
     """
 )
 
-_SHARED_FENCE = text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))")
-_EXCLUSIVE_FENCE = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+_SHARED_FENCE = text(
+    "SELECT pg_advisory_xact_lock_shared(hashtextextended('processing-layers', 0))"
+)
+_EXCLUSIVE_FENCE = text(
+    "SELECT pg_advisory_xact_lock(hashtextextended('processing-layers', 0))"
+)
 
 _LOCK_LINEAGE = text("SELECT doc_id FROM documents WHERE doc_id = :doc_id FOR UPDATE")
 
@@ -1269,7 +1102,7 @@ _SELECT_VERSION_LINEAGE = text("""
            CASE WHEN measurement.provider_cost_tariffs IS NOT NULL
                 THEN measurement.processing_profile_id END AS admitted_profile
     FROM document_versions version
-    LEFT JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
+    LEFT JOIN managed_ingest_measurements measurement USING (version_id)
     WHERE version.version_id=:version_id
 """)
 
@@ -1299,31 +1132,27 @@ _SELECT_LINEAGE_VERSIONS = text(
            CASE WHEN measurement.provider_cost_tariffs IS NOT NULL
                 THEN measurement.processing_profile_id END AS admitted_profile,
            (SELECT p.status::text FROM processing_state p
-            WHERE p.deployment_id = :deployment_id
-              AND p.target_kind = 'document_version' AND p.target_id = v.version_id
+            WHERE p.target_kind = 'document_version' AND p.target_id = v.version_id
               AND p.stage = 'embed_chunk' AND p.component_version = :embed_version)
              AS embed_status,
            (SELECT p.status::text FROM processing_state p
-            WHERE p.deployment_id = :deployment_id
-              AND p.target_kind = 'document_version' AND p.target_id = v.version_id
+            WHERE p.target_kind = 'document_version' AND p.target_id = v.version_id
               AND p.stage = 'embed_claim'
               AND p.component_version = :embed_claim_version)
              AS embed_claim_status,
            (SELECT p.status::text FROM processing_state p
-            WHERE p.deployment_id = :deployment_id
-              AND p.target_kind = 'document_version' AND p.target_id = v.version_id
+            WHERE p.target_kind = 'document_version' AND p.target_id = v.version_id
               AND p.stage = 'reconcile'
               AND p.component_version = :reconcile_version)
              AS reconcile_status,
            (SELECT p.status::text FROM processing_state p
-            WHERE p.deployment_id = :deployment_id
-              AND p.target_kind = 'document_version' AND p.target_id = v.version_id
+            WHERE p.target_kind = 'document_version' AND p.target_id = v.version_id
               AND p.stage = 'reconcile'
               AND p.component_version = :claims_reconcile_version)
              AS claims_reconcile_status
     FROM document_versions v
-    LEFT JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
-    WHERE v.deployment_id = :deployment_id AND v.doc_id = :doc_id
+    LEFT JOIN managed_ingest_measurements measurement USING (version_id)
+    WHERE v.doc_id = :doc_id
     ORDER BY v.version_no
     """
 )
@@ -1332,13 +1161,13 @@ _SELECT_LINEAGE_GAPS = text(
     """
     SELECT version_id, layer, lane::text AS lane, entered_at, discharged_at
     FROM processing_layer_gaps
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
     """
 )
 
 _SELECT_EMBED_ROW = text(
     """
-    SELECT deployment_id, payload, content_hash, status::text AS status
+    SELECT payload, content_hash, status::text AS status
     FROM processing_state
     WHERE target_kind = 'document_version' AND target_id = :version_id
       AND stage = 'embed_chunk' AND component_version = :embed_version
@@ -1364,16 +1193,16 @@ _SELECT_CHUNK_IDS = text(
 
 _INSERT_GAP = text(
     """
-    INSERT INTO processing_layer_gaps (deployment_id, version_id, doc_id, layer, lane)
-    VALUES (:deployment_id, :version_id, :doc_id, :layer, CAST(:lane AS processing_lane))
-    ON CONFLICT (deployment_id, version_id, layer) DO NOTHING
+    INSERT INTO processing_layer_gaps (version_id, doc_id, layer, lane)
+    VALUES (:version_id, :doc_id, :layer, CAST(:lane AS processing_lane))
+    ON CONFLICT (version_id, layer) DO NOTHING
     """
 )
 
 _STAMP_ENTERED = text(
     """
     UPDATE processing_layer_gaps SET entered_at = now()
-    WHERE deployment_id = :deployment_id AND version_id = :version_id
+    WHERE version_id = :version_id
       AND layer = :layer AND entered_at IS NULL AND discharged_at IS NULL
     """
 )
@@ -1392,14 +1221,14 @@ _REOPEN_FINALIZED_CYCLE = text(
 _DELETE_GAP = text(
     """
     DELETE FROM processing_layer_gaps
-    WHERE deployment_id = :deployment_id AND version_id = :version_id AND layer = :layer
+    WHERE version_id = :version_id AND layer = :layer
     """
 )
 
 _DELETE_GAPS_OF_DELETED_VERSIONS = text(
     """
     DELETE FROM processing_layer_gaps g
-    WHERE g.deployment_id = :deployment_id AND g.doc_id = :doc_id
+    WHERE g.doc_id = :doc_id
       AND EXISTS (
         SELECT 1 FROM document_versions v JOIN documents d ON d.doc_id = v.doc_id
         WHERE v.version_id = g.version_id
@@ -1411,7 +1240,7 @@ _DELETE_GAPS_OF_DELETED_VERSIONS = text(
 _REOPEN_CURRENT_GAP = text(
     """
     UPDATE processing_layer_gaps SET discharged_at = NULL
-    WHERE deployment_id = :deployment_id AND version_id = :version_id
+    WHERE version_id = :version_id
       AND layer = :layer AND discharged_at IS NOT NULL
     """
 )
@@ -1419,12 +1248,11 @@ _REOPEN_CURRENT_GAP = text(
 _DISCHARGE_GAP = text(
     """
     INSERT INTO processing_layer_gaps (
-      deployment_id, version_id, doc_id, layer, lane, discharged_at
+      version_id, doc_id, layer, lane, discharged_at
     ) VALUES (
-      :deployment_id, :version_id, :doc_id, :layer,
-      CAST(:lane AS processing_lane), now()
+      :version_id, :doc_id, :layer, CAST(:lane AS processing_lane), now()
     )
-    ON CONFLICT (deployment_id, version_id, layer) DO UPDATE
+    ON CONFLICT (version_id, layer) DO UPDATE
       SET discharged_at = now()
       WHERE processing_layer_gaps.entered_at IS NULL
         AND processing_layer_gaps.discharged_at IS NULL
@@ -1437,7 +1265,7 @@ _OPEN_GAP_EXISTS = text(
       SELECT 1 FROM processing_layer_gaps g
       JOIN document_versions v ON v.version_id = g.version_id
       JOIN documents d ON d.doc_id = v.doc_id
-      WHERE g.deployment_id = :deployment_id AND g.layer = :layer
+      WHERE g.layer = :layer
         AND g.discharged_at IS NULL
         AND v.deleted_at IS NULL AND d.deleted_at IS NULL
         AND d.archived_at IS NULL
@@ -1449,7 +1277,7 @@ _UNENTERED_FACTS_GAP_EXISTS = text(
     """
     SELECT EXISTS (
       SELECT 1 FROM processing_layer_gaps
-      WHERE deployment_id = :deployment_id AND version_id = :version_id
+      WHERE version_id = :version_id
         AND layer = 'facts' AND entered_at IS NULL
     )
     """
@@ -1458,7 +1286,7 @@ _UNENTERED_FACTS_GAP_EXISTS = text(
 _SELECT_LINEAGES_WITH_UNENTERED_GAPS = text(
     """
     SELECT DISTINCT doc_id FROM processing_layer_gaps
-    WHERE deployment_id = :deployment_id AND layer = :layer
+    WHERE layer = :layer
       AND entered_at IS NULL AND discharged_at IS NULL
       AND (CAST(:after AS uuid) IS NULL OR doc_id > CAST(:after AS uuid))
     ORDER BY doc_id
@@ -1474,7 +1302,6 @@ _GAP_COUNTS = text(
                 ELSE 'open' END AS kind,
            count(*) AS count
     FROM processing_layer_gaps
-    WHERE deployment_id = :deployment_id
     GROUP BY 1, 2
     """
 )

@@ -270,19 +270,13 @@ class SpendLeasePort(Protocol):
 class ConnectorManagementPort(Protocol):
     """Manage deployment-side connector configuration, never run it client-side."""
 
-    def connectors(self, *, deployment_id: UUID) -> tuple[ConnectorDescriptor, ...]: ...
+    def connectors(self) -> tuple[ConnectorDescriptor, ...]: ...
 
-    def add(
-        self, *, deployment_id: UUID, connector: ConnectorCreate
-    ) -> ConnectorDescriptor: ...
+    def add(self, *, connector: ConnectorCreate) -> ConnectorDescriptor: ...
 
-    def pause(
-        self, *, deployment_id: UUID, connector_id: UUID
-    ) -> ConnectorDescriptor: ...
+    def pause(self, *, connector_id: UUID) -> ConnectorDescriptor: ...
 
-    def status(
-        self, *, deployment_id: UUID, connector_id: UUID
-    ) -> ConnectorDescriptor: ...
+    def status(self, *, connector_id: UUID) -> ConnectorDescriptor: ...
 
 
 class PipelineReadinessPort(Protocol):
@@ -291,7 +285,6 @@ class PipelineReadinessPort(Protocol):
     def inspect(
         self,
         *,
-        deployment_id: UUID,
         version_ids: tuple[UUID, ...],
         require: ReadinessRequirements,
         include_blockers: bool = False,
@@ -321,13 +314,13 @@ class ReferencesPort(Protocol):
     """Record and inspect one version's supplied references (D140 §6.3)."""
 
     def set_references(
-        self, *, deployment_id: UUID, doc_id: UUID, version_id: UUID, body: bytes
+        self, *, doc_id: UUID, version_id: UUID, body: bytes
     ) -> ReferencesSet:
         """Record an NDJSON set; ``ReferenceBodyError`` for an invalid line."""
         ...
 
     def reference_generations(
-        self, *, deployment_id: UUID, doc_id: UUID, version_id: UUID
+        self, *, doc_id: UUID, version_id: UUID
     ) -> ReferenceGenerations:
         """The version's generations with statuses and errors."""
         ...
@@ -385,11 +378,11 @@ class DocumentForgetPort(Protocol):
         """
         ...
 
-    def list_forgets(self, *, deployment_id: UUID) -> ForgetList:
+    def list_forgets(self) -> ForgetList:
         """Every forget record of the deployment, oldest first."""
         ...
 
-    def get_forget(self, *, deployment_id: UUID, forget_id: UUID) -> Forget:
+    def get_forget(self, *, forget_id: UUID) -> Forget:
         """One record, or raise ``ForgetNotFoundError``."""
         ...
 
@@ -442,25 +435,25 @@ class TagPort(Protocol):
     """The deployment's tag registry and document tag writes (D156)."""
 
     def list_tags(
-        self, *, deployment_id: UUID, query: str | None = None, name: str | None = None
+        self, *, query: str | None = None, name: str | None = None
     ) -> TagList:
         """Every registered tag, optionally narrowed by a substring or exact name."""
         ...
 
-    def create_tag(self, *, deployment_id: UUID, request: TagCreate) -> Tag:
+    def create_tag(self, *, request: TagCreate) -> Tag:
         """Register one tag, or raise ``TagConflictError``."""
         ...
 
-    def update_tag(self, *, deployment_id: UUID, tag: str, request: TagUpdate) -> Tag:
+    def update_tag(self, *, tag: str, request: TagUpdate) -> Tag:
         """Rename or re-describe one tag, or raise ``UnknownTagError``."""
         ...
 
-    def delete_tag(self, *, deployment_id: UUID, tag: str) -> Tag:
+    def delete_tag(self, *, tag: str) -> Tag:
         """Remove one tag and all its assignments."""
         ...
 
     def update_document_tags(
-        self, *, deployment_id: UUID, doc_id: UUID, request: DocumentTagsUpdate
+        self, *, doc_id: UUID, request: DocumentTagsUpdate
     ) -> DocumentTags:
         """Change one live document's tags atomically."""
         ...
@@ -917,9 +910,7 @@ def build_api(
     ) -> Envelope:
         """Resolve current entities, optionally ranked by focal context (S51)."""
         return deployment.engine.resolve(
-            deployment_id=deployment.deployment_id,
-            name=name,
-            context_entity_ids=tuple(context_entity_ids or ()),
+            name=name, context_entity_ids=tuple(context_entity_ids or ())
         )
 
     @app.get("/lookup/relations", tags=["client"], response_model=Envelope)
@@ -953,9 +944,7 @@ def build_api(
     )
     def transcript_relation(deployment: _Deployment, relation_id: UUID) -> Envelope:
         """The S8 audit query: why the system believes what it believes."""
-        return deployment.engine.transcript_relation(
-            deployment_id=deployment.deployment_id, relation_id=relation_id
-        )
+        return deployment.engine.transcript_relation(relation_id=relation_id)
 
     @app.get("/lookup/observations", tags=["client"], response_model=Envelope)
     def lookup_observations(
@@ -989,9 +978,7 @@ def build_api(
         channel: Literal["semantic", "bm25"] = "semantic",
     ) -> Envelope:
         """Claim search — evidence grain, never current-fact truth."""
-        return deployment.engine.search_claims(
-            deployment_id=deployment.deployment_id, query=query, k=k, channel=channel
-        )
+        return deployment.engine.search_claims(query=query, k=k, channel=channel)
 
     @app.get("/search/chunks", tags=["client"], response_model=Envelope)
     def search_chunks(
@@ -1001,9 +988,7 @@ def build_api(
         channel: Literal["semantic", "bm25"] = "semantic",
     ) -> Envelope:
         """Search live source chunks as separately typed evidence."""
-        return deployment.engine.search_chunks(
-            deployment_id=deployment.deployment_id, query=query, k=k, channel=channel
-        )
+        return deployment.engine.search_chunks(query=query, k=k, channel=channel)
 
     # The same two searches, with the terms in a body instead of the request
     # line. A query is the customer's own words, and a URL is written to
@@ -1024,7 +1009,6 @@ def build_api(
         """
         try:
             return deployment.engine.search_claims(
-                deployment_id=deployment.deployment_id,
                 query=body.query,
                 k=body.k,
                 channel=body.channel,
@@ -1044,7 +1028,6 @@ def build_api(
         """
         try:
             return deployment.engine.search_chunks(
-                deployment_id=deployment.deployment_id,
                 query=body.query,
                 k=body.k,
                 channel=body.channel,
@@ -1062,9 +1045,7 @@ def build_api(
         ] = 1,
     ) -> Envelope:
         """Fetch surrounding source chunks within a window around a target chunk in document order."""
-        return deployment.engine.adjacent_chunks(
-            deployment_id=deployment.deployment_id, chunk_id=chunk_id, window=window
-        )
+        return deployment.engine.adjacent_chunks(chunk_id=chunk_id, window=window)
 
     @app.post("/chunks/adjacent", tags=["client"], response_model=Envelope)
     def post_adjacent_chunks(
@@ -1072,9 +1053,7 @@ def build_api(
     ) -> Envelope:
         """Fetch surrounding source chunks within a window around a target chunk in document order."""
         return deployment.engine.adjacent_chunks(
-            deployment_id=deployment.deployment_id,
-            chunk_id=body.chunk_id,
-            window=body.window,
+            chunk_id=body.chunk_id, window=body.window
         )
 
     @app.get(
@@ -1082,9 +1061,7 @@ def build_api(
     )
     def hydrate_relation(deployment: _Deployment, relation_id: UUID) -> Envelope:
         """The S5 chain: relation → evidence claims → source documents."""
-        return deployment.engine.hydrate_relation(
-            deployment_id=deployment.deployment_id, relation_id=relation_id
-        )
+        return deployment.engine.hydrate_relation(relation_id=relation_id)
 
     if surface is not None:
         _mount_operations(app=app)
@@ -1364,9 +1341,7 @@ def _mount_build_info(*, app: FastAPI, tools: dict[str, int]) -> None:
     def deployment_build_info(deployment: _Deployment) -> DeploymentBuildInfo:
         """Report which code, model bindings and tools are serving, before any work."""
         # D143 §7.4: tools that read only an unserved layer are not listed.
-        unserved = unserved_operation_names(
-            layers=deployment.processing_layers, deployment_id=deployment.deployment_id
-        )
+        unserved = unserved_operation_names(layers=deployment.processing_layers)
         build_info = _served(deployment.build_info)
         # Mounted routes this request's deployment also has capabilities for;
         # adjacent chunks is served by the engine every deployment has.
@@ -1446,15 +1421,9 @@ def _layer_selection(
     return None if layers is None else frozenset(layers)
 
 
-def _require_facts(
-    *, layers: ProcessingLayersPort | None, deployment_id: UUID
-) -> LayerAdmission:
+def _require_facts(*, layers: ProcessingLayersPort | None) -> LayerAdmission:
     """Admit an entity-graph read: refused without facts, disclosed while backfilling."""
-    state = (
-        "enabled"
-        if layers is None
-        else layers.states(deployment_id=deployment_id).facts
-    )
+    state = "enabled" if layers is None else layers.states().facts
     if state == "disabled":
         raise LayerUnavailableError(
             layer=ProcessingLayer.FACTS,
@@ -1482,9 +1451,7 @@ def _mount_graph(*, app: FastAPI) -> None:
     ) -> Envelope:
         """Return a current or bitemporal bounded entity neighborhood."""
         graph = _served(deployment.graph)
-        admission = _require_facts(
-            layers=deployment.processing_layers, deployment_id=deployment.deployment_id
-        )
+        admission = _require_facts(layers=deployment.processing_layers)
         with _graph_errors():
             envelope = graph.neighborhood(
                 entity_id=body.entity_id,
@@ -1503,9 +1470,7 @@ def _mount_graph(*, app: FastAPI) -> None:
     def graph_path(deployment: _Deployment, body: GraphPathRequest) -> Envelope:
         """Return bounded equal-length shortest paths between two entities."""
         graph = _served(deployment.graph)
-        admission = _require_facts(
-            layers=deployment.processing_layers, deployment_id=deployment.deployment_id
-        )
+        admission = _require_facts(layers=deployment.processing_layers)
         with _graph_errors():
             envelope = graph.path(
                 from_entity_id=body.from_entity_id,
@@ -1779,7 +1744,6 @@ def _mount_pipeline_readiness(*, app: FastAPI) -> None:
     ) -> PipelineReadinessReport:
         """Inspect exact pipeline and explicitly requested capabilities."""
         return _served(deployment.pipeline_readiness).inspect(
-            deployment_id=deployment.deployment_id,
             version_ids=tuple(request.version_ids),
             require=request.require,
             include_blockers=include_blockers,
@@ -2010,7 +1974,6 @@ def _mount_references(*, app: FastAPI) -> None:
         try:
             return await run_in_threadpool(
                 _served(deployment.references).set_references,
-                deployment_id=deployment.deployment_id,
                 doc_id=doc_id,
                 version_id=version_id,
                 body=bytes(received),
@@ -2034,9 +1997,7 @@ def _mount_references(*, app: FastAPI) -> None:
         """
         try:
             return _served(deployment.references).reference_generations(
-                deployment_id=deployment.deployment_id,
-                doc_id=doc_id,
-                version_id=version_id,
+                doc_id=doc_id, version_id=version_id
             )
         except _REFERENCE_ERRORS as error:
             raise _reference_errors(error) from error
@@ -2183,9 +2144,7 @@ def _mount_forget(*, app: FastAPI) -> None:
 
         A record holds IDs and progress only, never content.
         """
-        return _served(deployment.forget).list_forgets(
-            deployment_id=deployment.deployment_id
-        )
+        return _served(deployment.forget).list_forgets()
 
     @app.get(
         "/forgets/{forget_id}",
@@ -2196,9 +2155,7 @@ def _mount_forget(*, app: FastAPI) -> None:
     def get_forget(deployment: _Deployment, forget_id: UUID) -> Forget:
         """One forget record: its status, and what it still waits for."""
         try:
-            return _served(deployment.forget).get_forget(
-                deployment_id=deployment.deployment_id, forget_id=forget_id
-            )
+            return _served(deployment.forget).get_forget(forget_id=forget_id)
         except ForgetNotFoundError as error:
             raise HTTPException(status_code=404, detail="forget_not_found") from error
 
@@ -2369,9 +2326,7 @@ def _mount_tags(*, app: FastAPI) -> None:
         client resolves a name to its ``tag_id`` the way the engine does. No
         document counts are returned.
         """
-        return _served(deployment.tags).list_tags(
-            deployment_id=deployment.deployment_id, query=query, name=name
-        )
+        return _served(deployment.tags).list_tags(query=query, name=name)
 
     @app.post(
         "/tags",
@@ -2387,9 +2342,7 @@ def _mount_tags(*, app: FastAPI) -> None:
         ``conflict``.
         """
         try:
-            return _served(deployment.tags).create_tag(
-                deployment_id=deployment.deployment_id, request=body
-            )
+            return _served(deployment.tags).create_tag(request=body)
         except _TAG_ERRORS as error:
             raise _tag_errors(error) from error
 
@@ -2409,9 +2362,7 @@ def _mount_tags(*, app: FastAPI) -> None:
         caller still using it gets ``unknown_tag``.
         """
         try:
-            return _served(deployment.tags).update_tag(
-                deployment_id=deployment.deployment_id, tag=str(tag_id), request=body
-            )
+            return _served(deployment.tags).update_tag(tag=str(tag_id), request=body)
         except _TAG_ERRORS as error:
             raise _tag_errors(error) from error
 
@@ -2424,9 +2375,7 @@ def _mount_tags(*, app: FastAPI) -> None:
     def delete_tag(deployment: _Deployment, tag_id: UUID) -> Tag:
         """Remove a tag and every assignment of it, in one write."""
         try:
-            return _served(deployment.tags).delete_tag(
-                deployment_id=deployment.deployment_id, tag=str(tag_id)
-            )
+            return _served(deployment.tags).delete_tag(tag=str(tag_id))
         except _TAG_ERRORS as error:
             raise _tag_errors(error) from error
 
@@ -2452,7 +2401,7 @@ def _mount_tags(*, app: FastAPI) -> None:
         """
         try:
             return _served(deployment.tags).update_document_tags(
-                deployment_id=deployment.deployment_id, doc_id=doc_id, request=body
+                doc_id=doc_id, request=body
             )
         except _TAG_ERRORS as error:
             raise _tag_errors(error) from error
@@ -2588,9 +2537,7 @@ def _mount_processing_layers(*, app: FastAPI) -> None:
     )
     def processing_layers(deployment: _Deployment) -> ProcessingLayerStates:
         """Each switchable layer is enabled, backfilling or disabled."""
-        return _served(deployment.processing_layers).states(
-            deployment_id=deployment.deployment_id
-        )
+        return _served(deployment.processing_layers).states()
 
 
 def _mount_operations(*, app: FastAPI) -> None:
@@ -2601,9 +2548,7 @@ def _mount_operations(*, app: FastAPI) -> None:
         """The four assured operations for this deployment."""
         surface = _served(deployment.surface)
         # D143 §7.4: operations that read only an unserved layer are not listed.
-        unserved = unserved_operation_names(
-            layers=deployment.processing_layers, deployment_id=deployment.deployment_id
-        )
+        unserved = unserved_operation_names(layers=deployment.processing_layers)
         return [
             descriptor
             for descriptor in surface.descriptors()
@@ -3027,19 +2972,13 @@ def _mount_connectors(*, app: FastAPI) -> None:
 
     @app.get("/connectors", tags=["operator"], response_model=list[ConnectorDescriptor])
     def list_connectors(deployment: _Deployment) -> list[ConnectorDescriptor]:
-        return list(
-            _served(deployment.connectors).connectors(
-                deployment_id=deployment.deployment_id
-            )
-        )
+        return list(_served(deployment.connectors).connectors())
 
     @app.post("/connectors", tags=["operator"], response_model=ConnectorDescriptor)
     def add_connector(
         deployment: _Deployment, connector: ConnectorCreate
     ) -> ConnectorDescriptor:
-        return _served(deployment.connectors).add(
-            deployment_id=deployment.deployment_id, connector=connector
-        )
+        return _served(deployment.connectors).add(connector=connector)
 
     @app.post(
         "/connectors/{connector_id}/pause",
@@ -3050,9 +2989,7 @@ def _mount_connectors(*, app: FastAPI) -> None:
         deployment: _Deployment, connector_id: UUID
     ) -> ConnectorDescriptor:
         try:
-            return _served(deployment.connectors).pause(
-                deployment_id=deployment.deployment_id, connector_id=connector_id
-            )
+            return _served(deployment.connectors).pause(connector_id=connector_id)
         except ConnectorNotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
@@ -3065,9 +3002,7 @@ def _mount_connectors(*, app: FastAPI) -> None:
         deployment: _Deployment, connector_id: UUID
     ) -> ConnectorDescriptor:
         try:
-            return _served(deployment.connectors).status(
-                deployment_id=deployment.deployment_id, connector_id=connector_id
-            )
+            return _served(deployment.connectors).status(connector_id=connector_id)
         except ConnectorNotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 

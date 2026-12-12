@@ -40,7 +40,6 @@ class CorpusLockLostError(RuntimeError):
 def corpus_changed_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     doc_id: UUID,
     policy: CorpusPolicy = DEFAULT_CORPUS_POLICY,
 ) -> EnqueueOutcome:
@@ -51,13 +50,12 @@ def corpus_changed_on(
     """
     connection.execute(
         text("""UPDATE documents SET corpus_published_revision = NULL
-        WHERE deployment_id = :d AND doc_id = :doc"""),
-        {"d": deployment_id, "doc": doc_id},
+        WHERE doc_id = :doc"""),
+        {"doc": doc_id},
     )
     return enqueue_on(
         connection=connection,
         work=EnqueueWork(
-            deployment_id=deployment_id,
             target_kind=ProcessingTarget.CORPUS_PUBLICATION,
             target_id=uuid4(),
             stage=PipelineStage.PUBLISH_CORPUS,
@@ -69,29 +67,22 @@ def corpus_changed_on(
     )
 
 
-def corpus_version_changed_on(
-    *, connection: Connection, deployment_id: UUID, version_id: UUID
-) -> None:
+def corpus_version_changed_on(*, connection: Connection, version_id: UUID) -> None:
     """A canonical metadata change affects only a served version, not parked input."""
     doc_id = connection.execute(
         text("""SELECT doc_id FROM documents
-        WHERE deployment_id = :d AND current_version_id = :v AND deleted_at IS NULL"""),
-        {"d": deployment_id, "v": version_id},
+        WHERE current_version_id = :v AND deleted_at IS NULL"""),
+        {"v": version_id},
     ).scalar_one_or_none()
     if doc_id is not None:
-        corpus_changed_on(
-            connection=connection, deployment_id=deployment_id, doc_id=doc_id
-        )
+        corpus_changed_on(connection=connection, doc_id=doc_id)
 
 
-def document_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID
-) -> CorpusDocument | None:
+def document_on(*, connection: Connection, doc_id: UUID) -> CorpusDocument | None:
     """Read current served inputs in the caller's transaction."""
     row = (
         connection.execute(
-            text(_DOCUMENTS + " AND d.doc_id = :doc_id"),
-            {"deployment_id": deployment_id, "doc_id": doc_id},
+            text(_DOCUMENTS + " AND d.doc_id = :doc_id"), {"doc_id": doc_id}
         )
         .mappings()
         .one_or_none()
@@ -104,6 +95,8 @@ class CorpusPublicationLock:
     """Publication ownership on one checked-out session.
 
     It may not reconnect or reacquire silently; losing it stops further IO.
+    ``deployment_id`` only names the session lock (``corpus-publication:<id>``),
+    whose key text stays the same across releases (D182).
     """
 
     connection: Connection
@@ -143,13 +136,9 @@ class CorpusPublicationLock:
                 held = self.connection.execute(
                     text("""SELECT EXISTS (
                     SELECT 1 FROM processing_state WHERE processing_id = :p
-                    AND deployment_id = :d AND status = 'running' AND attempts = :a
+                    AND status = 'running' AND attempts = :a
                     AND lease_until > clock_timestamp())"""),
-                    {
-                        "p": self.work.processing_id,
-                        "d": self.deployment_id,
-                        "a": self.work.attempt,
-                    },
+                    {"p": self.work.processing_id, "a": self.work.attempt},
                 ).scalar_one()
         except DBAPIError as error:
             raise CorpusLockLostError(
@@ -190,6 +179,8 @@ class CorpusPublicationCatalog:
 
         Setup and each successful verification seed the next slot. Deterministic
         targets make duplicate seeds harmless; no scheduler or mutable timer row.
+        ``deployment_id`` is the target's ``uuid5`` namespace, unchanged so
+        targets derived before D182 still match.
         """
         interval_s = float(interval_s)
         if not math.isfinite(interval_s) or interval_s <= 0:
@@ -201,7 +192,6 @@ class CorpusPublicationCatalog:
             return enqueue_on(
                 connection=connection,
                 work=EnqueueWork(
-                    deployment_id=deployment_id,
                     target_kind=ProcessingTarget.CORPUS_PUBLICATION,
                     target_id=uuid5(
                         deployment_id, f"corpus-verify:{version}:{interval_s}:{slot}"
@@ -257,13 +247,11 @@ class CorpusPublicationCatalog:
     ) -> CorpusDocument | None:
         """Clear before store mutation, then read authority after acquiring the lock."""
         with lock.transaction() as connection:
-            document = document_on(
-                connection=connection, deployment_id=lock.deployment_id, doc_id=doc_id
-            )
+            document = document_on(connection=connection, doc_id=doc_id)
             connection.execute(
                 text("""UPDATE documents SET corpus_published_revision = NULL
-                WHERE deployment_id = :d AND doc_id = :doc"""),
-                {"d": lock.deployment_id, "doc": doc_id},
+                WHERE doc_id = :doc"""),
+                {"doc": doc_id},
             )
             return document
 
@@ -271,9 +259,8 @@ class CorpusPublicationCatalog:
         """Read cleanup state even for a deleted or no-longer-served document."""
         with lock.transaction() as connection:
             paths = connection.execute(
-                text("""SELECT corpus_paths FROM documents
-                WHERE deployment_id = :d AND doc_id = :doc"""),
-                {"d": lock.deployment_id, "doc": doc_id},
+                text("SELECT corpus_paths FROM documents WHERE doc_id = :doc"),
+                {"doc": doc_id},
             ).scalar_one_or_none()
         return set(paths or ())
 
@@ -288,12 +275,8 @@ class CorpusPublicationCatalog:
         with lock.transaction() as connection:
             row = connection.execute(
                 text("""UPDATE documents SET corpus_paths = :paths
-                WHERE deployment_id = :d AND doc_id = :doc RETURNING doc_id"""),
-                {
-                    "d": lock.deployment_id,
-                    "doc": doc_id,
-                    "paths": sorted(paths) or None,
-                },
+                WHERE doc_id = :doc RETURNING doc_id"""),
+                {"doc": doc_id, "paths": sorted(paths) or None},
             ).scalar_one_or_none()
             if paths and row is None:
                 raise RuntimeError("document disappeared before corpus path recording")
@@ -305,9 +288,9 @@ class CorpusPublicationCatalog:
         with lock.transaction() as connection:
             connection.execute(
                 text("""UPDATE documents SET corpus_paths = NULL
-                WHERE deployment_id = :d AND NOT (doc_id = ANY(CAST(:ids AS uuid[])))
+                WHERE NOT (doc_id = ANY(CAST(:ids AS uuid[])))
                 AND corpus_paths IS NOT NULL"""),
-                {"d": lock.deployment_id, "ids": list(doc_ids)},
+                {"ids": list(doc_ids)},
             )
 
     def finish(
@@ -321,39 +304,27 @@ class CorpusPublicationCatalog:
         """Set success only against matching inputs; retain a durable newer wake-up."""
         with lock.transaction(check=False) as connection:
             connection.execute(
-                text("""SELECT doc_id FROM documents
-                WHERE deployment_id = :d AND doc_id = :doc FOR UPDATE"""),
-                {"d": lock.deployment_id, "doc": doc_id},
+                text("SELECT doc_id FROM documents WHERE doc_id = :doc FOR UPDATE"),
+                {"doc": doc_id},
             )
             lock._check_on()
-            current = document_on(
-                connection=connection, deployment_id=lock.deployment_id, doc_id=doc_id
-            )
+            current = document_on(connection=connection, doc_id=doc_id)
             desired = (
                 desired_export_revision(current, policy=policy) if current else None
             )
             if desired != revision:
-                corpus_changed_on(
-                    connection=connection,
-                    deployment_id=lock.deployment_id,
-                    doc_id=doc_id,
-                    policy=policy,
-                )
+                corpus_changed_on(connection=connection, doc_id=doc_id, policy=policy)
                 return False
             if current:
                 connection.execute(
                     text("""UPDATE documents SET corpus_published_revision = :r
-                    WHERE deployment_id = :d AND doc_id = :doc"""),
-                    {"d": lock.deployment_id, "doc": doc_id, "r": revision},
+                    WHERE doc_id = :doc"""),
+                    {"doc": doc_id, "r": revision},
                 )
             return True
 
     def seed_current_policy(
-        self,
-        *,
-        deployment_id: UUID,
-        policy: CorpusPolicy = DEFAULT_CORPUS_POLICY,
-        batch_size: int = 500,
+        self, *, policy: CorpusPolicy = DEFAULT_CORPUS_POLICY, batch_size: int = 500
     ) -> int:
         """Seed each lineage lacking work for this policy, in bounded transactions.
 
@@ -368,24 +339,17 @@ class CorpusPublicationCatalog:
                 ids = list(
                     connection.execute(
                         text("""SELECT d.doc_id FROM documents d
-                    WHERE d.deployment_id = :d AND NOT EXISTS (
-                        SELECT 1 FROM processing_state p WHERE p.deployment_id = d.deployment_id
-                        AND p.stage = 'publish_corpus' AND p.component_version = :policy
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM processing_state p
+                        WHERE p.stage = 'publish_corpus' AND p.component_version = :policy
                         AND p.payload->>'doc_id' = d.doc_id::text)
                     ORDER BY d.doc_id LIMIT :batch FOR UPDATE OF d SKIP LOCKED"""),
-                        {
-                            "d": deployment_id,
-                            "policy": corpus_policy_version(policy),
-                            "batch": batch_size,
-                        },
+                        {"policy": corpus_policy_version(policy), "batch": batch_size},
                     ).scalars()
                 )
                 for doc_id in ids:
                     corpus_changed_on(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        doc_id=doc_id,
-                        policy=policy,
+                        connection=connection, doc_id=doc_id, policy=policy
                     )
                 total += len(ids)
             if len(ids) < batch_size:

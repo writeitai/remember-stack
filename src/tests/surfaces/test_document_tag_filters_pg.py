@@ -60,6 +60,7 @@ from rememberstack.spine.settings import load_database_settings
 from rememberstack.spine.tags import TagCatalog
 from rememberstack.surfaces import QueryEngine
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.surfaces.lineage_seed import LiveDocumentLineage
 from tests.surfaces.lineage_seed import seed_entity_mention
 from tests.surfaces.lineage_seed import seed_live_document_lineage
@@ -116,7 +117,7 @@ class _Rig:
 def rig(database_engine: Engine) -> _Rig:
     """A fresh deployment, every P1 channel configured, three registered tags."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments, tags CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -134,14 +135,13 @@ def rig(database_engine: Engine) -> _Rig:
     index = PostgresP1Index(
         engine=database_engine, embedding_model=_MODEL, read_pool=read_pool
     )
-    index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+    index.configure_channels()
     provider = MagicMock()
     provider.embed.return_value = SimpleNamespace(vectors=(_NEAR,), usage=None)
     tags = TagCatalog(engine=database_engine)
     tag_ids = {
         name: tags.create_tag(
-            deployment_id=_DEPLOYMENT_ID,
-            request=TagCreate(name=name, description=f"{name} documents"),
+            request=TagCreate(name=name, description=f"{name} documents")
         ).tag_id
         for name in ("project:a", "project:b", "kind:decision", "project:empty")
     }
@@ -194,7 +194,6 @@ def _lineage(
         for number in range(1, len(bodies) + 1):
             edition = seed_live_document_lineage(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=doc_id,
                 label=f"{label}-{number}",
                 title=f"{label} notes",
@@ -209,12 +208,11 @@ def _lineage(
             )
             connection.execute(
                 text(
-                    "INSERT INTO document_metadata (deployment_id, version_id, doc_id,"
-                    " family, metadata_mapping_version) VALUES (:d, :v, :doc,"
+                    "INSERT INTO document_metadata (version_id, doc_id,"
+                    " family, metadata_mapping_version) VALUES (:v, :doc,"
                     " :family, 'test')"
                 ),
                 {
-                    "d": _DEPLOYMENT_ID,
                     "v": edition.version_id,
                     "doc": doc_id,
                     "family": (families or ("markdown",) * len(bodies))[number - 1],
@@ -232,7 +230,6 @@ def _lineage(
         rows=tuple(
             P1ChunkRow(
                 chunk_id=edition.chunk_ids[0],
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=doc_id,
                 version_id=edition.version_id,
                 section_role="body",
@@ -249,9 +246,7 @@ def _lineage(
     )
     if tags:
         rig.tags.update_document_tags(
-            deployment_id=_DEPLOYMENT_ID,
-            doc_id=doc_id,
-            request=DocumentTagsUpdate(add=tags),
+            doc_id=doc_id, request=DocumentTagsUpdate(add=tags)
         )
     return _Lineage(doc_id=doc_id, editions=tuple(editions))
 
@@ -281,15 +276,14 @@ def _claim(
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, is_current_testimony, extractor_version,"
-                " ingested_at, asserted_at) VALUES (:claim, :d, :doc, :chunk, :body,"
+                " ingested_at, asserted_at) VALUES (:claim, :doc, :chunk, :body,"
                 " :body, 0, :end, true, true, true, 'd156-test', :at, :at)"
             ),
             {
                 "claim": claim_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": lineage.doc_id,
                 "chunk": origin,
                 "body": body,
@@ -300,12 +294,11 @@ def _claim(
         for edition in editions:
             connection.execute(
                 text(
-                    "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                    " evidence_spans, created_at) VALUES (:d, :chunk, :claim,"
+                    "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                    " evidence_spans, created_at) VALUES (:chunk, :claim,"
                     " CAST(:spans AS jsonb), :at)"
                 ),
                 {
-                    "d": _DEPLOYMENT_ID,
                     "chunk": lineage.chunk(edition),
                     "claim": claim_id,
                     "spans": json.dumps([{"char_start": 0, "char_end": len(body)}]),
@@ -316,7 +309,6 @@ def _claim(
         rows=(
             P1ClaimRow(
                 claim_id=claim_id,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=lineage.doc_id,
                 chunk_id=origin,
                 text=body,
@@ -343,24 +335,23 @@ def _relation(
         for entity_id, name in ((subject, f"{label} subject"), (obj, f"{label} obj")):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                    " normalized_name) VALUES (:e, :d, :name, lower(:name))"
+                    "INSERT INTO entities (entity_id, canonical_name,"
+                    " normalized_name) VALUES (:e, :name, lower(:name))"
                     " ON CONFLICT DO NOTHING"
                 ),
-                {"e": entity_id, "d": _DEPLOYMENT_ID, "name": name},
+                {"e": entity_id, "name": name},
             )
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id,"
                 " normalizer_version, fact_label, ingested_at, valid_from,"
-                " valid_precision, window_claim_ids) VALUES (:fact, :d,"
+                " valid_precision, window_claim_ids) VALUES (:fact,"
                 " :subject, 'works_for', :object, 'd156-test', :label, :at, :at,"
                 " 'open', :witnesses)"
             ),
             {
                 "fact": fact_id,
-                "d": _DEPLOYMENT_ID,
                 "subject": subject,
                 "object": obj,
                 "label": label,
@@ -371,21 +362,15 @@ def _relation(
         for claim_id, lineage, edition in support:
             connection.execute(
                 text(
-                    "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                    "INSERT INTO relation_evidence (relation_id,"
                     " claim_id, doc_id, stance, normalizer_version) VALUES"
-                    " (:d, :fact, :claim, :doc, 'supports', 'd156-test')"
+                    " (:fact, :claim, :doc, 'supports', 'd156-test')"
                 ),
-                {
-                    "d": _DEPLOYMENT_ID,
-                    "fact": fact_id,
-                    "claim": claim_id,
-                    "doc": lineage.doc_id,
-                },
+                {"fact": fact_id, "claim": claim_id, "doc": lineage.doc_id},
             )
             for entity_id in (subject, obj):
                 seed_entity_mention(
                     connection=connection,
-                    deployment_id=_DEPLOYMENT_ID,
                     entity_id=entity_id,
                     doc_id=lineage.doc_id,
                     chunk_id=lineage.chunk(edition),
@@ -398,7 +383,6 @@ def _relation(
         rows=(
             P1FactRow(
                 fact_id=fact_id,
-                deployment_id=_DEPLOYMENT_ID,
                 kind="relation",
                 label=label,
                 status="active",
@@ -459,18 +443,10 @@ def _every_grain(
 ) -> tuple[set[UUID], set[UUID], set[UUID]]:
     """The lineages each surface returns for one filter: chunks, claims, documents."""
     chunks = rig.query.search_chunks(
-        deployment_id=_DEPLOYMENT_ID,
-        query="rollout plan",
-        k=10,
-        channel="bm25",
-        documents=filters,
+        query="rollout plan", k=10, channel="bm25", documents=filters
     )
     claims = rig.query.search_claims(
-        deployment_id=_DEPLOYMENT_ID,
-        query="rollout plan",
-        k=10,
-        channel="bm25",
-        documents=filters,
+        query="rollout plan", k=10, channel="bm25", documents=filters
     )
     owners = {claim_id: key for key, claim_id in corpus.claims.items()}
     lineage = {"a": corpus.a, "b": corpus.b, "untagged": corpus.untagged}
@@ -541,18 +517,10 @@ def test_an_unregistered_tag_fails_every_read_before_retrieval(rig: _Rig) -> Non
     filters = _tags(all=("project:a", "typo"), none=("oops",))
     for read in (
         lambda: rig.query.search_chunks(
-            deployment_id=_DEPLOYMENT_ID,
-            query="rollout",
-            k=5,
-            channel="bm25",
-            documents=filters,
+            query="rollout", k=5, channel="bm25", documents=filters
         ),
         lambda: rig.query.search_claims(
-            deployment_id=_DEPLOYMENT_ID,
-            query="rollout",
-            k=5,
-            channel="bm25",
-            documents=filters,
+            query="rollout", k=5, channel="bm25", documents=filters
         ),
         lambda: rig.documents.search_documents(
             deployment_id=_DEPLOYMENT_ID, request=DocumentSearchRequest(filters=filters)
@@ -600,7 +568,6 @@ def test_a_tagged_item_ranked_below_the_unfiltered_top_k_is_still_returned(
         return [
             item.chunk_id
             for item in rig.query.search_chunks(
-                deployment_id=_DEPLOYMENT_ID,
                 query="zebra",
                 k=1,
                 channel="bm25",
@@ -612,7 +579,6 @@ def test_a_tagged_item_ranked_below_the_unfiltered_top_k_is_still_returned(
         return [
             item.claim_id
             for item in rig.query.search_claims(
-                deployment_id=_DEPLOYMENT_ID,
                 query="zebra",
                 k=1,
                 channel="bm25",
@@ -631,20 +597,16 @@ def test_a_tagged_item_ranked_below_the_unfiltered_top_k_is_still_returned(
     quiet_fact = _relation(
         rig, label="zebra quiet", support=((quiet_claim, quiet, 0),), vector=_FAR
     )
-    deployment = str(_DEPLOYMENT_ID)
+    assert _ids(rig.index.search_facts_scored(vector=_NEAR, k=1, kind="relation")) == [
+        str(loud_fact)
+    ]
     assert _ids(
         rig.index.search_facts_scored(
-            deployment_id=deployment, vector=_NEAR, k=1, kind="relation"
-        )
-    ) == [str(loud_fact)]
-    assert _ids(
-        rig.index.search_facts_scored(
-            deployment_id=deployment,
             vector=_NEAR,
             k=1,
             kind="relation",
             documents=rig.query._resolve_documents(  # noqa: SLF001
-                deployment_id=_DEPLOYMENT_ID, documents=only_a
+                documents=only_a
             ),
         )
     ) == [str(quiet_fact)]
@@ -657,15 +619,14 @@ def test_tags_combine_with_entity_ids_at_nomination(rig: _Rig) -> None:
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:e, :d, 'Rollout', 'rollout')"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:e, 'Rollout', 'rollout')"
             ),
-            {"e": entity, "d": _DEPLOYMENT_ID},
+            {"e": entity},
         )
         for key, lineage in (("a", corpus.a), ("b", corpus.b)):
             seed_entity_mention(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 entity_id=entity,
                 doc_id=lineage.doc_id,
                 chunk_id=lineage.chunk(),
@@ -675,19 +636,13 @@ def test_tags_combine_with_entity_ids_at_nomination(rig: _Rig) -> None:
                 resolver_version="d156-test",
             )
     resolved = rig.query._resolve_documents(  # noqa: SLF001
-        deployment_id=_DEPLOYMENT_ID, documents=_tags(none=("project:a",))
+        documents=_tags(none=("project:a",))
     )
-    deployment = str(_DEPLOYMENT_ID)
     unfiltered = rig.index.search_claims_lexical_scored(
-        deployment_id=deployment,
-        query="rollout plan",
-        k=10,
-        current_only=True,
-        entity_ids=(str(entity),),
+        query="rollout plan", k=10, current_only=True, entity_ids=(str(entity),)
     )
     assert set(_ids(unfiltered)) == {str(corpus.claims["a"]), str(corpus.claims["b"])}
     filtered = rig.index.search_claims_lexical_scored(
-        deployment_id=deployment,
         query="rollout plan",
         k=10,
         current_only=True,
@@ -696,11 +651,7 @@ def test_tags_combine_with_entity_ids_at_nomination(rig: _Rig) -> None:
     )
     assert _ids(filtered) == [str(corpus.claims["b"])]
     chunks = rig.index.search_chunks_lexical_scored(
-        deployment_id=deployment,
-        query="rollout plan",
-        k=10,
-        entity_ids=(str(entity),),
-        documents=resolved,
+        query="rollout plan", k=10, entity_ids=(str(entity),), documents=resolved
     )
     assert _ids(chunks) == [str(corpus.b.chunk())]
 
@@ -721,20 +672,13 @@ def test_a_time_scoped_read_selects_old_versions_by_the_lineage_current_tags(
         return [
             item.chunk_id
             for item in rig.query.search_chunks(
-                deployment_id=_DEPLOYMENT_ID,
-                query="travel policy",
-                k=5,
-                channel="bm25",
-                documents=only_a,
-                time=time,
+                query="travel policy", k=5, channel="bm25", documents=only_a, time=time
             ).chunks
         ]
 
     assert chunks(past) == []
     rig.tags.update_document_tags(
-        deployment_id=_DEPLOYMENT_ID,
-        doc_id=lineage.doc_id,
-        request=DocumentTagsUpdate(add=("project:a",)),
+        doc_id=lineage.doc_id, request=DocumentTagsUpdate(add=("project:a",))
     )
     assert chunks(past) == [lineage.chunk(0)]
     assert chunks(None) == [lineage.chunk(1)]
@@ -767,12 +711,7 @@ def test_a_claim_qualifies_only_through_one_occurrence_in_force_and_matching(
         filters: DocumentSearchFilters, time: AtReadTime | None
     ) -> list[tuple[UUID, tuple[UUID, ...]]]:
         envelope = rig.query.search_claims(
-            deployment_id=_DEPLOYMENT_ID,
-            query="leave allowance",
-            k=5,
-            channel="bm25",
-            documents=filters,
-            time=time,
+            query="leave allowance", k=5, channel="bm25", documents=filters, time=time
         )
         return [
             (item.claim_id, tuple(o.version_id for o in item.occurrences))
@@ -788,17 +727,12 @@ def test_a_claim_qualifies_only_through_one_occurrence_in_force_and_matching(
     assert claims(email, None) == [(claim_id, (lineage.version(0),))]
     assert claims(markdown, later) == [(claim_id, (lineage.version(1),))]
     assert claims(email, later) == []
-    deployment = str(_DEPLOYMENT_ID)
     resolved = rig.query._resolve_documents(  # noqa: SLF001
-        deployment_id=_DEPLOYMENT_ID, documents=markdown
+        documents=markdown
     )
     assert (
         rig.index.search_claims_lexical_scored(
-            deployment_id=deployment,
-            query="leave allowance",
-            k=5,
-            current_only=True,
-            documents=resolved,
+            query="leave allowance", k=5, current_only=True, documents=resolved
         )
         == ()
     )
@@ -819,14 +753,12 @@ def test_tagged_support_out_of_force_plus_untagged_support_in_force_admits_no_fa
         rig, label="fee five", support=((tagged, statute, 0), (untagged, memo, 0))
     )
     only_a = rig.query._resolve_documents(  # noqa: SLF001
-        deployment_id=_DEPLOYMENT_ID, documents=_tags(all=("project:a",))
+        documents=_tags(all=("project:a",))
     )
-    deployment = str(_DEPLOYMENT_ID)
 
     def facts(**arguments: object) -> list[str]:
         return _ids(
             rig.index.search_facts_scored(
-                deployment_id=deployment,
                 vector=_NEAR,
                 k=5,
                 kind="relation",
@@ -857,18 +789,10 @@ def test_a_completed_empty_filtered_read_says_which_empty_case_occurred(
     def negative(filters: DocumentSearchFilters, query: str) -> tuple[str, str]:
         envelopes = (
             rig.query.search_chunks(
-                deployment_id=_DEPLOYMENT_ID,
-                query=query,
-                k=5,
-                channel="bm25",
-                documents=filters,
+                query=query, k=5, channel="bm25", documents=filters
             ),
             rig.query.search_claims(
-                deployment_id=_DEPLOYMENT_ID,
-                query=query,
-                k=5,
-                channel="bm25",
-                documents=filters,
+                query=query, k=5, channel="bm25", documents=filters
             ),
         )
         explanations = set()
@@ -894,9 +818,7 @@ def test_a_completed_empty_filtered_read_says_which_empty_case_occurred(
         )
     assert negative(_tags(all=("project:a",)), "rollout")[0] == no_document
     # an unfiltered empty read keeps its ordinary explanation
-    plain = rig.query.search_chunks(
-        deployment_id=_DEPLOYMENT_ID, query="submarine", k=5, channel="bm25"
-    )
+    plain = rig.query.search_chunks(query="submarine", k=5, channel="bm25")
     assert plain.negative is not None
     assert plain.negative.explanation == "no live source chunks match the query"
 
@@ -927,11 +849,7 @@ def test_a_tag_filtered_read_stopped_by_its_work_bound_reports_boundary(
     monkeypatch.setattr(p1_ranked, "EXACT_TIER_THRESHOLD", 0)
     monkeypatch.setattr(p1_ranked, "FILTER_PUSHDOWN_LIMIT", 0)
     envelope = rig.query.search_claims(
-        deployment_id=_DEPLOYMENT_ID,
-        query="zebra",
-        k=1,
-        channel="bm25",
-        documents=_tags(all=("project:a",)),
+        query="zebra", k=1, channel="bm25", documents=_tags(all=("project:a",))
     )
     assert envelope.evidence == ()
     assert envelope.negative is not None
@@ -1005,26 +923,17 @@ def test_a_narrow_tag_filter_finds_items_ranked_beyond_the_work_budget(
         monkeypatch.setattr(p1_ranked, "FILTER_PUSHDOWN_LIMIT", 0)
     only_a = _tags(all=("project:a",))
     chunks = rig.query.search_chunks(
-        deployment_id=_DEPLOYMENT_ID,
-        query="zebra",
-        k=3,
-        channel="bm25",
-        documents=only_a,
+        query="zebra", k=3, channel="bm25", documents=only_a
     )
     claims = rig.query.search_claims(
-        deployment_id=_DEPLOYMENT_ID,
-        query="zebra",
-        k=3,
-        channel="bm25",
-        documents=only_a,
+        query="zebra", k=3, channel="bm25", documents=only_a
     )
     facts = rig.index.search_facts_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
         vector=_NEAR,
         k=3,
         kind="relation",
         documents=rig.query._resolve_documents(  # noqa: SLF001
-            deployment_id=_DEPLOYMENT_ID, documents=only_a
+            documents=only_a
         ),
     )
     if tiers == "disabled":
@@ -1080,12 +989,11 @@ def test_a_few_facts_with_many_matching_supports_still_take_the_exact_tier(
     monkeypatch.setattr(p1_ranked, "WORK_BUDGET_PER_K", 0)
     monkeypatch.setattr(p1_ranked, "EXACT_TIER_THRESHOLD", 3)
     facts = rig.index.search_facts_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
         vector=_NEAR,
         k=3,
         kind="relation",
         documents=rig.query._resolve_documents(  # noqa: SLF001
-            deployment_id=_DEPLOYMENT_ID, documents=_tags(all=("project:a",))
+            documents=_tags(all=("project:a",))
         ),
     )
     assert {UUID(item) for item in _ids(facts)} == tagged_facts
@@ -1104,15 +1012,14 @@ def test_a_pending_source_archive_is_hidden_unless_asked_for_on_every_path(
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:e, :d, 'Rollout', 'rollout')"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:e, 'Rollout', 'rollout')"
             ),
-            {"e": entity, "d": _DEPLOYMENT_ID},
+            {"e": entity},
         )
         for key, lineage in (("a", corpus.a), ("b", corpus.b)):
             seed_entity_mention(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 entity_id=entity,
                 doc_id=lineage.doc_id,
                 chunk_id=lineage.chunk(),
@@ -1138,21 +1045,15 @@ def test_a_pending_source_archive_is_hidden_unless_asked_for_on_every_path(
         .scalar_one()
         is True
     )
-    deployment = str(_DEPLOYMENT_ID)
     scoped = rig.index.search_claims_lexical_scored(
-        deployment_id=deployment,
-        query="rollout plan",
-        k=10,
-        current_only=True,
-        entity_ids=(str(entity),),
+        query="rollout plan", k=10, current_only=True, entity_ids=(str(entity),)
     )
     assert _ids(scoped) == [str(corpus.claims["b"])]
     included = DocumentSearchFilters(include_archived=True)
     resolved = rig.query._resolve_documents(  # noqa: SLF001
-        deployment_id=_DEPLOYMENT_ID, documents=included
+        documents=included
     )
     scoped_included = rig.index.search_claims_lexical_scored(
-        deployment_id=deployment,
         query="rollout plan",
         k=10,
         current_only=True,
@@ -1163,18 +1064,10 @@ def test_a_pending_source_archive_is_hidden_unless_asked_for_on_every_path(
 
     for documents, expected in ((None, False), (included, True)):
         claims = rig.query.search_claims(
-            deployment_id=_DEPLOYMENT_ID,
-            query="rollout plan",
-            k=10,
-            channel="bm25",
-            documents=documents,
+            query="rollout plan", k=10, channel="bm25", documents=documents
         )
         chunks = rig.query.search_chunks(
-            deployment_id=_DEPLOYMENT_ID,
-            query="rollout plan",
-            k=10,
-            channel="bm25",
-            documents=documents,
+            query="rollout plan", k=10, channel="bm25", documents=documents
         )
         claim_marks = {item.claim_id: item.archived for item in claims.evidence}
         chunk_marks = {item.doc_id: item.archived for item in chunks.chunks}
@@ -1184,7 +1077,5 @@ def test_a_pending_source_archive_is_hidden_unless_asked_for_on_every_path(
             assert claim_marks[archived_claim] is True
             assert chunk_marks[corpus.a.doc_id] is True
             assert claim_marks[corpus.claims["b"]] is not True
-    adjacent = rig.query.adjacent_chunks(
-        deployment_id=_DEPLOYMENT_ID, chunk_id=corpus.a.chunk()
-    )
+    adjacent = rig.query.adjacent_chunks(chunk_id=corpus.a.chunk())
     assert [item.archived for item in adjacent.chunks] == [True]

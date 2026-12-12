@@ -96,9 +96,7 @@ def _chunks(*, rig: _ReuseRig, version_id: UUID) -> list[dict[str, Any]]:
 
 
 def _run_stage(*, rig: _ReuseRig, stage: PipelineStage) -> RunResultOutcome:
-    return rig.worker.run_one(
-        deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
-    ).outcome
+    return rig.worker.run_one(stage=stage, lane=ProcessingLane.STEADY).outcome
 
 
 def _asserted_at(*, rig: _ReuseRig, chunk_id: object, minted: bool) -> set[object]:
@@ -186,7 +184,6 @@ def test_returning_text_matches_the_earliest_version(rig: _ReuseRig) -> None:
     assert rig.selection_calls() == before_third  # nothing new to extract
 
     matches = rig.chunk_catalog.text_origin_matches(
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=first.doc_id,
         version_id=first.version_id,
         reuse_identity_hashes=tuple(str(row["reuse_identity_hash"]) for row in v1),
@@ -554,12 +551,12 @@ def test_legacy_origin_reads_and_locked_recheck(
                     connection.execute(
                         text("""
                             INSERT INTO chunks (
-                                chunk_id, deployment_id, doc_id, version_id, representation_id,
+                                chunk_id, doc_id, version_id, representation_id,
                                 section_id, ordinal, block_start, block_end, chunk_content_hash,
                                 extraction_input_hash, char_start, char_end, chunker_version,
                                 reuse_identity_hash, text_origin_at
                             )
-                            SELECT :new, deployment_id, doc_id, version_id, representation_id,
+                            SELECT :new, doc_id, version_id, representation_id,
                                    section_id, ordinal, block_start, block_end, chunk_content_hash,
                                    extraction_input_hash, char_start, char_end, 'rolling-generation',
                                    reuse_identity_hash, text_origin_at
@@ -583,7 +580,6 @@ def test_legacy_origin_reads_and_locked_recheck(
     assert legacy_reads == [source.markdown_uri]
     assert corrected["text_origin_at"] == _JAN_2024
     matches = rig.chunk_catalog.text_origin_matches(
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=first.doc_id,
         version_id=second.version_id,
         reuse_identity_hashes=(identity,),
@@ -627,7 +623,7 @@ def test_locked_origin_recheck_validates_fallback_after_corrected_donor_is_delet
     exclusive_locks = 0
 
     def delete_before_first_lock(
-        *, connection: Connection, deployment_id: UUID, doc_id: UUID, exclusive: bool
+        *, connection: Connection, doc_id: UUID, exclusive: bool
     ) -> None:
         nonlocal exclusive_locks
         if exclusive:
@@ -641,12 +637,7 @@ def test_locked_origin_recheck_validates_fallback_after_corrected_donor_is_delet
                         ),
                         {"v": second.version_id},
                     )
-        lock_lineage(
-            connection=connection,
-            deployment_id=deployment_id,
-            doc_id=doc_id,
-            exclusive=exclusive,
-        )
+        lock_lineage(connection=connection, doc_id=doc_id, exclusive=exclusive)
 
     def read_fallback_without_lock(*, key: ObjectKey) -> bytes:
         if key.root in (source.markdown_uri, source.blocks_uri):
@@ -732,16 +723,11 @@ def test_chunk_retries_when_a_second_deletion_exposes_an_unchecked_fallback(
         deleted.add(version_id)
 
     def delete_before_first_lock(
-        *, connection: Connection, deployment_id: UUID, doc_id: UUID, exclusive: bool
+        *, connection: Connection, doc_id: UUID, exclusive: bool
     ) -> None:
         if exclusive and second.version_id not in deleted:
             delete_donor(second.version_id)
-        lock_lineage(
-            connection=connection,
-            deployment_id=deployment_id,
-            doc_id=doc_id,
-            exclusive=exclusive,
-        )
+        lock_lineage(connection=connection, doc_id=doc_id, exclusive=exclusive)
 
     def delete_during_fallback_read(*, key: ObjectKey) -> bytes:
         if key.root == source.markdown_uri and third.version_id not in deleted:
@@ -865,7 +851,6 @@ def test_pre_d140_chunk_rows_are_never_matched(rig: _ReuseRig) -> None:
         )
     assert (
         rig.chunk_catalog.text_origin_matches(
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=first.doc_id,
             version_id=first.version_id,
             reuse_identity_hashes=identities,

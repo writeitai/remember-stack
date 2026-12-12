@@ -57,10 +57,7 @@ def apply_fact_decision(
         else ("observations", "observation_id")
     )
     pointer = f"support_{kind}_id"
-    deployment_id, application_id = (
-        _uuid(snapshot["deployment_id"]),
-        _uuid(snapshot["application_id"]),
-    )
+    application_id = _uuid(snapshot["application_id"])
     facts = {_uuid(row["fact_id"]): row for row in snapshot["facts"]}
     claims = {_uuid(row["claim_id"]): row for row in snapshot["claims"]}
     assertions = {_uuid(row["application_id"]): row for row in snapshot["assertions"]}
@@ -83,7 +80,6 @@ def apply_fact_decision(
             )
     incoming = assertions[application_id]
     params: dict[str, Any] = {
-        "deployment_id": deployment_id,
         "application_id": application_id,
         "claim_id": _uuid(incoming["claim_id"]),
     }
@@ -142,9 +138,9 @@ def apply_fact_decision(
             create["statement"] = assertion["statement"]
             content_columns, content_values = "statement", ":statement"
         connection.execute(
-            text(f"""INSERT INTO {table}({id_column},deployment_id,subject_entity_id,
+            text(f"""INSERT INTO {table}({id_column},subject_entity_id,
             {content_columns},normalizer_version,valid_from,valid_until,valid_precision,window_claim_ids)
-            VALUES (:fact_id,:deployment_id,:subject,{content_values},:normalizer_version,
+            VALUES (:fact_id,:subject,{content_values},:normalizer_version,
                     :valid_from,:valid_until,CAST(:valid_precision AS claim_valid_precision),:window_claim_ids)
         """),
             create,
@@ -162,7 +158,7 @@ def apply_fact_decision(
             connection.execute(
                 text(
                     "UPDATE predicates SET usage_count=usage_count+:count "
-                    "WHERE deployment_id=:deployment_id AND predicate=:predicate"
+                    "WHERE predicate=:predicate"
                 ),
                 {
                     **params,
@@ -182,7 +178,7 @@ def apply_fact_decision(
         )
         connection.execute(
             text(
-                f"UPDATE fact_applications SET {pointer}=:target WHERE deployment_id=:deployment_id AND application_id=:moved"
+                f"UPDATE fact_applications SET {pointer}=:target WHERE application_id=:moved"
             ),
             {**params, "target": destination, "moved": move.application_id},
         )
@@ -215,7 +211,7 @@ def apply_fact_decision(
         connection.execute(
             text(f"""UPDATE {table} SET valid_from=:valid_from,valid_until=:valid_until,
             valid_precision=CAST(:valid_precision AS claim_valid_precision),window_claim_ids=:window_claim_ids,updated_at=now()
-            WHERE deployment_id=:deployment_id AND {id_column}=:fact_id
+            WHERE {id_column}=:fact_id
         """),
             {
                 **params,
@@ -241,7 +237,7 @@ def apply_fact_decision(
             existing_members = set(
                 connection.execute(
                     text(
-                        f"SELECT {id_column} FROM {table} WHERE deployment_id=:deployment_id AND contradiction_group=ANY(:groups)"
+                        f"SELECT {id_column} FROM {table} WHERE contradiction_group=ANY(:groups)"
                     ),
                     {**params, "groups": [_uuid(group) for group in groups]},
                 ).scalars()
@@ -252,7 +248,7 @@ def apply_fact_decision(
         group = min((_uuid(value) for value in groups), default=uuid4())
         connection.execute(
             text(
-                f"UPDATE {table} SET contradiction_group=:group,updated_at=now() WHERE deployment_id=:deployment_id AND {id_column}=ANY(:fact_ids)"
+                f"UPDATE {table} SET contradiction_group=:group,updated_at=now() WHERE {id_column}=ANY(:fact_ids)"
             ),
             {**params, "group": group, "fact_ids": sorted(grouped)},
         )
@@ -269,7 +265,7 @@ def apply_fact_decision(
         text(f"""UPDATE fact_applications SET applied_at=now(),result=CAST(:result AS jsonb),
         {pointer}=:target,support_stance=CAST(:stance AS evidence_stance),
         prepared=NULL,decision=NULL,attempt_id=NULL,input_hash=NULL
-        WHERE deployment_id=:deployment_id AND application_id=:application_id AND applied_at IS NULL RETURNING application_id
+        WHERE application_id=:application_id AND applied_at IS NULL RETURNING application_id
     """),
         {
             **params,
@@ -284,18 +280,12 @@ def apply_fact_decision(
         _recount_link(
             connection=connection,
             kind=kind,
-            deployment_id=deployment_id,
             fact_id=fact_id,
             claim_id=source_claim,
             normalizer_version=snapshot["normalizer_version"],
         )
     for fact_id in sorted(changed):
-        _recount_fact(
-            connection=connection,
-            kind=kind,
-            deployment_id=deployment_id,
-            fact_id=fact_id,
-        )
+        _recount_fact(connection=connection, kind=kind, fact_id=fact_id)
         if fact_id in set(created) | window_updates:
             label_clear = (
                 "fact_label=NULL,fact_label_version=NULL,"
@@ -305,14 +295,14 @@ def apply_fact_decision(
             connection.execute(
                 text(f"""UPDATE {table} SET {label_clear} embedding=NULL,embedding_model=NULL,
                 embedding_input_policy_version=NULL,embedding_text_hash=NULL,updated_at=now()
-                WHERE deployment_id=:deployment_id AND {id_column}=:fact_id
+                WHERE {id_column}=:fact_id
             """),
                 {**params, "fact_id": fact_id},
             )
         after = (
             connection.execute(
                 text(
-                    f"SELECT valid_from,valid_until,valid_precision,window_claim_ids FROM {table} WHERE deployment_id=:deployment_id AND {id_column}=:fact_id"
+                    f"SELECT valid_from,valid_until,valid_precision,window_claim_ids FROM {table} WHERE {id_column}=:fact_id"
                 ),
                 {**params, "fact_id": fact_id},
             )
@@ -326,9 +316,9 @@ def apply_fact_decision(
             "after_window": dict(after),
         }
         connection.execute(
-            text(f"""INSERT INTO {kind}_adjudications(adjudication_id,deployment_id,{id_column},
+            text(f"""INSERT INTO {kind}_adjudications(adjudication_id,{id_column},
             outcome,method,confidence,triggering_claim_id,features,adjudicator_version,consumed_claim_ids,related_{id_column})
-            VALUES (:adjudication_id,:deployment_id,:fact_id,CAST(:outcome AS adjudication_outcome),CAST(:method AS adjudication_method),
+            VALUES (:adjudication_id,:fact_id,CAST(:outcome AS adjudication_outcome),CAST(:method AS adjudication_method),
                     :confidence,:claim_id,CAST(:features AS jsonb),:adjudicator_version,:consumed_claim_ids,:related_fact_id)
         """),
             {
@@ -351,29 +341,22 @@ def apply_fact_decision(
             },
         )
     if has_provider_dispatch_scope():
-        bind_projection_source_on(
-            connection=connection,
-            deployment_id=deployment_id,
-            application_id=application_id,
-        )
+        bind_projection_source_on(connection=connection, application_id=application_id)
     bind_projection_facts_on(
         connection=connection,
-        deployment_id=deployment_id,
         application_id=application_id,
         kind=kind,
         fact_ids=tuple(sorted(set(created) | window_updates)),
     )
     connection.execute(
         text(
-            """DELETE FROM normalize_observation_staging s WHERE s.deployment_id=:deployment_id AND s.application_id=:application_id
-            AND EXISTS(SELECT 1 FROM obs_flush_entity_units u WHERE u.deployment_id=s.deployment_id
-                AND u.version_id=s.version_id AND u.normalizer_version=s.normalizer_version AND u.subject_entity_id=s.subject_entity_id)"""
+            """DELETE FROM normalize_observation_staging s WHERE s.application_id=:application_id
+            AND EXISTS(SELECT 1 FROM obs_flush_entity_units u WHERE u.version_id=s.version_id AND u.normalizer_version=s.normalizer_version AND u.subject_entity_id=s.subject_entity_id)"""
         ),
         params,
     )
     _enqueue_projection_repair(
         connection=connection,
-        deployment_id=deployment_id,
         application_id=application_id,
         kind=kind,
         changed=tuple(sorted(changed)),
@@ -386,7 +369,6 @@ def _recount_link(
     *,
     connection: Connection,
     kind: str,
-    deployment_id: UUID,
     fact_id: UUID,
     claim_id: UUID,
     normalizer_version: str,
@@ -398,7 +380,6 @@ def _recount_link(
         f"support_{kind}_id",
     )
     params = {
-        "deployment_id": deployment_id,
         "fact_id": fact_id,
         "claim_id": claim_id,
         "normalizer_version": normalizer_version,
@@ -406,7 +387,7 @@ def _recount_link(
     stances = list(
         connection.execute(
             text(f"""SELECT support_stance::text FROM fact_applications
-        WHERE deployment_id=:deployment_id AND {pointer}=:fact_id AND claim_id=:claim_id
+        WHERE {pointer}=:fact_id AND claim_id=:claim_id
     """),
             params,
         ).scalars()
@@ -414,43 +395,40 @@ def _recount_link(
     if not stances:
         connection.execute(
             text(
-                f"DELETE FROM {evidence} WHERE deployment_id=:deployment_id AND {id_column}=:fact_id AND claim_id=:claim_id"
+                f"DELETE FROM {evidence} WHERE {id_column}=:fact_id AND claim_id=:claim_id"
             ),
             params,
         )
         return
     params["stance"] = "supports" if "supports" in stances else "contradicts"
     connection.execute(
-        text(f"""INSERT INTO {evidence}(deployment_id,{id_column},claim_id,doc_id,stance,normalizer_version)
-      SELECT :deployment_id,:fact_id,claim_id,doc_id,CAST(:stance AS evidence_stance),:normalizer_version
-      FROM claims WHERE deployment_id=:deployment_id AND claim_id=:claim_id
+        text(f"""INSERT INTO {evidence}({id_column},claim_id,doc_id,stance,normalizer_version)
+      SELECT :fact_id,claim_id,doc_id,CAST(:stance AS evidence_stance),:normalizer_version
+      FROM claims WHERE claim_id=:claim_id
       ON CONFLICT ({id_column},claim_id) DO UPDATE SET stance=excluded.stance
     """),
         params,
     )
 
 
-def _recount_fact(
-    *, connection: Connection, kind: str, deployment_id: UUID, fact_id: UUID
-) -> None:
+def _recount_fact(*, connection: Connection, kind: str, fact_id: UUID) -> None:
     """Recount distinct current source lineages; completed world periods still count."""
     table = "relations" if kind == "relation" else "observations"
     connection.execute(
         text(f"""UPDATE {table} f SET evidence_count=x.supports,contradict_count=x.contradicts,updated_at=now()
         FROM (SELECT count(DISTINCT e.doc_id) FILTER(WHERE e.stance='supports') AS supports,
                      count(DISTINCT e.doc_id) FILTER(WHERE e.stance='contradicts') AS contradicts
-              FROM {kind}_evidence e JOIN claims c USING(deployment_id,claim_id)
-              WHERE e.deployment_id=:deployment_id AND e.{kind}_id=:fact_id AND c.is_current_testimony) x
-        WHERE f.deployment_id=:deployment_id AND f.{kind}_id=:fact_id
+              FROM {kind}_evidence e JOIN claims c USING(claim_id)
+              WHERE e.{kind}_id=:fact_id AND c.is_current_testimony) x
+        WHERE f.{kind}_id=:fact_id
     """),
-        {"deployment_id": deployment_id, "fact_id": fact_id},
+        {"fact_id": fact_id},
     )
 
 
 def _enqueue_projection_repair(
     *,
     connection: Connection,
-    deployment_id: UUID,
     application_id: UUID,
     kind: str,
     changed: tuple[UUID, ...],
@@ -461,7 +439,6 @@ def _enqueue_projection_repair(
 
     enqueue_fact_projection_repair(
         connection=connection,
-        deployment_id=deployment_id,
         kind=kind,
         changed=changed,
         target_kind=ProcessingTarget.FACT_APPLICATION,
@@ -475,7 +452,6 @@ def _enqueue_projection_repair(
 def enqueue_fact_projection_repair(
     *,
     connection: Connection,
-    deployment_id: UUID,
     kind: str,
     changed: tuple[UUID, ...],
     target_kind: Any,
@@ -510,19 +486,19 @@ def enqueue_fact_projection_repair(
 
     table = "relations" if kind == "relation" else "observations"
     objects = (
-        f"UNION SELECT object_entity_id FROM {table} WHERE deployment_id=:dep AND {kind}_id=ANY(:ids)"
+        f"UNION SELECT object_entity_id FROM {table} WHERE {kind}_id=ANY(:ids)"
         if kind == "relation"
         else ""
     )
     entity_ids = (
         connection.execute(
             text(f"""WITH RECURSIVE affected(entity_id) AS (
-      (SELECT subject_entity_id FROM {table} WHERE deployment_id=:dep AND {kind}_id=ANY(:ids) {objects})
+      (SELECT subject_entity_id FROM {table} WHERE {kind}_id=ANY(:ids) {objects})
       UNION
       SELECT e.merged_into FROM entities e JOIN affected a USING(entity_id)
-      WHERE e.deployment_id=:dep AND e.merged_into IS NOT NULL
+      WHERE e.merged_into IS NOT NULL
     ) SELECT entity_id FROM affected ORDER BY entity_id"""),
-            {"dep": deployment_id, "ids": list(changed)},
+            {"ids": list(changed)},
         )
         .scalars()
         .all()
@@ -531,13 +507,12 @@ def enqueue_fact_projection_repair(
         connection.execute(
             text("""UPDATE entities SET profile_summary=NULL,embedding=NULL,
           embedding_model=NULL,embedding_input_policy_version=NULL,embedding_text_hash=NULL,
-          updated_at=now() WHERE deployment_id=:dep AND entity_id=:id"""),
-            {"dep": deployment_id, "id": entity_id},
+          updated_at=now() WHERE entity_id=:id"""),
+            {"id": entity_id},
         )
     enqueue_on(
         connection=connection,
         work=EnqueueWork(
-            deployment_id=deployment_id,
             target_kind=target_kind,
             target_id=target_id,
             stage=PipelineStage.LABEL_RELATION,

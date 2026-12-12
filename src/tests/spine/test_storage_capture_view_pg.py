@@ -127,8 +127,8 @@ def _seed_version(*, scope: _Scope, pdf: bool = False) -> _NativeVersion:
             deployment_id = row[0]
         catalog = DocumentCatalog(engine=engine)
         upload = catalog.record_upload(
+            deployment_id=deployment_id,
             record=UploadRecord(
-                deployment_id=deployment_id,
                 doc_id=uuid4(),
                 source_kind="synthetic-storage-capture",
                 source_ref=uuid4().hex,
@@ -231,16 +231,10 @@ def test_original_view_streams_multiple_pages_after_release_without_resampling(
 ) -> None:
     """Post-cut DML changes storage while the pinned original view stays fixed."""
     with capture_scope.connect(role=capture_scope.admin_role) as admin:
-        deployment = admin.execute(
-            "SELECT deployment_id FROM public.deployments"
-        ).fetchone()
-        assert deployment is not None
-        deployment_id = deployment[0]
         admin.execute(
-            "INSERT INTO public.content_objects(deployment_id,content_hash,mime,byte_size,raw_uri) "
-            "SELECT %s,md5('before-'||i::text)||md5('before-'||i::text),'text/plain',0,"
-            "'s3://synthetic-capture-raw/before/'||i::text FROM generate_series(1,1030) i",
-            (deployment_id,),
+            "INSERT INTO public.content_objects(content_hash,mime,byte_size,raw_uri) "
+            "SELECT md5('before-'||i::text)||md5('before-'||i::text),'text/plain',0,"
+            "'s3://synthetic-capture-raw/before/'||i::text FROM generate_series(1,1030) i"
         )
         request = _request(scope=capture_scope)
         with _catalog(scope=capture_scope).open_view(request=request) as view:
@@ -271,10 +265,9 @@ def test_original_view_streams_multiple_pages_after_release_without_resampling(
                 if row.root_relation == "content_objects"
             )
             admin.execute(
-                "INSERT INTO public.content_objects(deployment_id,content_hash,mime,byte_size,raw_uri) "
-                "SELECT %s,md5('after-'||i::text)||md5('after-'||i::text),'text/plain',10,"
-                "'s3://synthetic-capture-raw/after/'||i::text FROM generate_series(1,3000) i",
-                (deployment_id,),
+                "INSERT INTO public.content_objects(content_hash,mime,byte_size,raw_uri) "
+                "SELECT md5('after-'||i::text)||md5('after-'||i::text),'text/plain',10,"
+                "'s3://synthetic-capture-raw/after/'||i::text FROM generate_series(1,3000) i"
             )
             admin.execute("UPDATE public.content_objects SET byte_size=10")
             current_allocation = admin.execute(
@@ -314,9 +307,9 @@ def test_terminal_members_are_original_committed_rows_not_ack_or_sequence_prefix
     late = _seed_version(scope=capture_scope)
     with capture_scope.connect(role=capture_scope.admin_role) as admin:
         admin.execute(
-            "INSERT INTO public.document_representations(representation_id,deployment_id,"
-            "version_id,route,markdown_uri,status) SELECT %s,deployment_id,%s,'fixture',"
-            "'s3://synthetic-capture-artifacts/failed.md','failed' FROM public.deployments",
+            "INSERT INTO public.document_representations(representation_id,"
+            "version_id,route,markdown_uri,status) VALUES(%s,%s,'fixture',"
+            "'s3://synthetic-capture-artifacts/failed.md','failed')",
             (uuid4(), first.version_id),
         )
         succeeded = _terminal(
@@ -497,7 +490,7 @@ def test_past_cut_and_borrowed_transaction_refuse(capture_scope: _Scope) -> None
     assert borrowed.closed
 
 
-@pytest.mark.parametrize("stamp", ["p9_78_0099", "p9_77_0098", "p9_76_0097"])
+@pytest.mark.parametrize("stamp", ["p9_79_0100", "p9_78_0099", "p9_76_0097"])
 def test_reader_refuses_any_other_schema_head(
     capture_scope: _Scope, stamp: str
 ) -> None:

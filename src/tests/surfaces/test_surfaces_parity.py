@@ -55,6 +55,7 @@ from rememberstack.surfaces import OperationMcpServer
 from rememberstack.surfaces import OperationSurface
 from rememberstack.surfaces import QueryEngine
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.surfaces.lineage_seed import seed_entity_mention
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 
@@ -71,7 +72,6 @@ class _NullSearchIndex:
     def search_claims(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         current_only: bool,
@@ -98,7 +98,7 @@ class _NullSearchIndex:
         return {}
 
     def search_facts(
-        self, *, deployment_id: str, vector: tuple[float, ...], k: int, kind: str | None
+        self, *, vector: tuple[float, ...], k: int, kind: str | None
     ) -> P1SearchIds:
         """Never called."""
         return P1SearchIds((), account=_EXHAUSTED_ACCOUNT)
@@ -153,25 +153,24 @@ class _Deployment:
             ):
                 connection.execute(
                     text(
-                        "INSERT INTO entities (entity_id, deployment_id,"
+                        "INSERT INTO entities (entity_id,"
                         " canonical_name, normalized_name)"
-                        " VALUES (:e, :d, :n, lower(:n))"
+                        " VALUES (:e, :n, lower(:n))"
                     ),
-                    {"e": entity_id, "d": _DEPLOYMENT_ID, "t": kind, "n": name},
+                    {"e": entity_id, "t": kind, "n": name},
                 )
                 connection.execute(
                     text(
-                        "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                        "INSERT INTO aliases (alias_id, entity_id,"
                         " alias_text, normalized_lemma, provenance) VALUES"
-                        " (:alias, :d, :e, :n, lower(:n), 'llm_canonical')"
+                        " (:alias, :e, :n, lower(:n), 'llm_canonical')"
                     ),
-                    {"alias": uuid4(), "d": _DEPLOYMENT_ID, "e": entity_id, "n": name},
+                    {"alias": uuid4(), "e": entity_id, "n": name},
                 )
             # resolve_entity reads memory_v1.entities_current; membership needs
             # a mention on a live chunk, not only the bare entities row.
             lineage = seed_live_document_lineage(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 label="surface-parity",
                 title="Surface parity",
                 source_ref="surface-parity",
@@ -179,7 +178,6 @@ class _Deployment:
             for entity_id, name in ((self.alice, "Alice"), (acme, "Acme")):
                 seed_entity_mention(
                     connection=connection,
-                    deployment_id=_DEPLOYMENT_ID,
                     entity_id=entity_id,
                     doc_id=lineage.doc_id,
                     chunk_id=lineage.chunk_id,
@@ -188,16 +186,16 @@ class _Deployment:
                 )
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id,"
                     " normalizer_version, fact_label, evidence_count, valid_from,"
-                    " ingested_at) VALUES (:r, :d, :s, 'works_for', :o, 'toy',"
+                    " ingested_at) VALUES (:r, :s, 'works_for', :o, 'toy',"
                     " 'Alice works for Acme.', 2, NULL, now())"
                 ),
-                {"r": uuid4(), "d": _DEPLOYMENT_ID, "s": self.alice, "o": acme},
+                {"r": uuid4(), "s": self.alice, "o": acme},
             )
         self.registry = AssuredOperationRegistry(engine=engine)
-        seed_canonical_operations(registry=self.registry, deployment_id=_DEPLOYMENT_ID)
+        seed_canonical_operations(registry=self.registry)
         query_engine = QueryEngine(
             engine=engine,
             search_index=_NullSearchIndex(),
@@ -220,7 +218,7 @@ class _Deployment:
 def deployment(database_engine: Engine) -> _Deployment:
     """A fresh seeded deployment per proof."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -256,8 +254,7 @@ def test_the_tool_list_is_the_registry(deployment: _Deployment) -> None:
     write tools lead the list — covered in test_mcp_write_tools.
     """
     registry_names = {
-        operation.name.value
-        for operation in deployment.registry.active(deployment_id=_DEPLOYMENT_ID)
+        operation.name.value for operation in deployment.registry.active()
     }
     tools = cast("list[dict[str, Any]]", deployment.mcp.list_tools()["tools"])
     mcp_names = {tool["name"] for tool in tools}
@@ -565,8 +562,7 @@ def test_a_custom_version_cannot_replace_an_assured_operation(
     """The closed operation namespace serves only the canonical version."""
     with pytest.raises(AssuredOperationLintError, match="canonical version 1"):
         deployment.registry.register(
-            deployment_id=_DEPLOYMENT_ID,
-            operation=CANONICAL_OPERATIONS[0].model_copy(update={"version": 2}),
+            operation=CANONICAL_OPERATIONS[0].model_copy(update={"version": 2})
         )
     names = [descriptor.name for descriptor in deployment.surface.descriptors()]
     assert names.count("resolve_entity") == 1

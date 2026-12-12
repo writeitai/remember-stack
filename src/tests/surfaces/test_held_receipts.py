@@ -5,7 +5,6 @@ from contextvars import copy_context
 from decimal import Decimal
 from typing import cast
 from unittest.mock import MagicMock
-from uuid import uuid4
 
 import pytest
 from sqlalchemy.engine import Engine
@@ -19,15 +18,13 @@ from rememberstack.spine.surface_cost import SurfaceCostKind
 from rememberstack.spine.surface_cost import SurfaceCostOutcome
 from rememberstack.spine.surface_cost import SurfaceCostUnrecordedError
 
-_DEPLOYMENT = uuid4()
-
 
 class _Recorder(SqlSurfaceCostRecorder):
     """Record ``persist`` calls instead of writing them."""
 
     def __init__(self, *, fail: set[int] | None = None) -> None:
-        """Bind to a deployment without a database."""
-        super().__init__(engine=cast(Engine, MagicMock()), deployment_id=_DEPLOYMENT)
+        """Bind without a database."""
+        super().__init__(engine=cast(Engine, MagicMock()))
         self.persisted: list[int] = []
         self._fail = fail or set()
 
@@ -51,7 +48,6 @@ def _record(recorder: SqlSurfaceCostRecorder) -> None:
         ),
         outcome=SurfaceCostOutcome.OK,
         call_site=SurfaceCallSite.SEARCH_CLAIMS,
-        deployment_id=_DEPLOYMENT,
     )
 
 

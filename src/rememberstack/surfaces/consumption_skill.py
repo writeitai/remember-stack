@@ -49,9 +49,7 @@ class ConsumptionSkillSurface:
                 output_grain=operation.output_grain,
                 answer_intent=operation.answer_intent,
             )
-            for operation in _latest_operations(
-                operations=self._operations.active(deployment_id=self._deployment_id)
-            )
+            for operation in _latest_operations(operations=self._operations.active())
         )
         return render_consumption_skill(
             context=ConsumptionSkillContext(

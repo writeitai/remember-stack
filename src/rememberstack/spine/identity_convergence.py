@@ -293,21 +293,18 @@ def request_identity_checks_on(
     backoff and releases a parked one; with ``keep_existing`` an existing
     request is left as it is (the identity job queueing a stale candidate,
     §4.2), and no slot is enqueued when no request was written. Rows are written in ``entity_id`` order, so concurrent writers
-    lock them in one global order.
+    lock them in one global order. ``deployment_id`` only derives the slot's
+    target id (:func:`identity_slot_target`).
     """
     ids = sorted(set(entity_ids), key=lambda value: value.int)
     if not ids:
         return
     if keep_existing:
-        written = connection.execute(
-            _INSERT_REQUESTS, {"deployment_id": deployment_id, "entity_ids": ids}
-        ).rowcount
+        written = connection.execute(_INSERT_REQUESTS, {"entity_ids": ids}).rowcount
         if written == 0:
             return  # every request existed and keeps its own schedule
     else:
-        connection.execute(
-            _UPSERT_REQUESTS, {"deployment_id": deployment_id, "entity_ids": ids}
-        )
+        connection.execute(_UPSERT_REQUESTS, {"entity_ids": ids})
     enqueue_identity_slot_on(
         connection=connection, deployment_id=deployment_id, interval_s=interval_s
     )
@@ -325,6 +322,7 @@ def enqueue_identity_slot_on(
     ``slot`` defaults to the next slot by the database clock,
     ``floor(now / interval_s) + 1``. Every trigger within one interval maps
     to the same row, which the ledger's idempotent insert coalesces.
+    ``deployment_id`` only derives the slot's target id.
     """
     from rememberstack.spine.work_ledger import enqueue_on  # noqa: PLC0415
 
@@ -336,7 +334,6 @@ def enqueue_identity_slot_on(
     enqueue_on(
         connection=connection,
         work=EnqueueWork(
-            deployment_id=deployment_id,
             target_kind=ProcessingTarget.IDENTITY_CONVERGENCE,
             target_id=identity_slot_target(
                 deployment_id=deployment_id, interval_s=interval_s, slot=slot
@@ -352,7 +349,11 @@ def enqueue_identity_slot_on(
 
 
 def identity_slot_target(*, deployment_id: UUID, interval_s: float, slot: int) -> UUID:
-    """The deterministic target id of one cadence slot (§4.1)."""
+    """The deterministic target id of one cadence slot (§4.1).
+
+    The deployment id stays an input (D182) so a slot keeps the id it had
+    before the column left the data rows.
+    """
     return uuid5(
         deployment_id,
         f"identity-convergence:{IDENTITY_CONVERGENCE_VERSION}:{float(interval_s)}:{slot}",
@@ -1086,6 +1087,8 @@ class IdentityConvergence:
     ) -> IdentityRunReport:
         """One run (§4.2): batches, the run-wide merge phase, completion, final check.
 
+        ``deployment_id`` reaches only the cadence slots this run arms and the
+        profile refreshes that queue identity checks (their slot target ids).
         ``ignore_retry_after`` takes backing-off requests too (the operations
         settle does not sleep through backoff); parked requests are never taken.
         ``processing_id`` names the cadence slot a worker runs (§4.1): when an
@@ -1106,7 +1109,7 @@ class IdentityConvergence:
             deadline=started + self._settings.run_budget_s,
             intake_deadline=started + INTAKE_SHARE * self._settings.run_budget_s,
         )
-        yielded = not self._is_target_generation(deployment_id=deployment_id) or (
+        yielded = not self._is_target_generation() or (
             processing_id is not None
             and self._an_older_slot_runs(processing_id=processing_id)
         )
@@ -1117,16 +1120,12 @@ class IdentityConvergence:
                 # request is still waiting (a plain read, nothing is taken)
                 state.report.stopped_early = state.report.stopped_early or bool(
                     self._take_batch(
-                        deployment_id=deployment_id,
-                        taken=state.taken,
-                        ignore_retry_after=ignore_retry_after,
+                        taken=state.taken, ignore_retry_after=ignore_retry_after
                     )
                 )
                 break
             batch = self._take_batch(
-                deployment_id=deployment_id,
-                taken=state.taken,
-                ignore_retry_after=ignore_retry_after,
+                taken=state.taken, ignore_retry_after=ignore_retry_after
             )
             if not batch:
                 break
@@ -1143,20 +1142,18 @@ class IdentityConvergence:
         if state.candidates and self._settings.auto_merge_enabled:
             self._merge_phase(deployment_id=deployment_id, state=state)
         elif state.candidates:
-            self._dry_run(deployment_id=deployment_id, state=state)
-        self._finish_requests(deployment_id=deployment_id, state=state)
+            self._dry_run(state=state)
+        self._finish_requests(state=state)
         self.final_check(deployment_id=deployment_id)
         return state.report
 
-    def _is_target_generation(self, *, deployment_id: UUID) -> bool:
+    def _is_target_generation(self) -> bool:
         """Whether this run's generation is the recorded target (§4.1).
 
         A mismatch, or no target row, is logged once per process at ERROR.
         """
         with self._engine.connect() as connection:
-            target = connection.execute(
-                _SELECT_TARGET_GENERATION, {"deployment_id": deployment_id}
-            ).scalar_one_or_none()
+            target = connection.execute(_SELECT_TARGET_GENERATION).scalar_one_or_none()
         if target == self._generation:
             return True
         if GENERATION_MISMATCH not in _LOGGED_ONCE:
@@ -1171,7 +1168,7 @@ class IdentityConvergence:
         return False
 
     @contextmanager
-    def _generation_write(self, *, deployment_id: UUID) -> Iterator[Connection]:
+    def _generation_write(self) -> Iterator[Connection]:
         """A transaction whose writes stand only for the target generation (§4.1, §12).
 
         READ COMMITTED whatever the engine's default, holding the identity
@@ -1184,15 +1181,13 @@ class IdentityConvergence:
         with self._engine.execution_options(
             isolation_level="READ COMMITTED"
         ).begin() as connection:
-            connection.execute(
-                _LOCK_IDENTITY_SHARED, {"key": f"{deployment_id}:identity-epoch"}
-            )
+            connection.execute(_LOCK_IDENTITY_SHARED, {"key": "identity-epoch"})
             yield connection
 
     # -- batch steps ---------------------------------------------------------
 
     def _take_batch(
-        self, *, deployment_id: UUID, taken: set[UUID], ignore_retry_after: bool
+        self, *, taken: set[UUID], ignore_retry_after: bool
     ) -> list["_Request"]:
         """Take and resolve up to ``batch_entities`` requests (§4.2 steps 1–2).
 
@@ -1205,7 +1200,6 @@ class IdentityConvergence:
             rows = connection.execute(
                 statement,
                 {
-                    "deployment_id": deployment_id,
                     "taken": list(taken),
                     "limit": self._settings.batch_entities,
                     "embedding_model": self._embedding_model,
@@ -1246,7 +1240,7 @@ class IdentityConvergence:
             self._heal(deployment_id=deployment_id, entity_ids=tuple(heal), state=state)
         if not sources:
             return state.outage is not None
-        roots, pairs = self._nominate(deployment_id=deployment_id, sources=sources)
+        roots, pairs = self._nominate(sources=sources)
         # Classify every taken root and every candidate once, up front (§4.2
         # step 2): a root is healthy when its published hash attests the
         # profile input rendered from its current salient facts. Only healthy
@@ -1256,7 +1250,7 @@ class IdentityConvergence:
             | {node for key in pairs for node in key},
             key=lambda value: value.int,
         )
-        salient = self._load_salient(deployment_id=deployment_id, root_ids=involved)
+        salient = self._load_salient(root_ids=involved)
         unattested = frozenset(
             root_id
             for root_id in involved
@@ -1291,7 +1285,6 @@ class IdentityConvergence:
         state.report.pairs_nominated += len(pairs)
         stop = (
             self._decide_pairs(
-                deployment_id=deployment_id,
                 roots=roots,
                 pairs=pairs,
                 unattested=unattested,
@@ -1326,9 +1319,7 @@ class IdentityConvergence:
         # writes; its taken requests back off together (§4.2 end)
         return stop or state.outage is not None
 
-    def _load_salient(
-        self, *, deployment_id: UUID, root_ids: list[UUID]
-    ) -> dict[UUID, Any]:
+    def _load_salient(self, *, root_ids: list[UUID]) -> dict[UUID, Any]:
         """The salient facts of the batch's roots, in one statement."""
         from rememberstack.spine.profile_refresher import (  # noqa: PLC0415
             load_salient_fact_rows_many,
@@ -1339,9 +1330,7 @@ class IdentityConvergence:
         with self._engine.connect() as connection:
             return dict(
                 load_salient_fact_rows_many(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    entity_ids=tuple(root_ids),
+                    connection=connection, entity_ids=tuple(root_ids)
                 )
             )
 
@@ -1366,7 +1355,7 @@ class IdentityConvergence:
             )
 
     def _an_older_slot_runs(self, *, processing_id: UUID) -> bool:
-        """Whether an older cadence slot of the same deployment is running (§4.1)."""
+        """Whether an older cadence slot is running (§4.1)."""
         with self._engine.connect() as connection:
             return bool(
                 connection.execute(
@@ -1465,7 +1454,7 @@ class IdentityConvergence:
         return False
 
     def _nominate(
-        self, *, deployment_id: UUID, sources: Mapping[UUID, frozenset[str]]
+        self, *, sources: Mapping[UUID, frozenset[str]]
     ) -> tuple[dict[UUID, _Root], dict[tuple[UUID, UUID], _Pair]]:
         """Spelling and vector nomination, then the §5 step 3 filter.
 
@@ -1492,8 +1481,7 @@ class IdentityConvergence:
                 )
 
                 for lemma, root_id, similarity in connection.execute(
-                    GATHER_NEIGHBORHOOD_MANY,
-                    {"deployment_id": deployment_id, "lemmas": all_lemmas},
+                    GATHER_NEIGHBORHOOD_MANY, {"lemmas": all_lemmas}
                 ):
                     spelling.setdefault(str(lemma), []).append(
                         (UUID(str(root_id)), float(similarity))
@@ -1510,7 +1498,6 @@ class IdentityConvergence:
                 for source_id, candidate_id, similarity in connection.execute(
                     _VECTOR_NEIGHBOURS,
                     {
-                        "deployment_id": deployment_id,
                         "source_ids": list(sources),
                         "embedding_model": self._embedding_model,
                         "input_policy": ENTITY_INPUT_POLICY,
@@ -1540,7 +1527,6 @@ class IdentityConvergence:
             )
             roots = _load_roots(
                 connection=connection,
-                deployment_id=deployment_id,
                 root_ids=involved,
                 embedding_model=self._embedding_model,
             )
@@ -1551,7 +1537,6 @@ class IdentityConvergence:
             }
             excluded = _excluded_root_pairs(
                 connection=connection,
-                deployment_id=deployment_id,
                 member_root=member_root,
                 pair_different=self._pair_different_arm(),
             )
@@ -1600,7 +1585,6 @@ class IdentityConvergence:
     def _decide_pairs(
         self,
         *,
-        deployment_id: UUID,
         roots: dict[UUID, _Root],
         pairs: dict[tuple[UUID, UUID], _Pair],
         unattested: frozenset[UUID],
@@ -1631,7 +1615,6 @@ class IdentityConvergence:
                 for row in connection.execute(
                     _LOOKUP_VERDICTS,
                     {
-                        "deployment_id": deployment_id,
                         "lows": [key[0] for key in keys],
                         "highs": [key[1] for key in keys],
                     },
@@ -1648,7 +1631,6 @@ class IdentityConvergence:
             # part of the decision state and of the names Jev is shown (§7.1)
             aliases = _load_closure_aliases(
                 connection=connection,
-                deployment_id=deployment_id,
                 roots=roots,
                 root_ids={node for key in keys for node in key},
             )
@@ -1691,10 +1673,7 @@ class IdentityConvergence:
                     to_ask.append(key)
             root_ids = sorted({node for key in (*to_ask, *usable) for node in key})
             sources = _fact_sources(
-                connection=connection,
-                deployment_id=deployment_id,
-                salient=salient,
-                root_ids=root_ids,
+                connection=connection, salient=salient, root_ids=root_ids
             )
             # An archive mark can precede its withdrawal. Even a cached
             # verdict must wait for these sources to leave the salient facts.
@@ -1710,7 +1689,6 @@ class IdentityConvergence:
             states = (
                 self._build_states(
                     connection=connection,
-                    deployment_id=deployment_id,
                     roots=roots,
                     aliases=aliases,
                     salient=salient,
@@ -1774,10 +1752,9 @@ class IdentityConvergence:
             tuple[UUID, UUID], tuple[datetime, str | None, datetime | None]
         ] = {}
         if writes:
-            with self._generation_write(deployment_id=deployment_id) as connection:
+            with self._generation_write() as connection:
                 written = self._apply(
                     connection=connection,
-                    deployment_id=deployment_id,
                     verdicts=writes,
                     roots=roots,
                     fresh=frozenset(asked),
@@ -1871,7 +1848,6 @@ class IdentityConvergence:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         verdicts: list[_Verdict],
         roots: Mapping[UUID, _Root],
         fresh: frozenset[tuple[UUID, UUID]],
@@ -1902,7 +1878,6 @@ class IdentityConvergence:
         rows = connection.execute(
             _APPLY_VERDICTS,
             {
-                "deployment_id": deployment_id,
                 "lows": [v.low for v in ordered],
                 "highs": [v.high for v in ordered],
                 "low_hashes": [v.low_profile_hash for v in ordered],
@@ -2146,7 +2121,6 @@ class IdentityConvergence:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         roots: Mapping[UUID, _Root],
         aliases: Mapping[UUID, tuple[str, ...]],
         salient: Mapping[UUID, Any],
@@ -2166,7 +2140,6 @@ class IdentityConvergence:
         }
         sources = load_claim_sources(
             connection=connection,
-            deployment_id=deployment_id,
             claim_ids=sorted(
                 {claim_id for ids in claims_by_root.values() for claim_id in ids}
             ),
@@ -2297,13 +2270,11 @@ class IdentityConvergence:
             with self._engine.execution_options(
                 isolation_level="READ COMMITTED"
             ).begin() as connection:
-                connection.execute(
-                    LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
-                )
+                connection.execute(LOCK_IDENTITY_EXCLUSIVE, {"key": "identity-epoch"})
                 # the target, stable under the epoch; read before the verdict
                 # row, the table order of §12
                 target = connection.execute(
-                    _SELECT_TARGET_GENERATION, {"deployment_id": deployment_id}
+                    _SELECT_TARGET_GENERATION
                 ).scalar_one_or_none()
                 if target != self._generation:
                     return "skipped"
@@ -2312,14 +2283,12 @@ class IdentityConvergence:
                 rows = {
                     UUID(str(row["entity_id"])): row
                     for row in connection.execute(
-                        LOCK_MERGE_ENTITIES,
-                        {"deployment_id": deployment_id, "entity_ids": list(key)},
+                        LOCK_MERGE_ENTITIES, {"entity_ids": list(key)}
                     ).mappings()
                 }
                 seen = (
                     connection.execute(
-                        _LOCK_PAIR_VERDICT,
-                        {"deployment_id": deployment_id, "low": key[0], "high": key[1]},
+                        _LOCK_PAIR_VERDICT, {"low": key[0], "high": key[1]}
                     )
                     .mappings()
                     .first()
@@ -2337,7 +2306,6 @@ class IdentityConvergence:
                 ):
                     self._record_locked_outcome(
                         connection=connection,
-                        deployment_id=deployment_id,
                         verdict=verdict,
                         outcome=("no_action", None, None),
                     )
@@ -2347,36 +2315,25 @@ class IdentityConvergence:
                 # verdict was collected leaves it unmerged, unreached and
                 # queued, with nothing written
                 salient = dict(
-                    load_salient_fact_rows_many(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        entity_ids=key,
-                    )
+                    load_salient_fact_rows_many(connection=connection, entity_ids=key)
                 )
                 if _awaiting_withdrawal(
                     salient=salient,
                     root_ids=key,
                     sources=_fact_sources(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        salient=salient,
-                        root_ids=key,
+                        connection=connection, salient=salient, root_ids=key
                     ),
                 ):
                     return "skipped"
                 locked = _load_roots(
                     connection=connection,
-                    deployment_id=deployment_id,
                     root_ids=list(key),
                     embedding_model=self._embedding_model,
                 )
                 members = {root: locked[root].members for root in locked}
-                if self._standing_link(
-                    connection=connection, deployment_id=deployment_id, members=members
-                ):
+                if self._standing_link(connection=connection, members=members):
                     self._record_locked_outcome(
                         connection=connection,
-                        deployment_id=deployment_id,
                         verdict=verdict,
                         outcome=("no_action", None, None),
                     )
@@ -2387,7 +2344,6 @@ class IdentityConvergence:
                 absorbed = key[1] if survivor == key[0] else key[0]
                 guard = self._guard(
                     connection=connection,
-                    deployment_id=deployment_id,
                     survivor=locked[survivor],
                     absorbed=locked[absorbed],
                 )
@@ -2399,15 +2355,11 @@ class IdentityConvergence:
                 )
                 if decision[0] == "guard_refused":
                     self._record_locked_outcome(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        verdict=verdict,
-                        outcome=decision,
+                        connection=connection, verdict=verdict, outcome=decision
                     )
                     return "refused"
                 merge_id = apply_merge(
                     connection=connection,
-                    deployment_id=deployment_id,
                     survivor_id=survivor,
                     absorbed_id=absorbed,
                     trigger_lemmas=[],
@@ -2432,7 +2384,6 @@ class IdentityConvergence:
                     },
                     blast_radius=_blast_radii(
                         connection=connection,
-                        deployment_id=deployment_id,
                         member_sets=[[*members[survivor], *members[absorbed]]],
                     )[0],
                     decided_by="auto",
@@ -2440,22 +2391,16 @@ class IdentityConvergence:
                 if merge_id is None:
                     raise _PairSkipped
                 self._record_locked_outcome(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    verdict=verdict,
-                    outcome=decision,
+                    connection=connection, verdict=verdict, outcome=decision
                 )
                 # queue the survivor without arming a slot: this run's final
                 # check arms the next one, so a refresh below whose usage is
                 # missing leaves nothing armed (§7.3, §8.2 step 4)
                 survivor_seq = connection.execute(
-                    _UPSERT_REQUESTS,
-                    {"deployment_id": deployment_id, "entity_ids": [survivor]},
+                    _UPSERT_REQUESTS, {"entity_ids": [survivor]}
                 ).one()[1]
                 targets = profile_refresh_targets(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    entity_ids=(survivor, absorbed),
+                    connection=connection, entity_ids=(survivor, absorbed)
                 )
         except (_PairSkipped, MergeApplicationError):  # error-contract: rolled back
             return "skipped"
@@ -2474,7 +2419,7 @@ class IdentityConvergence:
         )
         return "merged"
 
-    def _dry_run(self, *, deployment_id: UUID, state: _RunState) -> None:
+    def _dry_run(self, *, state: _RunState) -> None:
         """The merge phase with auto-merge off (§8.3): evaluate, record, merge nothing.
 
         Every merge-worthy pair is evaluated on its own, in pair order, with
@@ -2502,17 +2447,16 @@ class IdentityConvergence:
                 state.report.stopped_early = True
                 return
             verdict = state.candidates[key]
-            with self._generation_write(deployment_id=deployment_id) as connection:
+            with self._generation_write() as connection:
                 # the target before the verdict row, the table order of §12
                 target = connection.execute(
-                    _SELECT_TARGET_GENERATION, {"deployment_id": deployment_id}
+                    _SELECT_TARGET_GENERATION
                 ).scalar_one_or_none()
                 if target != self._generation:
                     state.reached.discard(key)
                     continue
                 roots = _load_roots(
                     connection=connection,
-                    deployment_id=deployment_id,
                     root_ids=list(key),
                     embedding_model=self._embedding_model,
                 )
@@ -2531,7 +2475,6 @@ class IdentityConvergence:
                     )
                 elif self._standing_link(
                     connection=connection,
-                    deployment_id=deployment_id,
                     members={root: roots[root].members for root in key},
                 ):
                     decision = ("no_action", None, None)
@@ -2542,7 +2485,6 @@ class IdentityConvergence:
                     absorbed = key[1] if survivor == key[0] else key[0]
                     guard = self._guard(
                         connection=connection,
-                        deployment_id=deployment_id,
                         survivor=roots[survivor],
                         absorbed=roots[absorbed],
                     )
@@ -2554,10 +2496,7 @@ class IdentityConvergence:
                     )
                     reachable = True
                 recorded = self._record_outcome(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    verdict=verdict,
-                    outcome=decision,
+                    connection=connection, verdict=verdict, outcome=decision
                 )
             if recorded and reachable:
                 state.reached.add(key)
@@ -2568,7 +2507,6 @@ class IdentityConvergence:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         verdict: _Verdict,
         outcome: tuple[str, str | None, float | None],
     ) -> bool:
@@ -2583,7 +2521,6 @@ class IdentityConvergence:
             connection.execute(
                 _RECORD_OUTCOME,
                 {
-                    "deployment_id": deployment_id,
                     "low": verdict.low,
                     "high": verdict.high,
                     "outcome": recorded,
@@ -2604,7 +2541,6 @@ class IdentityConvergence:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         verdict: _Verdict,
         outcome: tuple[str, str | None, float | None],
     ) -> None:
@@ -2615,19 +2551,12 @@ class IdentityConvergence:
         transaction read it, and then the whole transaction rolls back.
         """
         if not self._record_outcome(
-            connection=connection,
-            deployment_id=deployment_id,
-            verdict=verdict,
-            outcome=outcome,
+            connection=connection, verdict=verdict, outcome=outcome
         ):
             raise _PairSkipped
 
     def _standing_link(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        members: Mapping[UUID, tuple[UUID, ...]],
+        self, *, connection: Connection, members: Mapping[UUID, tuple[UUID, ...]]
     ) -> bool:
         """A standing explicit or ``supported_different`` cannot-link (§2).
 
@@ -2637,10 +2566,7 @@ class IdentityConvergence:
         member_root = {m: root for root, ms in members.items() for m in ms}
         return bool(
             _excluded_root_pairs(
-                connection=connection,
-                deployment_id=deployment_id,
-                member_root=member_root,
-                pair_different=None,
+                connection=connection, member_root=member_root, pair_different=None
             )
         )
 
@@ -2683,11 +2609,10 @@ class IdentityConvergence:
                 call_key=f"profile:identity_merge:{merge_id}",
             )
         except ProviderAccountingError:  # error-contract: raised later at the worker
-            with self._generation_write(deployment_id=deployment_id) as connection:
+            with self._generation_write() as connection:
                 connection.execute(
                     _PARK_REQUEST,
                     {
-                        "deployment_id": deployment_id,
                         "entity_id": survivor[0],
                         "seq": survivor[1],
                         "code": REFRESH_UNMETERED,
@@ -2716,12 +2641,7 @@ class IdentityConvergence:
             )
 
     def _guard(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        survivor: _Root,
-        absorbed: _Root,
+        self, *, connection: Connection, survivor: _Root, absorbed: _Root
     ) -> _GuardFacts | None:
         """Check the hub guard for other-name pairs, then the closure guard (§8.2).
 
@@ -2736,11 +2656,7 @@ class IdentityConvergence:
                 int(
                     connection.execute(
                         _COUNT_CLOSURE_DOCUMENTS,
-                        {
-                            "deployment_id": deployment_id,
-                            "member_ids": list(root.members),
-                            "limit": cap + 1,
-                        },
+                        {"member_ids": list(root.members), "limit": cap + 1},
                     ).scalar_one()
                 )
                 for root in (survivor, absorbed)
@@ -2772,7 +2688,7 @@ class IdentityConvergence:
 
     # -- completion, backoff, scheduling (§4.2, §4.3, §4.1) -------------------
 
-    def _finish_requests(self, *, deployment_id: UUID, state: _RunState) -> None:
+    def _finish_requests(self, *, state: _RunState) -> None:
         """Complete finished requests and back off failed ones (§4.2, §4.3).
 
         A taken request completes when it needs no check (no longer an
@@ -2799,11 +2715,10 @@ class IdentityConvergence:
                 done.append(entity_id)
         if done:
             done.sort(key=lambda value: value.int)
-            with self._generation_write(deployment_id=deployment_id) as connection:
+            with self._generation_write() as connection:
                 state.report.completed += connection.execute(
                     _COMPLETE_REQUESTS,
                     {
-                        "deployment_id": deployment_id,
                         "entity_ids": done,
                         "seqs": [state.seqs[entity_id] for entity_id in done],
                         "own_generation": self._generation,
@@ -2815,11 +2730,10 @@ class IdentityConvergence:
         if state.failed:
             failed = sorted(state.failed, key=lambda value: value.int)
             state.report.failed += len(failed)
-            with self._generation_write(deployment_id=deployment_id) as connection:
+            with self._generation_write() as connection:
                 parked = connection.execute(
                     _BACK_OFF_REQUESTS,
                     {
-                        "deployment_id": deployment_id,
                         "entity_ids": failed,
                         "seqs": [state.seqs[entity_id] for entity_id in failed],
                         "codes": [state.failed[entity_id] for entity_id in failed],
@@ -2875,11 +2789,7 @@ class IdentityConvergence:
             connection.execution_options(isolation_level="READ COMMITTED")
             with connection.begin():
                 in_flight = bool(connection.execute(_WRITERS_IN_FLIGHT).scalar_one())
-                row = (
-                    connection.execute(_FINAL_CHECK, {"deployment_id": deployment_id})
-                    .mappings()
-                    .one()
-                )
+                row = connection.execute(_FINAL_CHECK).mappings().one()
                 now = row["now"].timestamp()
                 if row["due"] or in_flight:
                     slot = next_slot(now_epoch_s=now, interval_s=interval)
@@ -2903,10 +2813,9 @@ class IdentityConvergence:
 
         A generation write (:meth:`_generation_write`): a process whose
         generation stopped being the target releases nothing (§4.1)."""
-        with self._generation_write(deployment_id=deployment_id) as connection:
+        with self._generation_write() as connection:
             released = connection.execute(
-                _RELEASE_PARKED,
-                {"deployment_id": deployment_id, "own_generation": self._generation},
+                _RELEASE_PARKED, {"own_generation": self._generation}
             ).rowcount
             if released:
                 enqueue_identity_slot_on(
@@ -2916,7 +2825,7 @@ class IdentityConvergence:
                 )
         return released
 
-    def status(self, *, deployment_id: UUID) -> IdentityStatus:
+    def status(self) -> IdentityStatus:
         """What remains, the error codes, the generation and the outcome log (§10).
 
         Read in one REPEATABLE READ snapshot, so the seed marker and the
@@ -2925,11 +2834,7 @@ class IdentityConvergence:
         with self._engine.execution_options(
             isolation_level="REPEATABLE READ"
         ).begin() as connection:
-            return identity_status_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                settings=self._settings,
-            )
+            return identity_status_on(connection=connection, settings=self._settings)
 
 
 class IdentityConvergenceHeldError(Exception):
@@ -2943,7 +2848,7 @@ class IdentityConvergenceHeldError(Exception):
         )
 
 
-def identity_convergence_held(*, engine: Engine, deployment_id: UUID) -> bool:
+def identity_convergence_held(*, engine: Engine) -> bool:
     """Whether the stored facts-layer configuration holds identity convergence.
 
     The same check the work ledger applies before claiming a
@@ -2954,9 +2859,7 @@ def identity_convergence_held(*, engine: Engine, deployment_id: UUID) -> bool:
     )
 
     with engine.connect() as connection:
-        return hold_window_reviews_on(
-            connection=connection, deployment_id=deployment_id
-        )
+        return hold_window_reviews_on(connection=connection)
 
 
 @dataclass(frozen=True)
@@ -3017,7 +2920,7 @@ def converge_identities(
     operations command does.
     """
     total = IdentityRunReport()
-    status = convergence.status(deployment_id=deployment_id)
+    status = convergence.status()
     if not status.generation_matches:
         return IdentitySettleResult(
             report=total,
@@ -3035,7 +2938,7 @@ def converge_identities(
             deployment_id=deployment_id, meter=meter, ignore_retry_after=True
         )
         total.add(run)
-        status = convergence.status(deployment_id=deployment_id)
+        status = convergence.status()
         stopped: str | None = None
         if not status.generation_matches:
             stopped = "generation_mismatch"
@@ -3065,10 +2968,7 @@ def converge_identities(
 
 
 def identity_status_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    settings: IdentityConvergenceSettings,
+    *, connection: Connection, settings: IdentityConvergenceSettings
 ) -> IdentityStatus:
     """Read the §10 status on one connection (``inspect`` and the settle report).
 
@@ -3081,16 +2981,12 @@ def identity_status_on(
     seed marked complete was committed after its last page, so the counts read
     after it include every request the seed queued.
     """
-    parameters = {"deployment_id": deployment_id}
-    target = (
-        connection.execute(_SELECT_TARGET_GENERATION_ROW, parameters).mappings().first()
-    )
-    requests = connection.execute(_REQUEST_COUNTS, parameters).mappings().one()
+    target = connection.execute(_SELECT_TARGET_GENERATION_ROW).mappings().first()
+    requests = connection.execute(_REQUEST_COUNTS).mappings().one()
     refusals = {"hub": 0, "closure": 0}
     for guard_kind, count in connection.execute(
         CURRENT_GUARD_REFUSALS_BY_GUARD,
         {
-            **parameters,
             "merge_threshold": settings.merge_threshold,
             "same_name_merge_threshold": settings.same_name_merge_threshold,
             "guarded_merge_accept": settings.guarded_merge_accept,
@@ -3101,7 +2997,7 @@ def identity_status_on(
     ):
         refusals[str(guard_kind)] = int(count)
     outcomes: dict[str, int] = dict.fromkeys(OUTCOMES, 0)
-    for outcome, count in connection.execute(_OUTCOME_COUNTS, parameters):
+    for outcome, count in connection.execute(_OUTCOME_COUNTS):
         outcomes[str(outcome)] = int(count)
     return IdentityStatus(
         requests=int(requests["requests"]),
@@ -3112,7 +3008,7 @@ def identity_status_on(
         },
         error_codes={
             str(code): int(count)
-            for code, count in connection.execute(_REQUEST_ERROR_CODES, parameters)
+            for code, count in connection.execute(_REQUEST_ERROR_CODES)
         },
         generation=IdentityGenerationStatus(
             target=None if target is None else str(target["generation"]),
@@ -3153,23 +3049,16 @@ def prepare_identity_convergence(
        then mark the seed complete. An interrupted seed runs again.
     """
     generation = settings.generation()
-    parameters = {"deployment_id": deployment_id}
     with engine.begin() as connection:
-        connection.execute(
-            _RETIRE_IDENTITY_REVIEW_ITEMS, {**parameters, "note": RETIRED_REVIEW_NOTE}
-        )
+        connection.execute(_RETIRE_IDENTITY_REVIEW_ITEMS, {"note": RETIRED_REVIEW_NOTE})
     with engine.begin() as connection:
-        if connection.execute(_UNPARKED_WORK_EXISTS, parameters).scalar_one():
+        if connection.execute(_UNPARKED_WORK_EXISTS).scalar_one():
             enqueue_identity_slot_on(
                 connection=connection,
                 deployment_id=deployment_id,
                 interval_s=settings.interval_s,
             )
-        target = (
-            connection.execute(_SELECT_TARGET_GENERATION_ROW, parameters)
-            .mappings()
-            .first()
-        )
+        target = connection.execute(_SELECT_TARGET_GENERATION_ROW).mappings().first()
     if (
         target is not None
         and target["generation"] == generation
@@ -3184,23 +3073,19 @@ def prepare_identity_convergence(
     with engine.execution_options(
         isolation_level="READ COMMITTED"
     ).begin() as connection:
-        connection.execute(
-            LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
-        )
-        connection.execute(
-            _RECORD_TARGET_GENERATION, {**parameters, "generation": generation}
-        )
+        connection.execute(LOCK_IDENTITY_EXCLUSIVE, {"key": "identity-epoch"})
+        connection.execute(_RECORD_TARGET_GENERATION, {"generation": generation})
     after: UUID | None = None
     while True:
         with engine.begin() as connection:
             page = [
                 UUID(str(entity_id))
                 for entity_id in connection.execute(
-                    _SEED_PAGE, {**parameters, "after": after, "limit": SEED_PAGE_SIZE}
+                    _SEED_PAGE, {"after": after, "limit": SEED_PAGE_SIZE}
                 ).scalars()
             ]
             if page:
-                connection.execute(_UPSERT_REQUESTS, {**parameters, "entity_ids": page})
+                connection.execute(_UPSERT_REQUESTS, {"entity_ids": page})
         if len(page) < SEED_PAGE_SIZE:
             break
         after = page[-1]
@@ -3210,7 +3095,7 @@ def prepare_identity_convergence(
             deployment_id=deployment_id,
             interval_s=settings.interval_s,
         )
-        connection.execute(_MARK_SEEDED, {**parameters, "generation": generation})
+        connection.execute(_MARK_SEEDED, {"generation": generation})
 
 
 # --- helpers -----------------------------------------------------------------
@@ -3240,11 +3125,7 @@ def _clip(value: str, limit: int) -> str:
 
 
 def _load_closure_aliases(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    roots: Mapping[UUID, "_Root"],
-    root_ids: Iterable[UUID],
+    *, connection: Connection, roots: Mapping[UUID, "_Root"], root_ids: Iterable[UUID]
 ) -> dict[UUID, tuple[str, ...]]:
     """Each root's closure alias spellings, distinct, oldest first (one statement)."""
     member_root = {
@@ -3256,19 +3137,14 @@ def _load_closure_aliases(
     if not member_root:
         return {}
     for entity_id, alias_text in connection.execute(
-        _SELECT_CLOSURE_ALIASES,
-        {"deployment_id": deployment_id, "member_ids": list(member_root)},
+        _SELECT_CLOSURE_ALIASES, {"member_ids": list(member_root)}
     ):
         found[member_root[UUID(str(entity_id))]][str(alias_text)] = None
     return {root_id: tuple(spellings) for root_id, spellings in found.items()}
 
 
 def _fact_sources(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    salient: Mapping[UUID, Any],
-    root_ids: Iterable[UUID],
+    *, connection: Connection, salient: Mapping[UUID, Any], root_ids: Iterable[UUID]
 ) -> dict[tuple[str, UUID], UUID]:
     """Each salient fact's illustrative source claim, by ``(kind, fact_id)`` (§7.1).
 
@@ -3285,7 +3161,6 @@ def _fact_sources(
     rows = connection.execute(
         _SELECT_FACT_SOURCES,
         {
-            "deployment_id": deployment_id,
             "kinds": [kind for kind, _ in facts],
             "fact_ids": [fact_id for _, fact_id in facts],
         },
@@ -3364,17 +3239,12 @@ def _swap_state(state: Mapping[str, object]) -> dict[str, object]:
 
 
 def _load_roots(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    root_ids: list[UUID],
-    embedding_model: str,
+    *, connection: Connection, root_ids: list[UUID], embedding_model: str
 ) -> dict[UUID, _Root]:
     """Active roots with their closures."""
     rows = connection.execute(
         _SELECT_ROOTS_WITH_MEMBERS,
         {
-            "deployment_id": deployment_id,
             "root_ids": root_ids,
             "embedding_model": embedding_model,
             "input_policy": ENTITY_INPUT_POLICY,
@@ -3405,7 +3275,6 @@ def _load_roots(
 def _excluded_root_pairs(
     *,
     connection: Connection,
-    deployment_id: UUID,
     member_root: Mapping[UUID, UUID],
     pair_different: Mapping[str, object] | None,
 ) -> set[tuple[UUID, UUID]]:
@@ -3420,10 +3289,7 @@ def _excluded_root_pairs(
     """
     if not member_root:
         return set()
-    parameters: dict[str, object] = {
-        "deployment_id": deployment_id,
-        "member_ids": list(member_root),
-    }
+    parameters: dict[str, object] = {"member_ids": list(member_root)}
     if pair_different is None:
         statement = _SELECT_STANDING_EXCLUSIONS
     else:
@@ -3478,17 +3344,14 @@ def _stored_answer(*, row: RowMapping) -> PairAnswer:
     )
 
 
-def _blast_radii(
-    *, connection: Connection, deployment_id: UUID, member_sets: list[list[UUID]]
-) -> list[int]:
+def _blast_radii(*, connection: Connection, member_sets: list[list[UUID]]) -> list[int]:
     """The D24 blast radius of each member set, in one statement."""
     from rememberstack.spine.identity_merges import BLAST_RADIUS_MANY  # noqa: PLC0415
 
     radii = {
         int(number): int(radius)
         for number, radius in connection.execute(
-            BLAST_RADIUS_MANY,
-            {"deployment_id": deployment_id, **_member_set_arrays(member_sets)},
+            BLAST_RADIUS_MANY, _member_set_arrays(member_sets)
         )
     }
     return [radii.get(number, 0) for number in range(1, len(member_sets) + 1)]
@@ -3513,8 +3376,7 @@ _AN_OLDER_SLOT_RUNS = text(
       SELECT 1
       FROM processing_state mine
       JOIN processing_state other
-        ON other.deployment_id = mine.deployment_id
-       AND other.stage = mine.stage
+        ON other.stage = mine.stage
        AND other.processing_id <> mine.processing_id
       WHERE mine.processing_id = :processing_id
         AND other.status = 'running'
@@ -3524,15 +3386,15 @@ _AN_OLDER_SLOT_RUNS = text(
     )
     """
 )
-"""A claimed, live attempt of an earlier slot of this deployment's stage (§4.1)."""
+"""A claimed, live attempt of an earlier slot of the same stage (§4.1)."""
 
 _UPSERT_REQUESTS = text(
     """
-    INSERT INTO identity_check_requests (deployment_id, entity_id)
-    SELECT :deployment_id, ids.entity_id
+    INSERT INTO identity_check_requests (entity_id)
+    SELECT ids.entity_id
     FROM unnest(CAST(:entity_ids AS uuid[])) AS ids(entity_id)
     ORDER BY ids.entity_id
-    ON CONFLICT (deployment_id, entity_id) DO UPDATE
+    ON CONFLICT (entity_id) DO UPDATE
       SET request_seq = nextval('identity_check_request_seq'),
           failed_attempts = 0, last_error_code = NULL, outage_backoffs = 0,
           retry_after = now(), parked_at = NULL
@@ -3545,11 +3407,11 @@ Returns each queued entity's new ``request_seq``."""
 
 _INSERT_REQUESTS = text(
     """
-    INSERT INTO identity_check_requests (deployment_id, entity_id)
-    SELECT :deployment_id, ids.entity_id
+    INSERT INTO identity_check_requests (entity_id)
+    SELECT ids.entity_id
     FROM unnest(CAST(:entity_ids AS uuid[])) AS ids(entity_id)
     ORDER BY ids.entity_id
-    ON CONFLICT (deployment_id, entity_id) DO NOTHING
+    ON CONFLICT (entity_id) DO NOTHING
     """
 )
 """Coalescing request insert: an existing request keeps its state."""
@@ -3558,8 +3420,7 @@ _TAKE_AND_RESOLVE_SQL = """
     WITH RECURSIVE taken AS MATERIALIZED (
       SELECT entity_id, request_seq, requested_at
       FROM identity_check_requests
-      WHERE deployment_id = :deployment_id
-        AND parked_at IS NULL
+      WHERE parked_at IS NULL
         {due}
         AND NOT entity_id = ANY(CAST(:taken AS uuid[]))
       ORDER BY requested_at, entity_id
@@ -3577,8 +3438,7 @@ _TAKE_AND_RESOLVE_SQL = """
              ) AS profiled
       FROM taken
       LEFT JOIN entities entity
-        ON entity.deployment_id = :deployment_id
-       AND entity.entity_id = taken.entity_id
+        ON entity.entity_id = taken.entity_id
     ), members(root_id, entity_id, path) AS (
       SELECT entity_id, entity_id, ARRAY[entity_id]
       FROM requested
@@ -3587,8 +3447,7 @@ _TAKE_AND_RESOLVE_SQL = """
       SELECT members.root_id, child.entity_id, members.path || child.entity_id
       FROM members
       JOIN entities child
-        ON child.deployment_id = :deployment_id
-       AND child.merged_into = members.entity_id
+        ON child.merged_into = members.entity_id
        AND child.status = 'merged'
       WHERE NOT child.entity_id = ANY(members.path)
     )
@@ -3601,9 +3460,7 @@ _TAKE_AND_RESOLVE_SQL = """
            ) AS lemmas
     FROM requested
     LEFT JOIN members ON members.root_id = requested.entity_id
-    LEFT JOIN aliases
-      ON aliases.deployment_id = :deployment_id
-     AND aliases.entity_id = members.entity_id
+    LEFT JOIN aliases ON aliases.entity_id = members.entity_id
     GROUP BY requested.entity_id, requested.request_seq, requested.requested_at,
              requested.status, requested.profiled
     ORDER BY requested.requested_at, requested.entity_id
@@ -3632,15 +3489,13 @@ _VECTOR_NEIGHBOURS = text(
       SELECT candidate.entity_id,
              1.0 - (candidate.embedding <=> source.embedding) AS similarity
       FROM entities candidate
-      WHERE candidate.deployment_id = :deployment_id
-        AND candidate.status = 'active'
+      WHERE candidate.status = 'active'
         AND candidate.embedding_model = :embedding_model
         AND candidate.embedding_input_policy_version = :input_policy
       ORDER BY candidate.embedding <=> source.embedding
       LIMIT :limit
     ) AS neighbour
-    WHERE source.deployment_id = :deployment_id
-      AND source.entity_id = ANY(CAST(:source_ids AS uuid[]))
+    WHERE source.entity_id = ANY(CAST(:source_ids AS uuid[]))
       AND source.embedding IS NOT NULL
       AND neighbour.entity_id <> source.entity_id
       AND neighbour.similarity >= :floor
@@ -3658,15 +3513,13 @@ _ROOTS_WITH_MEMBERS_SQL = """
       SELECT root.entity_id, root.entity_id, ARRAY[root.entity_id]
       FROM unnest(CAST(:root_ids AS uuid[])) AS requested(entity_id)
       JOIN entities root
-        ON root.deployment_id = :deployment_id
-       AND root.entity_id = requested.entity_id
+        ON root.entity_id = requested.entity_id
        AND root.status = 'active'
       UNION ALL
       SELECT members.root_id, child.entity_id, members.path || child.entity_id
       FROM members
       JOIN entities child
-        ON child.deployment_id = :deployment_id
-       AND child.merged_into = members.entity_id
+        ON child.merged_into = members.entity_id
        AND child.status = 'merged'
       WHERE NOT child.entity_id = ANY(members.path)
     )
@@ -3679,9 +3532,7 @@ _ROOTS_WITH_MEMBERS_SQL = """
             AND root.embedding_model = :embedding_model
             AND root.embedding_input_policy_version = :input_policy) AS profiled
     FROM members
-    JOIN entities root
-      ON root.deployment_id = :deployment_id
-     AND root.entity_id = members.root_id
+    JOIN entities root ON root.entity_id = members.root_id
 """
 
 _SELECT_ROOTS_WITH_MEMBERS = text(_ROOTS_WITH_MEMBERS_SQL)
@@ -3689,8 +3540,7 @@ _SELECT_ROOTS_WITH_MEMBERS = text(_ROOTS_WITH_MEMBERS_SQL)
 _STANDING_EXCLUSIONS_SQL = """
     SELECT x.entity_id_low, x.entity_id_high
     FROM resolution_exclusions x
-    WHERE x.deployment_id = :deployment_id
-      AND x.entity_id_low = ANY(CAST(:member_ids AS uuid[]))
+    WHERE x.entity_id_low = ANY(CAST(:member_ids AS uuid[]))
       AND x.entity_id_high = ANY(CAST(:member_ids AS uuid[]))
       AND x.is_effective
       AND (x.basis IN ('human', 'supported_different'){pair_different_arm})
@@ -3709,17 +3559,14 @@ _SELECT_NOMINATION_EXCLUSIONS = text(
                  SELECT 1
                  FROM identity_pair_verdicts v
                  JOIN entities low_entity
-                   ON low_entity.deployment_id = v.deployment_id
-                  AND low_entity.entity_id = v.entity_id_low
+                   ON low_entity.entity_id = v.entity_id_low
                   AND low_entity.status = 'active'
                   AND low_entity.embedding_text_hash = v.low_profile_hash
                  JOIN entities high_entity
-                   ON high_entity.deployment_id = v.deployment_id
-                  AND high_entity.entity_id = v.entity_id_high
+                   ON high_entity.entity_id = v.entity_id_high
                   AND high_entity.status = 'active'
                   AND high_entity.embedding_text_hash = v.high_profile_hash
-                 WHERE v.deployment_id = x.deployment_id
-                   AND v.entity_id_low = x.entity_id_low
+                 WHERE v.entity_id_low = x.entity_id_low
                    AND v.entity_id_high = x.entity_id_high
                    AND v.choice = 'different'
                    AND v.p_different >= :different_threshold
@@ -3737,8 +3584,7 @@ _LOOKUP_VERDICTS = text(
     SELECT verdict.*
     FROM unnest(CAST(:lows AS uuid[]), CAST(:highs AS uuid[])) AS pair(low, high)
     JOIN identity_pair_verdicts verdict
-      ON verdict.deployment_id = :deployment_id
-     AND verdict.entity_id_low = pair.low
+      ON verdict.entity_id_low = pair.low
      AND verdict.entity_id_high = pair.high
     """
 )
@@ -3747,8 +3593,7 @@ _SELECT_CLOSURE_ALIASES = text(
     """
     SELECT entity_id, alias_text
     FROM aliases
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:member_ids AS uuid[]))
+    WHERE entity_id = ANY(CAST(:member_ids AS uuid[]))
     ORDER BY first_seen, alias_text, alias_id
     """
 )
@@ -3802,8 +3647,7 @@ _APPLY_VERDICTS = text(
       -- apply identity pair verdicts: both roots of every pair, in id order
       SELECT root.entity_id, root.status, root.embedding_text_hash
       FROM entities root
-      WHERE root.deployment_id = :deployment_id
-        AND root.entity_id = ANY(
+      WHERE root.entity_id = ANY(
           ARRAY(SELECT low FROM input UNION SELECT high FROM input)
         )
       ORDER BY root.entity_id
@@ -3821,15 +3665,14 @@ _APPLY_VERDICTS = text(
        AND high_root.embedding_text_hash = input.high_hash
       WHERE EXISTS (              -- only a run of the recorded target generation
         SELECT 1 FROM identity_convergence_generations g
-        WHERE g.deployment_id = :deployment_id AND g.generation = :own_generation)
+        WHERE g.generation = :own_generation)
     ), held AS MATERIALIZED (
       -- the kept pairs' existing verdict rows, locked in pair order first
       SELECT verdict.entity_id_low AS low, verdict.entity_id_high AS high,
              verdict.decided_at
       FROM identity_pair_verdicts verdict
       JOIN kept
-        ON verdict.deployment_id = :deployment_id
-       AND verdict.entity_id_low = kept.low
+        ON verdict.entity_id_low = kept.low
        AND verdict.entity_id_high = kept.high
       ORDER BY verdict.entity_id_low, verdict.entity_id_high
       FOR UPDATE OF verdict
@@ -3842,13 +3685,13 @@ _APPLY_VERDICTS = text(
       -- replacing the row seen at lookup while that row is the one held; a
       -- row erased since (forget) is never replaced by a new one
       INSERT INTO identity_pair_verdicts (
-        deployment_id, entity_id_low, entity_id_high, low_profile_hash,
+        entity_id_low, entity_id_high, low_profile_hash,
         high_profile_hash, model, served_model, question_version,
         state_fingerprint, state_hash, choice, p_same, p_different,
         p_insufficient, confidence, orders_asked, nominated_by, decided_at,
         outcome, guard_kind, guard_bar, outcome_at
       )
-      SELECT :deployment_id, ready.low, ready.high, ready.low_hash, ready.high_hash,
+      SELECT ready.low, ready.high, ready.low_hash, ready.high_hash,
              :model, ready.served_model, :question_version, :state_fingerprint,
              ready.state_hash, ready.choice, ready.p_same, ready.p_different,
              ready.p_insufficient, ready.confidence, ready.orders_asked,
@@ -3859,7 +3702,7 @@ _APPLY_VERDICTS = text(
       WHERE ready.fresh
         AND ready.held_at IS NOT DISTINCT FROM ready.observed
       ORDER BY ready.low, ready.high
-      ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
+      ON CONFLICT (entity_id_low, entity_id_high) DO UPDATE SET
         low_profile_hash = EXCLUDED.low_profile_hash,
         high_profile_hash = EXCLUDED.high_profile_hash,
         model = EXCLUDED.model,
@@ -3904,7 +3747,6 @@ _APPLY_VERDICTS = text(
       FROM ready
       WHERE NOT ready.fresh
         AND ready.held_at = ready.observed
-        AND verdict.deployment_id = :deployment_id
         AND verdict.entity_id_low = ready.low
         AND verdict.entity_id_high = ready.high
       RETURNING verdict.entity_id_low AS low, verdict.entity_id_high AS high,
@@ -3921,15 +3763,14 @@ _APPLY_VERDICTS = text(
       JOIN written ON written.low = kept.low AND written.high = kept.high
     ), links AS (
       INSERT INTO resolution_exclusions (
-        deployment_id, entity_id_low, entity_id_high, reason, created_by,
-        basis, is_effective
+        entity_id_low, entity_id_high, reason, created_by, basis, is_effective
       )
-      SELECT :deployment_id, applied.low, applied.high, applied.reason, 'auto',
+      SELECT applied.low, applied.high, applied.reason, 'auto',
              'pair_different', true
       FROM applied
       WHERE applied.reason IS NOT NULL
       ORDER BY applied.low, applied.high
-      ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
+      ON CONFLICT (entity_id_low, entity_id_high) DO UPDATE SET
         reason = EXCLUDED.reason,
         created_by = EXCLUDED.created_by,
         basis = EXCLUDED.basis,
@@ -3982,8 +3823,7 @@ _LOCK_PAIR_VERDICT = text(
     """
     SELECT decided_at, state_hash, outcome, outcome_at
     FROM identity_pair_verdicts
-    WHERE deployment_id = :deployment_id
-      AND entity_id_low = :low
+    WHERE entity_id_low = :low
       AND entity_id_high = :high
     FOR UPDATE
     """
@@ -3997,8 +3837,7 @@ _RECORD_OUTCOME = text(
         guard_kind = CAST(:guard_kind AS text),
         guard_bar = CAST(:guard_bar AS double precision),
         outcome_at = now()
-    WHERE deployment_id = :deployment_id
-      AND entity_id_low = :low
+    WHERE entity_id_low = :low
       AND entity_id_high = :high
       AND decided_at = :decided_at
       AND state_hash = :state_hash
@@ -4006,7 +3845,7 @@ _RECORD_OUTCOME = text(
       AND outcome_at IS NOT DISTINCT FROM CAST(:seen_outcome_at AS timestamptz)
       AND EXISTS (
         SELECT 1 FROM identity_convergence_generations g
-        WHERE g.deployment_id = :deployment_id AND g.generation = :generation)
+        WHERE g.generation = :generation)
     """
 )
 """Every outcome write of the merge phase and the dry run (§8.2 step 2, §8.3).
@@ -4024,17 +3863,11 @@ _LOCK_IDENTITY_SHARED = text(
 """The identity epoch held shared by every generation-checked write (§4.1, §12)."""
 
 _SELECT_TARGET_GENERATION = text(
-    """
-    SELECT generation FROM identity_convergence_generations
-    WHERE deployment_id = :deployment_id
-    """
+    "SELECT generation FROM identity_convergence_generations"
 )
 
 _SELECT_TARGET_GENERATION_ROW = text(
-    """
-    SELECT generation, seeded_at FROM identity_convergence_generations
-    WHERE deployment_id = :deployment_id
-    """
+    "SELECT generation, seeded_at FROM identity_convergence_generations"
 )
 
 
@@ -4047,8 +3880,7 @@ _COUNT_CLOSURE_DOCUMENTS = text(
       CROSS JOIN LATERAL (
         SELECT DISTINCT binding.doc_id
         FROM document_entity_bindings binding
-        WHERE binding.deployment_id = :deployment_id
-          AND binding.entity_id = member.entity_id
+        WHERE binding.entity_id = member.entity_id
         ORDER BY binding.doc_id
         LIMIT :limit
       ) AS per_member
@@ -4071,10 +3903,9 @@ _COMPLETE_REQUESTS = text(
       JOIN unnest(CAST(:entity_ids AS uuid[]), CAST(:seqs AS bigint[]))
            AS done(entity_id, seq)
         ON r.entity_id = done.entity_id AND r.request_seq = done.seq
-      WHERE r.deployment_id = :deployment_id
-        AND EXISTS (              -- only a run of the recorded target generation
+      WHERE EXISTS (              -- only a run of the recorded target generation
           SELECT 1 FROM identity_convergence_generations g
-          WHERE g.deployment_id = :deployment_id AND g.generation = :own_generation)
+          WHERE g.generation = :own_generation)
       ORDER BY r.entity_id
       FOR UPDATE OF r
     )
@@ -4097,11 +3928,10 @@ _BACK_OFF_REQUESTS = text(
         CAST(:counted AS boolean[])
       ) AS failed(entity_id, seq, code, counted)
         ON r.entity_id = failed.entity_id AND r.request_seq = failed.seq
-      WHERE r.deployment_id = :deployment_id
-        AND r.parked_at IS NULL
+      WHERE r.parked_at IS NULL
         AND EXISTS (              -- only a run of the recorded target generation
           SELECT 1 FROM identity_convergence_generations g
-          WHERE g.deployment_id = :deployment_id AND g.generation = :own_generation)
+          WHERE g.generation = :own_generation)
       ORDER BY r.entity_id
       FOR UPDATE OF r
     ), updated AS (
@@ -4152,13 +3982,12 @@ _PARK_REQUEST = text(
     """
     UPDATE identity_check_requests r
     SET parked_at = now(), last_error_code = :code
-    WHERE r.deployment_id = :deployment_id
-      AND r.entity_id = :entity_id
+    WHERE r.entity_id = :entity_id
       AND r.request_seq = :seq
       AND r.parked_at IS NULL
       AND EXISTS (              -- only a run of the recorded target generation
         SELECT 1 FROM identity_convergence_generations g
-        WHERE g.deployment_id = :deployment_id AND g.generation = :own_generation)
+        WHERE g.generation = :own_generation)
     """
 )
 """Park one request at the sequence read (§7.3); a newer request stays due."""
@@ -4168,11 +3997,10 @@ _RELEASE_PARKED = text(
     WITH locked AS (
       SELECT r.ctid
       FROM identity_check_requests r
-      WHERE r.deployment_id = :deployment_id
-        AND r.parked_at IS NOT NULL
+      WHERE r.parked_at IS NOT NULL
         AND EXISTS (              -- only a process of the recorded target generation
           SELECT 1 FROM identity_convergence_generations g
-          WHERE g.deployment_id = :deployment_id AND g.generation = :own_generation)
+          WHERE g.generation = :own_generation)
       ORDER BY r.entity_id
       FOR UPDATE OF r
     )
@@ -4212,14 +4040,12 @@ _FINAL_CHECK = text(
     SELECT
       EXISTS (
         SELECT 1 FROM identity_check_requests
-        WHERE deployment_id = :deployment_id
-          AND parked_at IS NULL
+        WHERE parked_at IS NULL
           AND retry_after <= now()
       ) AS due,
       (
         SELECT min(retry_after) FROM identity_check_requests
-        WHERE deployment_id = :deployment_id
-          AND parked_at IS NULL
+        WHERE parked_at IS NULL
           AND retry_after > now()
       ) AS backoff_until,
       clock_timestamp() AS now
@@ -4239,7 +4065,6 @@ _REQUEST_COUNTS = text(
                                 AS double precision))
            END AS oldest_age_s
     FROM identity_check_requests
-    WHERE deployment_id = :deployment_id
     """
 )
 """The needs-check set's counters, for ``inspect`` and the settle loop (§10)."""
@@ -4248,8 +4073,7 @@ _REQUEST_ERROR_CODES = text(
     """
     SELECT last_error_code, count(*)
     FROM identity_check_requests
-    WHERE deployment_id = :deployment_id
-      AND last_error_code IS NOT NULL
+    WHERE last_error_code IS NOT NULL
     GROUP BY last_error_code
     ORDER BY last_error_code
     """
@@ -4264,8 +4088,7 @@ CLOSURE_MEMBERS_SQL = """
       SELECT members.root_id, child.entity_id, members.path || child.entity_id
       FROM members
       JOIN entities child
-        ON child.deployment_id = :deployment_id
-       AND child.merged_into = members.entity_id
+        ON child.merged_into = members.entity_id
        AND child.status = 'merged'
       WHERE NOT child.entity_id = ANY(members.path)   -- cycle guard
     )
@@ -4277,8 +4100,7 @@ _NO_STANDING_LINK_SQL = """
       FROM members low_member
       JOIN members high_member ON high_member.root_id = {high}
       JOIN resolution_exclusions x
-        ON x.deployment_id = :deployment_id
-       AND x.entity_id_low = least(low_member.entity_id, high_member.entity_id)
+        ON x.entity_id_low = least(low_member.entity_id, high_member.entity_id)
        AND x.entity_id_high = greatest(low_member.entity_id, high_member.entity_id)
       WHERE low_member.root_id = {low}
         AND x.is_effective                    -- explicit rows are always effective
@@ -4293,17 +4115,14 @@ _CURRENT_GUARD_REFUSALS_SQL = (
              v.outcome_at
       FROM identity_pair_verdicts v
       JOIN entities low_root
-        ON low_root.deployment_id = v.deployment_id
-       AND low_root.entity_id = v.entity_id_low
+        ON low_root.entity_id = v.entity_id_low
        AND low_root.status = 'active'
        AND low_root.embedding_text_hash = v.low_profile_hash
       JOIN entities high_root
-        ON high_root.deployment_id = v.deployment_id
-       AND high_root.entity_id = v.entity_id_high
+        ON high_root.entity_id = v.entity_id_high
        AND high_root.status = 'active'
        AND high_root.embedding_text_hash = v.high_profile_hash
-      WHERE v.deployment_id = :deployment_id
-        AND v.outcome = 'guard_refused'
+      WHERE v.outcome = 'guard_refused'
         AND v.choice = 'same'                -- still a merge-worthy verdict
         -- SQL equivalent of is_same_name_pair and pair_merge_bar.
         AND v.p_same >= CASE
@@ -4352,7 +4171,7 @@ _OUTCOME_COUNTS = text(
     WITH RECURSIVE would AS MATERIALIZED (
       SELECT entity_id_low, entity_id_high
       FROM identity_pair_verdicts
-      WHERE deployment_id = :deployment_id AND outcome = 'would_merge'
+      WHERE outcome = 'would_merge'
     ),"""
     + CLOSURE_MEMBERS_SQL.format(
         roots="SELECT entity_id_low FROM would UNION SELECT entity_id_high FROM would"
@@ -4360,8 +4179,7 @@ _OUTCOME_COUNTS = text(
     + """
     SELECT v.outcome, count(*)
     FROM identity_pair_verdicts v
-    WHERE v.deployment_id = :deployment_id
-      AND v.outcome IS NOT NULL
+    WHERE v.outcome IS NOT NULL
       AND v.outcome <> 'would_merge'
     GROUP BY v.outcome
     UNION ALL
@@ -4386,8 +4204,7 @@ _RETIRE_IDENTITY_REVIEW_ITEMS = text(
     WITH locked AS (
       SELECT q.review_id
       FROM review_queue q
-      WHERE q.deployment_id = :deployment_id
-        AND q.status IN ('pending', 'deferred')
+      WHERE q.status IN ('pending', 'deferred')
         AND (q.item_kind = 'merge_cluster'
              OR (q.item_kind = 'split_cluster'
                  AND q.candidate ->> 'reason' = 'unmerge_supersession_ripple'))
@@ -4405,17 +4222,16 @@ _RETIRE_IDENTITY_REVIEW_ITEMS = text(
 _UNPARKED_WORK_EXISTS = text(
     """
     SELECT EXISTS (
-      SELECT 1 FROM identity_check_requests
-      WHERE deployment_id = :deployment_id AND parked_at IS NULL
+      SELECT 1 FROM identity_check_requests WHERE parked_at IS NULL
     )
     """
 )
 
 _RECORD_TARGET_GENERATION = text(
     """
-    INSERT INTO identity_convergence_generations (deployment_id, generation, seeded_at)
-    VALUES (:deployment_id, :generation, NULL)
-    ON CONFLICT (deployment_id) DO UPDATE
+    INSERT INTO identity_convergence_generations (generation, seeded_at)
+    VALUES (:generation, NULL)
+    ON CONFLICT (singleton) DO UPDATE
       SET generation = EXCLUDED.generation, seeded_at = NULL
     """
 )
@@ -4425,8 +4241,7 @@ _SEED_PAGE = text(
     """
     SELECT entity_id
     FROM entities
-    WHERE deployment_id = :deployment_id
-      AND status = 'active'
+    WHERE status = 'active'
       AND embedding IS NOT NULL
       AND embedding_text_hash IS NOT NULL
       AND (CAST(:after AS uuid) IS NULL OR entity_id > CAST(:after AS uuid))
@@ -4440,6 +4255,6 @@ _MARK_SEEDED = text(
     """
     UPDATE identity_convergence_generations
     SET seeded_at = now()
-    WHERE deployment_id = :deployment_id AND generation = :generation
+    WHERE generation = :generation
     """
 )

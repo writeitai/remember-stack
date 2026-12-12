@@ -68,7 +68,12 @@ UTCDateTime: TypeAlias = Annotated[
 
 
 class QueueRoute(BaseModel):
-    """Non-authoritative D67 physical-delivery route snapshot."""
+    """Non-authoritative D67 physical-delivery route snapshot.
+
+    The work row stores only ``stage`` and ``lane``; ``deployment_id`` is the
+    database's own deployment (D182), so one adapter can route the
+    announcements of several deployment contexts.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
