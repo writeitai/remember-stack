@@ -571,8 +571,9 @@ sees every merged member through the view.
 **Reconciliation.** Tests corrupt rows directly (a wrong terminal, a missing
 row, an extra row for an entity in a cycle, a terminal not naming itself),
 run the reconciler, and check the
-repair and one `stored_value_drift` record per repaired batch. A run that
-fails before it seeds still leaves the next slot, and a failure between a
+repair and one `stored_value_drift` record per repaired batch. A run seeds
+the slots after its own before it reconciles, so a run that fails while
+reconciling still leaves them, and a failure between a
 batch's report and its commit leaves the drift to be repaired and reported
 again.
 
@@ -675,7 +676,9 @@ The third revision switches the readers:
      (`hot_standby_feedback`) is waited for too, which its own readers need.
 
    The migrating role needs `MAINTAIN` on `alembic_version`, which its owner
-   has; without it the revision stops with an error that says so. A `READ
+   has, and the server must be PostgreSQL 18.7 or later, whose snapshot
+   import takes the lock exclusively (the engine's image is); otherwise the
+   revision stops with an error that says so. A `READ
    COMMITTED` transaction holds no snapshot between statements and takes a
    new one for its next.
 4. **Switch.** `v_memory_entity_survivor`, `memory_v1.entities_current` and

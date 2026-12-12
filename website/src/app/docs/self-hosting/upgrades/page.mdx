@@ -345,7 +345,9 @@ ends too, and so does a standby that reports its queries' snapshots through
 a replication slot (`hot_standby_feedback`). The wait reads PostgreSQL's
 vacuum horizon by vacuuming the `alembic_version` table, so the migrating
 role must own that table, as it does when it created it, or have `MAINTAIN`
-on it. Like every lock wait during an upgrade, it gives up after the
+on it. It needs PostgreSQL 18.7 or later, as the release's PostgreSQL image
+is; on an older 18.x server, update the minor version first. Like every lock
+wait during an upgrade, it gives up after the
 lock timeout and retries. If a transaction stays open through every retry,
 such as a long `pg_dump`, the migration fails before switching anything;
 run it again once that transaction has ended.

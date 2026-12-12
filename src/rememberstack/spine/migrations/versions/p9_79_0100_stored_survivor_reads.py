@@ -60,6 +60,8 @@ COMMENT ON VIEW v_memory_entity_survivor IS
 
 _DRAIN_HORIZON_TABLE = "public.alembic_version"
 _DRAIN_PASS_S = 0.05
+_DRAIN_MINIMUM_SERVER = 180007
+"""PostgreSQL 18.7 installs an imported xmin under an exclusive ProcArrayLock."""
 
 
 def drain_older_snapshots(*, connection: Connection) -> None:
@@ -77,11 +79,17 @@ def drain_older_snapshots(*, connection: Connection) -> None:
     reaches the cutoff, no older snapshot is left. The connection must be in
     autocommit mode, as ``VACUUM`` runs outside a transaction.
     """
-    cutoff, budget, allowed = connection.exec_driver_sql(
+    cutoff, budget, allowed, version = connection.exec_driver_sql(
         "SELECT pg_snapshot_xmax(pg_current_snapshot())::xid::text,"
         " extract(epoch FROM current_setting('lock_timeout')::interval),"
-        f" has_table_privilege('{_DRAIN_HORIZON_TABLE}', 'MAINTAIN')"
+        f" has_table_privilege('{_DRAIN_HORIZON_TABLE}', 'MAINTAIN'),"
+        " current_setting('server_version_num')::integer"
     ).one()
+    if version < _DRAIN_MINIMUM_SERVER:
+        raise RuntimeError(
+            "D181 p9_79_0100 needs PostgreSQL 18.7 or later, whose snapshot import"
+            " the drain relies on; upgrade the server's minor version first"
+        )
     if not allowed:
         raise RuntimeError(
             f"D181 p9_79_0100 vacuums {_DRAIN_HORIZON_TABLE} to wait for older"
