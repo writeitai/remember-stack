@@ -194,6 +194,7 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
         "p9_78_0099",
         "p9_79_0100",
         "p9_80_0101",
+        "p9_81_0102",
     )
     assert len(script.get_heads()) == 1
 
@@ -321,7 +322,7 @@ def test_upgrade_retries_contended_revision_after_autocommit() -> None:
                 reader.rollback()
                 resume.set()
             pending.result(timeout=15)
-        assert _head_revision(database_url=database_url) == "p9_80_0101"
+        assert _head_revision(database_url=database_url) == "p9_81_0102"
     finally:
         logger.removeHandler(notice)
         engine.dispose()
@@ -785,7 +786,7 @@ def test_postgresql_fresh_downgrade_reupgrade_mutation_and_noop_lifecycle() -> N
     head_before_noop = _head_revision(database_url=database_url)
     command.upgrade(config=config, revision="head")
     head_after_noop = _head_revision(database_url=database_url)
-    assert head_before_noop == head_after_noop == "p9_80_0101"
+    assert head_before_noop == head_after_noop == "p9_81_0102"
     assert _inventory(database_url=database_url) == restored_inventory
 
 
@@ -1403,7 +1404,7 @@ def test_fresh_setup_runs_on_a_server_without_sql_pgq() -> None:
             assert graph_catalog_problems(connection=connection) == ()
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 def test_citation_projection_migration_round_trips_graph_metadata() -> None:
@@ -1561,7 +1562,7 @@ def test_d122_refuses_a_populated_store() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 def test_d150_refuses_to_drop_staged_originals() -> None:
@@ -1605,7 +1606,7 @@ def test_d150_refuses_to_drop_staged_originals() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 _BACKFILL_MIMES = (
@@ -1814,7 +1815,7 @@ def test_d134_backfills_metadata_and_names_for_existing_versions() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 def test_d134_own_document_name_span_downgrade_guard() -> None:
@@ -1873,7 +1874,7 @@ def test_d134_own_document_name_span_downgrade_guard() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 def test_d138_downgrade_guard_protects_search_only_readings() -> None:
@@ -2009,7 +2010,7 @@ def test_d138_downgrade_guard_protects_search_only_readings() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
@@ -2163,7 +2164,7 @@ def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
@@ -2248,7 +2249,7 @@ def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 _INSERT_D162_SPLIT_CHUNK = text("""
@@ -2532,7 +2533,129 @@ def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() ->
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
+
+
+def test_d180_keyed_evidence_arms_build_online_resume_and_downgrade() -> None:
+    """p9_81_0102 builds both evidence ``doc_id`` indexes, resumes an
+    interrupted per-leaf build, rewrites the three evidence views and restores
+    them.
+
+    An interrupted run is simulated as in the D166 hub-guard test: the
+    ``relation_evidence`` parent created ``ON ONLY`` with one leaf attached and
+    another left invalid by a failed concurrent build, so that index resumes
+    leaf by leaf. ``observation_evidence`` is empty and has no index, so it
+    takes the one-statement path.
+    """
+    from sqlalchemy.exc import DBAPIError
+
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="p9_80_0101")
+    with pytest.raises(RuntimeError, match="indexes require an online migration"):
+        command.upgrade(config=config, revision="p9_80_0101:p9_81_0102", sql=True)
+    engine = create_engine(database_url)
+    quote = engine.dialect.identifier_preparer.quote
+    index = "ix_relation_evidence_doc"
+    definitions = text(
+        "SELECT pg_get_viewdef(CAST(name AS regclass)) FROM unnest(CAST(ARRAY["
+        "'public.v_memory_fact_claim_live', 'public.v_memory_fact_source_qualified',"
+        " 'memory_v1.evidence_lineage'] AS text[])) AS name"
+    )
+    try:
+        with engine.connect() as connection:
+            before = connection.execute(definitions).scalars().all()
+            leaves = connection.execute(
+                text("""
+                SELECT c.oid, c.relname FROM pg_inherits i
+                JOIN pg_class c ON c.oid = i.inhrelid
+                WHERE i.inhparent = 'public.relation_evidence'::regclass
+                ORDER BY c.oid
+            """)
+            ).all()
+        (done_oid, done_leaf), (stuck_oid, stuck_leaf) = leaves[0], leaves[1]
+        with engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as builder:
+            builder.exec_driver_sql(
+                f"CREATE INDEX {index} ON ONLY public.relation_evidence (doc_id)"
+            )
+            done_index = f"{index}_{done_oid}"
+            builder.exec_driver_sql(
+                f"CREATE INDEX CONCURRENTLY {quote(done_index)}"
+                f" ON public.{quote(done_leaf)} (doc_id)"
+            )
+            builder.exec_driver_sql(
+                f"ALTER INDEX public.{index} ATTACH PARTITION public.{quote(done_index)}"
+            )
+            stuck_index = f"{index}_{stuck_oid}"
+            with engine.begin() as writer:
+                writer.exec_driver_sql(
+                    f"LOCK TABLE public.{quote(stuck_leaf)} IN ROW EXCLUSIVE MODE"
+                )
+                builder.exec_driver_sql("SET lock_timeout = '100ms'")
+                with pytest.raises(DBAPIError) as blocked:
+                    builder.exec_driver_sql(
+                        f"CREATE INDEX CONCURRENTLY {quote(stuck_index)}"
+                        f" ON public.{quote(stuck_leaf)} (doc_id)"
+                    )
+                assert getattr(blocked.value.orig, "sqlstate", None) == "55P03"
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT indisvalid FROM pg_index"
+                        " WHERE indexrelid = to_regclass(:name)"
+                    ),
+                    {"name": f"public.{stuck_index}"},
+                ).scalar_one()
+                is False
+            )
+        command.upgrade(config=config, revision="head")
+        with engine.connect() as connection:
+            for parent in (index, "ix_observation_evidence_doc"):
+                assert (
+                    connection.execute(
+                        text(
+                            "SELECT indisvalid AND indisready FROM pg_index"
+                            " WHERE indexrelid = to_regclass(:name)"
+                        ),
+                        {"name": f"public.{parent}"},
+                    ).scalar_one()
+                    is True
+                )
+                attached = connection.execute(
+                    text(
+                        "SELECT count(*) FROM pg_inherits"
+                        " WHERE inhparent = to_regclass(:name)"
+                    ),
+                    {"name": f"public.{parent}"},
+                ).scalar_one()
+                assert attached == len(leaves) == 64
+            after = connection.execute(definitions).scalars().all()
+        # Each rewritten view gains a keyed lateral; the source-qualified view
+        # already had lateral counts.
+        assert all(
+            new.count("LATERAL") > old.count("LATERAL")
+            for old, new in zip(before, after, strict=True)
+        )
+        assert "OFFSET 0" in after[2]
+        command.upgrade(config=config, revision="head")  # a rerun is a no-op
+        command.downgrade(config=config, revision="p9_80_0101")
+        with engine.connect() as connection:
+            assert connection.execute(definitions).scalars().all() == before
+            for parent in (index, "ix_observation_evidence_doc"):
+                assert (
+                    connection.execute(
+                        text("SELECT to_regclass(:name)"), {"name": f"public.{parent}"}
+                    ).scalar_one()
+                    is None
+                )
+        command.upgrade(config=config, revision="head")
+    finally:
+        engine.dispose()
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 def test_d166_downgrade_refuses_persisted_identity_work() -> None:
@@ -2639,7 +2762,7 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 def test_d166_downgrade_sees_a_request_committed_during_its_lock_wait() -> None:
@@ -2957,7 +3080,7 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -> None:
@@ -3022,7 +3145,7 @@ def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 def test_d180_review_support_index_builds_online_and_serves_the_probes() -> None:
@@ -3134,7 +3257,7 @@ def test_d180_review_support_index_builds_online_and_serves_the_probes() -> None
         ), flags_plan
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 # --- D166 slice 2: transactional revisions (§8.4 schema and migration) --------
@@ -3326,7 +3449,7 @@ def test_d166_slice2_revisions_rewrite_nothing_and_set_their_comments() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
 
 
 @pytest.mark.parametrize(
@@ -3901,4 +4024,4 @@ def test_d167_contract_column_shared_upsert_and_explicit_index(
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_80_0101"
+    assert _head_revision(database_url=database_url) == "p9_81_0102"
