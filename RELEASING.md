@@ -111,8 +111,9 @@ tag exists; if the job then fails with the tag-creation rule, create the
 annotated tag at that immutable source SHA and rerun only the failed jobs.
 Never move an existing release tag.
 
-The workflow validates the tag, runs the release test suite, builds the wheel and source
-distribution, and publishes `remember==0.17.0` plus
+The workflow validates the tag, builds the wheel and source distribution, and
+waits for CI to pass on the release commit instead of running the suite again.
+It then publishes `remember==0.17.0` plus
 `ghcr.io/writeitai/remember-stack:0.17.0` and the PostgreSQL foundation, both
 for linux/amd64 and linux/arm64. It creates the GitHub release only after both
 registries accept their artifacts and both image manifests prove amd64 plus
