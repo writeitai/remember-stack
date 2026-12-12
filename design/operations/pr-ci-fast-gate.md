@@ -19,7 +19,8 @@ merge.
 | **Compose quickstart** | PR when compose/Docker/selfhost paths match | existing compose cold-start gate | No |
 | **Nightly CI** | schedule or manual Nightly CI run | full matrix 3.12–3.14, full `pytest src/tests --cov`, coverage report, compose quickstart | Release confidence |
 
-CLA remains a separate required check.
+CLA remains a separate required check. PR CI runs on Python 3.14, the engine
+image's runtime; only Nightly CI covers 3.12 and 3.13.
 
 ## Path map
 

@@ -1,7 +1,8 @@
 name: CI
 
-# PR-oriented fast gate (target wall time under ~10 minutes). Full multi-Python
-# coverage stays on the Nightly workflow. Design/rationale:
+# PR-oriented fast gate (target wall time under ~10 minutes). It runs on
+# Python 3.14, the engine image's runtime; full multi-Python coverage stays on
+# the Nightly workflow. Design/rationale:
 # design/operations/pr-ci-fast-gate.md
 
 on:
@@ -11,7 +12,7 @@ on:
   workflow_dispatch:
 
 env:
-  UV_PYTHON: "3.13"
+  UV_PYTHON: "3.14"
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -32,7 +33,7 @@ jobs:
     permissions:
       contents: read
     env:
-      UV_PYTHON: "3.13.15"
+      UV_PYTHON: "3.14.7"
     steps:
       - uses: actions/checkout@v4
       - name: Use an empty home for tool installation and checks
@@ -41,7 +42,7 @@ jobs:
         with:
           version: "0.12.6"
           enable-cache: false
-      - name: Set up Python 3.13
+      - name: Set up Python 3.14
         run: uv python install "$UV_PYTHON"
       - name: Install dependencies (locked)
         run: uv sync --locked --python "$UV_PYTHON"
@@ -56,7 +57,7 @@ jobs:
       - name: Ruff format check
         run: uv run ruff format --check src/ benchmarks/
       - name: Pyright type check
-        run: uv run pyright src/ benchmarks/ --pythonversion 3.13
+        run: uv run pyright src/ benchmarks/ --pythonversion 3.14
 
   unit:
     name: Unit
@@ -74,10 +75,10 @@ jobs:
         with:
           version: "0.12.6"
           enable-cache: true
-      - name: Set up Python 3.13
-        run: uv python install 3.13
+      - name: Set up Python 3.14
+        run: uv python install 3.14
       - name: Install dependencies (locked)
-        run: uv sync --locked --python 3.13
+        run: uv sync --locked --python 3.14
       - name: Install LibreOffice (D138 legacy office conversions)
         run: |
           sudo apt-get update
@@ -110,10 +111,10 @@ jobs:
         with:
           version: "0.12.6"
           enable-cache: true
-      - name: Set up Python 3.13
-        run: uv python install 3.13
+      - name: Set up Python 3.14
+        run: uv python install 3.14
       - name: Install dependencies (locked)
-        run: uv sync --locked --python 3.13
+        run: uv sync --locked --python 3.14
       - name: Contract smoke pack
         run: |
           mapfile -t paths < .github/ci/contract-smoke-paths.txt
@@ -154,10 +155,10 @@ jobs:
         with:
           version: "0.12.6"
           enable-cache: true
-      - name: Set up Python 3.13
-        run: uv python install 3.13
+      - name: Set up Python 3.14
+        run: uv python install 3.14
       - name: Install dependencies (locked)
-        run: uv sync --locked --python 3.13
+        run: uv sync --locked --python 3.14
       - name: Workers and spine integration, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
         run: >-
           .github/ci/run-shard.sh ${{ matrix.shard }} ${{ strategy.job-total }}
@@ -198,10 +199,10 @@ jobs:
         with:
           version: "0.12.6"
           enable-cache: true
-      - name: Set up Python 3.13
-        run: uv python install 3.13
+      - name: Set up Python 3.14
+        run: uv python install 3.14
       - name: Install dependencies (locked)
-        run: uv sync --locked --python 3.13
+        run: uv sync --locked --python 3.14
       - name: Surfaces + eval integration, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
         run: >-
           .github/ci/run-shard.sh ${{ matrix.shard }} ${{ strategy.job-total }}
@@ -244,10 +245,10 @@ jobs:
         with:
           version: "0.12.6"
           enable-cache: true
-      - name: Set up Python 3.13
-        run: uv python install 3.13
+      - name: Set up Python 3.14
+        run: uv python install 3.14
       - name: Install dependencies (locked)
-        run: uv sync --locked --python 3.13
+        run: uv sync --locked --python 3.14
       - name: Adapters + profiles + spikes integration, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
         run: >-
           .github/ci/run-shard.sh ${{ matrix.shard }} ${{ strategy.job-total }}
@@ -454,7 +455,7 @@ jobs:
       - name: Set up Python for the published client
         uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - name: Verify the documented CLI, Python SDK and MCP workflows
         shell: bash
