@@ -11581,11 +11581,12 @@ attributes), so this is the cheapest moment to remove it.
      to serve when the row is missing or carries a different ID. Every engine
      the context holds (main, graph, retrieval) is checked. The SQL sandbox
      connects to the main engine's database name as that database's own
-     query role; when its host or port is overridden (D147, for example
-     PostgreSQL itself behind a pooler), the context also opens one
-     query-role connection on that route and refuses unless it reaches the
+     query role, possibly on another host or port (D147, for example
+     PostgreSQL itself behind a pooler); its first connection must reach the
      same cluster and database as the main engine (`pg_control_system()`'s
-     system identifier and the database OID), which no grant change needs.
+     system identifier and the database OID) before it runs any SQL, which
+     no grant change needs. The local `remember ops … --deployment` commands
+     refuse unless the flag names the database's `deployments` row.
      This replaces the per-row comparison
      `run_task` makes today, so a host that hands a context the wrong database
      gets an error, not another deployment's data;

@@ -67,10 +67,12 @@ Three costs follow:
   row once, through each of its engines (main, graph, retrieval), before it
   serves or claims work, so a host that hands a context the wrong database
   gets an error rather than another deployment's data. The SQL sandbox
-  connects by name to the database the main engine verified; when its host
-  or port is overridden, one query-role connection on that route must reach
-  the same cluster (system identifier) and database (OID) as the main
-  engine, so a same-named database on another cluster is refused.
+  connects by name to the database the main engine verified, and its first
+  query-role connection must reach the same cluster (system identifier) and
+  database (OID) as the main engine, so a same-named database on another
+  cluster is refused. The local `remember ops … --deployment` commands, which
+  relied on per-row filters such as the forget records', instead compare the
+  flag with the database's `deployments` row before acting.
 - *Tests.* A few tests insert a second `deployments` row by hand to prove that
   one deployment cannot see the other's rows (for example
   `test_another_deployments_documents_are_not_visible`,

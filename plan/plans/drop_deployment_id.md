@@ -23,8 +23,10 @@ Board ticket `fd73567a-d89b-46ba-bb1a-9705e0a6228f`.
      the `deployments` row; session-held advisory-lock keys and the
      transcript object keys keep their text;
    - each deployment context checks its database's `deployments` row once
-     before serving or claiming work, and an overridden sandbox route's
-     cluster and database identity; bootstrap loses `sole_deployment`;
+     before serving or claiming work, the sandbox's first query-role
+     connection matches the main engine's cluster and database, and local
+     `remember ops … --deployment` commands match the flag against the
+     `deployments` row; bootstrap loses `sole_deployment`;
    - `memory_v1` views and functions re-authored without the column, the
      query-space catalog and the checked-in manifest regenerated, shipped
      saved-query examples re-authored;
