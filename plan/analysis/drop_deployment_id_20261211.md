@@ -67,8 +67,8 @@ Three costs follow:
   row once, through each of its engines (main, graph, retrieval), before it
   serves or claims work, so a host that hands a context the wrong database
   gets an error rather than another deployment's data. The SQL sandbox
-  connects by name to the database the main engine verified, and its first
-  query-role connection must reach the same cluster (system identifier) and
+  connects by name to the database the main engine verified, and every
+  query-role connection it opens must reach the same cluster (system identifier) and
   database (OID) as the main engine, so a same-named database on another
   cluster is refused. The local `remember ops … --deployment` commands, which
   relied on per-row filters such as the forget records', instead compare the
@@ -198,7 +198,11 @@ One Alembic revision on top of the head at merge time, in one transaction:
    becomes identical to a key or to another index is not recreated.
 9. Recreate the views and then the functions from their new authored DDL and
    restore the recorded owners and grants, including the revocation of
-   `EXECUTE` from `PUBLIC` where the old function had it. View definitions are collected into this
+   `EXECUTE` from `PUBLIC` where the old function had it, and column-level
+   grants on the columns that remain (the graph role's `SELECT
+   (entity_id, survivor_entity_id)` on `v_memory_entity_survivor`). The
+   graph catalog's readiness check and repair use the same reduced column
+   list. View definitions are collected into this
    one migration, which becomes the authored source the query-space manifest
    reads.
 

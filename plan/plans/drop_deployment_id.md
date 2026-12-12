@@ -23,8 +23,10 @@ Board ticket `fd73567a-d89b-46ba-bb1a-9705e0a6228f`.
      the `deployments` row; session-held advisory-lock keys and the
      transcript object keys keep their text;
    - each deployment context checks its database's `deployments` row once
-     before serving or claiming work, the sandbox's first query-role
-     connection matches the main engine's cluster and database, and local
+     at every entry point (serving, claiming tasks, the worker loop, meter
+     receipts, standalone projection such as `project --plane p3`, identity
+     convergence), every query-role connection the sandbox opens matches the
+     main engine's cluster and database before it runs SQL, and local
      `remember ops … --deployment` commands match the flag against the
      `deployments` row; bootstrap loses `sole_deployment`;
    - `memory_v1` views and functions re-authored without the column, the

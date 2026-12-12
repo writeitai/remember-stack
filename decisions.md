@@ -11577,13 +11577,14 @@ attributes), so this is the cheapest moment to remove it.
      announcements);
    - the check that a deployment context is connected to its own database.
      Each context (D147's `SelfHostProfile`) reads the `deployments` row once,
-     before it serves its first request or claims its first task, and refuses
+     before its first request, task claim or other entry point (standalone
+     projection, meter receipts, identity convergence), and refuses
      to serve when the row is missing or carries a different ID. Every engine
      the context holds (main, graph, retrieval) is checked. The SQL sandbox
      connects to the main engine's database name as that database's own
      query role, possibly on another host or port (D147, for example
-     PostgreSQL itself behind a pooler); its first connection must reach the
-     same cluster and database as the main engine (`pg_control_system()`'s
+     PostgreSQL itself behind a pooler); every connection it opens must reach
+     the same cluster and database as the main engine (`pg_control_system()`'s
      system identifier and the database OID) before it runs any SQL, which
      no grant change needs. The local `remember ops … --deployment` commands
      refuse unless the flag names the database's `deployments` row.
