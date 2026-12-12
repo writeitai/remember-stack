@@ -24,6 +24,59 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.22.32 (December 2026)
+
+**Merged entities resolve to their survivor with a key lookup (D181).** The
+survivor of every entity, the entity its merge chain ends at, is now stored
+and kept current in the same transaction as each merge, un-merge and forget.
+Reads that filter or join on a survivor, such as a survivor's facts, names,
+members or graph neighbourhood, and the scoped retrieval searches, look it up
+instead of walking every merge chain in the deployment, so most of them no
+longer slow down as the deployment grows. Results are unchanged. A daily
+`reconcile_stored_values` stage compares the stored survivors with the merge
+records, repairs any difference and logs it as `stored_value_drift`.
+
+**Fact reads no longer scan open reviews.** A new index serves the check every
+fact read makes for an open support-withdrawn review.
+
+**`/query` statements plan their joins freely.** The SQL sandbox no longer
+forces the written join order, so a lookup by key through a view that spans
+several tables, such as one claim by ID from `claims_live`, reads only that
+claim instead of every document version. JIT compilation is off in the
+sandbox, as it already was in retrieval. Planning counts against the
+statement timeout.
+
+**Forget's erasure window is documented.** [Documents and
+sources](/docs/concepts/documents-and-sources) now says how soon a forgotten
+document's derived rows are erased, and what a crafted `/query` statement
+from the same deployment can learn until then.
+
+**Action needed (self-hosted upgrades).** This release adds migrations
+`p9_76_0097` (an index built concurrently) and `p9_77_0098` to `p9_79_0100`
+(stored entity survivors). Follow [Stored entity
+survivors](/docs/self-hosting/upgrades#stored-entity-survivors):
+- Run this release's `alembic upgrade head` while the previous release
+  serves, drain the previous release's readers, then run this release's
+  `setup`.
+- `p9_79_0100` needs PostgreSQL 18.7 or later, as this release's PostgreSQL
+  image is, and a migrating role that owns `alembic_version`. It waits for
+  transactions holding snapshots from before its backfill.
+- `setup` publishes a new SQL surface and moves active saved queries to
+  pending revalidation; revalidate them to resume them.
+- Until the previous release's processes are replaced, its
+  `remember ops inspect` fails on the new stage.
+- To go back to 0.22.31, stop this release's API and workers, run
+  `alembic downgrade p9_75_0096` with this release, then run 0.22.31's
+  `setup`.
+
+**Native storage capture operators.** Pause new captures and drain in-flight
+captures before migrating. The schema head moves to `p9_79_0100`. Install the
+matching guard and catalog helpers and register the regenerated capture
+profile before resuming.
+
+`@rememberdev/client` 0.1.3 accompanies this release and runs
+`remember==0.22.32` for `setup`, `doctor` and `mcp`.
+
 ## 0.22.31 (December 2026)
 
 <Cloud>
