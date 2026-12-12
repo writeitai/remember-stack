@@ -24,6 +24,50 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.23.0 (December 2026)
+
+**BREAKING CHANGE: engine rows no longer carry `deployment_id` (D182).** A
+database holds one deployment, so only the one-row `deployments` table names
+it. Migration `p9_80_0101`, which `setup` runs like every other migration,
+removes the column from every other table, key, index and foreign key, and
+from the `memory_v1` views and functions:
+
+- every `memory_v1` view loses its `deployment_id` column;
+- `graph_neighborhood`, `graph_path`, `graph_citation_path`,
+  `effective_intervals`, `versions_in_scope` and `fact_in_scope_support` lose
+  their first (deployment) argument;
+- `facts_as_of` no longer returns `deployment_id`.
+
+**SQL that reads `deployment_id` breaks.** `/query` statements, saved queries
+and any other SQL that selects, filters or joins on the column, or passes it
+to these functions, fail from this release. There is no compatibility layer.
+As on every surface change, `setup` moves active saved queries to pending
+revalidation. The HTTP API, the Python `remember` client and
+`@rememberdev/client` keep their shapes, and responses still name the
+deployment they came from.
+
+The migration keeps every row and has no downgrade. It refuses, and changes
+nothing, when the database holds more than one deployment, rows of another
+deployment, or data but no deployment. If a process of the previous release
+deadlocks with it, `setup` runs it again.
+
+**Each process checks its database.** The API, the workers and `remember ops`
+commands check that the database's `deployments` row is the deployment they
+are configured for, and refuse to serve any other. A `remember ops`
+command's `--deployment` must name the database's own deployment. Bootstrap
+always refuses a second deployment in one database.
+
+**Smaller keys.** Indexes no longer lead with a column that never varies, so
+SQL that does not filter on the deployment can use them for ordering and
+pagination, and every row and index entry is 16 bytes smaller.
+
+**Self-hosting upgrade.** Migrations run to `p9_80_0101`. See [One deployment
+per database, no deployment
+column](/docs/self-hosting/upgrades#one-deployment-per-database-no-deployment-column).
+
+`@rememberdev/client` 0.1.4 accompanies this release and runs
+`remember==0.23.0` for `setup`, `doctor` and `mcp`.
+
 ## 0.22.32 (December 2026)
 
 **Merged entities resolve to their survivor with a key lookup (D181).** The

@@ -6568,7 +6568,7 @@
   },
   "info": {
     "title": "RememberStack query API",
-    "version": "0.22.33"
+    "version": "0.23.0"
   },
   "openapi": "3.1.0",
   "paths": {
