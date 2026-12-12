@@ -39,6 +39,7 @@ src/tests/benchmarks/test_locomo_sharding.py
 src/tests/benchmarks/test_locomo_store_backup.py
 src/tests/benchmarks/test_p1_ranked_gate.py
 src/tests/benchmarks/test_read_growth_harness.py
+src/tests/benchmarks/test_read_growth_plan.py
 src/tests/benchmarks/test_workspacebench_core.py
 src/tests/benchmarks/test_workspacebench_runner.py
 src/tests/core/test_blockizer_corpus.py
@@ -195,3 +196,4 @@ src/tests/adapters/test_mount_provisioning.py
 src/tests/benchmarks/test_locomo_corpus_attestation.py
 src/tests/spine/test_storage_capture_profile.py
 src/tests/spine/test_discards.py
+src/tests/spine/test_workload_catalog.py
