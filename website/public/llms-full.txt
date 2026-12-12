@@ -27475,10 +27475,11 @@ claim instead of every document version. JIT compilation is off in the
 sandbox, as it already was in retrieval. Planning counts against the
 statement timeout.
 
-**The "Ask about the past" example no longer misses facts.** It filtered
-`facts_as_of` after the function's own row cap, so it searched only the first
-200 facts. The [guide](https://remember.dev/docs/guides/ask-about-the-past) and the SQL reference
-now pass the cap explicitly and explain that it applies first.
+**The "Ask about the past" example no longer implies a full search.** It
+filtered `facts_as_of` after the function's own row cap, so the filter only
+searched the first 200 facts. The [guide](https://remember.dev/docs/guides/ask-about-the-past)
+now drops the filter and shows a capped sample, passing the cap explicitly.
+The guide and the SQL reference explain that the cap applies first.
 
 **Forget's erasure window is documented.** [Documents and
 sources](https://remember.dev/docs/concepts/documents-and-sources) now says how soon a forgotten
@@ -27508,9 +27509,6 @@ survivors](https://remember.dev/docs/self-hosting/upgrades#stored-entity-survivo
 captures before migrating in either direction. The schema head moves to
 `p9_79_0100`. Install the target release's guard and catalog helpers and
 register its capture profile before resuming.
-
-**PostgreSQL image.** The bundled PostgreSQL stays at 18.7, on Docker
-Library's newer Debian rebuild of the 18.7 image.
 
 `@rememberdev/client` 0.1.3 accompanies this release and runs
 `remember==0.22.32` for `setup`, `doctor` and `mcp`.
