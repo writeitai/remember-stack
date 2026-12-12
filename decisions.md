@@ -11579,9 +11579,14 @@ attributes), so this is the cheapest moment to remove it.
      Each context (D147's `SelfHostProfile`) reads the `deployments` row once,
      before it serves its first request or claims its first task, and refuses
      to serve when the row is missing or carries a different ID. Every engine
-     the context holds (main, graph, retrieval) is checked; the SQL sandbox
-     connects by name to the database the main engine verified, as that
-     database's own query role. This replaces the per-row comparison
+     the context holds (main, graph, retrieval) is checked. The SQL sandbox
+     connects to the main engine's database name as that database's own
+     query role; when its host or port is overridden (D147, for example
+     PostgreSQL itself behind a pooler), the context also opens one
+     query-role connection on that route and refuses unless it reaches the
+     same cluster and database as the main engine (`pg_control_system()`'s
+     system identifier and the database OID), which no grant change needs.
+     This replaces the per-row comparison
      `run_task` makes today, so a host that hands a context the wrong database
      gets an error, not another deployment's data;
    - telemetry, metering and cost export, which report which deployment they
