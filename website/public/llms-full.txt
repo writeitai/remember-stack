@@ -505,8 +505,8 @@ is reachable from this machine only. To open it to others, see
 - **curl**: use curl 7.87 or later for the upload examples.
 
 The current release is
-[v0.22.32](https://github.com/writeitai/remember-stack/releases/tag/v0.22.32)
-([on PyPI](https://pypi.org/project/remember/0.22.32/)).
+[v0.23.0](https://github.com/writeitai/remember-stack/releases/tag/v0.23.0)
+([on PyPI](https://pypi.org/project/remember/0.23.0/)).
 
 ## 3. Point the client at your endpoint
 
@@ -9674,8 +9674,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.32` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.32` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.23.0` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.23.0` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -9875,7 +9875,7 @@ that ship in the repository. Check [Requirements](https://remember.dev/docs/self
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.32
+git checkout v0.23.0
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -9887,7 +9887,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.32`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.23.0`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -13641,7 +13641,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.32/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.23.0/openapi.json).
 
 ## Base URL
 
@@ -24320,7 +24320,7 @@ agents.
 - **TypeScript, Node.js 22 or later.** The npm SDK includes the CLI. Run
   `npx @rememberdev/client --help`.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
-  `remember` CLI (v0.22.32). To keep a `remember` executable on PATH, use
+  `remember` CLI (v0.23.0). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
 
 The examples use the executable name `remember`. Substitute
@@ -27422,6 +27422,50 @@ published as `rememberstack`.
 
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
+
+## 0.23.0 (December 2026)
+
+**BREAKING CHANGE: engine rows no longer carry `deployment_id` (D182).** A
+database holds one deployment, so only the one-row `deployments` table names
+it. Migration `p9_80_0101`, which `setup` runs like every other migration,
+removes the column from every other table, key, index and foreign key, and
+from the `memory_v1` views and functions:
+
+- every `memory_v1` view loses its `deployment_id` column;
+- `graph_neighborhood`, `graph_path`, `graph_citation_path`,
+  `effective_intervals`, `versions_in_scope` and `fact_in_scope_support` lose
+  their first (deployment) argument;
+- `facts_as_of` no longer returns `deployment_id`.
+
+**SQL that reads `deployment_id` breaks.** `/query` statements, saved queries
+and any other SQL that selects, filters or joins on the column, or passes it
+to these functions, fail from this release. There is no compatibility layer.
+As on every surface change, `setup` moves active saved queries to pending
+revalidation. The HTTP API, the Python `remember` client and
+`@rememberdev/client` keep their shapes, and responses still name the
+deployment they came from.
+
+The migration keeps every row and has no downgrade. It refuses, and changes
+nothing, when the database holds more than one deployment, rows of another
+deployment, or data but no deployment. If a process of the previous release
+deadlocks with it, `setup` runs it again.
+
+**Each process checks its database.** The API, the workers and `remember ops`
+commands check that the database's `deployments` row is the deployment they
+are configured for, and refuse to serve any other. A `remember ops`
+command's `--deployment` must name the database's own deployment. Bootstrap
+always refuses a second deployment in one database.
+
+**Smaller keys.** Indexes no longer lead with a column that never varies, so
+SQL that does not filter on the deployment can use them for ordering and
+pagination, and every row and index entry is 16 bytes smaller.
+
+**Self-hosting upgrade.** Migrations run to `p9_80_0101`. See [One deployment
+per database, no deployment
+column](https://remember.dev/docs/self-hosting/upgrades#one-deployment-per-database-no-deployment-column).
+
+`@rememberdev/client` 0.1.4 accompanies this release and runs
+`remember==0.23.0` for `setup`, `doctor` and `mcp`.
 
 ## 0.22.32 (December 2026)
 
