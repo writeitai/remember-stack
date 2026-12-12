@@ -9,6 +9,13 @@ Delivery order: [read performance plan, step 3](../plans/read_performance.md#ste
 This design does not claim that any part of it ships; the code and its tests
 say what does.*
 
+> **[D182](../../decisions.md#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) amendment (2026-12-11).** One database holds one
+> deployment and its data rows carry no `deployment_id`. `entity_survivors`
+> has no `deployment_id` column, its keys and foreign keys name only the
+> entity columns, the four functions drop their `deployment_id` argument, and
+> `v_memory_entity_survivor` has no `deployment_id` column. The text below
+> reads that way.
+
 ## 1. Purpose
 
 An entity merge never rewrites stored IDs (D21). When entity A is merged into
@@ -75,9 +82,8 @@ large merge group (§7.3).
   (`memory_v1.entities_current`, D163), unchanged by this design.
 - **Member** — an entity that has a redirect and whose chain ends in a
   terminal. A cycle (A → B → A) has no terminal, so its entities are not
-  members of anything and have no survivor. The same-deployment foreign key on
-  `merged_into` already makes dangling and cross-deployment redirects
-  impossible; cycles are excluded by the merge code but are still handled,
+  members of anything and have no survivor. The foreign key on
+  `merged_into` already makes dangling redirects impossible; cycles are excluded by the merge code but are still handled,
   because the walk handles them.
 - **Group of T** — a terminal T and its members.
 - **Subtree of X** — X and every entity whose chain passes through X. When
@@ -92,16 +98,14 @@ entity whose chain reaches a terminal:
 
 | Column | Meaning |
 |---|---|
-| `deployment_id` | the deployment |
 | `member_entity_id` | the entity: a member, or a terminal standing for itself |
 | `terminal_entity_id` | its terminal; for a terminal, the entity itself |
 
-- Primary key `(deployment_id, member_entity_id)`: the forward lookup.
-- Index `(deployment_id, terminal_entity_id, member_entity_id)`: the reverse
+- Primary key `(member_entity_id)`: the forward lookup.
+- Index `(terminal_entity_id, member_entity_id)`: the reverse
   lookup, "C and every member of C", as one index range.
-- Both entity columns have same-deployment foreign keys to
-  `entities (deployment_id, entity_id)`, so a row can never name an entity of
-  another deployment. The engine never deletes entities (forget retires
+- Both entity columns have foreign keys to `entities (entity_id)`, so a row
+  can never name a missing entity. The engine never deletes entities (forget retires
   them), so the keys never block its writes; the member's key cascades, so
   cleanup that deletes an entity outside the engine takes its row with it
   (an entity that others still redirect into cannot be deleted anyway).
@@ -120,7 +124,7 @@ column on every entity row was considered and rejected (§13).
 
 ### 3.2 Contract
 
-For every deployment and every entity E, at every committed state:
+For every entity E, at every committed state:
 
 - if E's chain reaches a terminal T, there is exactly one row (E, T); when E
   has no redirect, T is E;
@@ -136,22 +140,22 @@ Private SQL functions hold the only code that computes survivors. The
 triggers, the backfill and the reconciliation all call them, so there is one
 derivation to review and test.
 
-- `entity_survivor_terminal(deployment_id, entity_id)` follows the chain from
+- `entity_survivor_terminal(entity_id)` follows the chain from
   the authority (`entities.merged_into`, by primary key) and returns the
   terminal, or NULL when the chain revisits an entity or reaches a missing
   row. Its cost is the chain length. It never reads `entity_survivors`, so it
   is correct even while the table is incomplete. It is `STABLE`, so inside
   another statement it reads that statement's snapshot.
-- `refresh_entity_survivors(deployment_id, entity_id)` recomputes the subtree
+- `refresh_entity_survivors(entity_id)` recomputes the subtree
   of one entity X: it finds the subtree by walking the redirect index
   backwards from X (`ix_entities_redirect`), computes X's terminal with the
   function above (every entity in the subtree shares it), and then writes
   only what changed: it inserts or updates the row of every subtree entity,
   or, when the chain has no terminal (a cycle), deletes them.
-- `entity_survivors_expected(deployment_id, after_id, last_id)` lists the
+- `entity_survivors_expected(after_id, last_id)` lists the
   rows the contract requires for the entity IDs in one keyset range, from the
   authority. It is `STABLE`.
-- `reconcile_entity_survivors(deployment_id, after_id, batch_size)` checks
+- `reconcile_entity_survivors(after_id, batch_size)` checks
   one keyset batch of entity IDs against the authority and repairs it (§8).
   The migration's backfill (§10) and the scheduled reconciliation call it.
 
@@ -321,7 +325,7 @@ wrong. A full restore with the database's own tools (D75) is supported
 and its definition becomes:
 
 ```sql
-SELECT s.deployment_id, s.member_entity_id AS entity_id,
+SELECT s.member_entity_id AS entity_id,
        s.terminal_entity_id AS survivor_entity_id
 FROM entity_survivors AS s;
 ```
@@ -513,7 +517,7 @@ duplicates), and that the table equals the contract of §3.2, after each of:
   statement;
 - a rolled-back merge and a rolled-back sweep;
 - a cycle written by direct SQL, standing in for corrupt data;
-- two deployments, each with its own chains.
+- several independent chains in one deployment.
 
 Reverse lookups are compared with the baseline's reverse walk, separately
 for the terminal-only seed of `SURVIVOR_SCOPE_BODY` and the
@@ -609,7 +613,7 @@ uses it yet:
    and the two triggers. It commits whole or not at all. From the moment it
    commits, every redirect change maintains its own subtree from the
    authority, even though other rows are still missing.
-2. **Backfill.** The second revision: for each deployment,
+2. **Backfill.** The second revision:
    `reconcile_entity_survivors` runs over all entity IDs in keyset batches,
    each its own transaction. Each batch that has rows to write holds the
    deployment's identity epoch exclusive while it writes, as a merge does,

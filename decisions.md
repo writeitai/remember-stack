@@ -11430,6 +11430,10 @@ reduced.
 
 ## D181. Entity survivors are stored at write time
 
+> **Amended by [D182](#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) (2026-12-11).** `entity_survivors` has no
+> `deployment_id` column; its keys and foreign keys name only the entity
+> columns, and its functions take no deployment argument.
+
 **Date.** 2026-12-11. **Status.** Accepted on reviewed merge. **Authority.**
 D180 rule 0 (owner-approved read-performance policy, 2026-12-11).
 **Amends.** D163 (its per-row survivor walk and reverse member walks are
@@ -11523,8 +11527,9 @@ definitions rolls the query-space manifest hash; semantics do not change, so
 Owner decision, 2026-12-11: "do it now … release it with a breaking change
 warning … nobody is using it atm". **Amends.** D68 (the column on every table
 and the composite keys), D69 (bootstrap key shapes), D160 (a direct switch for
-this one release) and the key shapes spelled in D41, D67, D90, D93 and D102;
-each is marked in its entry.
+this one release) and the key shapes spelled in D41, D67, D90, D93, D102 and
+D181 (`entity_survivors` carries no `deployment_id`); each is marked in its
+entry.
 **Analysis.** [Dropping the constant deployment_id](plan/analysis/drop_deployment_id_20261211.md).
 **Plan.** [Delivery plan](plan/plans/drop_deployment_id.md).
 
