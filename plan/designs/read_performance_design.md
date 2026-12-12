@@ -23,7 +23,7 @@ deployment is slow for every customer, so the fix belongs in the engine.
 
 - **Deployment size** — the number of live documents in one deployment and
   everything derived from them: versions, sections, chunks, claims, mentions,
-  entities, facts and evidence. A deployment is one database or schema (D68).
+  entities, facts and evidence. A deployment is one PostgreSQL database (D68, D182).
 - **Page** — what one read returns: the rows of one list page (at most the
   requested limit, D154), or one item with its bounded linked lists, or the
   bounded result of an assured operation.

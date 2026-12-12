@@ -506,8 +506,8 @@ CREATE INDEX ix_forgets_content ON forgets USING gin (content_hashes);
 -- One row per (target, stage, component_version). A worker INSERTs (ON CONFLICT DO NOTHING) this
 -- row before work; it is a no-op if a row for the SAME (target_kind, target_id,
 -- stage, component_version) already has status='succeeded'. Because target ids are content-derived
--- and stable (a document re-upload resolves to the same doc_id via documents'
--- UNIQUE(content_hash); sub-document targets are deterministic), the (target,stage,version) tuple IS the
+-- and stable (a document re-upload resolves to the same doc_id via the D55 lineage key
+-- documents (source_kind, source_ref); sub-document targets are deterministic), the (target,stage,version) tuple IS the
 -- content+version idempotency key D12 calls for. content_hash is carried for diagnostics/replay.
 -- D155 publish_corpus uses a fresh corpus_publication event UUID per committed trigger,
 -- stored only in this ledger with payload doc_id; no request table or revision counter (§10).
