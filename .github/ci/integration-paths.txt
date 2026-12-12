@@ -118,3 +118,4 @@ src/tests/spine/test_identity_convergence_pg.py
 src/tests/spine/test_d164_migrations_pg.py
 src/tests/spine/test_d165_migration_pg.py
 src/tests/spine/test_d182_drop_deployment_id_pg.py
+src/tests/spine/test_read_growth_generate_pg.py

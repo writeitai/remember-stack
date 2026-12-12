@@ -383,8 +383,8 @@ it in the engine repository reveals nothing new.
 2. The engine keeps that export's entries, unchanged, in
    `src/rememberstack/spine/query_space/workload/umc_console.json`, together
    with any entry the deployed console still sends while a §7.4 change rolls
-   out. Updating it is an ordinary engine pull request, which runs the
-   growth test.
+   out. Updating it is an ordinary engine pull request, whose author
+   dispatches the growth test (§8.6).
 3. A UMC CI check, run when the console's query builders or the registry
    change, regenerates the export and requires that every entry it contains
    is present, with the same content, in the engine's copy on
@@ -424,8 +424,12 @@ in the statement. Making the views thin cannot fix those. The order is:
 
 | Pair | Small | Large | Runs |
 |---|---:|---:|---|
-| Reference | 10,000 documents | 100,000 documents | nightly on `main`; release gate |
-| Pull request | 1,000 documents | 10,000 documents | pull requests that change read-affecting paths |
+| Reference | 10,000 documents | 100,000 documents | by hand, only when the owner asks |
+| Pull request | 1,000 documents | 10,000 documents | by hand (the workflow's default) |
+
+*Amended 2026-12-12 (owner):* both pairs run only when the `Read growth`
+workflow is dispatched by hand (§8.6); the triggers below that describe a
+pull-request lane, a nightly run and a release gate are not built.
 
 Both pairs are ten times apart, so the same gate applies. The owner may raise
 the reference size. The pull-request pair exists because the reference pair
@@ -650,6 +654,12 @@ is fixed in that pull request. A new pattern must pass.
 
 ### 8.6 When it runs
 
+*Amended 2026-12-12 (owner):* `.github/workflows/read-growth.yml` has only a
+`workflow_dispatch` trigger, runs on GitHub-hosted `ubuntu-latest`, and
+defaults to the pull-request pair; the reference pair runs only when the
+owner asks. The table below is the original plan and is not built: no
+`changed-scope.sh` output, PR-gate lane, nightly schedule or release check.
+
 | Trigger | Pair | Effect |
 |---|---|---|
 | A pull request changing a read-affecting path (below) | pull-request pair; growth gate | a hard lane of the required `PR gate`: `.github/ci/changed-scope.sh` gains a read-growth output, and the PR gate requires the job when it is selected, as it does for Quality and Unit |
@@ -753,8 +763,7 @@ same for the console. A reviewer asks:
 
 | Situation | Behavior |
 |---|---|
-| A pattern fails a gate in a pull request | The check fails; fix the read or the engine. A known-violation entry needs the owner's approval. |
-| A pattern fails in the nightly run | The nightly run fails and alerts; the next release is blocked until it passes or the owner approves an entry. |
+| A pattern fails a gate in a dispatched run | The run fails; fix the read or the engine. A known-violation entry needs the owner's approval. |
 | The generator or harness cannot run (disk, timeout, generator error) | The job fails. It never reports a pass it did not measure. |
 | A stored value drifts in production | Reconciliation repairs it and logs `stored_value_drift`; the write path is fixed as a bug. |
 | A pattern's hourly p95 exceeds 2,500 ms in production | `read_pattern_over_budget` is logged; the pattern gets a ticket and, if the synthetic dataset missed the shape, the dataset gains it. |
@@ -778,12 +787,10 @@ same for the console. A reviewer asks:
 - **Writes.** Each change also updates the stored values it affects, bounded
   by the change. Paid model work is unaffected (`CLAUDE.md` Rule 4).
 - **Storage.** Stored values add a few columns and small tables.
-- **CI.** The pull-request job fits the PR gate's under-ten-minute target
-  and runs only on read-affecting changes; the reference job takes hours
-  nightly. Both run on GitHub-hosted runners, free for this public
-  repository.
-- **Releases.** A release that changed read-affecting paths since the last
-  passing reference run waits for one.
+- **CI.** Both pairs run only when dispatched by hand (§8.6), on
+  GitHub-hosted runners, free for this public repository; the reference
+  pair takes hours and runs only when the owner asks. Releases do not wait
+  for it.
 
 ## 14. Non-goals
 
