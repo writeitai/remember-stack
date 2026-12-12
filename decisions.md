@@ -11400,6 +11400,11 @@ query, so the fix belongs in the engine.
    work at 10,000, and interactive p95 at 100,000 at most 1,000 ms. It runs
    nightly and as a release gate; pull requests that change read paths run
    the growth gate on a smaller pair, ten times apart.
+
+   > **Amended 2026-12-12 (owner, when it runs):** the growth workflow runs
+   > only when dispatched by hand, on GitHub-hosted runners: never on pull
+   > requests, nightly or as a release gate. It defaults to the smaller pair;
+   > the 100,000-document reference run happens only when the owner asks.
 6. In production the engine recognises catalog patterns by the executor's
    statement hash (SQL), namespace and name (saved queries) or route (other
    HTTP reads, including the assured operations), and logs a coded ERROR when a pattern's hourly p95, as one

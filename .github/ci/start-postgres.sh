@@ -15,20 +15,30 @@ else
   image_name="${RS_DOCKER_JOB}:postgres"
   docker build --file Dockerfile.postgres --tag "${image_name}" .
 fi
-docker volume create "${rs_docker_labels[@]}" "$container_name" >/dev/null
+# RS_POSTGRES_DATA_DIR keeps the data on a chosen host directory instead of a
+# Docker volume, so a large fixture can use the runner's largest disk.
+if [[ -n "${RS_POSTGRES_DATA_DIR:-}" ]]; then
+  storage="type=bind,source=${RS_POSTGRES_DATA_DIR},target=/var/lib/postgresql"
+else
+  docker volume create "${rs_docker_labels[@]}" "$container_name" >/dev/null
+  storage="type=volume,source=$container_name,target=/var/lib/postgresql"
+fi
+# RS_POSTGRES_EXTRA_PRELOAD adds libraries, such as the read-growth jobs'
+# pg_stat_statements and auto_explain, to the engine's own.
+preload="pg_textsearch,pg_partman_bgw${RS_POSTGRES_EXTRA_PRELOAD:+,${RS_POSTGRES_EXTRA_PRELOAD}}"
 network=(--network bridge)
 if [[ -n "${RS_CI_NETWORK:-}" ]]; then
   network=(--network "$RS_CI_NETWORK" --network-alias postgres)
 fi
 docker run --detach --name "$container_name" "${rs_docker_labels[@]}" "${network[@]}" \
-  --mount "type=volume,source=$container_name,target=/var/lib/postgresql" \
+  --mount "$storage" \
   --env POSTGRES_USER=rememberstack \
   --env POSTGRES_PASSWORD=rememberstack_test \
   --env POSTGRES_DB=rememberstack_test \
   --publish 127.0.0.1::5432 \
   "${image_name}" \
   postgres \
-  -c shared_preload_libraries=pg_textsearch,pg_partman_bgw \
+  -c "shared_preload_libraries=${preload}" \
   -c pg_partman_bgw.dbname=rememberstack_test \
   -c pg_partman_bgw.role=rememberstack \
   -c max_prepared_transactions=2

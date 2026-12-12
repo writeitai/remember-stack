@@ -1,0 +1,109 @@
+name: Read growth
+
+# D180 §8 (plan/designs/read_performance_design.md): every supported read in
+# the workload catalog runs at two generated fixture sizes. The growth gate
+# holds its work at the large size to twice the small size's; the reference
+# pair also holds its p95 at the large size to one second. It runs only when
+# dispatched by hand, on GitHub-hosted runners, never on pull requests; the
+# reference (100,000-document) pair runs only when the owner asks for it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pair:
+        description: Size pair (pull_request is 1,000/10,000 documents, reference 10,000/100,000 and runs only when the owner asks)
+        type: choice
+        options: [pull_request, reference]
+        default: pull_request
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: "3.13"
+
+jobs:
+  read-growth:
+    name: Read growth (${{ inputs.pair }} pair)
+    runs-on: ubuntu-latest
+    # The longest a GitHub-hosted job may run.
+    timeout-minutes: 360
+    env:
+      PAIR: ${{ inputs.pair }}
+      REPORT_DIR: read-growth-report
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record the runner
+        run: |
+          nproc
+          free -m
+          df -h
+      - name: Put PostgreSQL on the largest disk
+        run: |
+          # Measure rather than assume which disk has room for the fixtures.
+          best=""
+          best_avail=0
+          for dir in "$RUNNER_TEMP" /mnt; do
+            [[ -d "$dir" ]] || continue
+            avail="$(df --output=avail --block-size=1 "$dir" | tail -n 1)"
+            echo "$dir: $((avail / 1024 / 1024 / 1024)) GiB available"
+            if ((avail > best_avail)); then
+              best="$dir"
+              best_avail="$avail"
+            fi
+          done
+          data="$best/read-growth-postgres"
+          sudo mkdir -p "$data"
+          echo "PostgreSQL data: $data" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "RS_POSTGRES_DATA_DIR=$data" >> "$GITHUB_ENV"
+      - name: Start PostgreSQL 18 with the measurement libraries
+        env:
+          RS_POSTGRES_EXTRA_PRELOAD: pg_stat_statements,auto_explain
+        run: .github/ci/start-postgres.sh
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.12.6"
+          enable-cache: true
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+      - name: Install dependencies (locked)
+        run: uv sync --locked --python 3.13
+      - name: Generate both sizes and run the pair
+        run: |
+          # The harness creates read_growth_<size> beside the server's
+          # maintenance database and writes report.json and summary.md.
+          server="${REMEMBERSTACK_DATABASE_URL%/*}/postgres"
+          uv run python -m benchmarks.read_growth.harness \
+            --pair "$PAIR" --generate "$server" --out "$REPORT_DIR"
+      - name: Record disk, memory and database sizes
+        if: always()
+        run: |
+          source .github/ci/docker-scope.sh
+          mkdir -p "$REPORT_DIR"
+          {
+            echo '## Runner after the run'
+            echo '```'
+            free -m
+            df -h
+            sudo du -sh "$RS_POSTGRES_DATA_DIR"
+            docker exec "${RS_DOCKER_JOB}-postgres" psql -U rememberstack -d postgres -c \
+              "SELECT datname, pg_size_pretty(pg_database_size(datname)) FROM pg_database WHERE datname LIKE 'read_growth_%' ORDER BY 1"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ -f "$REPORT_DIR/summary.md" ]]; then
+            cat "$REPORT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # The work run's auto_explain plans are in the server log.
+          docker logs "${RS_DOCKER_JOB}-postgres" 2>&1 | gzip > "$REPORT_DIR/postgres.log.gz"
+      - name: Upload the report and the plans
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: read-growth-${{ env.PAIR }}
+          path: ${{ env.REPORT_DIR }}
+          if-no-files-found: warn
+      - name: Remove this job's Docker resources
+        if: always()
+        run: .github/ci/docker-cleanup.sh

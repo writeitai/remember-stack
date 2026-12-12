@@ -424,8 +424,12 @@ in the statement. Making the views thin cannot fix those. The order is:
 
 | Pair | Small | Large | Runs |
 |---|---:|---:|---|
-| Reference | 10,000 documents | 100,000 documents | nightly on `main`; release gate |
-| Pull request | 1,000 documents | 10,000 documents | pull requests that change read-affecting paths |
+| Reference | 10,000 documents | 100,000 documents | by hand, only when the owner asks |
+| Pull request | 1,000 documents | 10,000 documents | by hand (the workflow's default) |
+
+*Amended 2026-12-12 (owner):* both pairs run only when the `Read growth`
+workflow is dispatched by hand (§8.6); the triggers below that describe a
+pull-request lane, a nightly run and a release gate are not built.
 
 Both pairs are ten times apart, so the same gate applies. The owner may raise
 the reference size. The pull-request pair exists because the reference pair
@@ -649,6 +653,12 @@ a failure that already exists on `main`. A failure a pull request introduces
 is fixed in that pull request. A new pattern must pass.
 
 ### 8.6 When it runs
+
+*Amended 2026-12-12 (owner):* `.github/workflows/read-growth.yml` has only a
+`workflow_dispatch` trigger, runs on GitHub-hosted `ubuntu-latest`, and
+defaults to the pull-request pair; the reference pair runs only when the
+owner asks. The table below is the original plan and is not built: no
+`changed-scope.sh` output, PR-gate lane, nightly schedule or release check.
 
 | Trigger | Pair | Effect |
 |---|---|---|
