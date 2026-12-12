@@ -38,6 +38,7 @@ src/tests/benchmarks/test_locomo_runner.py
 src/tests/benchmarks/test_locomo_sharding.py
 src/tests/benchmarks/test_locomo_store_backup.py
 src/tests/benchmarks/test_p1_ranked_gate.py
+src/tests/benchmarks/test_read_growth_harness.py
 src/tests/benchmarks/test_workspacebench_core.py
 src/tests/benchmarks/test_workspacebench_runner.py
 src/tests/core/test_blockizer_corpus.py
