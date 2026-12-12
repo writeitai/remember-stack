@@ -159,21 +159,28 @@ jobs:
             exit 1
           fi
 
-      # A push to main runs every CI job on that exact commit, with no path
-      # filter, so the release reuses that run instead of repeating the suite.
-      # Nightly CI covers the other Python versions.
+      # A push to main, like a manual CI run, runs every CI job on that exact
+      # commit with no path filter, so the release reuses that run instead of
+      # repeating the suite. Its integration suites run on Python 3.13; the
+      # Compose quickstart job builds and exercises the shipped 3.14 image, and
+      # Nightly CI runs the full suite on 3.12-3.14.
       - name: CI passed on the release commit
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
         run: |
+          missing=0
           while true; do
             run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
-              --event push --commit "$SOURCE_SHA" --limit 1 \
-              --json url,status,conclusion \
-              --jq '.[0] // empty | "\(.status) \(.conclusion) \(.url)"')"
+              --commit "$SOURCE_SHA" --limit 20 --json event,url,status,conclusion \
+              --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0]
+                // empty | "\(.status) \(.conclusion) \(.url)"')" || run=''
             [[ "$run" == completed* ]] && break
-            echo "CI on ${SOURCE_SHA}: ${run:-not started}"
+            if [ -z "$run" ] && (( ++missing > 20 )); then
+              echo "::error::no CI run found for ${SOURCE_SHA}; run CI on the release tag, then rerun this job"
+              exit 1
+            fi
+            echo "CI on ${SOURCE_SHA}: ${run:-not found yet}"
             sleep 30
           done
           echo "CI on ${SOURCE_SHA}: ${run}"
