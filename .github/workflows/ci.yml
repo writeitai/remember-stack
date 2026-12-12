@@ -122,24 +122,32 @@ jobs:
         if: always()
         run: .github/ci/docker-cleanup.sh
 
-  # The workers and spine suites run side by side: together they took about
-  # 40 minutes of the 45-minute limit.
+  # The workers and spine suites run as one pack split across parallel shards,
+  # each with its own PostgreSQL. pytest-split cuts the collected tests into
+  # contiguous chunks of about equal recorded duration, so a test module's
+  # database setup usually runs in one shard only; tests missing from the
+  # durations file count as the average. Add shards when one nears 10 minutes.
+  # To rebalance, replace the file with a green run's shard timings:
+  #   gh run download RUN_ID --pattern 'integration-durations-*' --dir d
+  #   jq --sort-keys --slurp 'add | with_entries(select(.key | length < 300))' \
+  #     d/*/durations.json > .github/ci/integration-durations.json
+  # (The length filter drops a few fast tests whose ids embed raw bytes.)
   integration-workers:
-    name: Integration (${{ matrix.suite }})
+    name: Integration (workers and spine ${{ matrix.shard }})
     needs: changes
     if: >-
       !cancelled() &&
       (needs.changes.result != 'success' || needs.changes.outputs.workers != 'false')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        suite: [workers, spine]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      RS_DOCKER_MATRIX: ${{ matrix.suite }}
+      RS_DOCKER_MATRIX: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
       - name: Start PostgreSQL 18 with required extensions
@@ -152,8 +160,21 @@ jobs:
         run: uv python install 3.13
       - name: Install dependencies (locked)
         run: uv sync --locked --python 3.13
-      - name: ${{ matrix.suite }} integration
-        run: uv run pytest src/tests/${{ matrix.suite }} -q --tb=short
+      - name: Workers and spine integration, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+        run: |
+          cp .github/ci/integration-durations.json "$RUNNER_TEMP/durations.json"
+          uv run pytest src/tests/workers src/tests/spine -q --tb=short \
+            --splits ${{ strategy.job-total }} --group ${{ matrix.shard }} \
+            --durations-path "$RUNNER_TEMP/durations.json" \
+            --store-durations --clean-durations
+      - name: Keep this shard's test timings
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-durations-${{ matrix.shard }}
+          path: ${{ runner.temp }}/durations.json
+          retention-days: 14
+          overwrite: true
       - name: Remove this job's Docker resources
         if: always()
         run: .github/ci/docker-cleanup.sh
