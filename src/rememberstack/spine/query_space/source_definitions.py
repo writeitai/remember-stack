@@ -134,10 +134,10 @@ from rememberstack.spine.migrations.versions.p9_65_0086_key_mention_survivor imp
 from rememberstack.spine.migrations.versions.p9_75_0096_claim_evidence_lookup import (
     CLAIM_EVIDENCE_LOOKUP_DDL,
 )
-from rememberstack.spine.migrations.versions.p9_78_0099_stored_survivor_reads import (
+from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
     ENTITIES_STORED_MEMBERS_DDL,
 )
-from rememberstack.spine.migrations.versions.p9_78_0099_stored_survivor_reads import (
+from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
     STORED_SURVIVOR_VIEW_DDL,
 )
 from rememberstack.spine.query_space.ast_serializer import serialize_definition

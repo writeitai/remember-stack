@@ -332,7 +332,7 @@ embedding reuse carry forward.
 
 The upgrade stores the survivor of every entity
 ([Stored values](/docs/self-hosting/operating#stored-values)) in three
-migration revisions, `p9_76_0097` to `p9_78_0099`. The first adds the table
+migration revisions, `p9_77_0098` to `p9_79_0100`. The first adds the table
 and keeps it current from then on; the second fills it in short batches
 while the previous release keeps serving (a batch waits for merges and
 forgets in progress, as a merge does); the third switches reads to it.
@@ -354,7 +354,7 @@ them to resume them. Once that `setup` has seeded the new
 `remember ops inspect` fails on it until those processes are replaced.
 
 The migration is reversible. To go back, stop the incoming API and
-workers, run `alembic downgrade p9_75_0096` with the incoming release, then
+workers, run `alembic downgrade p9_76_0097` with the incoming release, then
 run the previous release's `setup` before restarting its API, and
 revalidate saved queries under the restored surface. This also works after
 an interrupted upgrade, and an interrupted downgrade can be run again or

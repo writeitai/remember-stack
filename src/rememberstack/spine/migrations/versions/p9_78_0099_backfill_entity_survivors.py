@@ -1,18 +1,18 @@
 """D181: fill ``entity_survivors`` for every deployment.
 
-revision: p9_77_0098
+revision: p9_78_0099
 
-p9_76_0097 committed the table, its functions and the triggers that keep it
+p9_77_0098 committed the table, its functions and the triggers that keep it
 exact from then on. This revision writes the rows of every merged entity
 that existed before. Each deployment is filled in keyset batches, each its
 own transaction; a batch that has rows to write holds the deployment's
 identity epoch exclusive like a merge, so a merge, un-merge or sweep waits
 for one short batch, and readers never wait. Every lock wait keeps the
 runner's timeout (D161): a batch that times out fails the revision, and the
-runner's retry resumes from p9_76_0097, reading the finished batches without
+runner's retry resumes from p9_77_0098, reading the finished batches without
 the epoch. A redirect that changes after its batch commits is recomputed by
 its trigger, so the table is complete when the last batch commits. No reader
-uses it until p9_78_0099 switches the views. Offline ``--sql`` mode is
+uses it until p9_79_0100 switches the views. Offline ``--sql`` mode is
 refused.
 """
 
@@ -22,12 +22,12 @@ from alembic import op
 from sqlalchemy import Connection
 from sqlalchemy import text
 
-from rememberstack.spine.migrations.versions.p9_76_0097_entity_survivors import (
+from rememberstack.spine.migrations.versions.p9_77_0098_entity_survivors import (
     restore_walk_views,
 )
 
-revision: str = "p9_77_0098"
-down_revision: str | None = "p9_76_0097"
+revision: str = "p9_78_0099"
+down_revision: str | None = "p9_77_0098"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -39,7 +39,7 @@ def upgrade() -> None:
     """Fill every deployment in committed batches."""
     if op.get_context().as_sql:
         raise RuntimeError(
-            "D181 p9_77_0098 backfills entity_survivors in committed batches and"
+            "D181 p9_78_0099 backfills entity_survivors in committed batches and"
             " cannot run in offline --sql mode; run `upgrade` against the database"
         )
     with op.get_context().autocommit_block():
@@ -47,9 +47,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Restore any switched view; p9_76_0097's triggers keep the rows exact."""
+    """Restore any switched view; p9_77_0098's triggers keep the rows exact."""
     if op.get_context().as_sql:
-        raise RuntimeError("D181 p9_77_0098 requires an online downgrade")
+        raise RuntimeError("D181 p9_78_0099 requires an online downgrade")
     restore_walk_views()
 
 

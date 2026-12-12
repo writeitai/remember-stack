@@ -1,6 +1,6 @@
 """D181: store each merged entity's survivor at write time.
 
-revision: p9_76_0097
+revision: p9_77_0098
 
 ``entity_survivors`` holds one row per entity whose redirect chain ends in a
 terminal entity, naming that terminal; a terminal names itself. Two row
@@ -13,8 +13,8 @@ triggers, this backfill and the scheduled reconciliation use them.
 Everything here commits in one transaction with this revision's stamp, or
 not at all, so a downgrade from any later point finds this revision to
 reverse. From that commit on, every redirect change maintains its own
-subtree, even though p9_77_0098 has not yet filled the other rows. No reader
-uses the table until p9_78_0099 switches the views. Offline ``--sql`` mode
+subtree, even though p9_78_0099 has not yet filled the other rows. No reader
+uses the table until p9_79_0100 switches the views. Offline ``--sql`` mode
 is refused.
 """
 
@@ -34,8 +34,8 @@ from rememberstack.spine.migrations.versions.p9_56_0077_keyed_memory_survivor im
     MEMORY_SURVIVOR_DDL,
 )
 
-revision: str = "p9_76_0097"
-down_revision: str | None = "p9_75_0096"
+revision: str = "p9_77_0098"
+down_revision: str | None = "p9_76_0097"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -303,7 +303,7 @@ DROP TABLE IF EXISTS entity_survivors;
 def upgrade() -> None:
     """Install the labels, the table, its functions and triggers in one transaction."""
     if op.get_context().as_sql:
-        raise RuntimeError("D181 p9_76_0097 requires an online migration")
+        raise RuntimeError("D181 p9_77_0098 requires an online migration")
     connection = op.get_bind()
     for statement in (
         # The reconciliation stage's labels (D181 §8). Expand-only: the
@@ -320,11 +320,11 @@ def upgrade() -> None:
 
 
 def restore_walk_views() -> None:
-    """Put back the three walks p9_78_0099 replaces, dependents first.
+    """Put back the three walks p9_79_0100 replaces, dependents first.
 
     Each replacement commits on its own (D163 §6.1). The downgrades of
-    p9_77_0098 and p9_76_0097 run it first: at p9_77_0098's stamp any mix of
-    switched views may be in place (p9_78_0099's upgrade stopped between
+    p9_78_0099 and p9_77_0098 run it first: at p9_78_0099's stamp any mix of
+    switched views may be in place (p9_79_0100's upgrade stopped between
     switches, its downgrade moved only the stamp, or this function stopped
     between commits), and no downgrade may leave a view reading a table that
     is about to go. Replacing a view that already walks changes nothing.
@@ -342,7 +342,7 @@ def downgrade() -> None:
     label without rebuilding the type.
     """
     if op.get_context().as_sql:
-        raise RuntimeError("D181 p9_76_0097 requires an online downgrade")
+        raise RuntimeError("D181 p9_77_0098 requires an online downgrade")
     restore_walk_views()
     op.execute("DELETE FROM processing_state WHERE stage = 'reconcile_stored_values'")
     for statement in _split_sql(sql=_DROP_DDL):

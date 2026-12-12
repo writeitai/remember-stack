@@ -3246,7 +3246,7 @@ def test_a_sweep_waiting_on_a_backfill_batch_keeps_stored_survivors_exact(
     forget = _hide(engine=seeded_engine)
     config = Config(str(_ROOT / "alembic.ini"))
     config.set_main_option("sqlalchemy.url", seeded_engine.url.render_as_string(False))
-    command.downgrade(config=config, revision="p9_76_0097")
+    command.downgrade(config=config, revision="p9_77_0098")
     pool = ThreadPoolExecutor(max_workers=1)
     try:
         with seeded_engine.begin() as connection:

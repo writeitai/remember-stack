@@ -20,10 +20,10 @@ from rememberstack.spine.migrations.versions.p9_48_0069_shared_eligibility impor
 from rememberstack.spine.migrations.versions.p9_65_0086_key_mention_survivor import (
     MENTION_SURVIVOR_DDL,
 )
-from rememberstack.spine.migrations.versions.p9_78_0099_stored_survivor_reads import (
+from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
     ENTITIES_STORED_MEMBERS_DDL,
 )
-from rememberstack.spine.migrations.versions.p9_78_0099_stored_survivor_reads import (
+from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
     STORED_SURVIVOR_VIEW_DDL,
 )
 from rememberstack.spine.query_space import AUTHORED_AUTHORIZATION_HELPERS

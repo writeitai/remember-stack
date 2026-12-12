@@ -86,7 +86,7 @@ def graph_node_view_ddl(*, connection: Connection) -> str:
         "SELECT to_regclass('public.entity_survivors') IS NOT NULL"
     ).scalar_one()
     if stored:
-        from rememberstack.spine.migrations.versions.p9_78_0099_stored_survivor_reads import (
+        from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
             ENTITIES_LIVE_STORED_SURVIVOR_DDL,
         )
 

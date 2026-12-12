@@ -716,7 +716,7 @@ readers, then run the incoming release's `setup`: it publishes the new hash,
 moving active saved-query versions to `pending_revalidation` in the same
 transaction, and seeds the stage. To go back, stop the incoming release's
 API and workers, so no reader of the new hash remains and no process seeds
-the stage again, then run `alembic downgrade p9_75_0096` with the incoming
+the stage again, then run `alembic downgrade p9_76_0097` with the incoming
 release, then the previous release's `setup` before its API serves; that
 setup republishes the previous hash.
 

@@ -45,7 +45,7 @@ from rememberstack.spine.migrations.versions.p9_18_0039_graph_entity_provenance_
 from rememberstack.spine.migrations.versions.p9_56_0077_keyed_memory_survivor import (
     MEMORY_SURVIVOR_DDL,
 )
-from rememberstack.spine.migrations.versions.p9_77_0098_backfill_entity_survivors import (
+from rememberstack.spine.migrations.versions.p9_78_0099_backfill_entity_survivors import (
     BACKFILL_BATCH_SIZE,
 )
 from rememberstack.spine.operations import OperationalCatalog
@@ -812,7 +812,7 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
 ) -> None:
     """The migration path of §10 on a populated database, end to end."""
     config = _config(database_url=_database_url())
-    command.downgrade(config=config, revision="p9_75_0096")
+    command.downgrade(config=config, revision="p9_76_0097")
     with database_engine.connect() as connection:
         assert connection.execute(
             text("SELECT to_regclass('public.entity_survivors') IS NULL")
@@ -830,23 +830,23 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
 
     def interrupt_the_second_batch() -> None:
         """The first batch commits; an uncommitted row stops the second."""
-        command.upgrade(config=config, revision="p9_76_0097")
+        command.upgrade(config=config, revision="p9_77_0098")
         with database_engine.connect() as blocker:
             blocker.execute(
                 text("INSERT INTO entity_survivors VALUES (:d, :e, :e)"),
                 {"d": _FIRST, "e": in_second_batch},
             )
             with pytest.raises(DBAPIError) as timed_out:
-                _upgrade_with_timeout(seconds="0.1", revision="p9_77_0098")
+                _upgrade_with_timeout(seconds="0.1", revision="p9_78_0099")
             assert getattr(timed_out.value.orig, "sqlstate", None) == "55P03"
             blocker.rollback()
-        assert _version(engine=database_engine) == "p9_76_0097"
+        assert _version(engine=database_engine) == "p9_77_0098"
         stored = _stored_rows(engine=database_engine)
         assert BACKFILL_BATCH_SIZE <= stored < len(everything)
 
     # A downgrade from a partial backfill restores the previous schema.
     interrupt_the_second_batch()
-    command.downgrade(config=config, revision="p9_75_0096")
+    command.downgrade(config=config, revision="p9_76_0097")
     assert _schema(engine=database_engine) == previous
 
     # A REPEATABLE READ snapshot taken before the last batch commits keeps the
@@ -866,7 +866,7 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
         with pytest.raises(DBAPIError) as drained:
             _upgrade_with_timeout(seconds="0.1")
         assert getattr(drained.value.orig, "sqlstate", None) == "55P03"
-        assert _version(engine=database_engine) == "p9_77_0098"
+        assert _version(engine=database_engine) == "p9_78_0099"
         assert _stored_rows(engine=database_engine) == len(everything)
         assert not any(_reads_table(engine=database_engine, view=v) for v in views)
         # The reader's snapshot lacks the last batch's rows, so a switched
@@ -914,7 +914,7 @@ def test_upgrade_backfills_resumes_drains_and_downgrades(
     _assert_exact(engine=database_engine)
 
     StoredValueReconciler(engine=database_engine).schedule(deployment_id=_FIRST)
-    command.downgrade(config=config, revision="p9_75_0096")
+    command.downgrade(config=config, revision="p9_76_0097")
     with database_engine.connect() as connection:
         assert connection.execute(
             text("SELECT to_regclass('public.entity_survivors') IS NULL")
@@ -1025,17 +1025,17 @@ def test_an_interrupted_downgrade_can_be_finished_in_either_direction(
             {"d": _FIRST},
         )
     for finish in ("rerun", "downgrade"):
-        command.downgrade(config=config, revision="p9_77_0098")
-        assert _version(engine=database_engine) == "p9_77_0098"
+        command.downgrade(config=config, revision="p9_78_0099")
+        assert _version(engine=database_engine) == "p9_78_0099"
         assert all(_reads_table(engine=database_engine, view=v) for v in views)
         # A reader of the survivor view stops the restoration at its last view.
         with database_engine.connect() as reader:
             reader.execute(text("SELECT 1 FROM v_memory_entity_survivor LIMIT 1"))
             with pytest.raises(DBAPIError) as stopped:
-                _downgrade_with_timeout(seconds="0.1", revision="p9_75_0096")
+                _downgrade_with_timeout(seconds="0.1", revision="p9_76_0097")
             assert getattr(stopped.value.orig, "sqlstate", None) == "55P03"
             reader.rollback()
-        assert _version(engine=database_engine) == "p9_77_0098"
+        assert _version(engine=database_engine) == "p9_78_0099"
         assert [_reads_table(engine=database_engine, view=v) for v in views] == [
             True,
             False,
@@ -1044,10 +1044,10 @@ def test_an_interrupted_downgrade_can_be_finished_in_either_direction(
         _assert_exact(engine=database_engine)
         if finish == "rerun":
             _upgrade_with_timeout(seconds="3")
-            assert _version(engine=database_engine) == "p9_78_0099"
+            assert _version(engine=database_engine) == "p9_79_0100"
             assert all(_reads_table(engine=database_engine, view=v) for v in views)
         else:
-            command.downgrade(config=config, revision="p9_75_0096")
+            command.downgrade(config=config, revision="p9_76_0097")
             assert not any(_reads_table(engine=database_engine, view=v) for v in views)
             command.upgrade(config=config, revision="head")
         _assert_exact(engine=database_engine)
@@ -1071,7 +1071,7 @@ def test_the_drain_waits_for_a_hidden_query_login_snapshot(
     from rememberstack.spine.migrations.versions.p9_02_0023_query_space_roles import (
         query_role_name,
     )
-    from rememberstack.spine.migrations.versions.p9_78_0099_stored_survivor_reads import (
+    from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
         DRAIN_OLDER_SNAPSHOTS,
     )
 

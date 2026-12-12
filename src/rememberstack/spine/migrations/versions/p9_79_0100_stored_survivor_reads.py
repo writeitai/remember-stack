@@ -1,8 +1,8 @@
 """D181: switch the survivor readers to the stored mapping.
 
-revision: p9_78_0099
+revision: p9_79_0100
 
-p9_77_0098 filled ``entity_survivors``. A snapshot taken before that
+p9_78_0099 filled ``entity_survivors``. A snapshot taken before that
 backfill finished sees a merged entity's redirect but not its stored row, and
 PostgreSQL expands a view from the current catalog whatever the snapshot, so
 such a ``REPEATABLE READ`` reader would lose merged entities if it first read
@@ -11,7 +11,7 @@ transactions open in this database that may hold a snapshot and waits until
 each has ended. A transaction that starts later takes its snapshot after the
 backfill. The drain honours the runner's lock timeout (D161): when it runs
 out it raises ``55P03`` before anything is switched, and the runner retries
-from p9_77_0098.
+from p9_78_0099.
 
 Then ``v_memory_entity_survivor``, ``memory_v1.entities_current`` (its
 provenance members) and the graph node view (its survivor map) read the
@@ -20,7 +20,7 @@ a view it depends on in one transaction can deadlock with a reader that
 holds one and waits for the other (D163 §6.1). Every step is a ``CREATE OR
 REPLACE``, so a rerun repeats it. Offline ``--sql`` mode is refused.
 
-Its downgrade only moves the stamp back to p9_77_0098, whose downgrade
+Its downgrade only moves the stamp back to p9_78_0099, whose downgrade
 restores the walks.
 """
 
@@ -37,8 +37,8 @@ from rememberstack.spine.migrations.versions.p9_48_0069_shared_eligibility impor
 )
 from rememberstack.spine.postgres_graph_sql import _replace_exact
 
-revision: str = "p9_78_0099"
-down_revision: str | None = "p9_77_0098"
+revision: str = "p9_79_0100"
+down_revision: str | None = "p9_78_0099"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -93,7 +93,7 @@ BEGIN
 END
 $drain$
 """
-"""Wait for every snapshot that could predate the p9_77_0098 backfill (D181 §10.1)."""
+"""Wait for every snapshot that could predate the p9_78_0099 backfill (D181 §10.1)."""
 
 ENTITIES_STORED_MEMBERS_DDL = _replace_exact(
     statement=ENTITIES_CONSTRAINED_PROVENANCE_DDL,
@@ -165,7 +165,7 @@ def upgrade() -> None:
     """Drain older snapshots, then switch each view in its own committed step."""
     if op.get_context().as_sql:
         raise RuntimeError(
-            "D181 p9_78_0099 waits for open transactions and cannot run in"
+            "D181 p9_79_0100 waits for open transactions and cannot run in"
             " offline --sql mode; run `upgrade` against the database"
         )
     with op.get_context().autocommit_block():
@@ -176,7 +176,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Move the stamp back only; p9_77_0098's downgrade restores the walks.
+    """Move the stamp back only; p9_78_0099's downgrade restores the walks.
 
     The backfill's stamp already allows any mix of switched views, each
     correct, while the head's stamp means all three are switched. Restoring
