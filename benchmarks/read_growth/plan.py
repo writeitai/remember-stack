@@ -16,21 +16,29 @@ from rememberstack.ports.p1_index import P1_VECTOR_DIMENSIONS
 
 SEED: Final = "read-growth-1"
 
-START: Final = datetime(2025, 1, 1, tzinfo=UTC)
-"""The first document arrives here; every synthetic instant lies in 2025."""
+START: Final = datetime(2026, 1, 1, tzinfo=UTC)
+"""The first document arrives here: the console export's literal lower bound."""
 
-SPAN_SECONDS: Final = 360 * 86_400
-"""Documents arrive evenly over 360 days, so the last lineage event (an archive
-three days after its document) still falls before 2025-12-31."""
+LATE_START: Final = datetime(2026, 9, 18, tzinfo=UTC)
+"""The documentation examples' "changed after" instant."""
 
-PROJECTION_AT: Final = datetime(2025, 12, 31, tzinfo=UTC)
+LATE_SHARE_PERCENT: Final = 40
+"""Documents arriving on or after ``LATE_START``; the rest arrive before it."""
+
+EARLY_SPAN_SECONDS: Final = int((LATE_START - START).total_seconds())
+LATE_SPAN_SECONDS: Final = 68 * 86_400
+"""Late documents arrive evenly from 2026-09-18 to 2026-11-25, so the last
+lineage event (an archive three days after its document) falls before
+``PROJECTION_AT``."""
+
+PROJECTION_AT: Final = datetime(2026, 11, 30, tzinfo=UTC)
 """When entity profiles are refreshed: after every other synthetic event."""
 
-TODAY: Final = datetime(2026, 1, 1, tzinfo=UTC)
+TODAY: Final = datetime(2026, 12, 1, tzinfo=UTC)
 """The ``today`` role: an instant after all synthetic data."""
 
-MONTHS: Final = tuple(datetime(2025, month, 1, tzinfo=UTC) for month in range(1, 13))
-"""The monthly partitions every size spans."""
+MONTHS: Final = tuple(datetime(2026, month, 1, tzinfo=UTC) for month in range(1, 12))
+"""The monthly partitions every size spans (January to November 2026)."""
 
 PARTITIONED_TABLES: Final = (
     "chunks",
@@ -48,6 +56,10 @@ FLOOR: Final = 2 * PAGE_SIZE + 1
 50 items needs two full pages and one more (§8.2), which also covers the
 console's 60."""
 
+SMALL_PAGE_FLOOR: Final = 60
+"""Rows behind an SQL keyset next page, or an http list that pages at 20
+(failed documents, identity merges): the larger of 60 and ``2 * 20 + 1``."""
+
 ROLE_DOCUMENTS: Final = 3
 """Documents 1-3 (heaviest, typical, and the next) stay live and plain."""
 
@@ -62,8 +74,22 @@ DEFAULT_VECTORS_PER_TARGET: Final = 10_000
 ROLE_PREDICATE: Final = "works_on"
 PREDICATE_COUNT: Final = 100
 TAG_COUNT: Final = 60
+FIRST_TAG_NAME: Final = "project:billing-migration"
+"""The first role tag's name, as the documentation examples filter on it."""
 
-HUB_NAME: Final = "Synthetic Hub Entity"
+COMMON_TERM: Final = "anchor"
+"""A word of the synthetic vocabulary: each claim draws eight words, so the
+term appears in about one claim in eight and in nearly every document."""
+
+AUTHORS: Final = (("Alice Example", "alice@acme.com"), ("Bob Example", "bob@acme.com"))
+"""Authors of document ``n`` by ``n % AUTHOR_CYCLE``; the other documents have none.
+``alice@acme.com`` is the docs' author literal."""
+AUTHOR_CYCLE: Final = 4
+PAGE_CITATIONS: Final = 20
+"""Hub documents the fixture's one compiled page cites."""
+
+HUB_NAME: Final = "Invoice Exporter"
+"""The docs' literal: their first query matches facts labelled ``invoice exporter``."""
 CHAIN_NAMES: Final = (
     "Synthetic Hub Alias One",
     "Synthetic Hub Alias Two",
@@ -123,12 +149,14 @@ class PlanCounts:
     """How many documents each synthetic state or role set takes at one size."""
 
     size: int
+    late: int
     archived: int
     forgotten: int
     superseded: int
     hub: int
     role_tags: int
     hub_evidence: int
+    markdown: int
     failed: int
     converting: int
 
@@ -138,13 +166,22 @@ class PlanCounts:
         return self.size - self.archived - self.forgotten - ROLE_DOCUMENTS
 
     def feasible(self) -> bool:
-        """Whether every set fits among the documents it is drawn from."""
-        return self.plain_active >= max(
-            self.hub,
-            self.role_tags,
-            self.superseded,
-            self.hub_evidence,
-            self.failed + self.converting,
+        """Whether every set fits among the documents it is drawn from.
+
+        Late documents may all be archived or forgotten in the worst case, so
+        the floor of late, live documents is checked against that bound.
+        """
+        return (
+            self.plain_active
+            >= max(
+                self.hub,
+                self.role_tags,
+                self.superseded,
+                self.hub_evidence,
+                self.markdown,
+                self.failed + self.converting,
+            )
+            and self.late - self.archived - self.forgotten >= FLOOR
         )
 
 
@@ -152,14 +189,16 @@ def plan_counts(*, size: int) -> PlanCounts:
     """Apply the §8.2 shares, raised to the floors where a share gives fewer."""
     return PlanCounts(
         size=size,
+        late=_share(size=size, percent_tenths=LATE_SHARE_PERCENT * 10),
         archived=max(_share(size=size, percent_tenths=20), FLOOR),
         forgotten=_share(size=size, percent_tenths=10),
         superseded=_share(size=size, percent_tenths=25),
         hub=max(_share(size=size, percent_tenths=250), FLOOR),
         role_tags=max(_share(size=size, percent_tenths=10), FLOOR),
         hub_evidence=_share(size=size, percent_tenths=10),
-        failed=_share(size=size, percent_tenths=3),
-        converting=_share(size=size, percent_tenths=2),
+        markdown=max(_share(size=size, percent_tenths=100), FLOOR),
+        failed=max(_share(size=size, percent_tenths=3), SMALL_PAGE_FLOOR),
+        converting=max(_share(size=size, percent_tenths=2), 1),
     )
 
 

@@ -39,6 +39,10 @@ from benchmarks.read_growth.derive import derive_counts_and_labels
 from benchmarks.read_growth.derive import derive_embeddings
 from benchmarks.read_growth.derive import derive_lifecycle
 from benchmarks.read_growth.derive import derive_search_projections
+from benchmarks.read_growth.indexes import build_indexes
+from benchmarks.read_growth.indexes import deferrable_indexes
+from benchmarks.read_growth.indexes import drop_indexes
+from benchmarks.read_growth.indexes import verify_indexes
 from benchmarks.read_growth.plan import DEFAULT_VECTORS_PER_TARGET
 from benchmarks.read_growth.plan import minimum_size
 from benchmarks.read_growth.plan import plan_counts
@@ -53,6 +57,7 @@ from benchmarks.read_growth.roles import validate_roles
 from benchmarks.read_growth.roles import validate_views
 from benchmarks.read_growth.source import create_partitions
 from benchmarks.read_growth.source import prepare_session
+from benchmarks.read_growth.source import write_citations
 from benchmarks.read_growth.source import write_entities
 from benchmarks.read_growth.source import write_facts
 from benchmarks.read_growth.source import write_lineages
@@ -147,6 +152,8 @@ def generate(
         with _timed(phases=phases, name="partitions"), connection.begin():
             prepare_session(connection=connection)
             create_partitions(connection=connection)
+            deferred = deferrable_indexes(connection=connection)
+            drop_indexes(connection=connection, indexes=deferred)
         with _timed(phases=phases, name="lineages"), connection.begin():
             write_plan(connection=connection, counts=plan_counts(size=size))
             write_lineages(connection=connection, deployment_id=DEPLOYMENT_ID)
@@ -158,6 +165,7 @@ def generate(
                 deployment_id=DEPLOYMENT_ID,
                 predicates=predicate_names(),
             )
+            write_citations(connection=connection, deployment_id=DEPLOYMENT_ID)
         with _timed(phases=phases, name="counts_and_labels"), connection.begin():
             derive_counts_and_labels(connection=connection, deployment_id=DEPLOYMENT_ID)
         with _timed(phases=phases, name="lifecycle"), connection.begin():
@@ -168,6 +176,11 @@ def generate(
                 deployment_id=DEPLOYMENT_ID,
                 embedding_model=embedding_model,
             )
+        with _timed(phases=phases, name="indexes"), connection.begin():
+            build_indexes(
+                connection=connection,
+                indexes=tuple(index for index in deferred if not index.vector),
+            )
         with _timed(phases=phases, name="embeddings"), connection.begin():
             embedded = derive_embeddings(
                 connection=connection,
@@ -175,6 +188,12 @@ def generate(
                 embedding_model=embedding_model,
                 vectors_per_target=vectors_per_target,
             )
+        with _timed(phases=phases, name="vector_indexes"), connection.begin():
+            build_indexes(
+                connection=connection,
+                indexes=tuple(index for index in deferred if index.vector),
+            )
+            verify_indexes(connection=connection, expected=deferred)
         with _timed(phases=phases, name="channels_and_roles"):
             PostgresP1Index(
                 engine=engine, embedding_model=embedding_model

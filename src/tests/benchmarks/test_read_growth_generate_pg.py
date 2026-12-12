@@ -2,7 +2,7 @@
 
 One throwaway database, migrated to head, gets the minimum size with a small
 vector sample; the generator's own checks (floors, roles, views, engine
-parity, the checked-in ``expected/208.json``) run, and the test re-proves the
+parity, the checked-in ``expected/518.json``) run, and the test re-proves the
 role values and floors through ``memory_v1`` independently.
 """
 
@@ -81,6 +81,7 @@ def test_roles_have_their_declared_shapes(generated: GenerationResult) -> None:
         "heaviest_document",
         "typical_document",
         "hub_entity",
+        "hub_entity_name",
         "typical_entity",
         "merged_entity",
         "hub_observation",
@@ -89,16 +90,30 @@ def test_roles_have_their_declared_shapes(generated: GenerationResult) -> None:
         "tags",
         "claim",
         "chunk",
+        "version",
+        "section",
+        "forget",
+        "common_term",
         "today",
     }
     assert roles["predicate"] == plan.ROLE_PREDICATE
-    assert roles["today"] == "2026-01-01T00:00:00Z"
+    assert roles["today"] == "2026-12-01T00:00:00Z"
+    assert roles["hub_entity_name"] == plan.HUB_NAME
+    assert roles["common_term"] == plan.COMMON_TERM
+    assert roles["section"] == "part-0"
     tags = roles["tags"]
     assert isinstance(tags, list)
     assert [str(UUID(tag)) for tag in tags] == tags
     assert len(set(tags)) == 2
     for name, value in roles.items():
-        if name not in {"predicate", "today", "tags"}:
+        if name not in {
+            "predicate",
+            "today",
+            "tags",
+            "hub_entity_name",
+            "section",
+            "common_term",
+        }:
             assert isinstance(value, str)
             assert str(UUID(value)) == value
 

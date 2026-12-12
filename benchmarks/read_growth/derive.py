@@ -170,7 +170,7 @@ def derive_search_projections(
             """
             -- adapters.postgres_p1.upsert_chunks: the lexical row (no vector yet)
             INSERT INTO chunk_search (deployment_id, chunk_id, search_text)
-            SELECT :d, chunk_id, body FROM rg_chunk
+            SELECT :d, chunk_id, body FROM rg_chunk ORDER BY chunk_id
             """
         ),
         {"d": deployment_id},

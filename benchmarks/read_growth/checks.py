@@ -27,6 +27,10 @@ CHECKED_TABLES = (
     "document_structure_generations",
     "document_sections",
     "document_version_scope",
+    "document_metadata",
+    "document_people",
+    "document_reference_generations",
+    "document_crossrefs",
     "chunks",
     "chunk_search",
     "claims",
@@ -47,6 +51,8 @@ CHECKED_TABLES = (
     "relation_adjudications",
     "observation_adjudications",
     "forgets",
+    "knowledge_artifacts",
+    "knowledge_artifact_evidence",
 )
 """Every base table the generator writes or derives."""
 

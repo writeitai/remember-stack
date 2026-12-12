@@ -7,33 +7,45 @@ numbers, so every character offset follows from arithmetic. Derived values
 :mod:`benchmarks.read_growth.derive`.
 """
 
+import json
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from benchmarks.read_growth.plan import AUTHOR_CYCLE
+from benchmarks.read_growth.plan import AUTHORS
 from benchmarks.read_growth.plan import CHAIN_NAMES
 from benchmarks.read_growth.plan import CHUNK_SEPARATOR_LENGTH
 from benchmarks.read_growth.plan import CLAIM_CYCLE
 from benchmarks.read_growth.plan import CLAIM_LENGTH
+from benchmarks.read_growth.plan import EARLY_SPAN_SECONDS
 from benchmarks.read_growth.plan import EXTENSIONS
+from benchmarks.read_growth.plan import FIRST_TAG_NAME
 from benchmarks.read_growth.plan import HEAVIEST_CLAIMS
 from benchmarks.read_growth.plan import HUB_NAME
+from benchmarks.read_growth.plan import LATE_SPAN_SECONDS
+from benchmarks.read_growth.plan import LATE_START
 from benchmarks.read_growth.plan import MONTHS
+from benchmarks.read_growth.plan import PAGE_CITATIONS
 from benchmarks.read_growth.plan import PARTITIONED_TABLES
 from benchmarks.read_growth.plan import PASSAGE_PREFIX_LENGTH
 from benchmarks.read_growth.plan import PlanCounts
+from benchmarks.read_growth.plan import PROJECTION_AT
 from benchmarks.read_growth.plan import ROLE_DOCUMENTS
 from benchmarks.read_growth.plan import ROLE_PREDICATE
 from benchmarks.read_growth.plan import SEED
 from benchmarks.read_growth.plan import SEGMENT_LENGTH
-from benchmarks.read_growth.plan import SPAN_SECONDS
 from benchmarks.read_growth.plan import START
 from benchmarks.read_growth.plan import TAG_COUNT
 from benchmarks.read_growth.plan import TYPICAL_CLAIMS
 from benchmarks.read_growth.plan import WORDS
 from rememberstack.core.chunker import chunker_version
 from rememberstack.core.chunker import ChunkerParams
+from rememberstack.core.document_metadata import family_for_mime
+from rememberstack.core.document_metadata import INGEST_METADATA_MAPPING_VERSION
+from rememberstack.core.document_metadata import normalize_address
+from rememberstack.core.document_metadata import normalize_name
 from rememberstack.core.fact_label import deterministic_fact_label
 from rememberstack.spine.fact_adjudication import FACT_NORMALIZER_VERSION
 from rememberstack.spine.resolver import RESOLVER_VERSION
@@ -41,7 +53,7 @@ from rememberstack.workers.e1 import E2_EXTRACTOR_VERSION
 
 
 def prepare_session(*, connection: Connection) -> None:
-    """Pin the session clock zone and install the generator's helper functions.
+    """Pin the session's clock zone and load settings; install the helpers.
 
     The helpers live in ``pg_temp``: they vanish with the session and leave
     the fixture database exactly as the migrations made it.
@@ -50,6 +62,12 @@ def prepare_session(*, connection: Connection) -> None:
     statements = (
         "SET TIME ZONE 'UTC'",
         "SET work_mem = '256MB'",
+        "SET maintenance_work_mem = '1GB'",
+        # serial index builds: a parallel build sizes its shared memory to
+        # maintenance_work_mem, more than a container's /dev/shm holds
+        "SET max_parallel_maintenance_workers = 0",
+        # a lost fixture is regenerated, never recovered
+        "SET synchronous_commit = off",
         f"""CREATE FUNCTION pg_temp.rg_id(kind text, key text) RETURNS uuid
             LANGUAGE sql IMMUTABLE AS
             $$ SELECT md5('{SEED}:' || kind || ':' || key)::uuid $$""",
@@ -78,10 +96,11 @@ def prepare_session(*, connection: Connection) -> None:
 
 
 def create_partitions(*, connection: Connection) -> None:
-    """Create the monthly partitions of 2025 before any row lands in them.
+    """Create the fixture calendar's monthly partitions before any row lands.
 
     pg_partman pre-makes partitions around the real current date only, so the
-    fixed past calendar would otherwise fall into the default partitions.
+    fixture's fixed 2026 calendar could otherwise fall into the default
+    partitions.
     """
     for table in PARTITIONED_TABLES:
         connection.execute(
@@ -100,8 +119,9 @@ def write_plan(*, connection: Connection, counts: PlanCounts) -> None:
     mean of 65; chunks, sections, mentions, entities and facts scale with the
     document's claims by the §8.2 ratios.
     """
-    extensions = [extension for extension, _ in EXTENSIONS]
-    mimes = [mime for _, mime in EXTENSIONS]
+    others = [(extension, mime) for extension, mime in EXTENSIONS if extension != ".md"]
+    extensions = [extension for extension, _ in others]
+    mimes = [mime for _, mime in others]
     connection.execute(
         text(
             """
@@ -124,13 +144,21 @@ def write_plan(*, connection: Connection, counts: PlanCounts) -> None:
             SELECT n, pg_temp.rg_id('doc', n::text) AS doc_id, k, c,
                    greatest(1, round(c * 8.8 / 11.75))::int AS s, m, es, ea, o, r,
                    lag(es) OVER (ORDER BY n) AS prev_es,
-                   CAST(:start AS timestamptz)
-                     + ((n - 1)::bigint * :span / :size) * interval '1 second' AS t,
-                   (CAST(:extensions AS text[]))[1 + n % 15] AS ext,
-                   (CAST(:mimes AS text[]))[1 + n % 15] AS mime,
+                   CASE WHEN n <= :size - :late
+                        THEN CAST(:start AS timestamptz)
+                             + ((n - 1)::bigint * :early_span / (:size - :late))
+                               * interval '1 second'
+                        ELSE CAST(:late_start AS timestamptz)
+                             + ((n - 1 - (:size - :late))::bigint * :late_span / :late)
+                               * interval '1 second'
+                   END AS t,
+                   (CAST(:extensions AS text[]))[1 + n % :types] AS ext,
+                   (CAST(:mimes AS text[]))[1 + n % :types] AS mime,
                    'active'::text AS state,
-                   false AS superseded, false AS hub, false AS role_tags,
-                   false AS hub_evidence, NULL::text AS newer
+                   -- the typical document is a hub document too: its hub relation
+                   -- starts the route from hub_entity to typical_entity
+                   false AS superseded, n = 2 AS hub, false AS role_tags,
+                   false AS hub_evidence, false AS markdown, NULL::text AS newer
             FROM counts
             """
         ),
@@ -140,9 +168,13 @@ def write_plan(*, connection: Connection, counts: PlanCounts) -> None:
             "typical": TYPICAL_CLAIMS,
             "cycle": list(CLAIM_CYCLE),
             "start": START,
-            "span": SPAN_SECONDS,
+            "late": counts.late,
+            "late_start": LATE_START,
+            "early_span": EARLY_SPAN_SECONDS,
+            "late_span": LATE_SPAN_SECONDS,
             "extensions": extensions,
             "mimes": mimes,
+            "types": len(others),
         },
     )
     connection.exec_driver_sql("ALTER TABLE rg_doc ADD PRIMARY KEY (n)")
@@ -171,6 +203,7 @@ def write_plan(*, connection: Connection, counts: PlanCounts) -> None:
         ("hub", counts.hub, "true"),
         ("role_tags", counts.role_tags, "true"),
         ("hub_evidence", counts.hub_evidence, "true"),
+        ("markdown", counts.markdown, "true"),
         ("newer", counts.failed, "'failed'"),
         ("newer", counts.converting, "'converting'"),
     ):
@@ -194,6 +227,9 @@ def write_plan(*, connection: Connection, counts: PlanCounts) -> None:
                 "role_documents": ROLE_DOCUMENTS,
             },
         )
+    connection.exec_driver_sql(
+        "UPDATE rg_doc SET ext = '.md', mime = 'text/markdown' WHERE markdown"
+    )
     connection.exec_driver_sql(
         """
         CREATE TEMP TABLE rg_ver AS
@@ -229,15 +265,34 @@ def write_plan(*, connection: Connection, counts: PlanCounts) -> None:
 
 
 def write_lineages(*, connection: Connection, deployment_id: UUID) -> None:
-    """Write documents, versions, representations, structure, chunks and claims.
+    """Write documents, versions with their metadata and authors, representations,
+    keyed sections, chunks and claims.
 
     Chunk ``i`` of a version with ``k`` claims in ``c`` chunks holds the claims
     with ``floor(j * c / k) = i``; its section is ``floor(i * s / c)``. The
     chunk body is a passage prefix followed by each claim and a filler
     sentence, so a claim's offsets follow from its position.
     """
+    mimes = [mime for _, mime in EXTENSIONS]
     params = {
         "d": deployment_id,
+        "mimes": mimes,
+        "families": [family_for_mime(mime=mime) for mime in mimes],
+        "mapping_version": INGEST_METADATA_MAPPING_VERSION,
+        "authors": json.dumps(
+            [
+                {
+                    "slot": slot,
+                    "display_name": name,
+                    "address": address,
+                    "normalized_name": normalize_name(value=name),
+                    "normalized_address": normalize_address(value=address),
+                }
+                for slot, (name, address) in enumerate(AUTHORS)
+            ]
+        ),
+        "author_cycle": AUTHOR_CYCLE,
+        "start": START,
         "prefix": PASSAGE_PREFIX_LENGTH,
         "segment": SEGMENT_LENGTH,
         "separator": PASSAGE_PREFIX_LENGTH + CHUNK_SEPARATOR_LENGTH,
@@ -270,8 +325,12 @@ def write_lineages(*, connection: Connection, deployment_id: UUID) -> None:
                    v.ingested_at AS asserted_at,
                    v.ingested_at + interval '1 hour' AS ingested_at,
                    v.ingested_at + interval '30 minutes' AS chunk_created_at,
-                   j % 10 AS validity
+                   -- a hub document's first claim (its hub relation's evidence)
+                   -- holds open from the calendar start (code 10), so every hub
+                   -- relation is valid at every instant a time-scoped lookup names
+                   CASE WHEN d.hub AND j = 0 THEN 10 ELSE j % 10 END AS validity
             FROM rg_ver v
+            JOIN rg_doc d ON d.n = v.n
             CROSS JOIN LATERAL generate_series(0, v.k - 1) AS j
             CROSS JOIN LATERAL (
                 SELECT (j * v.c) / v.k AS i,
@@ -315,20 +374,30 @@ def write_lineages(*, connection: Connection, deployment_id: UUID) -> None:
 
 
 def write_tags(*, connection: Connection, deployment_id: UUID) -> None:
-    """Sixty tags; two assignments per document (the role set gets tags 1 and 2)."""
+    """Sixty tags; two assignments per document (the role set gets tags 1 and 2).
+
+    The first role tag carries the documentation examples' tag name.
+    """
     connection.execute(
         text(
             """
             INSERT INTO tags (deployment_id, tag_id, name, description,
                               created_at, updated_at)
             SELECT :d, pg_temp.rg_id('tag', i::text),
-                   'Synthetic tag ' || lpad(i::text, 2, '0') || ' '
-                     || pg_temp.rg_w(pg_temp.rg_hash('tag', i::text), 0),
+                   CASE WHEN i = 1 THEN :first_tag
+                        ELSE 'Synthetic tag ' || lpad(i::text, 2, '0') || ' '
+                             || pg_temp.rg_w(pg_temp.rg_hash('tag', i::text), 0)
+                   END,
                    'A synthetic read-growth fixture tag.', :start, :start
             FROM generate_series(1, :tags) AS i
             """
         ),
-        {"d": deployment_id, "tags": TAG_COUNT, "start": START},
+        {
+            "d": deployment_id,
+            "tags": TAG_COUNT,
+            "start": START,
+            "first_tag": FIRST_TAG_NAME,
+        },
     )
     connection.execute(
         text(
@@ -410,6 +479,71 @@ def write_facts(
         connection.execute(text(statement), params)
 
 
+def write_citations(*, connection: Connection, deployment_id: UUID) -> None:
+    """One supplied reference, heaviest to typical document, and one compiled page.
+
+    The reference sits in an active supplied generation of the heaviest
+    document's current version and leaves the section that holds the role
+    chunk; the page cites the first hub documents.
+    """
+    params = {
+        "d": deployment_id,
+        "page_summary": f"What the synthetic corpus says about {HUB_NAME}.",
+        "compiled_at": PROJECTION_AT,
+        "page_citations": PAGE_CITATIONS,
+    }
+    for statement in _CITATION_STATEMENTS:
+        connection.execute(text(statement), params)
+
+
+_CITATION_STATEMENTS = (
+    """
+    INSERT INTO document_reference_generations (
+        generation_id, deployment_id, doc_id, version_id, origin, input_hash,
+        request_seq, artifact_uri, item_count, status, created_at, activated_at)
+    SELECT pg_temp.rg_id('reference-generation', '1'), :d, v.doc_id, v.version_id,
+           'supplied', pg_temp.rg_sha('references:' || v.version_id), 1,
+           's3://read-growth-artifacts/' || v.version_id || '/references.ndjson', 1,
+           'active', v.ingested_at + interval '20 minutes',
+           v.ingested_at + interval '20 minutes'
+    FROM rg_ver v WHERE v.n = 1 AND v.kind = 'current'
+    """,
+    """
+    INSERT INTO document_crossrefs (
+        crossref_id, deployment_id, from_doc_id, from_version_id, generation_id,
+        from_section_key, kind, origin, to_source_kind, to_source_ref, binding,
+        to_doc_id, resolved, raw_citation, context, created_at)
+    SELECT pg_temp.rg_id('crossref', '1'), :d, v.doc_id, v.version_id,
+           pg_temp.rg_id('reference-generation', '1'), s.section_key, 'refers_to',
+           'supplied', t.source_kind, t.source_ref, 'floating', t.doc_id, true,
+           t.title, 'See ' || t.title || '.', v.ingested_at + interval '20 minutes'
+    FROM rg_ver v
+    JOIN document_sections s
+      ON s.section_id = pg_temp.rg_id('section', v.n || '.' || v.vno || '.0')
+    JOIN documents t ON t.deployment_id = :d AND t.doc_id = pg_temp.rg_id('doc', '2')
+    WHERE v.n = 1 AND v.kind = 'current'
+    """,
+    """
+    INSERT INTO knowledge_artifacts (artifact_id, deployment_id, layer, page_kind,
+                                     git_path, kind, page_summary, content_hash,
+                                     inputs_hash, writer_version, last_compiled_at,
+                                     status)
+    VALUES (pg_temp.rg_id('artifact', 'hub'), :d, 'K2', 'compiled',
+            'entities/invoice-exporter.md', 'entity', :page_summary,
+            pg_temp.rg_sha('page:hub'), pg_temp.rg_sha('inputs:hub'), 'synthetic-1',
+            :compiled_at, 'active')
+    """,
+    """
+    INSERT INTO knowledge_artifact_evidence (evidence_link_id, deployment_id,
+                                             artifact_id, doc_id, role)
+    SELECT pg_temp.rg_id('page-evidence', n::text), :d,
+           pg_temp.rg_id('artifact', 'hub'), doc_id, 'cites'
+    FROM rg_doc WHERE hub
+    ORDER BY n
+    LIMIT :page_citations
+    """,
+)
+
 _LINEAGE_STATEMENTS = (
     """
     INSERT INTO content_objects (deployment_id, content_hash, mime, byte_size,
@@ -442,6 +576,31 @@ _LINEAGE_STATEMENTS = (
     FROM rg_ver v
     """,
     """
+    INSERT INTO document_metadata (deployment_id, version_id, doc_id, family, file_name,
+                                   created_at, modified_at, metadata_mapping_version)
+    SELECT :d, v.version_id, v.doc_id, f.family, lpad(d.n::text, 7, '0') || d.ext,
+           date_trunc('day', d.t), v.ingested_at, :mapping_version
+    FROM rg_ver v
+    JOIN rg_doc d ON d.n = v.n
+    JOIN unnest(CAST(:mimes AS text[]), CAST(:families AS text[])) AS f(mime, family)
+      ON f.mime = d.mime
+    WHERE v.k > 0
+    ORDER BY v.version_id
+    """,
+    """
+    INSERT INTO document_people (deployment_id, version_id, role, ordinal, display_name,
+                                 address, normalized_name, normalized_address,
+                                 provenance)
+    SELECT :d, v.version_id, 'author', 0, a.display_name, a.address,
+           a.normalized_name, a.normalized_address, 'source'
+    FROM rg_ver v
+    JOIN jsonb_to_recordset(CAST(:authors AS jsonb)) AS a(
+        slot int, display_name text, address text, normalized_name text,
+        normalized_address text) ON a.slot = v.n % :author_cycle
+    WHERE v.k > 0
+    ORDER BY v.version_id
+    """,
+    """
     INSERT INTO document_representations (representation_id, deployment_id, version_id,
                                           route, converter_name, converter_version,
                                           blockizer_version, structurer_name,
@@ -469,10 +628,13 @@ _LINEAGE_STATEMENTS = (
     INSERT INTO document_sections (section_id, deployment_id, doc_id, version_id,
                                    representation_id, node_path, block_start, block_end,
                                    role, char_start, char_end, ordinal,
-                                   structure_generation_id)
+                                   structure_generation_id, section_key,
+                                   own_content_hash, subtree_content_hash)
     SELECT c.section_id, :d, c.doc_id, c.version_id, v.representation_id, c.q::text,
            min(c.i), max(c.i), 'body', min(c.char_start),
-           max(c.char_start + length(c.body)), c.q, v.structure_id
+           max(c.char_start + length(c.body)), c.q, v.structure_id,
+           'part-' || c.q, pg_temp.rg_sha('section:' || c.section_id),
+           pg_temp.rg_sha('section:' || c.section_id)
     FROM rg_chunk c JOIN rg_ver v ON v.n = c.n AND v.vno = c.vno
     GROUP BY c.section_id, c.doc_id, c.version_id, v.representation_id, c.q,
              v.structure_id
@@ -512,6 +674,7 @@ _INSERT_CHUNKS = """
            c.char_start, c.char_start + length(c.body), (length(c.body) + 3) / 4,
            :chunker_version, c.created_at
     FROM rg_chunk c JOIN rg_ver v ON v.n = c.n AND v.vno = c.vno
+    ORDER BY c.chunk_id
 """
 
 _INSERT_CLAIMS = """
@@ -522,13 +685,15 @@ _INSERT_CLAIMS = """
                         ingested_at)
     SELECT claim_id, :d, doc_id, chunk_id, section_id, claim_text, claim_text,
            char_start, char_start + :claim_length, true, true, asserted_at,
-           CASE WHEN validity <> 6 THEN date_trunc('day', asserted_at) END,
+           CASE validity WHEN 6 THEN NULL WHEN 10 THEN CAST(:start AS timestamptz)
+                ELSE date_trunc('day', asserted_at) END,
            CASE WHEN validity = 3 THEN date_trunc('day', asserted_at) + interval '1 day'
            END,
            CASE validity WHEN 3 THEN 'day' WHEN 6 THEN 'unknown' ELSE 'open'
            END::claim_valid_precision,
            :extractor_version, ingested_at
     FROM rg_claim
+    ORDER BY claim_id
 """
 
 _INSERT_CHUNK_CLAIMS = """
@@ -538,6 +703,7 @@ _INSERT_CHUNK_CLAIMS = """
            jsonb_build_array(jsonb_build_object(
                'char_start', char_start, 'char_end', char_start + :claim_length))
     FROM rg_claim
+    ORDER BY chunk_id, claim_id
 """
 
 _ENTITY_STATEMENTS = (
@@ -564,6 +730,7 @@ _ENTITY_STATEMENTS = (
                           created_at)
     SELECT mention_id, :d, name, lower(name), name, claim_id, chunk_id, doc_id, 'en', at
     FROM rg_mention
+    ORDER BY mention_id
     """,
     """
     INSERT INTO resolution_decisions (decision_id, deployment_id, mention_id, entity_id,
@@ -571,6 +738,7 @@ _ENTITY_STATEMENTS = (
     SELECT pg_temp.rg_id('decision', n || '.' || q), :d, mention_id, entity_id, 'T0',
            1.0, :resolver_version, at
     FROM rg_mention
+    ORDER BY 1
     """,
     """
     CREATE TEMP TABLE rg_entity AS
@@ -578,7 +746,10 @@ _ENTITY_STATEMENTS = (
            pg_temp.rg_name(d.n, idx) AS name,
            idx < d.es AND idx % 10 = 0 AS short_alias,
            CASE WHEN idx >= d.es
-                THEN pg_temp.rg_id('entity', (d.n - 1) || '.' || ((idx - d.es) % d.prev_es))
+                -- the previous document's last survivors absorb, so its first
+                -- ones (the hub route's entities) stay in one document
+                THEN pg_temp.rg_id('entity', (d.n - 1) || '.'
+                                   || (d.prev_es - 1 - (idx - d.es) % d.prev_es))
            END AS survivor_id,
            CASE WHEN idx >= d.es
                 THEN pg_temp.rg_id('merge', d.n || '.' || (idx - d.es)) END AS merge_id,
@@ -612,6 +783,7 @@ _ENTITY_STATEMENTS = (
     FROM rg_entity e
     LEFT JOIN (SELECT entity_id, min(at) AS at FROM rg_mention GROUP BY entity_id) first
       USING (entity_id)
+    ORDER BY e.entity_id
     """,
     """
     INSERT INTO aliases (alias_id, deployment_id, entity_id, alias_text,
@@ -626,6 +798,7 @@ _ENTITY_STATEMENTS = (
         UNION ALL SELECT 'source', e.name
         UNION ALL SELECT 'source', e.short_name WHERE e.short_alias
     ) a
+    ORDER BY 1
     """,
     """
     INSERT INTO merge_events (merge_id, deployment_id, survivor_id, absorbed_id,
@@ -662,6 +835,7 @@ _ENTITY_STATEMENTS = (
     JOIN members absorbed ON absorbed.merge_id = e.merge_id
      AND absorbed.entity_id = e.entity_id
     WHERE e.merge_id IS NOT NULL
+    ORDER BY e.merge_id
     """,
 )
 
@@ -686,7 +860,7 @@ _FACT_STATEMENTS = (
            CASE WHEN x.hub THEN pg_temp.rg_id('entity', 'hub')
                 ELSE pg_temp.rg_id('entity', d.n || '.' || (ft % d.es)) END AS subject_id,
            CASE WHEN x.hub THEN :role_predicate ELSE p.predicate END AS predicate,
-           pg_temp.rg_id('entity', d.n || '.' || CASE WHEN x.hub THEN 0
+           pg_temp.rg_id('entity', d.n || '.' || CASE WHEN x.hub THEN 1
                                                       ELSE (ft + 1) % d.es END)
              AS object_id,
            NULL::text AS statement, d.doc_id, v.vno, x.j, v.ingested_at
@@ -733,6 +907,7 @@ _FACT_STATEMENTS = (
     JOIN claims c
       ON c.claim_id = pg_temp.rg_id('claim', f.n || '.' || f.vno || '.' || f.j)
     WHERE f.kind = 'relation'
+    ORDER BY f.fact_id
     """,
     """
     INSERT INTO observations (observation_id, deployment_id, subject_entity_id,
@@ -749,6 +924,7 @@ _FACT_STATEMENTS = (
     JOIN claims c
       ON c.claim_id = pg_temp.rg_id('claim', f.n || '.' || f.vno || '.' || f.j)
     WHERE f.kind = 'observation'
+    ORDER BY f.fact_id
     """,
     """
     INSERT INTO relation_evidence (deployment_id, relation_id, claim_id, doc_id,
@@ -756,6 +932,20 @@ _FACT_STATEMENTS = (
     SELECT :d, f.fact_id, pg_temp.rg_id('claim', f.n || '.' || f.vno || '.' || f.j),
            f.doc_id, 'supports', :normalizer_version, f.ingested_at + interval '2 hours'
     FROM rg_fact f WHERE f.kind = 'relation'
+    ORDER BY 2, 3
+    """,
+    """
+    -- one current relation of the typical document is contradicted by the
+    -- newest live document's first claim, its newest testimony
+    INSERT INTO relation_evidence (deployment_id, relation_id, claim_id, doc_id,
+                                   stance, normalizer_version, created_at)
+    SELECT :d, pg_temp.rg_id('relation', '2.4'),
+           pg_temp.rg_id('claim', v.n || '.' || v.vno || '.0'), v.doc_id,
+           'contradicts', :normalizer_version, v.ingested_at + interval '2 hours'
+    FROM rg_ver v JOIN rg_doc d ON d.n = v.n
+    WHERE v.kind = 'current' AND d.state = 'active'
+    ORDER BY v.ingested_at DESC, v.n DESC
+    LIMIT 1
     """,
     """
     INSERT INTO observation_evidence (deployment_id, observation_id, claim_id, doc_id,
@@ -763,6 +953,7 @@ _FACT_STATEMENTS = (
     SELECT :d, f.fact_id, pg_temp.rg_id('claim', f.n || '.' || f.vno || '.' || f.j),
            f.doc_id, 'supports', :normalizer_version, f.ingested_at + interval '2 hours'
     FROM rg_fact f WHERE f.kind = 'observation'
+    ORDER BY 2, 3
     """,
     """
     CREATE TEMP TABLE rg_hub_evidence AS

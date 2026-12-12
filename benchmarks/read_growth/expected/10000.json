@@ -8,130 +8,159 @@
   "roles": {
     "chunk": "f7e128b2-d8fe-2cec-6092-6e8def6c52ae",
     "claim": "48ca751c-501d-280b-167d-63bf8a950c6c",
+    "common_term": "anchor",
     "deployment": "89412be3-5b86-6136-2055-3fb59b71f4c4",
+    "forget": "6b7597eb-51c9-9ff9-51bf-673f3a0dc8ba",
     "heaviest_document": "688ccfb1-4091-f27e-e3c8-ca2d5f20dfed",
     "hub_entity": "72805a69-10fb-a623-18b4-3abd6f032de3",
+    "hub_entity_name": "Invoice Exporter",
     "hub_observation": "195a57a2-a0bb-3143-092b-f4298095bda7",
     "merged_entity": "52417189-1109-bb4c-c93f-a3b3911964e2",
     "predicate": "works_on",
     "relation": "21b00334-a9db-6fc6-0b05-7288ffbb11f8",
+    "section": "part-0",
     "tags": [
       "14df758f-5098-1f28-d330-04419a69c97f",
       "78a16c9c-98ce-5202-cb17-10f09f6a7f26"
     ],
-    "today": "2026-01-01T00:00:00Z",
+    "today": "2026-12-01T00:00:00Z",
     "typical_document": "d5305751-bdd4-c655-5e4a-bab59cc4a5be",
-    "typical_entity": "4a160b5b-2830-d08f-0048-5e00f13acd39"
+    "typical_entity": "877d3ae5-3e77-6f51-c59e-bb66d0aef956",
+    "version": "5fab0a45-27fc-58ff-32f0-d25dca340a6c"
   },
   "seed": "read-growth-1",
   "size": 10000,
   "tables": {
     "aliases": {
-      "checksum": "d648979cd64b39498134b8398d3e9a67",
+      "checksum": "10d2102b2a425ff07f0f943c0faa0384",
       "rows": 1032579
     },
     "chunk_claims": {
-      "checksum": "b54e1247df1e01822cf4b1b619bcf76a",
+      "checksum": "8fc123d8dfb827b8e9130bbb459766f2",
       "rows": 651417
     },
     "chunk_search": {
-      "checksum": "434172623493e3408d784a9f7fc816a8",
+      "checksum": "4f24be4502174e01de8039660b329a46",
       "rows": 118575
     },
     "chunks": {
-      "checksum": "c42e5785c339875f28b663e862e8b010",
+      "checksum": "27e0b5e045403a11b9e10ae7446d1920",
       "rows": 118575
     },
     "claims": {
-      "checksum": "0d732da59355c204f22d4cd78a613a71",
+      "checksum": "ee3a829ddd8f70a3af9f6dc9b7305815",
       "rows": 651417
     },
     "content_objects": {
-      "checksum": "af850de3aee9bc89a6239d7374127e04",
-      "rows": 10300
+      "checksum": "8277f248993e863bf232abbecf4e9cbf",
+      "rows": 10330
+    },
+    "document_crossrefs": {
+      "checksum": "05d7562713cbb96fb02d9bac4506b47f",
+      "rows": 1
+    },
+    "document_metadata": {
+      "checksum": "43b434002546f30c207292a06c3a4871",
+      "rows": 10250
+    },
+    "document_people": {
+      "checksum": "fd1251783b7efd25081ccda1656a9d91",
+      "rows": 5122
+    },
+    "document_reference_generations": {
+      "checksum": "f9ebef51dc5a32238ef8be050331e606",
+      "rows": 1
     },
     "document_representations": {
-      "checksum": "5e6bdb3b3b1275fe74b9a69e29768ed3",
+      "checksum": "ffd41c9e5523e8413fb33bcecf323c94",
       "rows": 10250
     },
     "document_sections": {
-      "checksum": "1bac40a3409c7089daa5705e706db00d",
+      "checksum": "1cdd4520275297a5b32dbc189da43203",
       "rows": 87306
     },
     "document_structure_generations": {
-      "checksum": "feaac866d29c83c17c83efb0e1090391",
+      "checksum": "b80a61317b506fe8141eb27cb11654e1",
       "rows": 10250
     },
     "document_tags": {
-      "checksum": "a4168dd71888f66b82db7d8d5abf84b3",
+      "checksum": "916df9d312ed6bc6e27daf61dee2ff47",
       "rows": 20000
     },
     "document_version_scope": {
-      "checksum": "e0fbd77fd31cd16e20c2db7a7919f62e",
-      "rows": 10200
+      "checksum": "00b78eff70000062a6abc5528765dbe8",
+      "rows": 10230
     },
     "document_versions": {
-      "checksum": "07f673a40b4e0ecde3b95c050cf29a8c",
-      "rows": 10300
+      "checksum": "7e433e4a1df0ad7132ee5290de5a837d",
+      "rows": 10330
     },
     "documents": {
-      "checksum": "a7f93437134e9192fbecec6d181841ee",
+      "checksum": "2df08b8682daab43de585c2f9adbc1aa",
       "rows": 10000
     },
     "entities": {
-      "checksum": "d288b9fb8691697b41b5421f8a4fa4b4",
+      "checksum": "5b7757300b78c4e84ff55bca1e71e2af",
       "rows": 493276
     },
     "forgets": {
-      "checksum": "8d44c4bb7fb49c06807d0e26ba2339b3",
+      "checksum": "e14dff693da989a5f873eaa73ade73fe",
       "rows": 100
     },
+    "knowledge_artifact_evidence": {
+      "checksum": "ad7d10db3f8beaaa2b5869cdf8c18e6f",
+      "rows": 20
+    },
+    "knowledge_artifacts": {
+      "checksum": "68537e4933e5707974ef1920e08202ff",
+      "rows": 1
+    },
     "mentions": {
-      "checksum": "4d09fd30a70f040fce092cd94ed59b90",
+      "checksum": "04e2066436d5d11056a997d969ef43cd",
       "rows": 1490956
     },
     "merge_events": {
-      "checksum": "5ec6add0c7ce08ae8b9493817af98fe8",
+      "checksum": "00bb06b198d9a995f90871fd6aa670e2",
       "rows": 73006
     },
     "observation_adjudications": {
-      "checksum": "4df46ee8f7883ada5181af206c967963",
+      "checksum": "259fb239da73639ff11dfe3216f9455c",
       "rows": 23054
     },
     "observation_evidence": {
-      "checksum": "f2c47065f3ee2eca10216835e630671c",
+      "checksum": "0ff31281335c351604807d0a7afbd721",
       "rows": 759588
     },
     "observations": {
-      "checksum": "94465563b00ab015a364644769ac75f9",
+      "checksum": "7b52e325acf0785e51451425a068eae8",
       "rows": 759489
     },
     "predicates": {
-      "checksum": "3a1ef588349b8750a70f09f226ebc145",
+      "checksum": "62f3a2521908f88fa760c6dd0d515d56",
       "rows": 100
     },
     "relation_adjudications": {
-      "checksum": "fd72d39c2b4f5484d440ba125018ce12",
+      "checksum": "dd24f147e7fb8c54e291a79369563923",
       "rows": 4015
     },
     "relation_evidence": {
-      "checksum": "6e251314b509de848fdcb0c50ab32d69",
-      "rows": 132085
+      "checksum": "383cc3985b5bf2156613369a5b4a8582",
+      "rows": 132086
     },
     "relations": {
-      "checksum": "1856ca6435725669b54077be59c0d109",
+      "checksum": "66ba904844c42f60437189a84f7d8ad9",
       "rows": 132085
     },
     "resolution_decisions": {
-      "checksum": "db47d163f877ca8d3a9321bd8c594e47",
+      "checksum": "bf11f42876df578f774289bdf550bafa",
       "rows": 1490956
     },
     "tags": {
-      "checksum": "38543933c172029b8d9ab11f6ad611e2",
+      "checksum": "df2583bf73d6cb29a0ed0e5cff9be995",
       "rows": 60
     },
     "testimony_currency_events": {
-      "checksum": "7884460439cd15363df6c525ae1add29",
+      "checksum": "92072732fab72207c79f44ad27744cc0",
       "rows": 20745
     }
   },
