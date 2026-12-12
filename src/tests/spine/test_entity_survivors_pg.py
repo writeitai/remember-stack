@@ -1066,13 +1066,14 @@ def test_the_drain_waits_for_a_hidden_query_login_snapshot(
 ) -> None:
     """A non-superuser migrator cannot see the query login's activity (§10.1).
 
-    It still sees the login's ``backend_xmin``, which is what the drain reads.
+    The drain reads PostgreSQL's vacuum horizon, which every session holds
+    back whether or not the migrating role can see it.
     """
     from rememberstack.spine.migrations.versions.p9_02_0023_query_space_roles import (
         query_role_name,
     )
     from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
-        DRAIN_OLDER_SNAPSHOTS,
+        drain_older_snapshots,
     )
 
     url = database_engine.url
@@ -1086,9 +1087,19 @@ def test_the_drain_waits_for_a_hidden_query_login_snapshot(
             text(f"CREATE ROLE \"{migrator}\" LOGIN NOSUPERUSER PASSWORD '{password}'")
         )
         admin.execute(text(f'GRANT CONNECT ON DATABASE "{database}" TO "{migrator}"'))
+        admin.execute(text(f'GRANT USAGE ON SCHEMA public TO "{migrator}"'))
     query_engine = create_engine(url.set(username=query_role, password=password))
-    migrator_engine = create_engine(url.set(username=migrator, password=password))
+    migrator_engine = create_engine(
+        url.set(username=migrator, password=password), isolation_level="AUTOCOMMIT"
+    )
     try:
+        with migrator_engine.connect() as connection:
+            with pytest.raises(RuntimeError, match="needs MAINTAIN"):
+                drain_older_snapshots(connection=connection)
+        with database_engine.begin() as admin:
+            admin.execute(
+                text(f'GRANT MAINTAIN ON public.alembic_version TO "{migrator}"')
+            )
         with query_engine.connect().execution_options(
             isolation_level="REPEATABLE READ"
         ) as sandbox:
@@ -1096,29 +1107,29 @@ def test_the_drain_waits_for_a_hidden_query_login_snapshot(
             # A commit after the sandbox's snapshot, as the backfill's batches are.
             _entities(engine=database_engine, count=1)
             with migrator_engine.connect() as connection:
-                hidden, xmin = connection.execute(
+                hidden = connection.execute(
                     text(
-                        "SELECT backend_type IS NULL, backend_xmin IS NOT NULL"
-                        " FROM pg_stat_activity WHERE usename = :role"
+                        "SELECT backend_type IS NULL FROM pg_stat_activity"
+                        " WHERE usename = :role"
                     ),
                     {"role": query_role},
-                ).one()
+                ).scalar_one()
                 assert hidden, "the query login's activity should be hidden"
-                assert xmin, "the query login's backend_xmin should be visible"
                 connection.execute(text("SET lock_timeout = '200ms'"))
-                connection.commit()
                 with pytest.raises(DBAPIError) as waited:
-                    connection.exec_driver_sql(DRAIN_OLDER_SNAPSHOTS)
+                    drain_older_snapshots(connection=connection)
                 assert getattr(waited.value.orig, "sqlstate", None) == "55P03"
-                connection.rollback()
                 sandbox.rollback()
-                connection.exec_driver_sql(DRAIN_OLDER_SNAPSHOTS)
-                connection.commit()
+                drain_older_snapshots(connection=connection)
     finally:
         query_engine.dispose()
         migrator_engine.dispose()
         with database_engine.begin() as admin:
             admin.execute(text(f'ALTER ROLE "{query_role}" PASSWORD NULL'))
+            admin.execute(
+                text(f'REVOKE MAINTAIN ON public.alembic_version FROM "{migrator}"')
+            )
+            admin.execute(text(f'REVOKE USAGE ON SCHEMA public FROM "{migrator}"'))
             admin.execute(
                 text(f'REVOKE CONNECT ON DATABASE "{database}" FROM "{migrator}"')
             )
@@ -1130,26 +1141,15 @@ def test_the_drain_waits_for_a_snapshot_imported_while_it_waits(
 ) -> None:
     """A session that imports an older snapshot outlives its exporter (§10.1)."""
     from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
-        DRAIN_OLDER_SNAPSHOTS,
+        drain_older_snapshots,
     )
 
     def drain() -> None:
-        with database_engine.connect() as connection:
+        with database_engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as connection:
             connection.execute(text("SET lock_timeout = '30s'"))
-            connection.exec_driver_sql(DRAIN_OLDER_SNAPSHOTS)
-            connection.commit()
-
-    def draining() -> bool:
-        with database_engine.connect() as connection:
-            return bool(
-                connection.execute(
-                    text(
-                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
-                        " WHERE query LIKE '%$drain$%' AND wait_event = 'PgSleep'"
-                        " AND pid <> pg_backend_pid())"
-                    )
-                ).scalar_one()
-            )
+            drain_older_snapshots(connection=connection)
 
     with (
         database_engine.connect().execution_options(
@@ -1164,11 +1164,8 @@ def test_the_drain_waits_for_a_snapshot_imported_while_it_waits(
         # A commit after the exported snapshot, as the backfill's batches are.
         _entities(engine=database_engine, count=1)
         waiting = executor.submit(drain)
-        deadline = monotonic() + 10
-        while not draining():
-            assert not waiting.done(), "the drain did not wait for the exporter"
-            assert monotonic() < deadline, "the drain never started waiting"
-            sleep(0.02)
+        sleep(0.5)
+        assert not waiting.done(), "the drain did not wait for the exporter"
         importer.execute(text(f"SET TRANSACTION SNAPSHOT '{snapshot}'"))
         importer.execute(text("SELECT 1"))
         exporter.rollback()

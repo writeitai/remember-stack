@@ -619,6 +619,11 @@ unit of work (shared buffers hit plus read):
   instead of the entity's, and state any difference from before. Every pattern that fails D180's gates
   is listed in the first baseline with a Board ticket (D180 §8.5).
 
+The implementation pull request measured both axes at PR size (about 900
+and 9,000 documents) with the smallest local synthetic setup, because
+D180's harness was not yet on `main`. The parity and gate runs on D180's
+reference datasets are left to that harness's first baseline.
+
 ## 10. Installing it
 
 ### 10.1 Migrations
@@ -649,29 +654,30 @@ uses it yet:
 The third revision switches the readers:
 
 3. **Drain.** It reads the next transaction ID when it starts, after the
-   backfill's last commit. A snapshot that may lack a backfill row has an
-   xmin before that cutoff, and its session shows that xmin as
-   `backend_xmin` in `pg_stat_activity`. PostgreSQL shows `backend_xmin`
-   for every login, including ones whose activity it hides from the
-   migrating role, such as the query role's SQL sandbox sessions. The drain
-   waits until no other session of the database shows a `backend_xmin`
-   before the cutoff, reading the activity again on each pass. A session
-   that imports an older snapshot while the drain waits shows its xmin too,
-   and once no session holds one, none is left to export. The rule is
-   conservative: a write transaction anywhere on the server that was
-   running at the cutoff holds back the xmin of the snapshots taken while
-   it runs, so the drain also waits for it to end and for those snapshots.
-   PostgreSQL samples each session's `backend_xmin` in turn, not under one
-   lock, so a snapshot that one session imports and its exporter releases
-   within a single pass can still escape. Closing that window would need a
-   check on every read, as PostgreSQL's own `indcheckxmin` does for an index
-   built concurrently; this design does not add one, because nothing in the
-   engine or `pg_dump` hands a snapshot to a session that outlives its
-   exporter, and the drain rereads the activity every 20 ms.
-   Background processes such as autovacuum have no login and read no view,
-   and are not waited for. A `READ COMMITTED` transaction shows no
-   `backend_xmin` between statements and takes a new snapshot for its next
-   one.
+   backfill's last commit: a snapshot that may lack a backfill row has an
+   xmin before that cutoff. It then runs `VACUUM (FREEZE)` on the one-row
+   `alembic_version` table until the table's `relfrozenxid` reaches the
+   cutoff. An aggressive vacuum stores as `relfrozenxid` the oldest xmin or
+   running transaction ID that any session of the database, or any
+   replication slot, still holds, which PostgreSQL computes under
+   `ProcArrayLock`. A session importing a snapshot takes that lock
+   exclusively while it checks that the exporter still holds the snapshot
+   and installs its own xmin (PostgreSQL 18.7 and later). So a snapshot
+   handed from one session to another while the vacuum looks is seen in one
+   of them. Once the horizon reaches the cutoff, no session holds an older
+   snapshot and none is left to export one. This covers every session,
+   including logins whose activity PostgreSQL hides from the migrating role,
+   such as the query role's SQL sandbox sessions. The rule is conservative:
+   - a write transaction anywhere on the server that was running at the
+     cutoff holds back the xmin of the snapshots taken while it runs, so the
+     drain also waits for it to end and for those snapshots;
+   - a standby that reports its oldest snapshot through a replication slot
+     (`hot_standby_feedback`) is waited for too, which its own readers need.
+
+   The migrating role needs `MAINTAIN` on `alembic_version`, which its owner
+   has; without it the revision stops with an error that says so. A `READ
+   COMMITTED` transaction holds no snapshot between statements and takes a
+   new one for its next.
 4. **Switch.** `v_memory_entity_survivor`, `memory_v1.entities_current` and
    the graph node view change to read the stored mapping, each in its own
    transaction: replacing a view and a view that depends on it in one
