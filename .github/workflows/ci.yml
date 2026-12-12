@@ -128,16 +128,8 @@ jobs:
   # database setup usually runs in one shard only; tests missing from the
   # durations file count as the average. Some modules run several times
   # slower on some runs, so the file keeps each test's slowest recorded time.
-  # Add shards when one nears 10 minutes. To rebalance, download every
-  # shard's timings from a few recent green runs (artifacts last 14 days):
-  #   for run in RUN_ID...; do
-  #     gh run download "$run" --pattern 'integration-durations-*' --dir "d/$run"
-  #   done
-  #   jq --sort-keys --slurp 'map(to_entries) | flatten | group_by(.key)
-  #     | map({key: .[0].key, value: (map(.value) | max)}) | from_entries
-  #     | with_entries(select(.key | length < 300))' d/*/*/durations.json \
-  #     > .github/ci/integration-durations.json
-  # (The length filter drops a few fast tests whose ids embed raw bytes.)
+  # Add shards when one nears 10 minutes, and rebalance with
+  # .github/ci/refresh-durations.sh and a few recent green run IDs.
   integration-workers:
     name: Integration (workers and spine ${{ matrix.shard }})
     needs: changes
@@ -167,12 +159,9 @@ jobs:
       - name: Install dependencies (locked)
         run: uv sync --locked --python 3.13
       - name: Workers and spine integration, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
-        run: |
-          cp .github/ci/integration-durations.json "$RUNNER_TEMP/durations.json"
-          uv run pytest src/tests/workers src/tests/spine -q --tb=short \
-            --splits ${{ strategy.job-total }} --group ${{ matrix.shard }} \
-            --durations-path "$RUNNER_TEMP/durations.json" \
-            --store-durations --clean-durations
+        run: >-
+          .github/ci/run-shard.sh ${{ matrix.shard }} ${{ strategy.job-total }}
+          src/tests/workers src/tests/spine
       - name: Keep this shard's test timings
         if: success()
         uses: actions/upload-artifact@v4
@@ -214,12 +203,9 @@ jobs:
       - name: Install dependencies (locked)
         run: uv sync --locked --python 3.13
       - name: Surfaces + eval integration, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
-        run: |
-          cp .github/ci/integration-durations.json "$RUNNER_TEMP/durations.json"
-          uv run pytest src/tests/surfaces src/tests/eval -q --tb=short \
-            --splits ${{ strategy.job-total }} --group ${{ matrix.shard }} \
-            --durations-path "$RUNNER_TEMP/durations.json" \
-            --store-durations --clean-durations
+        run: >-
+          .github/ci/run-shard.sh ${{ matrix.shard }} ${{ strategy.job-total }}
+          src/tests/surfaces src/tests/eval
       - name: Keep this shard's test timings
         if: success()
         uses: actions/upload-artifact@v4
@@ -263,12 +249,9 @@ jobs:
       - name: Install dependencies (locked)
         run: uv sync --locked --python 3.13
       - name: Adapters + profiles + spikes integration, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
-        run: |
-          cp .github/ci/integration-durations.json "$RUNNER_TEMP/durations.json"
-          uv run pytest src/tests/adapters src/tests/profiles src/tests/spikes -q --tb=short \
-            --splits ${{ strategy.job-total }} --group ${{ matrix.shard }} \
-            --durations-path "$RUNNER_TEMP/durations.json" \
-            --store-durations --clean-durations
+        run: >-
+          .github/ci/run-shard.sh ${{ matrix.shard }} ${{ strategy.job-total }}
+          src/tests/adapters src/tests/profiles src/tests/spikes
       - name: Keep this shard's test timings
         if: success()
         uses: actions/upload-artifact@v4
