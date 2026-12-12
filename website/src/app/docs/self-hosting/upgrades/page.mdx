@@ -361,15 +361,41 @@ them to resume them. Once that `setup` has seeded the new
 `reconcile_stored_values` stage, the previous release's
 `remember ops inspect` fails on it until those processes are replaced.
 
-The migration is reversible. To go back, stop the incoming API and
-workers, run `alembic downgrade` to the previous release's last revision
-with the incoming release (`p9_75_0096` for 0.22.31), then
-run the previous release's `setup` before restarting its API, and
-revalidate saved queries under the restored surface. This also works after
-an interrupted upgrade, and an interrupted downgrade can be run again or
-reversed with `alembic upgrade head`. Pause and drain managed storage captures before
-migrating in either direction. Install the target release's capture
-helpers and register its capture profile before resuming them.
+These three revisions are reversible on their own, but 0.23.0 ships them
+together with `p9_80_0101` (next section), which is not. To go back from
+0.23.0, restore the backup you took before upgrading.
+
+### One deployment per database, no deployment column
+
+From 0.23.0, engine rows carry no `deployment_id`. A database holds one
+deployment, so only the one-row `deployments` table names it (D182).
+Migration `p9_80_0101` drops the column from every other table, key, index
+and `memory_v1` view and function, keeping every row. It runs in one
+transaction and holds off writers while it runs; a database the size of a
+typical project migrates in seconds.
+
+Before you upgrade:
+
+- **Take a backup** ([Back up](#back-up)). The migration has no downgrade;
+  going back means restoring that backup into the previous release.
+- **Update your SQL.** `memory_v1` views lose their `deployment_id`
+  column. `graph_neighborhood`, `graph_path`, `graph_citation_path`,
+  `effective_intervals`, `versions_in_scope` and `fact_in_scope_support`
+  lose their first (deployment) argument, and `facts_as_of` no longer
+  returns `deployment_id`. Remove the column and the argument from `/query`
+  statements and saved queries. `setup` moves active saved queries to
+  pending revalidation, as on every surface change; revalidate them, and
+  save again any that named the column.
+
+The migration refuses, and changes nothing, when the database holds more
+than one deployment, or rows of a deployment other than its own, or no
+deployment but data. A deployment set up by the Compose file always
+passes.
+
+After the upgrade, the API and the workers first check that the
+database's `deployments` row is the deployment they were configured with,
+and refuse to serve another deployment's database. A `remember ops`
+command's `--deployment` must name the database's own deployment.
 
 ## Several deployments on one PostgreSQL server
 

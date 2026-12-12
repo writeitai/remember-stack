@@ -505,8 +505,8 @@ is reachable from this machine only. To open it to others, see
 - **curl**: use curl 7.87 or later for the upload examples.
 
 The current release is
-[v0.22.32](https://github.com/writeitai/remember-stack/releases/tag/v0.22.32)
-([on PyPI](https://pypi.org/project/remember/0.22.32/)).
+[v0.22.31](https://github.com/writeitai/remember-stack/releases/tag/v0.22.31)
+([on PyPI](https://pypi.org/project/remember/0.22.31/)).
 
 ## 3. Point the client at your endpoint
 
@@ -9674,8 +9674,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.32` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.32` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.31` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.31` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -9691,8 +9691,6 @@ RememberStack requires **PostgreSQL 18**, the sole supported server major.
 digest for both architectures. Each release selects the newest PostgreSQL
 18 minor and image that have been available for at least two weeks. See the
 [changelog](https://remember.dev/docs/project/changelog) for the version bundled in a release.
-The stored entity survivor migration (`p9_79_0100`) needs PostgreSQL 18.7
-or later, because it relies on 18.7's snapshot handling.
 
 Entity neighbourhoods and paths run live as ordinary SQL over the database
 that holds the facts. They need no separate graph store and no prerelease
@@ -9875,7 +9873,7 @@ that ship in the repository. Check [Requirements](https://remember.dev/docs/self
 ```bash
 git clone https://github.com/writeitai/remember-stack.git
 cd remember-stack
-git checkout v0.22.32
+git checkout v0.22.31
 cp .env.example .env
 printf 'REMEMBERSTACK_POSTGRES_PASSWORD=%s\nREMEMBERSTACK_MINIO_ACCESS_KEY=%s\nREMEMBERSTACK_MINIO_SECRET_KEY=%s\nREMEMBERSTACK_SELFHOST_DEPLOYMENT_ID=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" \
@@ -9887,7 +9885,7 @@ credentials and the deployment id (a random UUID); `.env.example` ships
 none of them, and Compose refuses to start without them.
 
 Checking out a release tag keeps `compose.yaml` in step with the image tag
-it names (`ghcr.io/writeitai/remember-stack:0.22.32`). Each GitHub release
+it names (`ghcr.io/writeitai/remember-stack:0.22.31`). Each GitHub release
 also attaches `compose.yaml` and `.env.example`. GitHub renames the second
 one on download, so it appears as `default.env.example`.
 
@@ -13231,15 +13229,41 @@ them to resume them. Once that `setup` has seeded the new
 `reconcile_stored_values` stage, the previous release's
 `remember ops inspect` fails on it until those processes are replaced.
 
-The migration is reversible. To go back, stop the incoming API and
-workers, run `alembic downgrade` to the previous release's last revision
-with the incoming release (`p9_75_0096` for 0.22.31), then
-run the previous release's `setup` before restarting its API, and
-revalidate saved queries under the restored surface. This also works after
-an interrupted upgrade, and an interrupted downgrade can be run again or
-reversed with `alembic upgrade head`. Pause and drain managed storage captures before
-migrating in either direction. Install the target release's capture
-helpers and register its capture profile before resuming them.
+These three revisions are reversible on their own, but 0.23.0 ships them
+together with `p9_80_0101` (next section), which is not. To go back from
+0.23.0, restore the backup you took before upgrading.
+
+### One deployment per database, no deployment column
+
+From 0.23.0, engine rows carry no `deployment_id`. A database holds one
+deployment, so only the one-row `deployments` table names it (D182).
+Migration `p9_80_0101` drops the column from every other table, key, index
+and `memory_v1` view and function, keeping every row. It runs in one
+transaction and holds off writers while it runs; a database the size of a
+typical project migrates in seconds.
+
+Before you upgrade:
+
+- **Take a backup** ([Back up](#back-up)). The migration has no downgrade;
+  going back means restoring that backup into the previous release.
+- **Update your SQL.** `memory_v1` views lose their `deployment_id`
+  column. `graph_neighborhood`, `graph_path`, `graph_citation_path`,
+  `effective_intervals`, `versions_in_scope` and `fact_in_scope_support`
+  lose their first (deployment) argument, and `facts_as_of` no longer
+  returns `deployment_id`. Remove the column and the argument from `/query`
+  statements and saved queries. `setup` moves active saved queries to
+  pending revalidation, as on every surface change; revalidate them, and
+  save again any that named the column.
+
+The migration refuses, and changes nothing, when the database holds more
+than one deployment, or rows of a deployment other than its own, or no
+deployment but data. A deployment set up by the Compose file always
+passes.
+
+After the upgrade, the API and the workers first check that the
+database's `deployments` row is the deployment they were configured with,
+and refuse to serve another deployment's database. A `remember ops`
+command's `--deployment` must name the database's own deployment.
 
 ## Several deployments on one PostgreSQL server
 
@@ -13619,7 +13643,7 @@ space, `memory_v1`, a fixed set of prepared, read-only views and functions.
 The engine validates every statement against the query space before running it.
 
 The machine-readable schema is attached to every GitHub release:
-[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.32/openapi.json).
+[openapi.json](https://github.com/writeitai/remember-stack/releases/download/v0.22.31/openapi.json).
 
 ## Base URL
 
@@ -24298,7 +24322,7 @@ agents.
 - **TypeScript, Node.js 22 or later.** The npm SDK includes the CLI. Run
   `npx @rememberdev/client --help`.
 - **Python 3.12 or later.** Run `uvx remember --help` to use the published
-  `remember` CLI (v0.22.32). To keep a `remember` executable on PATH, use
+  `remember` CLI (v0.22.31). To keep a `remember` executable on PATH, use
   `uv tool install remember` or `pip install remember`.
 
 The examples use the executable name `remember`. Substitute
@@ -27400,49 +27424,6 @@ published as `rememberstack`.
 
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
-
-## 0.22.32 (December 2026)
-
-**Merged entities resolve to their survivor with a key lookup (D181).** The
-survivor of every entity, the entity its merge chain ends at, is now stored
-and kept current in the same transaction as each merge, un-merge and forget.
-Reads that filter or join on a survivor, such as a survivor's facts, names,
-members or graph neighbourhood, and the scoped retrieval searches, look it up
-instead of walking every merge chain in the deployment. Results are
-unchanged. Some of these reads still grow with the deployment for other
-reasons, such as an entity's mention counts. A daily
-`reconcile_stored_values` stage compares the stored survivors with the merge
-records, repairs any difference and logs it as `stored_value_drift`.
-
-**Fact reads no longer scan open reviews.** A new index serves the check every
-fact read makes for an open support-withdrawn review.
-
-**`/query` statements plan their joins freely.** The SQL sandbox no longer
-forces the written join order, so a lookup by key through a view that spans
-several tables, such as one claim by ID from `claims_live`, reads only that
-claim instead of every document version. JIT compilation is off in the
-sandbox, as it already was in retrieval. Planning counts against the
-statement timeout.
-
-**The "Ask about the past" example no longer implies a full search.** It
-filtered `facts_as_of` after the function's own row cap, so the filter only
-searched the first 200 facts. The [guide](https://remember.dev/docs/guides/ask-about-the-past)
-now drops the filter and shows a capped sample, passing the cap explicitly.
-The guide and the SQL reference explain that the cap applies first.
-
-**Forget's erasure window is documented.** [Documents and
-sources](https://remember.dev/docs/concepts/documents-and-sources) now says how soon a forgotten
-document's derived rows are erased, and what a crafted `/query` statement
-from the same deployment can learn until then.
-
-**Self-hosting upgrade.** Migrations run to `p9_79_0100`, which needs
-PostgreSQL 18.7 or later, as this release's PostgreSQL image is, and a
-migrating role that owns `alembic_version` or has `MAINTAIN` on it. To roll
-back, run `alembic downgrade p9_75_0096` with this release. See [Stored entity
-survivors](https://remember.dev/docs/self-hosting/upgrades#stored-entity-survivors).
-
-`@rememberdev/client` 0.1.3 accompanies this release and runs
-`remember==0.22.32` for `setup`, `doctor` and `mcp`.
 
 ## 0.22.31 (December 2026)
 
