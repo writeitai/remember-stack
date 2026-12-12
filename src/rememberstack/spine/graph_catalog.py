@@ -452,7 +452,8 @@ def _replay_graph_catalog(*, connection: Connection) -> None:
 
     The views, the evidence gate and the helpers are D182's authored DDL
     (p9_80_0101). The belief predicate (D159), the graph role, the role limits
-    and the grants are the earlier migrations' statements; the grants gain
+    and the grants (including D140's query-role grants) are the earlier
+    migrations' statements; the grants gain
     D118's ``valid_precision`` and lose the leading deployment argument and
     the ``deployment_id`` column D182 removed. The schema holds nothing else
     and no object outside it depends on it, so the cascade drops only what
@@ -465,6 +466,9 @@ def _replay_graph_catalog(*, connection: Connection) -> None:
     )
     from rememberstack.spine.migrations.versions.p9_38_0059_d140_effective_time import (
         GRAPH_GATE_GRANTS,
+    )
+    from rememberstack.spine.migrations.versions.p9_38_0059_d140_effective_time import (
+        QUERY_ROLE_GRANTS,
     )
     from rememberstack.spine.migrations.versions.p9_55_0076_archive import (
         FACT_BELIEVED_AT_DDL,
@@ -500,6 +504,14 @@ def _replay_graph_catalog(*, connection: Connection) -> None:
         new="relation_evidence_in_scope(",
         count=3,
     )
+    query_role_grants = QUERY_ROLE_GRANTS
+    for name in ("effective_intervals", "versions_in_scope", "fact_in_scope_support"):
+        query_role_grants = _replace_exact(
+            statement=query_role_grants,
+            old=f"memory_v1.{name}(uuid, ",
+            new=f"memory_v1.{name}(",
+            count=1,
+        )
     statements = (
         *(f"DROP FUNCTION IF EXISTS {helper}" for helper in _HEAD_HELPER_SIGNATURES),
         "DROP SCHEMA IF EXISTS rememberstack_graph_internal CASCADE",
@@ -511,6 +523,7 @@ def _replay_graph_catalog(*, connection: Connection) -> None:
         graph._GRAPH_ROLE,
         graph._ROLE_LIMITS,
         grants,
+        query_role_grants,
         gate_grants,
         FACT_BELIEVED_AT_GRANTS,
     )

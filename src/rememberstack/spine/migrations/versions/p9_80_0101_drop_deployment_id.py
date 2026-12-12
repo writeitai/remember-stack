@@ -128,6 +128,10 @@ _DROPPED_FUNCTIONS: Final = (
 )
 """Functions whose signature or result loses the column; recreated below."""
 
+_DROPPED_NAMES: Final = frozenset(
+    signature.split("(", 1)[0] for signature in _DROPPED_FUNCTIONS
+)
+
 _RECREATED_FUNCTIONS: Final = (
     "memory_v1.effective_intervals",
     "memory_v1.fact_in_scope_support",
@@ -4051,15 +4055,20 @@ def _restore_privileges(
         )
     }
     seen: set[str] = set()
+    reset: set[str] = set()
     for row in functions:
         signature = signatures[row.name]
         if row.name not in seen:
             seen.add(row.name)
+            op.execute(f"ALTER FUNCTION {signature} OWNER TO {row.owner}")
+        if row.name in _DROPPED_NAMES and row.name not in reset:
+            # A function replaced in place keeps its ACL; a dropped and
+            # recreated one starts from the creating role's defaults.
+            reset.add(row.name)
             for grantee in connection.execute(
                 _FUNCTION_GRANTEES, {"signature": signature}
             ).scalars():
                 op.execute(f"REVOKE ALL ON FUNCTION {signature} FROM {grantee}")
-            op.execute(f"ALTER FUNCTION {signature} OWNER TO {row.owner}")
             if row.default_acl:
                 # The recorded ACL was PostgreSQL's default: EXECUTE for PUBLIC.
                 op.execute(f"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC")
