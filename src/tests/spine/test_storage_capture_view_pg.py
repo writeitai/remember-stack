@@ -33,6 +33,7 @@ from rememberstack.model.storage_capture import StorageCaptureEncodingError
 from rememberstack.model.storage_capture import StorageCaptureRequest
 from rememberstack.model.storage_capture import StorageCaptureVersion
 from rememberstack.spine.document_catalog import DocumentCatalog
+from rememberstack.spine.storage_capture_catalog import CATALOG_FUNCTION
 from rememberstack.spine.storage_capture_catalog import install_native_capture_catalog
 from rememberstack.spine.storage_capture_view import NativeCaptureProfile
 from rememberstack.spine.storage_capture_view import NativeStorageCaptureCatalog
@@ -494,3 +495,38 @@ def test_past_cut_and_borrowed_transaction_refuse(capture_scope: _Scope) -> None
         ):
             pytest.fail("borrowed original snapshot cannot complete")
     assert borrowed.closed
+
+
+@pytest.mark.parametrize("stamp", ["p9_78_0099", "p9_77_0098", "p9_76_0097"])
+def test_reader_refuses_any_other_schema_head(
+    capture_scope: _Scope, stamp: str
+) -> None:
+    """D181 §10.3: the reader serves only the head it was installed for.
+
+    ``open_view`` meets the guard's own head check first, so the catalog's
+    check is also called directly, as the collector, the way the view calls it.
+    """
+    with capture_scope.connect(role=capture_scope.admin_role) as admin:
+        head = admin.execute(
+            "SELECT version_num FROM public.alembic_version"
+        ).fetchone()
+        assert head is not None
+        admin.execute("UPDATE public.alembic_version SET version_num = %s", (stamp,))
+        try:
+            # The guard refuses first, with native_guard_schema, or with its
+            # NOWAIT catalog lock when another session holds one (Board
+            # 73cf8368); either way the view never opens.
+            with pytest.raises(psycopg.Error):
+                with _catalog(scope=capture_scope).open_view(
+                    request=_request(scope=capture_scope)
+                ):
+                    pytest.fail("another schema head cannot complete")
+            with capture_scope.connect(role=capture_scope.collector_role) as reader:
+                reader.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                with pytest.raises(psycopg.Error, match="native_catalog_scope"):
+                    reader.execute(f"SELECT {CATALOG_FUNCTION}('bind','','',1)")
+                reader.execute("ROLLBACK")
+        finally:
+            admin.execute(
+                "UPDATE public.alembic_version SET version_num = %s", (head[0],)
+            )

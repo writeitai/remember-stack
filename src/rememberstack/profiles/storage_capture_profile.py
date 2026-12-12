@@ -64,6 +64,7 @@ _PG_INCLUDED = (
     "document_versions",
     "documents",
     "entities",
+    "entity_survivors",
     "entity_types",
     "extension_packs",
     "fact_applications",
@@ -154,6 +155,7 @@ _PG_EXCLUDED: dict[StoragePurpose, tuple[str, ...]] = {
 _PG_PROJECTIONS = {
     "chunk_search",
     "document_entity_bindings",
+    "entity_survivors",
     "document_version_scope",
     "p1_search_channels",
 }

@@ -14,19 +14,16 @@ from rememberstack.spine.migrations.versions.p9_55_0076_archive import (
 
 SURVIVOR_SCOPE_BODY = """
 scoped_entities(entity_id, survivor_entity_id) AS MATERIALIZED (
-    SELECT entity_id, entity_id
-    FROM entities
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
-      AND merged_into IS NULL
-    UNION ALL
-    SELECT redirect.entity_id, scoped.survivor_entity_id
-    FROM scoped_entities AS scoped
-    JOIN entities AS redirect ON redirect.merged_into = scoped.entity_id
-    WHERE redirect.deployment_id = :deployment_id
+    SELECT survivor.entity_id, survivor.survivor_entity_id
+    FROM v_memory_entity_survivor AS survivor
+    WHERE survivor.deployment_id = :deployment_id
+      AND survivor.survivor_entity_id = ANY(CAST(:entity_ids AS uuid[]))
 )
 """
-"""Walk absorbed members from requested terminal identities using redirect indexes."""
+"""Requested terminal identities and their members, from the stored mapping (D181).
+
+A requested ID that has a redirect is no survivor, so it brings nothing.
+"""
 
 
 def visible_entities_cte(
@@ -121,12 +118,11 @@ def entity_mentions_ctes(
         visible_entities_cte(entity_parameter=entity_parameter)
         + f""",
     scope_members(entity_id, survivor_entity_id) AS (
-        SELECT entity_id, entity_id FROM scope_visible_entities
-        UNION
-        SELECT redirect.entity_id, member.survivor_entity_id
-        FROM scope_members AS member
-        JOIN entities AS redirect ON redirect.merged_into = member.entity_id
-        WHERE redirect.deployment_id = :deployment_id
+        SELECT survivor.entity_id, survivor.survivor_entity_id
+        FROM scope_visible_entities AS visible
+        JOIN v_memory_entity_survivor AS survivor
+          ON survivor.deployment_id = :deployment_id
+         AND survivor.survivor_entity_id = visible.entity_id
     ), scope_mentions AS MATERIALIZED (
         SELECT current.{column} AS item_id, member.survivor_entity_id,
                current.mention_id

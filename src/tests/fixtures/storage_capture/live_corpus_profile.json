@@ -447,6 +447,10 @@
           "purpose": "audit_operations"
         },
         {
+          "native_class_id": "d43d77c9366af11c882de57ff46fedd0b8e4f88391b370344649707c45509836",
+          "purpose": "projection_origin"
+        },
+        {
           "native_class_id": "d466a968005e8b81c1b2873cb2f172ca0f034394f76ae0fdf95007cd800546b4",
           "purpose": "staging"
         },
@@ -551,13 +555,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "d7259baf4fa8ac1e0f7155c5d41ae742ab77d9aa5f550a485d99b808e7dfb088",
-      "source_digest": "157c91a04aaa7bf24c50d5fefc9ac8e9081ffccdf27dac50c9ab49cc0af43776"
+      "schema_profile_digest": "035a72ad83677b5ffbc87bd00f0a32be70284909213d388c9074adb14e7a6675",
+      "source_digest": "e93419e9ee5815a43e0fc491ba0fbf6b8e161dcfa94bb60906f8bcec627aa61b"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "296d103b774b2e5c3241605d97b53df0b4002921b37a8d0ce6a4459071f597bc",
+      "classification_digest": "8668a23721fabaac582b04ea86e36188b9e72b6dec67a2a68309dc15eb363c46",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -1096,6 +1100,11 @@
           "store_binding_id": "postgres"
         },
         {
+          "component": "postgres_allocated",
+          "native_class_id": "d43d77c9366af11c882de57ff46fedd0b8e4f88391b370344649707c45509836",
+          "store_binding_id": "postgres"
+        },
+        {
           "component": null,
           "native_class_id": "d466a968005e8b81c1b2873cb2f172ca0f034394f76ae0fdf95007cd800546b4",
           "store_binding_id": "corpus"
@@ -1231,33 +1240,33 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "993e94aa94d87773bfa8ca24789d7eb949508644fbbfc45a4815ebac1c0a7754",
+      "profile_digest": "647a96b7eca085c46fb047ea061a488ae289e6f099bd16da06566fbc85cd2af7",
       "release_margin_us": 500000,
-      "schema_digest": "f1fc2b8d79546aa072fc960b692d0ac3a01fb0ac0764c2bf866a5be3063bd2c2",
-      "schema_profile_digest": "d7259baf4fa8ac1e0f7155c5d41ae742ab77d9aa5f550a485d99b808e7dfb088",
-      "source_digest": "157c91a04aaa7bf24c50d5fefc9ac8e9081ffccdf27dac50c9ab49cc0af43776",
+      "schema_digest": "2b5986db911a7f3a58cbb139bd5ad03fe5eb731765183001c359288a31597c8d",
+      "schema_profile_digest": "035a72ad83677b5ffbc87bd00f0a32be70284909213d388c9074adb14e7a6675",
+      "source_digest": "e93419e9ee5815a43e0fc491ba0fbf6b8e161dcfa94bb60906f8bcec627aa61b",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "296d103b774b2e5c3241605d97b53df0b4002921b37a8d0ce6a4459071f597bc",
+    "classification_digest": "8668a23721fabaac582b04ea86e36188b9e72b6dec67a2a68309dc15eb363c46",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "993e94aa94d87773bfa8ca24789d7eb949508644fbbfc45a4815ebac1c0a7754",
-    "operator_mapping_digest": "9cbe6db9ddeb7472207e567641584ddf7fcee2b9d80e2fcb6b21ac19bf52a9ad",
-    "schema_profile_digest": "d7259baf4fa8ac1e0f7155c5d41ae742ab77d9aa5f550a485d99b808e7dfb088",
+    "native_capture_profile_digest": "647a96b7eca085c46fb047ea061a488ae289e6f099bd16da06566fbc85cd2af7",
+    "operator_mapping_digest": "08de66194aa4ead830b45b07c55922c6c9d0d86452c66d151aff9f2fd4c58be9",
+    "schema_profile_digest": "035a72ad83677b5ffbc87bd00f0a32be70284909213d388c9074adb14e7a6675",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
     "catalog": {
       "EXPECTED_CONSTRAINT_COUNTS": {
         "c": 136,
-        "f": 161,
-        "n": 711,
-        "p": 96,
+        "f": 163,
+        "n": 714,
+        "p": 97,
         "t": 7,
         "u": 40
       },
@@ -1399,6 +1408,7 @@
         "ix_entities_name_trgm",
         "ix_entities_embedding_hnsw",
         "ix_entities_redirect",
+        "ix_entity_survivors_terminal",
         "ix_entity_types_parent",
         "ix_eval_suite_ver",
         "ix_forgets_content",
@@ -1520,6 +1530,7 @@
         "document_versions",
         "documents",
         "entities",
+        "entity_survivors",
         "entity_types",
         "eval_runs",
         "extension_packs",
@@ -1645,6 +1656,7 @@
       "document_versions",
       "documents",
       "entities",
+      "entity_survivors",
       "entity_types",
       "eval_runs",
       "extension_packs",
@@ -1722,7 +1734,7 @@
       "template_public_testimony_currency_events",
       "testimony_currency_events"
     ],
-    "head": "p9_76_0097",
+    "head": "p9_79_0100",
     "migrations": {
       "__init__.py": "6c0a82ef11830b8d5cb49eac5ac1f0d2e967699377fab1cb34d751585c97366c",
       "p0_02_0001_extensions_enums.py": "d52a438d07c205fe7645249f286f1d7a8edde1215b0298cadc69d34eb999747d",
@@ -1821,7 +1833,10 @@
       "p9_73_0094_merge_events_recent.py": "02586baf38c47f0227e335fe18aeaa983aa170efec6c9417c3a4e972abb53b0b",
       "p9_74_0095_document_t0_v2.py": "6148cf42ec19f7780c06afb9b0b39aaf97a751e17e4625681ff467b201b00a7a",
       "p9_75_0096_claim_evidence_lookup.py": "32b479cdba3963c6e8c0ea627d7ff9beb9fa0b275828222c43ec65a914e68c69",
-      "p9_76_0097_review_support_probe.py": "3a6a79c0c882097bf2a74756b900167c78c9b08575566b4b32914b02be7308e8"
+      "p9_76_0097_review_support_probe.py": "3a6a79c0c882097bf2a74756b900167c78c9b08575566b4b32914b02be7308e8",
+      "p9_77_0098_entity_survivors.py": "a2095e7a89377afc0c881a05bfdc34929c9ffd587c4fafddbfded3a5b81b2a0c",
+      "p9_78_0099_backfill_entity_survivors.py": "1974ff8fc71cb9fb1a7fee413349ad94028d9e8a189e22103ebc6e0bc5645ab7",
+      "p9_79_0100_stored_survivor_reads.py": "b0fc4fa184a57b6e0955044c154216f9f2d215d68ffbe7c2d38a08423bdb905e"
     },
     "records": {
       "NativeCatalogAcquisition": {
@@ -2557,7 +2572,7 @@
             "type": "string"
           },
           "schema_head": {
-            "const": "p9_76_0097",
+            "const": "p9_79_0100",
             "title": "Schema Head",
             "type": "string"
           },
@@ -3049,6 +3064,12 @@
       "postgres.public.entities",
       "postgres",
       "truth_provenance",
+      "postgres_allocated"
+    ],
+    [
+      "postgres.public.entity_survivors",
+      "postgres",
+      "projection_origin",
       "postgres_allocated"
     ],
     [

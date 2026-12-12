@@ -337,9 +337,9 @@ def test_protocol_pins_the_shipping_normalizer_generation() -> None:
 
 
 def test_full_v50_pins_the_current_manifest_and_complete_read_plane() -> None:
-    """Full-v50 pins the query surface the engine serves now (D163's)."""
+    """Full-v50 pins the query surface the engine serves now (D181's)."""
     assert EXPECTED_SURFACE_MANIFEST_HASH == (
-        "cf3201cf26b185338c4b23d1a78c5688908ec00e084da73af9fc20f16167806e"
+        "66492cd2cf2e3ae165234ed9395c3b64f303da713987f50acae6887662365c5b"
     )
     manifest = load_manifest()
     assert manifest["surface_manifest_hash"] == EXPECTED_SURFACE_MANIFEST_HASH

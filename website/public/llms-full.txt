@@ -11873,6 +11873,23 @@ The output has `ready`, `changed`, `problems_before` and `problems_after`.
 It also checks the versions of `pgvector`,
 `pg_textsearch` and `pg_partman`.
 
+## Stored values
+
+Some values that reads need are stored when they change instead of being
+computed on every read. The first is the survivor of every entity: the
+entity a chain of merges ends in, which is the entity itself until it is
+merged. The transaction that creates, merges, un-merges or forgets an
+entity updates the stored survivors too, so a read never sees them disagree
+with the merges.
+
+Once a day per deployment, the `reconcile_stored_values` stage of the `llm`
+worker recomputes every stored value from its source and repairs any
+difference. A repair is logged at ERROR with the code `stored_value_drift`,
+the value's name and the number of rows repaired, never an entity. It means
+something changed the source without the engine, or an engine bug: the
+repair keeps reads correct, and the log is worth reporting. `setup` seeds
+the next seven daily runs, and each run seeds the seven after its own.
+
 ## Forgetting a document
 
 A forget erases one document and everything derived only from it. Request it
@@ -13192,6 +13209,49 @@ with a published profile for one check. The new question and state use fresh
 Jev verdicts for the pairs the job nominates. Recognition uses provenance when
 a mention reaches T4. Existing recognition decisions and extraction and
 embedding reuse carry forward.
+
+### Stored entity survivors
+
+The upgrade stores the survivor of every entity
+([Stored values](https://remember.dev/docs/self-hosting/operating#stored-values)) in three
+migration revisions, `p9_77_0098` to `p9_79_0100`. The first adds the table
+and keeps it current from then on; the second fills it in short batches
+while the previous release keeps serving (a batch waits for merges and
+forgets in progress, as a merge does); the third switches reads to it.
+Before it switches, it waits until no session of the database holds a
+snapshot taken before the backfill finished (any login, including ones the
+migration role cannot see), because such a snapshot could miss merged
+entities. A write transaction anywhere on the server that was running when
+the wait began also holds back newer snapshots, so the wait lasts until it
+ends too, and so does a standby that reports its queries' snapshots through
+a replication slot (`hot_standby_feedback`). The wait reads PostgreSQL's
+vacuum horizon by vacuuming the `alembic_version` table, so the migrating
+role must own that table, as it does when it created it, or have `MAINTAIN`
+on it. It needs PostgreSQL 18.7 or later, as the release's PostgreSQL image
+is; on an older 18.x server, update the minor version first. Like every lock
+wait during an upgrade, it gives up after the
+lock timeout and retries. If a transaction stays open through every retry,
+such as a long `pg_dump`, the migration fails before switching anything;
+run it again once that transaction has ended.
+
+The switch changes how three views compute their rows, not their columns or
+results, so the SQL surface changes. To keep the previous API online, run
+the incoming release's `alembic upgrade head` first, drain the previous
+readers, then run the incoming release's `setup`. It publishes the new SQL
+surface and moves active saved queries to pending revalidation; revalidate
+them to resume them. Once that `setup` has seeded the new
+`reconcile_stored_values` stage, the previous release's
+`remember ops inspect` fails on it until those processes are replaced.
+
+The migration is reversible. To go back, stop the incoming API and
+workers, run `alembic downgrade` to the previous release's last revision
+with the incoming release (`p9_75_0096` for 0.22.31), then
+run the previous release's `setup` before restarting its API, and
+revalidate saved queries under the restored surface. This also works after
+an interrupted upgrade, and an interrupted downgrade can be run again or
+reversed with `alembic upgrade head`. Pause and drain managed storage captures before
+migrating in either direction, and install the target release's capture
+helpers before resuming them.
 
 ## Several deployments on one PostgreSQL server
 
@@ -18037,7 +18097,7 @@ any earlier `QueryResult` or `IngestedVersion` gives it to you.
   "grade": "exploratory_tabular",
   "request_id": "2b0f…",
   "deployment_id": "5d0c7a52-3b1e-4f55-9a8e-0e6c1f2b7a10",
-  "surface_manifest_hash": "cf3201cf26b185338c4b23d1a78c5688908ec00e084da73af9fc20f16167806e",
+  "surface_manifest_hash": "66492cd2cf2e3ae165234ed9395c3b64f303da713987f50acae6887662365c5b",
   "query_space_schema": "memory_v1",
   "query_hash": "91c4…",
   "query_language": "sql",
@@ -20595,7 +20655,7 @@ RememberStack has two deliberately separate truth layers. Claims are immutable s
 | Schema | `memory_v1` |
 | Schema major version | `1` |
 | Manifest contract | `memory_v1.manifest/2` |
-| Surface manifest hash (this release) | `cf3201cf26b185338c4b23d1a78c5688908ec00e084da73af9fc20f16167806e` |
+| Surface manifest hash (this release) | `66492cd2cf2e3ae165234ed9395c3b64f303da713987f50acae6887662365c5b` |
 | PostgreSQL major | 18 |
 
 The query space is described by a manifest checked into the engine. Its hash

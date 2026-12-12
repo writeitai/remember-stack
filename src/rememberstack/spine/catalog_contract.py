@@ -138,6 +138,7 @@ EXPECTED_TABLES: Final = (
     "document_versions",
     "documents",
     "entities",
+    "entity_survivors",
     "entity_types",
     "eval_runs",
     "extension_packs",
@@ -257,6 +258,7 @@ EXPECTED_INDEXES: Final = (
     "ix_entities_name_trgm",
     "ix_entities_embedding_hnsw",
     "ix_entities_redirect",
+    "ix_entity_survivors_terminal",
     "ix_entity_types_parent",
     "ix_eval_suite_ver",
     "ix_forgets_content",
@@ -363,6 +365,7 @@ UNLANED_STAGES: Final = frozenset(
         "reconcile_corpus",
         "converge_identities",
         "discard_object",
+        "reconcile_stored_values",
     }
 )
 """Scheduled aggregate and deployment-orchestration stages whose route is unlaned.
@@ -409,9 +412,9 @@ EMPTY_AT_HEAD: Final = ("deployments", "entity_types", "predicates")
 # constraint kinds instead of pretending the database still exposes PG16's shape.
 EXPECTED_CONSTRAINT_COUNTS: Final = {
     "c": 136,
-    "f": 161,
-    "n": 711,
-    "p": 96,
+    "f": 163,
+    "n": 714,
+    "p": 97,
     "t": 7,
     "u": 40,
 }
@@ -445,6 +448,11 @@ DECISION_OBJECTS: Final = {
         "ix_relations_profile_object_salience_v2",
     ),
     "D165": ("ix_content_objects_raw_uri", "ix_procstate_discard_pending"),
+    "D181": (
+        "entity_survivors",
+        "ix_entity_survivors_terminal",
+        "v_memory_entity_survivor",
+    ),
     "D79": ("document_structure_generations", "document_skeleton_checks"),
     "D91": (
         "surface_cost_ledger",

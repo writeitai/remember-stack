@@ -429,6 +429,7 @@ _OTHER_TABLES: dict[str, str] = {
     "entities": "swept: exclusive entities retired content-free, shared reworded",
     "aliases": "swept: aliases only the document used are deleted",
     "merge_events": "swept: merge evidence and lemmas of touched entities cleared",
+    "entity_survivors": "recomputed: D181 triggers follow the sweep's redirect changes (IDs only)",
     "predicates": "swept: source-generated predicates no relation uses are deleted",
     "review_queue": "swept: reviews of the document's facts deleted",
     "fact_window_review_attempts": "swept: attempts on swept facts deleted",
@@ -2934,6 +2935,7 @@ def test_a_merge_and_a_sweep_serialize_on_the_identity_epoch(
         release.set()
         pool.shutdown(wait=True)
         event.remove(seeded_engine, "before_cursor_execute", pause)
+    _survivors_match_the_walk(seeded_engine)
 
 
 def _verdict(*, connection: Connection, first: UUID, second: UUID) -> None:
@@ -3007,3 +3009,288 @@ def test_forget_deletes_the_verdicts_of_retired_and_profile_cleared_entities(
         ).scalar_one()
     assert retired == "retired"
     assert remaining == {frozenset(others[:2])}
+
+
+def _survivors_match_the_walk(engine: Engine) -> None:
+    """D181: the stored mapping equals the pre-D181 walk for this deployment."""
+    from tests.spine.test_entity_survivors_pg import _differences
+
+    with engine.connect() as connection:
+        assert _differences(connection=connection, deployment_id=_DEPLOYMENT_ID) == []
+
+
+def _merge_chain(engine: Engine, interior: UUID = _CONTROL_ENTITY_ID) -> UUID:
+    """A chain through both lineages' entities: leaf → exclusive → interior → shared."""
+    leaf = uuid4()
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                " normalized_name) VALUES (:e, :d, 'Leaf', 'leaf')"
+            ),
+            {"e": leaf, "d": _DEPLOYMENT_ID},
+        )
+        for absorbed, survivor in (
+            (leaf, _EXCLUSIVE_ENTITY_ID),
+            (_EXCLUSIVE_ENTITY_ID, interior),
+            (interior, _SHARED_ENTITY_ID),
+        ):
+            connection.execute(
+                text(
+                    "UPDATE entities SET merged_into = :s, status = 'merged'"
+                    " WHERE deployment_id = :d AND entity_id = :a"
+                ),
+                {"s": survivor, "a": absorbed, "d": _DEPLOYMENT_ID},
+            )
+    _survivors_match_the_walk(engine)
+    return leaf
+
+
+def _wait_for_a_row_lock_wait(engine: Engine) -> None:
+    """Return once some backend waits for another transaction (a row lock)."""
+    import time
+
+    limit = time.monotonic() + 30.0
+    while time.monotonic() < limit:
+        with engine.connect() as connection:
+            if connection.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks"
+                    " WHERE locktype IN ('transactionid', 'tuple') AND NOT granted)"
+                )
+            ).scalar_one():
+                return
+        time.sleep(0.02)
+    raise AssertionError("no sweep started waiting for the other's entity rows")
+
+
+@pytest.mark.parametrize("first", ["target", "control"])
+def test_overlapping_sweeps_on_one_merge_chain_keep_stored_survivors_exact(
+    seeded_engine: Engine, first: str
+) -> None:
+    """D181 §9: two real sweeps that each cut a redirect of one chain, both orders.
+
+    The chain is leaf → exclusive → interior → shared. The target document
+    alone mentions the exclusive entity and the control document alone the
+    interior one, so each sweep retires one interior entity and clears its
+    redirect. The first sweep stops after its lock pass; the second waits on
+    the chain's rows. After both commit the stored mapping equals the walk,
+    and every entity a sweep retired had its whole old chain in that sweep's
+    own lock pass.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    from sqlalchemy import event
+
+    interior = uuid4()
+    with seeded_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
+                " normalized_name) VALUES (:e, :d, 'Interior', 'interior')"
+            ),
+            {"e": interior, "d": _DEPLOYMENT_ID},
+        )
+        _seed_mention(
+            connection=connection,
+            mention_id=uuid4(),
+            doc_id=_CONTROL_DOC_ID,
+            claim_id=_CONTROL_CLAIM_ID,
+            entity_id=interior,
+            surface="Interior",
+        )
+    _merge_chain(seeded_engine, interior=interior)
+    with seeded_engine.connect() as connection:
+        chains = {
+            row.entity_id: set(row.chain)
+            for row in connection.execute(
+                text(
+                    "WITH RECURSIVE walk(entity_id, current_id, chain) AS ("
+                    " SELECT entity_id, entity_id, ARRAY[entity_id] FROM entities"
+                    " WHERE deployment_id = :d"
+                    " UNION ALL"
+                    " SELECT walk.entity_id, e.merged_into, walk.chain || e.merged_into"
+                    " FROM walk JOIN entities AS e ON e.deployment_id = :d"
+                    " AND e.entity_id = walk.current_id AND e.merged_into IS NOT NULL"
+                    " AND NOT e.merged_into = ANY(walk.chain))"
+                    " SELECT DISTINCT ON (entity_id) entity_id, chain FROM walk"
+                    " ORDER BY entity_id, cardinality(chain) DESC"
+                ),
+                {"d": _DEPLOYMENT_ID},
+            )
+        }
+    assert chains[_EXCLUSIVE_ENTITY_ID] == {
+        _EXCLUSIVE_ENTITY_ID,
+        interior,
+        _SHARED_ENTITY_ID,
+    }
+    service = ForgetService(
+        engine=seeded_engine, catalog=ForgetCatalog(engine=seeded_engine)
+    )
+    forgets = {
+        "target": _hide(engine=seeded_engine),
+        "control": service.request(
+            deployment_id=_DEPLOYMENT_ID, doc_id=_CONTROL_DOC_ID
+        )[0],
+    }
+    catalog = ForgetCatalog(engine=seeded_engine)
+    names: dict[int, str] = {}
+    locked: dict[str, set[UUID]] = {}
+    retired_by: dict[str, set[UUID]] = {}
+    reached, release = threading.Event(), threading.Event()
+
+    def before(
+        conn: object, cursor: object, statement: str, parameters: object, *args: object
+    ) -> None:
+        del conn, cursor, args
+        name = names.get(threading.get_ident())
+        if name is not None and "status='retired'" in statement:
+            values = cast("dict[str, list[str]]", parameters)
+            retired_by.setdefault(name, set()).update(
+                UUID(str(value)) for value in values["exclusive_entity_ids"]
+            )
+
+    def after(conn: object, cursor: object, statement: str, *args: object) -> None:
+        del conn, args
+        name = names.get(threading.get_ident())
+        if name is not None and "FOR NO KEY UPDATE OF x" in statement:
+            rows = cast("list[tuple[UUID]]", cursor.fetchall())  # type: ignore[attr-defined]
+            locked[name] = {row[0] for row in rows}
+            if name == first:
+                reached.set()
+                assert release.wait(60)
+
+    def sweep(name: str) -> object:
+        names[threading.get_ident()] = name
+        return catalog.sweep_postgres(forget=forgets[name])
+
+    second = "control" if first == "target" else "target"
+    event.listen(seeded_engine, "before_cursor_execute", before)
+    event.listen(seeded_engine, "after_cursor_execute", after)
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
+        held = pool.submit(sweep, first)
+        assert reached.wait(60)  # the first holds its chain's rows
+        waiting = pool.submit(sweep, second)
+        _wait_for_a_row_lock_wait(seeded_engine)
+        assert not waiting.done()
+        release.set()
+        held.result(timeout=60)
+        waiting.result(timeout=60)
+    finally:
+        release.set()
+        pool.shutdown(wait=True)
+        event.remove(seeded_engine, "before_cursor_execute", before)
+        event.remove(seeded_engine, "after_cursor_execute", after)
+
+    _survivors_match_the_walk(seeded_engine)
+    with seeded_engine.connect() as connection:
+        rows = {
+            row.entity_id: (row.status, row.merged_into)
+            for row in connection.execute(
+                text(
+                    "SELECT entity_id, status, merged_into FROM entities"
+                    " WHERE deployment_id = :d AND entity_id = ANY(:ids)"
+                ),
+                {"d": _DEPLOYMENT_ID, "ids": [_EXCLUSIVE_ENTITY_ID, interior]},
+            )
+        }
+    # Both redirect cuts happened, one in each sweep.
+    assert rows == {
+        _EXCLUSIVE_ENTITY_ID: ("retired", None),
+        interior: ("retired", None),
+    }
+    assert _EXCLUSIVE_ENTITY_ID in retired_by["target"]
+    assert interior in retired_by["control"]
+    for name, entity_ids in retired_by.items():
+        for entity_id in entity_ids:
+            assert chains[entity_id] <= locked[name], (name, entity_id)
+
+
+def test_a_rolled_back_sweep_leaves_stored_survivors_exact(
+    seeded_engine: Engine,
+) -> None:
+    """D181 §9: a sweep's trigger writes roll back with it."""
+    from rememberstack.spine.forget import _Sweep
+
+    _merge_chain(seeded_engine)
+    forget = _hide(engine=seeded_engine)
+    with seeded_engine.connect() as connection:
+        _Sweep(connection=connection, forget=forget).run()
+        assert (
+            connection.execute(
+                text("SELECT status FROM entities WHERE entity_id = :e"),
+                {"e": _EXCLUSIVE_ENTITY_ID},
+            ).scalar_one()
+            == "retired"
+        )
+        connection.rollback()
+    _survivors_match_the_walk(seeded_engine)
+    ForgetCatalog(engine=seeded_engine).sweep_postgres(forget=forget)
+    _survivors_match_the_walk(seeded_engine)
+
+
+def test_a_sweep_waiting_on_a_backfill_batch_keeps_stored_survivors_exact(
+    seeded_engine: Engine,
+) -> None:
+    """D181 §9: the previous release's sweep during the backfill.
+
+    A batch repairs under the identity epoch; a sweep that starts meanwhile
+    waits for it, then retires an entity in that batch and clears its
+    redirect. The table equals the walk once both commit.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    leaf = _merge_chain(seeded_engine)
+    forget = _hide(engine=seeded_engine)
+    config = Config(str(_ROOT / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", seeded_engine.url.render_as_string(False))
+    command.downgrade(config=config, revision="p9_77_0098")
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        with seeded_engine.begin() as connection:
+            # The rows the backfill has yet to write.
+            connection.execute(
+                text("DELETE FROM entity_survivors WHERE deployment_id = :d"),
+                {"d": _DEPLOYMENT_ID},
+            )
+        with seeded_engine.connect() as batch:
+            assert (
+                batch.execute(
+                    text(
+                        "SELECT repaired FROM reconcile_entity_survivors("
+                        "CAST(:d AS uuid), NULL, 1000)"
+                    ),
+                    {"d": _DEPLOYMENT_ID},
+                ).scalar_one()
+                > 0
+            )
+            swept = pool.submit(
+                ForgetCatalog(engine=seeded_engine).sweep_postgres, forget=forget
+            )
+            _wait_for_an_advisory_lock_wait(seeded_engine)
+            assert not swept.done()
+            batch.commit()
+        swept.result(timeout=60)
+        with seeded_engine.connect() as connection:
+            row = connection.execute(
+                text("SELECT status, merged_into FROM entities WHERE entity_id = :e"),
+                {"e": _EXCLUSIVE_ENTITY_ID},
+            ).one()
+            assert (row.status, row.merged_into) == ("retired", None)
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT terminal_entity_id FROM entity_survivors"
+                        " WHERE deployment_id = :d AND member_entity_id = :leaf"
+                    ),
+                    {"d": _DEPLOYMENT_ID, "leaf": leaf},
+                ).scalar_one()
+                == _EXCLUSIVE_ENTITY_ID
+            )
+        _survivors_match_the_walk(seeded_engine)
+    finally:
+        pool.shutdown(wait=True)
+        command.upgrade(config=config, revision="head")
+    _survivors_match_the_walk(seeded_engine)

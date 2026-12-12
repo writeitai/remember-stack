@@ -105,9 +105,10 @@ entity whose chain reaches a terminal:
 - Index `(terminal_entity_id, member_entity_id)`: the reverse
   lookup, "C and every member of C", as one index range.
 - Both entity columns have foreign keys to `entities (entity_id)`, so a row
-  can never name a missing entity. The engine never deletes entities (forget retires
-  them), so the keys never block its writes; the member's key cascades, so
-  cleanup that deletes an entity outside the engine takes its row with it
+  can never name a missing entity. The engine never deletes entities (forget
+  retires them), so the keys never block its writes. Both keys cascade, so
+  cleanup that deletes entities outside the engine takes their rows with
+  them, in whatever order one statement removes a terminal and its members
   (an entity that others still redirect into cannot be deleted anyway).
 
 The table is **dense**: every terminal has a row naming itself, and every
@@ -404,12 +405,26 @@ mention them.
 | Entity-scoped claims and sources retrieval (`claims_and_sources_context` with an entity: P1 testimony nomination and its mention budget) | no | yes | every member's resolved mentions are checked for current content before the mention budget applies, so members whose mentions are not current are read without filling the budget |
 | One-hop graph guard | no | yes | candidates are ordered before the evidence gate and the `budget + 1` limit |
 | `entities_current` membership of a requested entity, counts not selected | no | yes, at worst | members without provenance are probed until one qualifies |
+| `entity_aliases_current` filtered by a survivor (an entity's names) | not in what it must read, but a larger deployment can lead the planner to repeat the membership check once per alias of the group, and the measured work then grows | yes | the group's aliases are sorted before the page limit, and a plan that repeats the membership check per alias does members × membership work |
 | `entities_current` counts (`live_mention_count`, `live_document_count`) of a requested entity | yes | yes | the counts aggregate `entity_document_mentions` at read time, which reads the mention view in the next row |
 | Mentions filtered by survivor (`v_memory_mention_current_content`, and `entity_document_mentions` over it) | yes | yes | the survivor is resolved per mention behind an `OFFSET 0` fence, so the filter cannot drive the read |
 | Graph node view (`rememberstack_graph_internal.entities_live`) | yes | — | it materializes the deployment's provenance on each expansion |
 
-Every pattern above that still grows already grew before this design, by at
-least as much; this design adds no growth. The counts of `entities_current`
+Before this design every pattern above resolved survivors by walking
+redirects. Some walks started from the requested entities, as in the
+endpoint lookups, the membership checks and the scopes built from one
+survivor, and grew with the group only. Others walked the deployment and
+grew with it, and that walk's cost hid most of the group's own. A pattern
+marked here as growing with the deployment grew with it before as well. A
+pattern marked as growing only with the group does not walk the deployment
+now, but it grows with the group, in some cases faster than before, when
+the walk's cost did not depend on the group. Where the walk was already
+cheap, a read can also
+cost somewhat more than before: each endpoint or member is probed in the
+mapping and then in `entities`. A check that probes members until one has
+provenance visits them in member-ID order, which can reach the qualifying
+member later than the walk's order did. §9 says how the implementation
+measures both axes before and after. The counts of `entities_current`
 are computed only when a read selects them: the view joins them with a
 `LEFT JOIN LATERAL` that PostgreSQL removes when no count column is used, so
 the membership row and the counts row are separate patterns. Those that fail
@@ -519,12 +534,15 @@ duplicates), and that the table equals the contract of §3.2, after each of:
 - a cycle written by direct SQL, standing in for corrupt data;
 - several independent chains in one deployment.
 
-Reverse lookups are compared with the baseline's reverse walk, separately
-for the terminal-only seed of `SURVIVOR_SCOPE_BODY` and the
-visibility-qualified seed of `entity_mentions_ctes`, for three requested IDs:
-a retired terminal, a merged-away ID and a terminal that `entities_current`
-hides. A merged-away ID brings nothing for either seed; the other two bring
-their group for the terminal-only seed and nothing for the
+Reverse lookups are checked for three kinds of requested ID: a retired
+terminal, a merged-away ID and a terminal that `entities_current` hides.
+The terminal-only seed of `SURVIVOR_SCOPE_BODY` is compared with the
+baseline's reverse walk. The production `entity_mentions_ctes` runs over
+current content, with each ID alone and all together beside visible
+terminals with and without merged members, and must return exactly the
+visible groups' current mentions; its retired terminal has a member with a
+current mention. A merged-away ID brings nothing for either seed; the other
+two bring their group for the terminal-only seed and nothing for the
 visibility-qualified one.
 
 Because every other view and statement reads survivors only through
@@ -532,9 +550,9 @@ Because every other view and statement reads survivors only through
 from the helper's parity; the existing `memory_v1`, D48 deletion-matrix,
 D163, graph and P1 tests run unchanged against the new helper and must pass.
 
-**Concurrency.** Two overlapping sweeps on one chain run in both commit
-orders, and a merge races a sweep; the table must equal the oracle after both
-commit. A test checks the rule of §6.3 directly: for sweeps over fixtures
+**Concurrency.** Two real forget sweeps whose entities lie on one chain run
+in both orders, the second waiting on the first's entity rows, and a merge
+races a sweep; the table must equal the oracle after both commit. A test checks the rule of §6.3 directly: for sweeps over fixtures
 with chains, every entity the sweep retires has its whole chain in the set
 the lock pass locks. Sweeps also run during the backfill and across the view
 switch, since the previous release's sweep is the same code: in particular a
@@ -553,19 +571,23 @@ sees every merged member through the view.
 **Reconciliation.** Tests corrupt rows directly (a wrong terminal, a missing
 row, an extra row for an entity in a cycle, a terminal not naming itself),
 run the reconciler, and check the
-repair and one `stored_value_drift` record per repaired batch. A run that
-fails before it seeds still leaves the next slot, and a failure between a
+repair and one `stored_value_drift` record per repaired batch. A run seeds
+the slots after its own before it reconciles, so a run that fails while
+reconciling still leaves them, and a failure between a
 batch's report and its commit leaves the drift to be repaired and reported
 again.
 
 **Migration.** Tests upgrade a populated database (the table equals the
-oracle afterwards), resume an interrupted backfill, downgrade to the
-previous release's revision from an interrupted backfill (the relations,
+oracle afterwards), resume a backfill interrupted after its first batch
+committed, downgrade to the previous release's revision from that state (the relations,
 functions, triggers, view definitions and grants then equal the previous
 release's, which is everything D152's guard and reader check; only the two
 unused enum labels of §8 remain; nothing else of D181
-remains), interrupt the third revision after its first view commits and
-then both rerun it and downgrade from the backfill's stamp, measure how long
+remains), hold a `REPEATABLE READ` snapshot taken before the backfill's
+last batch commits and check that the walks stay in use until it ends,
+interrupt a downgrade between its view restorations (the same state an
+upgrade interrupted between switches leaves) and then both rerun the upgrade
+and finish the downgrade from the backfill's stamp, measure how long
 a backfill batch holds the epoch on a deep chain, check that the graph
 catalog repair
 restores the new graph node view, and downgrade. The migration alone leaves
@@ -598,6 +620,11 @@ unit of work (shared buffers hit plus read):
   instead of the entity's, and state any difference from before. Every pattern that fails D180's gates
   is listed in the first baseline with a Board ticket (D180 §8.5).
 
+The implementation pull request measured both axes at PR size (about 900
+and 9,000 documents) with the smallest local synthetic setup, because
+D180's harness was not yet on `main`. The parity and gate runs on D180's
+reference datasets are left to that harness's first baseline.
+
 ## 10. Installing it
 
 ### 10.1 Migrations
@@ -627,21 +654,33 @@ uses it yet:
 
 The third revision switches the readers:
 
-3. **Drain.** It records the transactions open in the database when the
-   drain starts, other than its own, that may hold a snapshot: those whose
-   `pg_stat_activity` row shows a `backend_xmin`, and those of another login
-   whose activity PostgreSQL hides from the migrating role, such as the
-   query role's SQL sandbox sessions. It then waits until each of them has
-   ended, watching the lock every transaction holds on its own virtual
-   transaction ID in `pg_locks`, which every role can read. A transaction
-   that starts later takes its snapshot after the backfill (§7.4). The
-   engine imports a snapshot only for a SQL sandbox request's nested P1
-   calls (D142 §8.2), which end before the exporting request does, so
-   waiting for the exporter covers them. Background processes such as
-   autovacuum have no login and read no view, and are not waited for. A
-   `READ COMMITTED` transaction that shows no `backend_xmin` takes a new
-   snapshot for its next statement, and a statement already running was
-   planned against the old definitions.
+3. **Drain.** It reads the next transaction ID when it starts, after the
+   backfill's last commit: a snapshot that may lack a backfill row has an
+   xmin before that cutoff. It then runs `VACUUM (FREEZE)` on the one-row
+   `alembic_version` table until the table's `relfrozenxid` reaches the
+   cutoff. An aggressive vacuum stores as `relfrozenxid` the oldest xmin or
+   running transaction ID that any session of the database, or any
+   replication slot, still holds, which PostgreSQL computes under
+   `ProcArrayLock`. A session importing a snapshot takes that lock
+   exclusively while it checks that the exporter still holds the snapshot
+   and installs its own xmin (PostgreSQL 18.7 and later). So a snapshot
+   handed from one session to another while the vacuum looks is seen in one
+   of them. Once the horizon reaches the cutoff, no session holds an older
+   snapshot and none is left to export one. This covers every session,
+   including logins whose activity PostgreSQL hides from the migrating role,
+   such as the query role's SQL sandbox sessions. The rule is conservative:
+   - a write transaction anywhere on the server that was running at the
+     cutoff holds back the xmin of the snapshots taken while it runs, so the
+     drain also waits for it to end and for those snapshots;
+   - a standby that reports its oldest snapshot through a replication slot
+     (`hot_standby_feedback`) is waited for too, which its own readers need.
+
+   The migrating role needs `MAINTAIN` on `alembic_version`, which its owner
+   has, and the server must be PostgreSQL 18.7 or later, whose snapshot
+   import takes the lock exclusively (the engine's image is); otherwise the
+   revision stops with an error that says so. A `READ
+   COMMITTED` transaction holds no snapshot between statements and takes a
+   new one for its next.
 4. **Switch.** `v_memory_entity_survivor`, `memory_v1.entities_current` and
    the graph node view change to read the stored mapping, each in its own
    transaction: replacing a view and a view that depends on it in one
@@ -670,11 +709,18 @@ must end first.
 
 Until the third revision's first switch, every reader uses the walk; a
 partly switched state, stamped at the backfill, is correct too, because
-every switched view reads a complete mapping. Each revision's downgrade
-therefore first restores all three walk definitions, dependents first, each
-view in its own transaction, so a downgrade from any stamp leaves no view
-reading the mapping. The backfill's downgrade changes nothing else, since
-the first revision's triggers keep the table exact. The first revision's
+every switched view reads a complete mapping. The backfill's stamp
+therefore allows any mix of switched views, and the head's stamp means all
+three are switched. The third revision's downgrade only moves the stamp
+back: restoring views there, each in its own transaction, could stop
+between commits with the head's stamp still in place, and a later
+`upgrade head` would skip the partly restored schema. The backfill's and
+the first revision's downgrades first restore all three walk definitions,
+dependents first, each view in its own transaction, so a downgrade to the
+previous release leaves no view reading the mapping, and one interrupted
+between those commits stays at the backfill's stamp, from which a rerun of
+either command finishes it. The backfill's downgrade changes nothing else,
+since the first revision's triggers keep the table exact. The first revision's
 downgrade then deletes the stage's runs and drops the triggers, the
 functions and the table, so a downgrade from an interrupted backfill leaves
 the previous release's views and D152 inventory. Only the stage and target
@@ -690,8 +736,10 @@ readers, then run the incoming release's `setup`: it publishes the new hash,
 moving active saved-query versions to `pending_revalidation` in the same
 transaction, and seeds the stage. To go back, stop the incoming release's
 API and workers, so no reader of the new hash remains and no process seeds
-the stage again, then run `alembic downgrade p9_75_0096` with the incoming
-release, then the previous release's `setup` before its API serves; that
+the stage again, then run `alembic downgrade` to the previous release's head
+with the incoming release (`p9_76_0097` undoes D181 alone; a previous
+release that predates `p9_76_0097` needs its own head, `p9_75_0096` for
+0.22.31), then the previous release's `setup` before its API serves; that
 setup republishes the previous hash.
 
 **The previous release.** During the rolling upgrade, the previous release's
@@ -735,6 +783,7 @@ and profile qualified for that head.
 | A backfill batch cannot get the epoch within three seconds | The revision fails with the lock-timeout error; the runner retries it (D161) and the rerun resumes. |
 | A snapshot older than the drain outlasts it | The third revision fails with the lock-timeout error before switching anything; the runner retries it, and readers keep the walk until it succeeds. |
 | The third revision stops after switching some views | Its stamp stays at the backfill and every view is correct; a rerun switches the rest, and a downgrade from that stamp restores the switched views first (§10.2). |
+| A downgrade stops between restoring views | Its stamp is the backfill's, as above: a rerun of the downgrade restores the rest, and `upgrade head` switches them all again (§10.2). |
 | A reconciliation run fails | Later slots are already seeded; repairs it committed stay, each already reported. |
 | A redirect is written at another isolation level than `READ COMMITTED` | The trigger raises and the write rolls back. |
 | The previous release runs during the rolling upgrade | Its writes keep the table exact through the triggers (§6.3) and its reads use the views, which return the same rows; its `ops inspect` fails on the new stage label until it is replaced (§10.2). |

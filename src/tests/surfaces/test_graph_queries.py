@@ -1117,8 +1117,10 @@ def test_entity_vertex_plan_does_not_scan_an_unrelated_deployment(
 
     plan_text = str(plan)
     assert "deployments_pkey" in plan_text
-    assert "entities_deployment_id_entity_id_key" in plan_text
+    # D181: the survivor map is the deployment's stored rows, read by index.
+    assert "'Relation Name': 'entity_survivors'" in plan_text
     authority_prefixes = (
+        "entity_survivors",
         "entities",
         "merge_events",
         "resolution_decisions",

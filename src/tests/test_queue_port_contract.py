@@ -49,6 +49,7 @@ _PIPELINE_STAGE_VALUES = (
     "reconcile_corpus",
     "converge_identities",
     "discard_object",
+    "reconcile_stored_values",
 )
 
 

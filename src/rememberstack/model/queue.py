@@ -45,6 +45,7 @@ class PipelineStage(StrEnum):
     RECONCILE_CORPUS = "reconcile_corpus"
     CONVERGE_IDENTITIES = "converge_identities"  # appended by D166
     DISCARD_OBJECT = "discard_object"  # D165 durable discard
+    RECONCILE_STORED_VALUES = "reconcile_stored_values"  # D181 / D180 §5.2.3
 
 
 class ProcessingLane(StrEnum):
