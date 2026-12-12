@@ -1,7 +1,12 @@
 """PostgreSQL proofs for the D182 migration that drops ``deployment_id`` (p9_80_0101)."""
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+import logging
 from pathlib import Path
+from threading import Event
+from time import monotonic
+from time import sleep
 from uuid import UUID
 
 from alembic import command
@@ -296,4 +301,71 @@ def test_the_upgrade_refuses_a_second_deployment_and_foreign_rows(
             connection.execute(text(_INSERT_DEPLOYMENT), other)
     with pytest.raises(RuntimeError, match="D182 is not reversible"):
         command.downgrade(config=config, revision=_BEFORE)
+    assert _revision(engine) == _HEAD
+
+
+def _wait_for_lock_waiter(*, engine: Engine, table: str) -> None:
+    """Return once some session waits for a lock on ``table``."""
+    deadline = monotonic() + 30
+    with engine.connect() as observer:
+        while monotonic() < deadline:
+            waiting = observer.execute(
+                text(
+                    "SELECT count(*) FROM pg_locks"
+                    " WHERE relation = to_regclass(:table) AND NOT granted"
+                ),
+                {"table": table},
+            ).scalar_one()
+            observer.rollback()
+            if waiting:
+                return
+            sleep(0.01)
+    raise AssertionError(f"the upgrade never waited for a lock on {table}")
+
+
+def test_a_deadlock_with_a_previous_release_writer_only_delays_the_upgrade(
+    migration_engine: tuple[Engine, Config],
+) -> None:
+    """A still-running writer that deadlocks with the upgrade makes it retry.
+
+    The upgrade locks ``deployments`` first and ``testimony_currency_events``
+    last. The writer holds the last table and then asks for ``deployments``.
+    PostgreSQL aborts the upgrade (it checks for the deadlock after one
+    second, the writer only after a minute); the upgrade runs again once the
+    writer commits, with no step by hand.
+    """
+    engine, config = migration_engine
+    _seed_before(engine=engine, config=config)
+    retry_config = Config(str(_ROOT / "alembic.ini"))
+    retry_config.set_main_option(
+        "sqlalchemy.url", config.get_main_option("sqlalchemy.url") or ""
+    )
+    # Longer than the deadlock check, so the abort is a deadlock, not a timeout.
+    retry_config.set_main_option("migration_lock_timeout_seconds", "30")
+    retried = Event()
+
+    class ObserveRetry(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if "SQLSTATE 40P01" in record.getMessage():
+                retried.set()
+
+    handler = ObserveRetry()
+    logger = logging.getLogger("alembic.runtime.migration")
+    logger.addHandler(handler)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor, engine.connect() as writer:
+            writer.exec_driver_sql("SET deadlock_timeout = '1min'")
+            writer.exec_driver_sql(
+                "LOCK TABLE testimony_currency_events IN ROW EXCLUSIVE MODE"
+            )
+            upgrade = executor.submit(
+                command.upgrade, config=retry_config, revision="head"
+            )
+            _wait_for_lock_waiter(engine=engine, table="testimony_currency_events")
+            writer.exec_driver_sql("LOCK TABLE deployments IN ROW EXCLUSIVE MODE")
+            assert retried.wait(timeout=30), "the deadlocked upgrade was not retried"
+            writer.commit()
+            upgrade.result(timeout=300)
+    finally:
+        logger.removeHandler(handler)
     assert _revision(engine) == _HEAD

@@ -30,6 +30,7 @@ target_metadata = None
 _MAX_DATABASE_NAME_BYTES = 63 - len("rememberstack_query_")
 _DATABASE_NAME = re.compile(r"[a-z_][a-z0-9_]*")
 _LOCK_RETRY_DELAYS = (0.25, 0.5, 1.0, 2.0, 4.0)
+_RETRIED_SQLSTATES = frozenset({"55P03", "40P01"})
 _LOGGER = logging.getLogger("alembic.runtime.migration")
 
 
@@ -70,13 +71,18 @@ def run_migrations_online() -> None:
             _run_online_attempt(engine=connectable, lock_timeout_ms=lock_timeout_ms)
             return
         except DBAPIError as error:
-            if getattr(error.orig, "sqlstate", None) != "55P03" or attempt == len(
-                _LOCK_RETRY_DELAYS
-            ):
+            # 55P03: a lock timed out. 40P01: a still-running process of the
+            # previous release deadlocked with the revision's locks and
+            # PostgreSQL aborted the revision. Both roll the revision back
+            # whole, so it is retried from the last committed version.
+            sqlstate = getattr(error.orig, "sqlstate", None)
+            if sqlstate not in _RETRIED_SQLSTATES or attempt == len(_LOCK_RETRY_DELAYS):
                 raise
             delay = _LOCK_RETRY_DELAYS[attempt]
             _LOGGER.warning(
-                "Migration lock unavailable (SQLSTATE 55P03). Retrying in %s s.", delay
+                "Migration lock contention (SQLSTATE %s). Retrying in %s s.",
+                sqlstate,
+                delay,
             )
             sleep(delay)
 

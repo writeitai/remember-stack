@@ -13230,30 +13230,26 @@ them to resume them. Once that `setup` has seeded the new
 `remember ops inspect` fails on it until those processes are replaced.
 
 These three revisions are reversible on their own, but 0.23.0 ships them
-together with `p9_80_0101` (next section), which is not. To go back from
-0.23.0, restore the backup you took before upgrading.
+together with `p9_80_0101` (next section), which has no downgrade.
 
 ### One deployment per database, no deployment column
 
 From 0.23.0, engine rows carry no `deployment_id`. A database holds one
 deployment, so only the one-row `deployments` table names it (D182).
-Migration `p9_80_0101` drops the column from every other table, key, index
-and `memory_v1` view and function, keeping every row. It runs in one
-transaction and holds off writers while it runs; a database the size of a
-typical project migrates in seconds.
+Migration `p9_80_0101`, which `setup` runs like every other migration,
+drops the column from every other table, key, index and `memory_v1` view
+and function, keeping every row. It runs in one transaction and holds off
+writers while it runs; a database the size of a typical project migrates in
+seconds. If a process of the previous release deadlocks with it, `setup`
+runs it again. It has no downgrade.
 
-Before you upgrade:
-
-- **Take a backup** ([Back up](#back-up)). The migration has no downgrade;
-  going back means restoring that backup into the previous release.
-- **Update your SQL.** `memory_v1` views lose their `deployment_id`
-  column. `graph_neighborhood`, `graph_path`, `graph_citation_path`,
-  `effective_intervals`, `versions_in_scope` and `fact_in_scope_support`
-  lose their first (deployment) argument, and `facts_as_of` no longer
-  returns `deployment_id`. Remove the column and the argument from `/query`
-  statements and saved queries. `setup` moves active saved queries to
-  pending revalidation, as on every surface change; revalidate them, and
-  save again any that named the column.
+**SQL that reads `deployment_id` breaks.** `memory_v1` views lose their
+`deployment_id` column. `graph_neighborhood`, `graph_path`,
+`graph_citation_path`, `effective_intervals`, `versions_in_scope` and
+`fact_in_scope_support` lose their first (deployment) argument, and
+`facts_as_of` no longer returns `deployment_id`. `/query` statements and
+saved queries that name the column or pass the argument fail. As on every
+surface change, `setup` moves active saved queries to pending revalidation.
 
 The migration refuses, and changes nothing, when the database holds more
 than one deployment, or rows of a deployment other than its own, or no
