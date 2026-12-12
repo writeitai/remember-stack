@@ -105,8 +105,8 @@ multiple online products), a data-migration project between enterprise systems f
 manufacturing company, and a knowledge engine for a law-related product. Rules:
 
 - **Entity spaces are never shared across deployments.** D16's "one graph, one entity space"
-  applies *within* a deployment; separate deployments are separate Postgres
-  instances/schemas, separate registries, separate graphs (D68). A client project's data and a
+  applies *within* a deployment; separate deployments are separate PostgreSQL
+  databases, separate registries, separate graphs (D68, D182). A client project's data and a
   personal assistant's data must never co-resolve, and no shared operational database routes
   rows for both.
 - **Each deployment = the universal core (D18/D64/D69) + chosen extension packs (§4) + its own K2

@@ -195,8 +195,9 @@ only at `not_before`. The same code is port-agnostic because truth was in the ro
 lanes, and budgets sit on top, adapter-agnostic) has one operation:
 `announce(processing_id: UUID, route_snapshot: QueueRoute,
 not_before_snapshot: UTC datetime)`, where `QueueRoute` is the typed snapshot
-`{stage: pipeline_stage, lane: processing_lane | None}`; the adapter serves one deployment
-context (D147), which supplies the deployment. The snapshots let an
+`{deployment_id: UUID, stage: pipeline_stage, lane: processing_lane | None}`; the work row
+stores only `stage` and `lane`, and the deployment context that announces fills `deployment_id`
+from its own deployment (D147, D182), so one adapter can serve several contexts. The snapshots let an
 adapter pick the physical queue and delivery time; the row must already be committed and only
 `processing_id` identifies work. The port refuses to create or mutate state, and the receiver must
 validate the snapshots against Postgres. An early, stale, or mismatched delivery is
@@ -218,7 +219,7 @@ This is the implementation map; each row has one canonical owner and a delivery-
 | Concern | Canonical decision / orchestration rule | Normalized Postgres home | Port/adapter view |
 |---|---|---|---|
 | Work identity | D12: one target/stage/component version | `processing_state` unique key, excluding lane | `processing_id` identifies the row |
-| Route | orchestration §2: deployment + stage + steady/backfill; K/P unlaned | `stage`, nullable `lane`; the deployment is the database (D182) | route snapshot chooses a physical queue; receiver validates it |
+| Route | orchestration §2: deployment + stage + steady/backfill; K/P unlaned | `stage`, nullable `lane`; the deployment is the database (D182) | route snapshot adds the context's `deployment_id` and chooses a physical queue; receiver validates it |
 | Earliest delivery | D67: `not_before` is the only term | `processing_state.not_before` + typed `defer_reason` | schedule snapshot is a latency hint; early delivery no-ops |
 | Retry / DLQ | orchestration §6: handler starts count; limit or non-retryable failure dead-letters | `status`, `attempts`, `max_attempts`, `last_error`; DLQ = `status='dead_letter'` | provider attempts/headers are diagnostic and cannot change state |
 | Budget parking | orchestration §4: pending until window roll, no attempt consumed | `status='pending'`, `defer_reason='budget'`, future `not_before` | re-announce for that time; never a failure delivery |

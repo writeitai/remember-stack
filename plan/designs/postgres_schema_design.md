@@ -650,14 +650,13 @@ The cold-start order is exact:
 
 ```text
 fresh database -> Alembic upgrade head -> bootstrap_deployment(typed profile inputs)
-               -> one deployments row -> 8 core roots -> 16 predicates -> 116 signatures -> commit
+               -> one deployments row -> 8 core roots -> 16 predicates -> commit
 ```
 
 `bootstrap_deployment(DeploymentBootstrapInput) -> DeploymentBootstrapResult` is a library
 operation owned by WP-0.3. It runs only after structural head exists and uses one database
-transaction. The deployment row is inserted first; all eight type rows
-are the FK precondition for the concrete signatures; all sixteen predicate rows are their other FK
-precondition. A failure at any step rolls back the deployment and every core row inserted by that
+transaction. The deployment row is inserted first, then the eight type rows and the sixteen
+predicate rows (D96 removed predicate signatures). A failure at any step rolls back the deployment and every core row inserted by that
 attempt.
 
 `DeploymentBootstrapInput` maps profile-provided values to columns without hidden inputs:
