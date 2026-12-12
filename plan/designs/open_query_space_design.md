@@ -1040,7 +1040,7 @@ The role split is fixed:
 measured performance degradation and maintenance burden in prior systems;
 with physical isolation primary, per-row policies are redundant complexity).
 Tenancy is enforced entirely by: (a) D68 physical routing — the connection a
-query runs on belongs to exactly one deployment's database or schema; (b)
+query runs on belongs to exactly one deployment's database; (b)
 grants — the login role can reference only its deployment's `memory_v1` views
 and public functions, and holds no privilege on any other deployment's
 objects or any base table; (c) pool discipline — checkout resets session

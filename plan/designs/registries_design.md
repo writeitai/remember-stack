@@ -1014,7 +1014,7 @@ the ability to correct it:
   tables are btree-only to cap write amplification and are never fuzzy-scanned.
 - Do **not** partition `entities`/`aliases` (≤10⁷, the blocking targets). GIN `gin_trgm_ops` +
   GIN `daitch_mokotoff` blocking stays single-column because each deployment has its own
-  Postgres instance/schema (D68): `ix_entities_name_trgm` on
+  Postgres database (D68, D182): `ix_entities_name_trgm` on
   `entities USING gin (normalized_name gin_trgm_ops)`, `ix_aliases_lemma_trgm` on
   `aliases USING gin (normalized_lemma gin_trgm_ops)`, and `ix_aliases_lemma_dm` on
   `aliases USING gin (daitch_mokotoff(normalized_lemma))`. The alias key is

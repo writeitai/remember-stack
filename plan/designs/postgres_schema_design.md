@@ -210,7 +210,7 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;      -- gen_random_uuid fallback; diges
 CREATE EXTENSION IF NOT EXISTS pg_trgm;       -- T1 fuzzy blocking: trigram GIN on names (D17)
 CREATE EXTENSION IF NOT EXISTS fuzzystrmatch; -- T2 phonetic: daitch_mokotoff() (D17, NOT soundex)
 CREATE EXTENSION IF NOT EXISTS unaccent;      -- accent-fold names before trigram/phonetic (registries §5)
-CREATE EXTENSION IF NOT EXISTS btree_gist;    -- composite GiST: relations bi-temporal EXCLUDE constraint (§9)
+CREATE EXTENSION IF NOT EXISTS btree_gist;    -- composite GiST over scalar and range columns
 CREATE EXTENSION IF NOT EXISTS pg_partman;    -- monthly RANGE partition automation (D23, §12)
 CREATE EXTENSION IF NOT EXISTS vector;        -- D94 PostgreSQL-native semantic vectors/HNSW
 CREATE EXTENSION IF NOT EXISTS pg_textsearch; -- D94 chunk/claim BM25; also required in shared_preload_libraries
@@ -2049,12 +2049,10 @@ predicate or Date-entity (D18).
 -- is still currently believed. status is a GENERATED mirror of invalidated_at so validity has
 -- exactly one authoritative home (D6) and cannot drift.
 --
--- Uniqueness: a GiST EXCLUSION constraint forbids two BELIEVED, non-contradictory relations with
--- the same (s,p,o) AND OVERLAPPING valid-time windows. This is more correct than a partial unique
--- index: it permits re-occurring facts with non-overlapping windows (Alice worked at Acme twice)
--- and permits contradictions (carved out via contradiction_group), while forbidding duplicate
--- overlapping beliefs. Evidence-collapse (D2) finds the believed relation whose window covers the
--- new claim's time.
+-- Uniqueness: no table constraint (D118). Distinct adjudicated relations with the same (s,p,o)
+-- may overlap in valid time; uniqueness belongs to the fact-application receipts that write them.
+-- Re-occurring facts (Alice worked at Acme twice) and contradictions (carved out via
+-- contradiction_group) are separate rows.
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE relations (
   relation_id     uuid PRIMARY KEY,            -- the fact's identity; provenance handle in graph/P1 projections
@@ -2088,17 +2086,10 @@ CREATE TABLE relations (
   FOREIGN KEY (object_entity_id)  REFERENCES entities (entity_id),
   CHECK (valid_until IS NULL OR valid_from IS NULL OR valid_until >= valid_from),
   CHECK (invalidated_at IS NULL OR invalidated_at >= ingested_at),  -- can't un-learn before learning
-  CHECK (num_nonnulls(embedding, embedding_model, embedding_input_policy_version, embedding_text_hash) IN (0, 4) AND (embedding IS NULL OR fact_label IS NOT NULL)),
-  -- SUPERSEDED BY D118: do not copy this EXCLUDE into the replacement schema.
-  -- Distinct adjudicated identities may overlap; uniqueness belongs to application receipts.
-  -- At most one BELIEVED, non-contradictory relation per (s,p,o) with overlapping world-time:
-  EXCLUDE USING gist (
-    subject_entity_id WITH =, predicate WITH =, object_entity_id WITH =,
-    tstzrange(valid_from, valid_until) WITH &&
-  ) WHERE (invalidated_at IS NULL AND contradiction_group IS NULL)
+  CHECK (num_nonnulls(embedding, embedding_model, embedding_input_policy_version, embedding_text_hash) IN (0, 4) AND (embedding IS NULL OR fact_label IS NOT NULL))
 );
 COMMENT ON TABLE relations IS
-  'E3 distinct bi-temporal facts (D2/D3). Identity = (subject,predicate,object) + validity interval; the unit of supersession/contradiction. evidence_count caches corpus redundancy as a confidence signal (D2). status is a generated mirror of invalidated_at (validity has one home, D6). The GiST EXCLUDE forbids overlapping duplicate beliefs while allowing re-occurring facts and carved-out contradictions. fact_label is authority metadata; its one current derived embedding is stored on this row (D94).';
+  'E3 distinct bi-temporal facts (D2/D3). Identity = (subject,predicate,object) + validity interval; the unit of supersession/contradiction. evidence_count caches corpus redundancy as a confidence signal (D2). status is a generated mirror of invalidated_at (validity has one home, D6). fact_label is authority metadata; its one current derived embedding is stored on this row (D94).';
 -- The supersession blocking key (D4) — small, distinct facts; THE index that makes supersession
 -- detection affordable (concepts §6):
 CREATE INDEX ix_relations_block_subj ON relations (subject_entity_id, predicate, object_entity_id);
@@ -2110,13 +2101,10 @@ CREATE INDEX ix_relations_embedding_hnsw ON relations
   USING hnsw (embedding vector_cosine_ops);
 ```
 
-> **Contradiction insert protocol (concepts §4; resolves the §17 spike on the EXCLUDE WHERE
-> clause).** When the adjudicator cannot resolve a conflict between two same-`(s,p,o)` facts with
-> overlapping windows (murky dates), both stay live with a shared `contradiction_group`. Because the
-> EXCLUDE constraint ignores rows where `contradiction_group IS NOT NULL`, the second open row must
-> be inserted **with its `contradiction_group` already set** (assigned in the same transaction that
-> detects the conflict and stamps the group onto the existing row too). The constraint therefore
-> never sees two live `contradiction_group IS NULL` rows for the same overlapping `(s,p,o)`.
+> **Contradiction insert protocol (concepts §4).** When the adjudicator cannot resolve a conflict
+> between two same-`(s,p,o)` facts with overlapping windows (murky dates), both stay live with a
+> shared `contradiction_group`, assigned in the same transaction that detects the conflict and
+> stamps the group onto the existing row too. No table constraint polices overlap (D118).
 
 ```sql
 -- ─────────────────────────────────────────────────────────────────────────
@@ -2997,8 +2985,7 @@ Labs."*
    `(relation_id, claim_id)` (a re-link is an `ON CONFLICT` no-op). `c3` triggers **supersession** on `(alice, works_for, acme)`: the
    blocking index `ix_relations_block_subj` finds it, the cascade adjudicates `supersede`, a
    `relation_adjudications` row records why, and the relation's `valid_until`/`invalidated_at` close
-   (the GiST EXCLUDE permits this — the closed window no longer overlaps a live one; `c1`,`c2` claims
-   untouched, D3). `status` flips to `invalidated` automatically (generated column).
+   (`c1`,`c2` claims untouched, D3). `status` flips to `invalidated` automatically (generated column).
 6. **Derived reads**: the commit is visible immediately through P1 and the live graph; survivor
    endpoint resolution happens in the normalized graph views and no P2 rebuild or analytics
    writeback exists. `knowledge_refresh_queue` gets an `evidence_changed` event with the changed

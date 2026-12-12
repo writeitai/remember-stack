@@ -2776,8 +2776,11 @@ per-chunk cost splitting returns only via a measured need.
 > deployment, but `deployment_id` now stays only on `deployments`, which holds
 > at most one row. Every other table, key, foreign key, index and `memory_v1`
 > view drops it; the "constant column as defense in depth" and composite-key
-> clauses below are superseded. The single-column blocking indexes and the
-> rejection of a shared multi-deployment database remain binding.
+> clauses below are superseded. The schema-per-deployment alternative is
+> superseded too: the query-space schemas and roles have fixed or
+> per-database names, so a deployment is exactly one database. The
+> single-column blocking indexes and the rejection of a shared
+> multi-deployment database remain binding.
 
 **Decision.** The physical tenancy realization is **schema-/database-per-deployment**. Each
 deployed memory system operates in its own Postgres instance or isolated schema; one operational
