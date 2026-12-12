@@ -31,6 +31,7 @@ from benchmarks.read_growth.report import PatternResult
 from benchmarks.read_growth.report import time_passes
 from benchmarks.read_growth.report import Verdict
 from benchmarks.read_growth.report import WorkRun
+from benchmarks.read_growth.run import _failed_first_page
 import pytest
 
 from rememberstack.spine.query_space.workload.loader import EntryKind
@@ -662,3 +663,21 @@ def test_item_count_counts_every_array_element() -> None:
     assert item_count(body={"a": [1, 2], "b": {"c": [3]}}) == 3
     assert item_count(body={"a": [], "b": {"c": []}}) == 0
     assert item_count(body={"build_revision": "x"}) == 1
+
+
+# -- next pages ----------------------------------------------------------------
+
+
+def test_a_next_page_fails_as_its_failed_first_page_without_a_read() -> None:
+    page2 = _entry(
+        pattern_id="console.list:default:page2", next_page_of="console.list:default"
+    )
+
+    assert _failed_first_page(entry=page2, outcomes={}) is None
+    assert (
+        _failed_first_page(entry=page2, outcomes={"console.list:default": OK}) is None
+    )
+    assert _failed_first_page(
+        entry=page2, outcomes={"console.list:default": _CAPPED}
+    ) == Outcome(status=Status.CAPPED, category="first_page_timeout")
+    assert _failed_first_page(entry=_entry(), outcomes={"": _BROKEN}) is None

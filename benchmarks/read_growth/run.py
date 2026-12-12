@@ -600,8 +600,14 @@ def work_runs(
         ):
             for entry in entries:
                 started = time.monotonic()
-                runs[entry.pattern_id] = _work_run(
-                    read=read, server=server, entry=entry
+                failed_first = _failed_first_page(
+                    entry=entry,
+                    outcomes={key: run.outcome for key, run in runs.items()},
+                )
+                runs[entry.pattern_id] = (
+                    WorkRun(outcome=failed_first)
+                    if failed_first is not None
+                    else _work_run(read=read, server=server, entry=entry)
                 )
                 _progress(
                     size=fixture.size,
@@ -614,6 +620,22 @@ def work_runs(
         server.restore()
         server.close()
     return runs
+
+
+def _failed_first_page(
+    *, entry: WorkloadEntry, outcomes: Mapping[str, Outcome]
+) -> Outcome | None:
+    """A next page whose first page already failed in this run fails the same way.
+
+    Binding the next page would read the first page again on the same static
+    fixture; skipping that read saves up to a cap's worth of time per entry.
+    """
+    if entry.next_page_of is None:
+        return None
+    first = outcomes.get(entry.next_page_of)
+    if first is None or first.ok:
+        return None
+    return replace(first, category=f"first_page_{first.category}")
 
 
 def _work_run(
@@ -654,7 +676,15 @@ def latency_runs(
         ):
             for entry in entries:
                 started = time.monotonic()
-                runs[entry.pattern_id] = _latency_run(read=read, entry=entry)
+                failed_first = _failed_first_page(
+                    entry=entry,
+                    outcomes={key: run.outcome for key, run in runs.items()},
+                )
+                runs[entry.pattern_id] = (
+                    LatencyRun(outcome=failed_first)
+                    if failed_first is not None
+                    else _latency_run(read=read, entry=entry)
+                )
                 _progress(
                     size=fixture.size,
                     entry=entry,
