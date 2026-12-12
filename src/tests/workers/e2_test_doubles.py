@@ -39,7 +39,6 @@ class SelectionMemory:
     def freeze(
         self,
         *,
-        deployment_id: UUID,
         representation_id: UUID,
         chunk_id: UUID,
         extractor_version: str,
@@ -50,7 +49,7 @@ class SelectionMemory:
         truncated: bool,
         reused_from: UUID | None = None,
     ) -> FrozenSelection:
-        del deployment_id, representation_id, extractor_version, reused_from
+        del representation_id, extractor_version, reused_from
         frozen = FrozenSelection(
             chunk_id=chunk_id,
             input_hash=input_hash,

@@ -225,7 +225,6 @@ class ManagedProviderDispatch:
                 or source["target_mismatch"]
                 or source["measurement_id"] != measurement_id
                 or source["version_status"] in {"deleted", "failed"}
-                or row["deployment_id"] != self.work.deployment_id
                 or row["version_id"] != self.version_id
                 or row["provider_cost_tariffs"] is None
                 or row["provider_dispatch_profile"] != self.dispatch_profile
@@ -246,9 +245,7 @@ class ManagedProviderDispatch:
                     "managed provider admission is unavailable"
                 )
             status = lock_source_status_on(
-                connection=connection,
-                deployment_id=self.work.deployment_id,
-                version_id=self.version_id,
+                connection=connection, version_id=self.version_id
             )
             if status is None:
                 raise SourceAuthorityBusy(
@@ -454,22 +451,16 @@ def attribute_application(*, application_id: UUID) -> Iterator[None]:
         yield
 
 
-def lock_managed_application_stream_on(
-    *, connection: Connection, deployment_id: UUID
-) -> None:
+def lock_managed_application_stream_on(*, connection: Connection) -> None:
     """Order membership retirement before any affected work or application locks."""
-    connection.execute(
-        _LOCK_MANAGED_APPLICATION_STREAM, {"deployment_id": deployment_id}
-    )
+    connection.execute(_LOCK_MANAGED_APPLICATION_STREAM)
 
 
 def lock_application_attempt_on(*, connection: Connection) -> None:
     """Hold the active observation attempt before touching application rows."""
     scope = current_provider_dispatch()
     if isinstance(scope, ManagedProviderDispatch):
-        lock_managed_application_stream_on(
-            connection=connection, deployment_id=scope.work.deployment_id
-        )
+        lock_managed_application_stream_on(connection=connection)
         _require_running_on(connection=connection, work=scope.work)
 
 
@@ -494,28 +485,19 @@ def _require_application_on(
     # Hold the row through issuer validation and result publication.
     if (
         connection.execute(
-            _LOCK_APPLICATION,
-            {
-                "deployment_id": scope.work.deployment_id,
-                "application_id": application_id,
-            },
+            _LOCK_APPLICATION, {"application_id": application_id}
         ).scalar_one_or_none()
         is None
     ):
         raise ApplicationQuoteEnded("incoming application was already retired")
     versions = _application_versions_on(
-        connection=connection,
-        deployment_id=scope.work.deployment_id,
-        application_id=application_id,
+        connection=connection, application_id=application_id
     )
     if not versions:
         raise ApplicationQuoteEnded("incoming application lacks an admitted source")
     guarded = sorted(set((*versions, scope.version_id)))
     rows = (
-        connection.execute(
-            _LOCK_APPLICATION_MEASUREMENTS,
-            {"deployment_id": scope.work.deployment_id, "versions": guarded},
-        )
+        connection.execute(_LOCK_APPLICATION_MEASUREMENTS, {"versions": guarded})
         .mappings()
         .all()
     )
@@ -527,9 +509,7 @@ def _require_application_on(
         raise ApplicationQuoteEnded("incoming application lacks an admitted source")
     for row in rows:
         status = lock_source_status_on(
-            connection=connection,
-            deployment_id=scope.work.deployment_id,
-            version_id=row["version_id"],
+            connection=connection, version_id=row["version_id"]
         )
         if status is None:
             raise SourceAuthorityBusy(
@@ -581,12 +561,10 @@ def _require_application_on(
     return tuple(row for row in rows if row["version_id"] in versions)
 
 
-def lock_source_status_on(
-    *, connection: Connection, deployment_id: UUID, version_id: UUID
-) -> str | None:
+def lock_source_status_on(*, connection: Connection, version_id: UUID) -> str | None:
     """Hold the source and lineage through dispatch or a terminal outcome."""
     return connection.execute(
-        _LOCK_SOURCE_STATUS, {"deployment_id": deployment_id, "version_id": version_id}
+        _LOCK_SOURCE_STATUS, {"version_id": version_id}
     ).scalar_one_or_none()
 
 
@@ -594,7 +572,6 @@ def _require_running_on(*, connection: Connection, work: ClaimedWork) -> datetim
     running = connection.execute(
         _RUNNING,
         {
-            "deployment_id": work.deployment_id,
             "processing_id": work.processing_id,
             "attempt": work.attempt,
             "target_kind": work.target_kind.value,
@@ -703,7 +680,6 @@ def _work_source_on(*, connection: Connection, work: ClaimedWork) -> RowMapping 
         connection.execute(
             _SOURCE,
             {
-                "deployment_id": work.deployment_id,
                 "target_kind": work.target_kind.value,
                 "target_id": work.target_id,
                 "stage": work.stage.value,
@@ -717,44 +693,32 @@ def _work_source_on(*, connection: Connection, work: ClaimedWork) -> RowMapping 
 
 
 def _application_versions_on(
-    *, connection: Connection, deployment_id: UUID, application_id: UUID
+    *, connection: Connection, application_id: UUID
 ) -> tuple[UUID, ...]:
     """Resolve the current incoming application membership before it is retired."""
     versions = (
-        connection.execute(
-            _APPLICATION_VERSIONS,
-            {"deployment_id": deployment_id, "application_id": application_id},
-        )
+        connection.execute(_APPLICATION_VERSIONS, {"application_id": application_id})
         .scalars()
         .all()
     )
     return tuple(versions)
 
 
-def lock_projection_dependencies_on(
-    *, connection: Connection, deployment_id: UUID
-) -> None:
+def lock_projection_dependencies_on(*, connection: Connection) -> None:
     """Fence enrollment of projection prerequisites against ordinary terminal receipts."""
-    connection.execute(_LOCK_PROJECTION_DEPENDENCIES, {"deployment_id": deployment_id})
+    connection.execute(_LOCK_PROJECTION_DEPENDENCIES)
 
 
-def bind_projection_source_on(
-    *, connection: Connection, deployment_id: UUID, application_id: UUID
-) -> None:
+def bind_projection_source_on(*, connection: Connection, application_id: UUID) -> None:
     """Keep all admitted source prerequisites, with at most one billable owner."""
     versions = _application_versions_on(
-        connection=connection,
-        deployment_id=deployment_id,
-        application_id=application_id,
+        connection=connection, application_id=application_id
     )
     if versions:
-        lock_projection_dependencies_on(
-            connection=connection, deployment_id=deployment_id
-        )
+        lock_projection_dependencies_on(connection=connection)
         connection.execute(
             _BIND_PROJECTION,
             {
-                "deployment_id": deployment_id,
                 "application_id": application_id,
                 "version_ids": list(versions),
                 "chargeable": len(versions) == 1,
@@ -762,8 +726,7 @@ def bind_projection_source_on(
         )
 
         connection.execute(
-            _BIND_NEW_ASSERTION_SUPPORT,
-            {"deployment_id": deployment_id, "application_id": application_id},
+            _BIND_NEW_ASSERTION_SUPPORT, {"application_id": application_id}
         )
 
 
@@ -773,7 +736,11 @@ def fact_projection_lock_keys(
     relation_ids: tuple[UUID, ...],
     observation_ids: tuple[UUID, ...],
 ) -> list[str]:
-    """Take shared projection/mutation locks in a stable fact order."""
+    """Take shared projection/mutation locks in a stable fact order.
+
+    The fact-label session locks share these keys, so they keep the
+    deployment ID in their text (D182).
+    """
     return sorted(
         {f"{deployment_id}:label-fact:relation:{item}" for item in relation_ids}
         | {f"{deployment_id}:label-fact:observation:{item}" for item in observation_ids}
@@ -783,14 +750,13 @@ def fact_projection_lock_keys(
 def lock_fact_projection_inputs_on(
     *, connection: Connection, deployment_id: UUID, snapshot: dict[str, Any]
 ) -> None:
-    """Prevent replacement of prepared fact revisions during a paid projection."""
+    """Prevent replacement of prepared fact revisions during a paid projection.
+
+    ``deployment_id`` only builds the lock keys shared with the fact-label
+    session locks (:func:`fact_projection_lock_keys`).
+    """
     fact_ids = tuple(UUID(str(fact["fact_id"])) for fact in snapshot["facts"])
-    if (
-        fact_ids
-        and connection.execute(
-            _HAS_PROJECTION_CUSTODY, {"deployment_id": deployment_id}
-        ).scalar_one()
-    ):
+    if fact_ids and connection.execute(_HAS_PROJECTION_CUSTODY).scalar_one():
         for key in fact_projection_lock_keys(
             deployment_id=deployment_id,
             relation_ids=fact_ids if snapshot["kind"] == "relation" else (),
@@ -802,7 +768,6 @@ def lock_fact_projection_inputs_on(
 def bind_projection_facts_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     application_id: UUID,
     kind: str,
     fact_ids: tuple[UUID, ...],
@@ -811,31 +776,28 @@ def bind_projection_facts_on(
     if not fact_ids:
         return
     params = {
-        "deployment_id": deployment_id,
         "application_id": application_id,
         "kind": kind,
         "fact_ids": list(fact_ids),
     }
     if (
         not isinstance(current_provider_dispatch(), ManagedProviderDispatch)
-        and not connection.execute(
-            _HAS_PROJECTION_CUSTODY, {"deployment_id": deployment_id}
-        ).scalar_one()
+        and not connection.execute(_HAS_PROJECTION_CUSTODY).scalar_one()
     ):
         return
-    lock_projection_dependencies_on(connection=connection, deployment_id=deployment_id)
+    lock_projection_dependencies_on(connection=connection)
     connection.execute(_FOLLOW_REPLACED_PROJECTIONS, params)
     table = "relations" if kind == "relation" else "observations"
     connection.execute(
         text(f"""
             INSERT INTO managed_provider_projection_facts (
-                deployment_id, kind, fact_id, application_id, revision_digest
+                kind, fact_id, application_id, revision_digest
             )
-            SELECT fact.deployment_id, :kind, fact.{kind}_id, :application_id,
+            SELECT :kind, fact.{kind}_id, :application_id,
                    {FACT_PROJECTION_REVISION}
             FROM {table} fact
-            WHERE fact.deployment_id=:deployment_id AND fact.{kind}_id=ANY(:fact_ids)
-            ON CONFLICT (deployment_id, kind, fact_id) DO UPDATE SET
+            WHERE fact.{kind}_id=ANY(:fact_ids)
+            ON CONFLICT (kind, fact_id) DO UPDATE SET
                 application_id=EXCLUDED.application_id, revision_digest=EXCLUDED.revision_digest
         """),
         params,
@@ -843,49 +805,37 @@ def bind_projection_facts_on(
 
 
 def register_reused_projection_dependencies_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    version_ids: list[UUID],
-    normalizer_version: str,
+    *, connection: Connection, version_ids: list[UUID], normalizer_version: str
 ) -> None:
     """Enroll reused fact revisions after all sibling staging writes."""
-    parameters = {
-        "deployment_id": deployment_id,
-        "version_ids": version_ids,
-        "normalizer_version": normalizer_version,
-    }
+    parameters = {"version_ids": version_ids, "normalizer_version": normalizer_version}
     if (
         not version_ids
         or not connection.execute(_HAS_REUSED_PROJECTION_FACTS, parameters).scalar_one()
     ):
         return
-    lock_projection_dependencies_on(connection=connection, deployment_id=deployment_id)
+    lock_projection_dependencies_on(connection=connection)
     connection.execute(_BIND_REUSED_PROJECTIONS, parameters)
 
 
 def managed_projection_statuses_on(
-    *, connection: Connection, deployment_id: UUID, version_ids: tuple[UUID, ...]
+    *, connection: Connection, version_ids: tuple[UUID, ...]
 ) -> dict[UUID, RowMapping]:
     """Read the exact version's application projection prerequisites for readiness."""
     return {
         row["version_id"]: row
         for row in connection.execute(
-            _VERSION_PROJECTION_STATES,
-            {"deployment_id": deployment_id, "version_ids": list(version_ids)},
+            _VERSION_PROJECTION_STATES, {"version_ids": list(version_ids)}
         ).mappings()
     }
 
 
 def provider_projections_on(
-    *, connection: Connection, deployment_id: UUID, measurement_id: UUID
+    *, connection: Connection, measurement_id: UUID
 ) -> tuple[str, datetime | None]:
     """Read the exact managed fact projection status and completion boundary."""
     row = (
-        connection.execute(
-            _PROJECTION_STATE,
-            {"deployment_id": deployment_id, "measurement_id": measurement_id},
-        )
+        connection.execute(_PROJECTION_STATE, {"measurement_id": measurement_id})
         .mappings()
         .one()
     )
@@ -923,9 +873,7 @@ def seal_provider_cost_on(
     projections = "failed"
     if outcome.outcome == "succeeded":
         projections, _ = provider_projections_on(
-            connection=connection,
-            deployment_id=measurement.deployment_id,
-            measurement_id=measurement_id,
+            connection=connection, measurement_id=measurement_id
         )
     if projections == "pending":
         return
@@ -1040,7 +988,7 @@ def _has_outcome(*, connection: Connection, measurement_id: UUID) -> bool:
 _NOW = text("SELECT clock_timestamp()")
 _LOCK_APPLICATION = text("""
     SELECT application_id FROM fact_applications
-    WHERE deployment_id = :deployment_id AND application_id = :application_id AND applied_at IS NULL
+    WHERE application_id = :application_id AND applied_at IS NULL
     FOR UPDATE
 """)
 _LOCK_APPLICATION_MEASUREMENTS = text("""
@@ -1048,12 +996,12 @@ _LOCK_APPLICATION_MEASUREMENTS = text("""
            m.v4_measurement, m.provider_cost_tariffs, m.provider_cost_closed_at,
            m.provider_dispatch_profile, m.processing_profile_id
     FROM managed_ingest_measurements m
-    JOIN document_versions v USING (deployment_id, version_id)
-    WHERE m.deployment_id = :deployment_id AND m.version_id = ANY(CAST(:versions AS uuid[]))
+    JOIN document_versions v USING (version_id)
+    WHERE m.version_id = ANY(CAST(:versions AS uuid[]))
     ORDER BY m.version_id FOR NO KEY UPDATE OF m
 """)
 _MEASUREMENT = text("""
-    SELECT measurement_id, deployment_id, version_id, delivery_state,
+    SELECT measurement_id, version_id, delivery_state,
            v4_dispatch_authorization, provider_cost_tariffs, provider_cost_closed_at,
            provider_dispatch_profile
     FROM managed_ingest_measurements WHERE measurement_id = :measurement_id FOR NO KEY UPDATE
@@ -1064,13 +1012,13 @@ _HAS_OUTCOME = text("""
 _LOCK_SOURCE_STATUS = text("""
     SELECT CASE WHEN version.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
                 THEN 'deleted' ELSE version.status::text END
-    FROM document_versions version JOIN documents lineage USING (deployment_id, doc_id)
-    WHERE version.deployment_id=:deployment_id AND version.version_id=:version_id
+    FROM document_versions version JOIN documents lineage USING (doc_id)
+    WHERE version.version_id=:version_id
     FOR SHARE OF version, lineage SKIP LOCKED
 """)
 _RUNNING = text("""
     SELECT lease_until FROM processing_state
-    WHERE deployment_id = :deployment_id AND processing_id = :processing_id
+    WHERE processing_id = :processing_id
       AND status = 'running' AND attempts = :attempt
       AND target_kind::text = :target_kind AND target_id = :target_id AND stage::text = :stage
       AND COALESCE(payload, 'null'::jsonb) = CAST(:payload AS jsonb)
@@ -1157,7 +1105,7 @@ _CLOSE_REASON = text("""
 """)
 _APPLICATION_VERSIONS = text("""
     SELECT DISTINCT version_id FROM normalize_observation_staging
-    WHERE deployment_id = :deployment_id AND application_id = :application_id
+    WHERE application_id = :application_id
     ORDER BY version_id
 """)
 _BIND_PROJECTION = text("""
@@ -1165,7 +1113,7 @@ _BIND_PROJECTION = text("""
         (application_id, measurement_id, chargeable)
     SELECT :application_id, m.measurement_id, :chargeable AND m.provider_cost_tariffs IS NOT NULL
     FROM managed_ingest_measurements m
-    WHERE m.deployment_id=:deployment_id AND m.version_id=ANY(:version_ids)
+    WHERE m.version_id=ANY(:version_ids)
       AND m.delivery_state='accepted'
       AND NOT EXISTS (
           SELECT 1 FROM managed_ingest_outcomes outcome WHERE outcome.measurement_id=m.measurement_id
@@ -1173,44 +1121,40 @@ _BIND_PROJECTION = text("""
     ON CONFLICT (application_id, measurement_id) DO NOTHING
 """)
 _LOCK_MANAGED_APPLICATION_STREAM = text("""
-    SELECT pg_advisory_xact_lock(
-        hashtextextended('managed-application-stream:' || CAST(:deployment_id AS text), 0)
-    )
+    SELECT pg_advisory_xact_lock(hashtextextended('managed-application-stream', 0))
 """)
 _LOCK_PROJECTION_DEPENDENCIES = text("""
-    SELECT pg_advisory_xact_lock(hashtextextended(
-        'managed-projection-dependencies:' || CAST(:deployment_id AS text), 0
-    ))
+    SELECT pg_advisory_xact_lock(hashtextextended('managed-projection-dependencies', 0))
 """)
 _HAS_PROJECTION_CUSTODY = text("""
-    SELECT EXISTS (SELECT 1 FROM managed_provider_projection_facts WHERE deployment_id=:deployment_id)
+    SELECT EXISTS (SELECT 1 FROM managed_provider_projection_facts)
         OR EXISTS (
-            SELECT 1 FROM managed_ingest_measurements WHERE deployment_id=:deployment_id
-              AND provider_cost_tariffs IS NOT NULL AND provider_cost_closed_at IS NULL
+            SELECT 1 FROM managed_ingest_measurements
+            WHERE provider_cost_tariffs IS NOT NULL AND provider_cost_closed_at IS NULL
         )
 """)
 _LOCK_FACT_PROJECTION = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 _FOLLOW_REPLACED_PROJECTIONS = text("""
     INSERT INTO managed_provider_projection_reuse
-        (deployment_id, kind, coordinate_id, follows_support, measurement_id)
-    SELECT revision.deployment_id, revision.kind, revision.fact_id, false, original.measurement_id
+        (kind, coordinate_id, follows_support, measurement_id)
+    SELECT revision.kind, revision.fact_id, false, original.measurement_id
     FROM managed_provider_projection_facts revision
     JOIN managed_provider_projection_sources original USING (application_id)
     JOIN managed_ingest_measurements measurement USING (measurement_id)
     LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
-    WHERE revision.deployment_id=:deployment_id AND revision.kind=:kind
+    WHERE revision.kind=:kind
       AND revision.fact_id=ANY(:fact_ids) AND revision.application_id<>:application_id
       AND measurement.delivery_state='accepted'
       AND measurement.provider_cost_closed_at IS NULL AND outcome.measurement_id IS NULL
-    ON CONFLICT (deployment_id, kind, coordinate_id, follows_support, measurement_id) DO NOTHING
+    ON CONFLICT (kind, coordinate_id, follows_support, measurement_id) DO NOTHING
 """)
 _REUSED_PROJECTION_APPLICATIONS_SQL = """
     SELECT app.application_id, app.output_kind, m.measurement_id,
            COALESCE(app.support_relation_id, app.support_observation_id) AS support_fact_id
     FROM normalize_observation_staging staged
-    JOIN fact_applications app USING (deployment_id, application_id)
-    JOIN managed_ingest_measurements m USING (deployment_id, version_id)
-    WHERE staged.deployment_id=:deployment_id AND staged.version_id=ANY(:version_ids)
+    JOIN fact_applications app USING (application_id)
+    JOIN managed_ingest_measurements m USING (version_id)
+    WHERE staged.version_id=ANY(:version_ids)
       AND staged.normalizer_version=:normalizer_version AND app.applied_at IS NOT NULL
       AND m.provider_cost_tariffs IS NOT NULL AND m.provider_cost_closed_at IS NULL
       AND m.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
@@ -1227,17 +1171,16 @@ _HAS_REUSED_PROJECTION_FACTS = text(
 )
 _INSERT_ASSERTION_SUPPORT_SQL = """
     INSERT INTO managed_provider_projection_reuse
-        (deployment_id, kind, coordinate_id, follows_support, measurement_id, repair_only_application_id)
-    SELECT :deployment_id, reused.output_kind, reused.application_id, true, reused.measurement_id,
+        (kind, coordinate_id, follows_support, measurement_id, repair_only_application_id)
+    SELECT reused.output_kind, reused.application_id, true, reused.measurement_id,
            CASE WHEN bool_and(work.status='dead_letter') THEN current.application_id END
     FROM reused
-    LEFT JOIN managed_provider_projection_facts current ON current.deployment_id=:deployment_id
-      AND current.kind=reused.output_kind AND current.fact_id=reused.support_fact_id
-    LEFT JOIN processing_state work ON work.deployment_id=:deployment_id
-      AND work.target_kind='fact_application'
+    LEFT JOIN managed_provider_projection_facts current
+      ON current.kind=reused.output_kind AND current.fact_id=reused.support_fact_id
+    LEFT JOIN processing_state work ON work.target_kind='fact_application'
       AND work.target_id=current.application_id AND work.stage='label_relation'
     GROUP BY reused.output_kind, reused.application_id, reused.measurement_id, current.application_id
-    ON CONFLICT (deployment_id, kind, coordinate_id, follows_support, measurement_id) DO NOTHING
+    ON CONFLICT (kind, coordinate_id, follows_support, measurement_id) DO NOTHING
 """
 _BIND_REUSED_PROJECTIONS = text(f"""
     WITH reused AS ({_REUSED_PROJECTION_APPLICATIONS_SQL})
@@ -1250,7 +1193,7 @@ _BIND_NEW_ASSERTION_SUPPORT = text(f"""
         FROM managed_provider_projection_sources source
         JOIN fact_applications app USING (application_id)
         JOIN managed_ingest_measurements measurement USING (measurement_id)
-        WHERE app.deployment_id=:deployment_id AND app.application_id=:application_id
+        WHERE app.application_id=:application_id
           AND app.applied_at IS NOT NULL AND measurement.provider_cost_tariffs IS NOT NULL
     )
     {_INSERT_ASSERTION_SUPPORT_SQL}
@@ -1265,9 +1208,9 @@ _PROJECTION_DEPENDENCIES = """
            current.application_id IS NOT DISTINCT FROM reuse.repair_only_application_id
     FROM managed_provider_projection_reuse reuse
     LEFT JOIN fact_applications assertion ON reuse.follows_support
-      AND assertion.deployment_id=reuse.deployment_id AND assertion.application_id=reuse.coordinate_id
+      AND assertion.application_id=reuse.coordinate_id
     JOIN managed_provider_projection_facts current
-      ON current.deployment_id=reuse.deployment_id AND current.kind=reuse.kind
+      ON current.kind=reuse.kind
       AND current.fact_id=CASE WHEN reuse.follows_support
           THEN COALESCE(assertion.support_relation_id, assertion.support_observation_id)
           ELSE reuse.coordinate_id END
@@ -1288,10 +1231,9 @@ _VERSION_PROJECTION_STATES = text(f"""
     FROM managed_ingest_measurements m
     JOIN dependencies source USING (measurement_id)
     LEFT JOIN processing_state work
-      ON work.deployment_id=m.deployment_id
-      AND work.target_kind='fact_application' AND work.target_id=source.application_id
+      ON work.target_kind='fact_application' AND work.target_id=source.application_id
       AND work.stage='label_relation'
-    WHERE m.deployment_id=:deployment_id AND m.version_id=ANY(:version_ids)
+    WHERE m.version_id=ANY(:version_ids)
       AND (NOT source.repair_only OR work.status IS DISTINCT FROM 'dead_letter')
     GROUP BY m.version_id
 """)
@@ -1305,8 +1247,7 @@ _PROJECTION_STATE = text(f"""
         max(work.finished_at) AS finished_at
     FROM dependencies source
     LEFT JOIN processing_state work
-      ON work.deployment_id = :deployment_id
-      AND work.target_kind = 'fact_application' AND work.target_id = source.application_id
+      ON work.target_kind = 'fact_application' AND work.target_id = source.application_id
       AND work.stage = 'label_relation'
     WHERE source.measurement_id = :measurement_id
       AND (NOT source.repair_only OR work.status IS DISTINCT FROM 'dead_letter')
@@ -1320,8 +1261,7 @@ _DUE_COST_CLOSE = text(f"""
       AND NOT EXISTS (
         SELECT 1 FROM dependencies source
         LEFT JOIN processing_state work
-          ON work.deployment_id = m.deployment_id
-          AND work.target_kind = 'fact_application' AND work.target_id = source.application_id
+          ON work.target_kind = 'fact_application' AND work.target_id = source.application_id
           AND work.stage = 'label_relation'
         WHERE source.measurement_id = m.measurement_id
           AND (work.status IS NULL OR work.status NOT IN ('succeeded', 'skipped', 'dead_letter'))
@@ -1341,33 +1281,33 @@ _SOURCE = text(f"""
           AND :stage IN ('convert', 'structure', 'chunk', 'embed_chunk', 'extract_claims',
               'ground_claims', 'embed_claim', 'normalize_relations',
               'adjudicate_supersession', 'reconcile', 'label_relation')
-          AND v.deployment_id = :deployment_id AND v.version_id = :target_id
+          AND v.version_id = :target_id
         UNION
         SELECT c.version_id
         FROM chunks c
         WHERE :target_kind = 'chunk'
-          AND c.deployment_id = :deployment_id AND c.chunk_id = :target_id
+          AND c.chunk_id = :target_id
         UNION
         SELECT c.version_id
-        FROM chunks c JOIN chunk_claims cc USING (deployment_id, chunk_id)
+        FROM chunks c JOIN chunk_claims cc USING (chunk_id)
         WHERE :target_kind = 'claim' AND :stage = 'normalize_relations'
-          AND cc.deployment_id = :deployment_id AND cc.claim_id = :target_id
+          AND cc.claim_id = :target_id
           AND c.representation_id = CAST(:representation_id AS uuid)
         UNION
         SELECT u.version_id
         FROM obs_flush_entity_units u
         WHERE :target_kind = 'entity' AND :stage = 'adjudicate_observations'
-          AND u.deployment_id = :deployment_id AND u.unit_id = :target_id
+          AND u.unit_id = :target_id
         UNION
         SELECT projection.version_id FROM LATERAL (
           SELECT m.version_id
           FROM dependencies projected
           JOIN managed_ingest_measurements m USING (measurement_id)
-          JOIN document_versions v USING (deployment_id, version_id)
-          JOIN documents lineage ON lineage.deployment_id=v.deployment_id AND lineage.doc_id=v.doc_id
+          JOIN document_versions v USING (version_id)
+          JOIN documents lineage ON lineage.doc_id=v.doc_id
           LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
           WHERE :target_kind = 'fact_application' AND :stage = 'label_relation'
-            AND m.deployment_id = :deployment_id AND projected.application_id = :target_id
+            AND projected.application_id = :target_id
             AND m.provider_cost_tariffs IS NOT NULL
             AND m.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
           ORDER BY (m.delivery_state='accepted' AND m.provider_cost_closed_at IS NULL
@@ -1397,17 +1337,15 @@ _SOURCE = text(f"""
              CAST(:claimed_version AS uuid) <> owned.version_id)
             OR (CAST(:representation_id AS uuid) IS NOT NULL AND NOT EXISTS (
               SELECT 1 FROM document_representations r
-              WHERE r.deployment_id = :deployment_id AND r.version_id = owned.version_id
+              WHERE r.version_id = owned.version_id
                 AND r.representation_id = CAST(:representation_id AS uuid)
             ))) AS target_mismatch
     FROM owned
-    JOIN document_versions v ON v.deployment_id = :deployment_id AND v.version_id = owned.version_id
-    JOIN documents lineage ON lineage.deployment_id=v.deployment_id AND lineage.doc_id=v.doc_id
+    JOIN document_versions v ON v.version_id = owned.version_id
+    JOIN documents lineage ON lineage.doc_id=v.doc_id
     LEFT JOIN document_representations representation
-      ON representation.deployment_id = :deployment_id
-      AND representation.version_id = owned.version_id
+      ON representation.version_id = owned.version_id
       AND representation.representation_id = CAST(:representation_id AS uuid)
-    LEFT JOIN managed_ingest_measurements m
-      ON m.deployment_id = :deployment_id AND m.version_id = owned.version_id
+    LEFT JOIN managed_ingest_measurements m ON m.version_id = owned.version_id
     LEFT JOIN managed_ingest_outcomes o USING (measurement_id)
 """)

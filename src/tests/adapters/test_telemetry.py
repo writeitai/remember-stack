@@ -89,7 +89,6 @@ class _MemoryLedger:
         self.rows[0]["attempts"] = 1
         return ClaimedWork(
             processing_id=_PROCESSING_ID,
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT,
             target_id=UUID("74000000-0000-0000-0000-000000000003"),
             stage=PipelineStage.CONVERT,
@@ -148,12 +147,11 @@ def test_worker_result_and_ledger_survive_raising_optional_fanout_sink() -> None
     )
 
     result = Worker(
-        ledger=cast(WorkLedger, ledger), registry=registry, telemetry=telemetry
-    ).run_one(
+        ledger=cast(WorkLedger, ledger),
+        registry=registry,
         deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.CONVERT,
-        lane=ProcessingLane.STEADY,
-    )
+        telemetry=telemetry,
+    ).run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY)
 
     assert result == RunResult(
         processing_id=_PROCESSING_ID, outcome=RunResultOutcome.DEAD_LETTERED
@@ -214,12 +212,9 @@ def test_worker_event_reports_the_object_bytes_the_attempt_moved() -> None:
     Worker(
         ledger=cast(WorkLedger, _MemoryLedger()),
         registry=registry,
-        telemetry=JsonLineTelemetry(stream=stream),
-    ).run_one(
         deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.CONVERT,
-        lane=ProcessingLane.STEADY,
-    )
+        telemetry=JsonLineTelemetry(stream=stream),
+    ).run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY)
 
     attributes = {
         item["name"]: item["value"]

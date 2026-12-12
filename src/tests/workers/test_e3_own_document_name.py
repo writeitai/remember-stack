@@ -43,12 +43,7 @@ def _normalize(
         resolver=resolver,
         facts=facts,
     )
-    handler._normalize_claim(
-        deployment_id=uuid4(),
-        claim=claim,
-        version_ids=(uuid4(),),
-        meter=NoopCostMeter(),
-    )
+    handler._normalize_claim(claim=claim, version_ids=(uuid4(),), meter=NoopCostMeter())
     return resolver, facts
 
 

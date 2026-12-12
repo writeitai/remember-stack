@@ -45,23 +45,15 @@ class ReviewQueue:
         self._profile_refresher = profile_refresher
         self._meter = meter
 
-    def pending(
-        self, *, deployment_id: UUID, limit: int = 20
-    ) -> tuple[ReviewItem, ...]:
+    def pending(self, *, limit: int = 20) -> tuple[ReviewItem, ...]:
         """Open items ranked by expected impact (D24's routing score)."""
         with self._engine.connect() as connection:
             rows = (
-                connection.execute(
-                    _SELECT_PENDING, {"deployment_id": deployment_id, "limit": limit}
-                )
-                .mappings()
-                .all()
+                connection.execute(_SELECT_PENDING, {"limit": limit}).mappings().all()
             )
         return tuple(ReviewItem.model_validate(dict(row)) for row in rows)
 
-    def has_open_support_withdrawn(
-        self, *, deployment_id: UUID, fact_kind: str, fact_id: UUID
-    ) -> bool:
+    def has_open_support_withdrawn(self, *, fact_kind: str, fact_id: UUID) -> bool:
         """Whether an undecided support_withdrawn flag already marks the fact.
 
         The reconcile stage's retry guard: a replayed run must not stack a
@@ -72,24 +64,13 @@ class ReviewQueue:
         with self._engine.connect() as connection:
             return (
                 connection.execute(
-                    _SELECT_OPEN_FLAG,
-                    {
-                        "deployment_id": deployment_id,
-                        "fact_kind": fact_kind,
-                        "fact_id": str(fact_id),
-                    },
+                    _SELECT_OPEN_FLAG, {"fact_kind": fact_kind, "fact_id": str(fact_id)}
                 ).scalar_one_or_none()
                 is not None
             )
 
     def flag_support_withdrawn(
-        self,
-        *,
-        deployment_id: UUID,
-        fact_kind: str,
-        fact_id: UUID,
-        claim_id: UUID,
-        diff: dict[str, object],
+        self, *, fact_kind: str, fact_id: UUID, claim_id: UUID, diff: dict[str, object]
     ) -> UUID:
         """Queue the only support_withdrawn trigger (lifecycle §4): a new
         toolchain generation re-read the unchanged file and did not re-derive
@@ -98,7 +79,6 @@ class ReviewQueue:
         with self._engine.begin() as connection:
             self._require_bound(
                 connection=connection,
-                deployment_id=deployment_id,
                 fact_kind=fact_kind,
                 fact_id=fact_id,
                 claim_id=claim_id,
@@ -107,7 +87,6 @@ class ReviewQueue:
                 _INSERT_REVIEW,
                 {
                     "review_id": review_id,
-                    "deployment_id": deployment_id,
                     "item_kind": "support_withdrawn",
                     "candidate": {
                         "fact_kind": fact_kind,
@@ -138,6 +117,8 @@ class ReviewQueue:
         invalidate_fact: the old claim was an extraction artifact — the fact
         leaves the current layer with a recorded adjudication.
         uncertain: non-terminal; the marker deliberately stands (deferred).
+        ``deployment_id`` only feeds the profile refresh, which derives the
+        identity-check slots it queues from it.
         """
         if verdict not in ("restore_support", "invalidate_fact", "uncertain"):
             raise ReviewDecisionError(
@@ -150,11 +131,10 @@ class ReviewQueue:
         fact_id: UUID
         with self._engine.begin() as connection:
             relation_ids, observation_ids = _lock_support_review(
-                connection=connection, deployment_id=deployment_id, review_id=review_id
+                connection=connection, review_id=review_id
             )
             item = self._claim_item(
                 connection=connection,
-                deployment_id=deployment_id,
                 review_id=review_id,
                 expected_kind="support_withdrawn",
                 verdict=verdict,
@@ -165,10 +145,7 @@ class ReviewQueue:
                 # refresh. Re-read its fact coordinates so the identical retry
                 # repairs that projection without duplicating ledger rows.
                 item = dict(
-                    connection.execute(
-                        _SELECT_ITEM_LOCKED,
-                        {"deployment_id": deployment_id, "review_id": review_id},
-                    )
+                    connection.execute(_SELECT_ITEM_LOCKED, {"review_id": review_id})
                     .mappings()
                     .one()
                 )
@@ -183,7 +160,6 @@ class ReviewQueue:
                 if verdict == "restore_support":
                     self._restore_support(
                         connection=connection,
-                        deployment_id=deployment_id,
                         fact_kind=fact_kind,
                         fact_id=fact_id,
                         claim_id=claim_id,
@@ -203,7 +179,6 @@ class ReviewQueue:
                 elif verdict == "invalidate_fact":
                     self._invalidate_fact(
                         connection=connection,
-                        deployment_id=deployment_id,
                         fact_kind=fact_kind,
                         fact_id=fact_id,
                         claim_id=claim_id,
@@ -246,7 +221,6 @@ class ReviewQueue:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         fact_kind: str,
         fact_id: UUID,
         claim_id: UUID,
@@ -255,14 +229,11 @@ class ReviewQueue:
         """The restore path: currency event + claim flag + support recount."""
         self._require_bound(
             connection=connection,
-            deployment_id=deployment_id,
             fact_kind=fact_kind,
             fact_id=fact_id,
             claim_id=claim_id,
         )
-        if connection.execute(
-            _CLAIM_DELETED, {"claim_id": claim_id, "deployment_id": deployment_id}
-        ).scalar_one():
+        if connection.execute(_CLAIM_DELETED, {"claim_id": claim_id}).scalar_one():
             # D159: an archive (or a removal) is the source acting. Restoring
             # testimony no live version carries would bring the document back;
             # unarchive does that, and the review applies again afterwards.
@@ -270,9 +241,7 @@ class ReviewQueue:
                 f"claim {claim_id} belongs to an archived or removed document or"
                 " version; its support cannot be restored"
             )
-        doc_id = connection.execute(
-            _CLAIM_DOC, {"claim_id": claim_id, "deployment_id": deployment_id}
-        ).scalar_one()
+        doc_id = connection.execute(_CLAIM_DOC, {"claim_id": claim_id}).scalar_one()
         already = connection.execute(
             _CURRENCY_EVENT_EXISTS,
             {"claim_id": claim_id, "reconciliation_id": review_id},
@@ -282,16 +251,12 @@ class ReviewQueue:
                 _INSERT_CURRENCY_EVENT,
                 {
                     "event_id": uuid4(),
-                    "deployment_id": deployment_id,
                     "claim_id": claim_id,
                     "doc_id": doc_id,
                     "reconciliation_id": review_id,
                 },
             )
-        connection.execute(
-            _RESTORE_CLAIM_CURRENCY,
-            {"claim_id": claim_id, "deployment_id": deployment_id},
-        )
+        connection.execute(_RESTORE_CLAIM_CURRENCY, {"claim_id": claim_id})
         self._recount(connection=connection, fact_kind=fact_kind, fact_id=fact_id)
         # plant the D35 canary (lifecycle §4): no future extractor ships
         # while silently missing this claim again — the lifecycle eval
@@ -300,7 +265,6 @@ class ReviewQueue:
             _PLANT_LIFECYCLE_CANARY,
             {
                 "canary_id": uuid4(),
-                "deployment_id": deployment_id,
                 "description": (
                     f"restore_support review {review_id}: the claim must"
                     " remain current testimony"
@@ -320,35 +284,22 @@ class ReviewQueue:
         )
 
     def _require_bound(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        fact_kind: str,
-        fact_id: UUID,
-        claim_id: UUID,
+        self, *, connection: Connection, fact_kind: str, fact_id: UUID, claim_id: UUID
     ) -> None:
-        """The claim and the fact must both belong to the deployment (D50):
-        a candidate carrying foreign ids writes nothing (Codex review)."""
-        claim_ok = connection.execute(
-            _CLAIM_BOUND, {"claim_id": claim_id, "deployment_id": deployment_id}
-        ).scalar_one()
+        """The claim and the fact must both exist (D50): a candidate carrying
+        unknown ids writes nothing (Codex review)."""
+        claim_ok = connection.execute(_CLAIM_BOUND, {"claim_id": claim_id}).scalar_one()
         fact_statement = (
             _RELATION_BOUND if fact_kind == "relation" else _OBSERVATION_BOUND
         )
-        fact_ok = connection.execute(
-            fact_statement, {"fact_id": fact_id, "deployment_id": deployment_id}
-        ).scalar_one()
+        fact_ok = connection.execute(fact_statement, {"fact_id": fact_id}).scalar_one()
         if not (claim_ok and fact_ok):
-            raise ReviewDecisionError(
-                "the claim or fact does not belong to this deployment"
-            )
+            raise ReviewDecisionError("the claim or fact does not exist")
 
     def _invalidate_fact(
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         fact_kind: str,
         fact_id: UUID,
         claim_id: UUID,
@@ -363,18 +314,12 @@ class ReviewQueue:
         closed_at = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
         if fact_kind == "relation":
             connection.execute(
-                _INVALIDATE_RELATION,
-                {
-                    "deployment_id": deployment_id,
-                    "relation_id": fact_id,
-                    "at": closed_at,
-                },
+                _INVALIDATE_RELATION, {"relation_id": fact_id, "at": closed_at}
             )
             connection.execute(
                 _INSERT_RELATION_ADJUDICATION,
                 {
                     "adjudication_id": uuid4(),
-                    "deployment_id": deployment_id,
                     "relation_id": fact_id,
                     "features": {
                         "action": "invalidate_fact",
@@ -386,18 +331,12 @@ class ReviewQueue:
             )
         else:
             connection.execute(
-                _INVALIDATE_OBSERVATION,
-                {
-                    "deployment_id": deployment_id,
-                    "observation_id": fact_id,
-                    "at": closed_at,
-                },
+                _INVALIDATE_OBSERVATION, {"observation_id": fact_id, "at": closed_at}
             )
             connection.execute(
                 _INSERT_OBSERVATION_ADJUDICATION,
                 {
                     "adjudication_id": uuid4(),
-                    "deployment_id": deployment_id,
                     "observation_id": fact_id,
                     "triggering_claim_id": claim_id,
                     "features": {
@@ -421,7 +360,6 @@ class ReviewQueue:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         review_id: UUID,
         expected_kind: str,
         verdict: str,
@@ -433,10 +371,7 @@ class ReviewQueue:
         verdict on a closed item is refused.
         """
         row = (
-            connection.execute(
-                _SELECT_ITEM_LOCKED,
-                {"deployment_id": deployment_id, "review_id": review_id},
-            )
+            connection.execute(_SELECT_ITEM_LOCKED, {"review_id": review_id})
             .mappings()
             .one_or_none()
         )
@@ -492,19 +427,19 @@ class ReviewQueue:
 
 
 def _lock_support_review(
-    *, connection: Connection, deployment_id: UUID, review_id: UUID
+    *, connection: Connection, review_id: UUID
 ) -> tuple[tuple[UUID, ...], tuple[UUID, ...]]:
     """Take ordinary fact locks before the review row, preserving retry ordering."""
     connection.execute(
         text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key,0))"),
-        {"key": f"{deployment_id}:identity-epoch"},
+        {"key": "identity-epoch"},
     )
     row = (
         connection.execute(
             text(
-                "SELECT candidate FROM review_queue WHERE deployment_id=:dep AND review_id=:id AND item_kind='support_withdrawn'"
+                "SELECT candidate FROM review_queue WHERE review_id=:id AND item_kind='support_withdrawn'"
             ),
-            {"dep": deployment_id, "id": review_id},
+            {"id": review_id},
         )
         .mappings()
         .one_or_none()
@@ -516,7 +451,7 @@ def _lock_support_review(
     if kind not in ("relation", "observation"):
         raise ReviewDecisionError("invalid support review fact plane")
     fact_id, claim_id = UUID(candidate["fact_id"]), UUID(candidate["claim_id"])
-    params = {"dep": deployment_id, "fact": fact_id, "claim": claim_id}
+    params = {"fact": fact_id, "claim": claim_id}
     # D159: serialize with archive BEFORE any archive check or currency
     # write. An archive takes the lineage row exclusively; a verdict takes it
     # (then its version rows) shared, so either the archive commits first and
@@ -526,21 +461,14 @@ def _lock_support_review(
     connection.execute(_LOCK_CLAIM_VERSIONS, params)
     table = "relations" if kind == "relation" else "observations"
     subject = connection.execute(
-        text(
-            f"SELECT subject_entity_id FROM {table} WHERE deployment_id=:dep AND {kind}_id=:fact"
-        ),
-        params,
+        text(f"SELECT subject_entity_id FROM {table} WHERE {kind}_id=:fact"), params
     ).scalar_one_or_none()
     if subject is None:
         raise ReviewDecisionError("support review fact no longer exists")
-    with application_block(
-        connection=connection, deployment_id=deployment_id, subject_entity_id=subject
-    ):
+    with application_block(connection=connection, subject_entity_id=subject):
         if (
             connection.execute(
-                text(
-                    "SELECT claim_id FROM claims WHERE deployment_id=:dep AND claim_id=:claim FOR UPDATE"
-                ),
+                text("SELECT claim_id FROM claims WHERE claim_id=:claim FOR UPDATE"),
                 params,
             ).scalar_one_or_none()
             is None
@@ -555,21 +483,16 @@ def _lock_support_review(
                 connection.execute(
                     text(f"""
                 SELECT f.{plane}_id FROM {fact_table} f
-                WHERE f.deployment_id=:dep AND (
-                    (:kind=:plane AND f.{plane}_id=:fact) OR EXISTS (
-                        SELECT 1 FROM {plane}_evidence e
-                        WHERE e.deployment_id=:dep AND e.{plane}_id=f.{plane}_id
-                          AND e.claim_id=:claim))
+                WHERE (:kind=:plane AND f.{plane}_id=:fact) OR EXISTS (
+                    SELECT 1 FROM {plane}_evidence e
+                    WHERE e.{plane}_id=f.{plane}_id AND e.claim_id=:claim)
                 ORDER BY f.{plane}_id FOR UPDATE OF f
             """),
                     {**params, "kind": kind, "plane": plane},
                 ).scalars()
             )
         locked = (
-            connection.execute(
-                _SELECT_ITEM_LOCKED,
-                {"deployment_id": deployment_id, "review_id": review_id},
-            )
+            connection.execute(_SELECT_ITEM_LOCKED, {"review_id": review_id})
             .mappings()
             .one()
         )
@@ -584,7 +507,7 @@ _SELECT_PENDING = text(
     SELECT review_id, item_kind::text AS item_kind, candidate, blast_radius,
            confidence, expected_impact, status::text AS status, created_at
     FROM review_queue
-    WHERE deployment_id = :deployment_id AND status IN ('pending', 'deferred')
+    WHERE status IN ('pending', 'deferred')
     ORDER BY expected_impact DESC, created_at
     LIMIT :limit
     """
@@ -595,7 +518,7 @@ _SELECT_ITEM_LOCKED = text(
     SELECT review_id, item_kind::text AS item_kind, candidate, blast_radius,
            status::text AS status, verdict::text AS verdict
     FROM review_queue
-    WHERE deployment_id = :deployment_id AND review_id = :review_id
+    WHERE review_id = :review_id
     FOR UPDATE
     """
 )
@@ -603,8 +526,7 @@ _SELECT_ITEM_LOCKED = text(
 _SELECT_OPEN_FLAG = text(
     f"""
     SELECT q.review_id FROM review_queue q
-    WHERE q.deployment_id = :deployment_id
-      AND q.item_kind = 'support_withdrawn'
+    WHERE q.item_kind = 'support_withdrawn'
       AND q.status IN ('pending', 'deferred')
       AND q.candidate ->> 'fact_kind' = :fact_kind
       AND q.candidate ->> 'fact_id' = :fact_id
@@ -617,11 +539,8 @@ _SELECT_OPEN_FLAG = text(
 
 _PLANT_LIFECYCLE_CANARY = text(
     """
-    INSERT INTO canary_cases (
-        canary_id, deployment_id, suite, description, input, expected
-    )
-    SELECT :canary_id, :deployment_id, 'lifecycle', :description,
-           :input, :expected
+    INSERT INTO canary_cases (canary_id, suite, description, input, expected)
+    SELECT :canary_id, 'lifecycle', :description, :input, :expected
     WHERE NOT EXISTS (
         SELECT 1 FROM canary_cases c
         WHERE c.suite = 'lifecycle'
@@ -633,11 +552,10 @@ _PLANT_LIFECYCLE_CANARY = text(
 _INSERT_REVIEW = text(
     """
     INSERT INTO review_queue (
-        review_id, deployment_id, item_kind, candidate, blast_radius,
-        confidence, expected_impact
+        review_id, item_kind, candidate, blast_radius, confidence, expected_impact
     ) VALUES (
-        :review_id, :deployment_id, :item_kind, :candidate, :blast_radius,
-        :confidence, :expected_impact
+        :review_id, :item_kind, :candidate, :blast_radius, :confidence,
+        :expected_impact
     )
     """
 ).bindparams(bindparam("candidate", type_=JSON))
@@ -662,8 +580,8 @@ _CLOSE_REVIEW = text(
 _LOCK_CLAIM_LINEAGE = text(
     """
     SELECT d.doc_id FROM documents d
-    JOIN claims cl ON cl.deployment_id = d.deployment_id AND cl.doc_id = d.doc_id
-    WHERE cl.deployment_id = :dep AND cl.claim_id = :claim
+    JOIN claims cl ON cl.doc_id = d.doc_id
+    WHERE cl.claim_id = :claim
     FOR SHARE OF d
     """
 )
@@ -672,11 +590,10 @@ _LOCK_CLAIM_VERSIONS = text(
     """
     SELECT v.version_id FROM document_versions v
     JOIN chunks c ON c.version_id = v.version_id
-    JOIN claims cl ON cl.deployment_id = c.deployment_id
-    WHERE cl.deployment_id = :dep AND cl.claim_id = :claim
-      AND (c.chunk_id = cl.chunk_id
-           OR c.chunk_id IN (SELECT cc.chunk_id FROM chunk_claims cc
-                             WHERE cc.claim_id = cl.claim_id))
+    JOIN claims cl ON cl.claim_id = :claim
+    WHERE c.chunk_id = cl.chunk_id
+       OR c.chunk_id IN (SELECT cc.chunk_id FROM chunk_claims cc
+                         WHERE cc.claim_id = cl.claim_id)
     ORDER BY v.version_id
     FOR SHARE OF v
     """
@@ -700,7 +617,7 @@ _CLAIM_DELETED = text(
             AND NOT {LIVE_CARRIAGE_SQL}
         )
     FROM claims cl
-    WHERE cl.claim_id = :claim_id AND cl.deployment_id = :deployment_id
+    WHERE cl.claim_id = :claim_id
     """
 )
 """A claim of an archived or hidden lineage, or one only removed versions carry."""
@@ -708,28 +625,28 @@ _CLAIM_DELETED = text(
 _CLAIM_DOC = text(
     """
     SELECT doc_id FROM claims
-    WHERE claim_id = :claim_id AND deployment_id = :deployment_id
+    WHERE claim_id = :claim_id
     """
 )
 
 _CLAIM_BOUND = text(
     """
     SELECT count(*) > 0 FROM claims
-    WHERE claim_id = :claim_id AND deployment_id = :deployment_id
+    WHERE claim_id = :claim_id
     """
 )
 
 _RELATION_BOUND = text(
     """
     SELECT count(*) > 0 FROM relations
-    WHERE relation_id = :fact_id AND deployment_id = :deployment_id
+    WHERE relation_id = :fact_id
     """
 )
 
 _OBSERVATION_BOUND = text(
     """
     SELECT count(*) > 0 FROM observations
-    WHERE observation_id = :fact_id AND deployment_id = :deployment_id
+    WHERE observation_id = :fact_id
     """
 )
 
@@ -743,11 +660,9 @@ _CURRENCY_EVENT_EXISTS = text(
 _INSERT_CURRENCY_EVENT = text(
     """
     INSERT INTO testimony_currency_events (
-        event_id, deployment_id, claim_id, doc_id, reconciliation_id,
-        became_current, reason
+        event_id, claim_id, doc_id, reconciliation_id, became_current, reason
     ) VALUES (
-        :event_id, :deployment_id, :claim_id, :doc_id, :reconciliation_id,
-        true, 'review_restored'
+        :event_id, :claim_id, :doc_id, :reconciliation_id, true, 'review_restored'
     )
     """
 )
@@ -755,14 +670,14 @@ _INSERT_CURRENCY_EVENT = text(
 _RESTORE_CLAIM_CURRENCY = text(
     """
     UPDATE claims SET is_current_testimony = true
-    WHERE claim_id = :claim_id AND deployment_id = :deployment_id
+    WHERE claim_id = :claim_id
     """
 )
 
 _INVALIDATE_RELATION = text(
     """
     UPDATE relations SET invalidated_at = :at, updated_at = now()
-    WHERE deployment_id = :deployment_id AND relation_id = :relation_id
+    WHERE relation_id = :relation_id
       AND invalidated_at IS NULL
     """
 )
@@ -770,7 +685,7 @@ _INVALIDATE_RELATION = text(
 _INVALIDATE_OBSERVATION = text(
     """
     UPDATE observations SET invalidated_at = :at, updated_at = now()
-    WHERE deployment_id = :deployment_id AND observation_id = :observation_id
+    WHERE observation_id = :observation_id
       AND invalidated_at IS NULL
     """
 )
@@ -778,10 +693,10 @@ _INVALIDATE_OBSERVATION = text(
 _INSERT_RELATION_ADJUDICATION = text(
     """
     INSERT INTO relation_adjudications (
-        adjudication_id, deployment_id, relation_id, outcome, method,
+        adjudication_id, relation_id, outcome, method,
         confidence, features, adjudicator_version, decided_by, decided_at
     ) VALUES (
-        :adjudication_id, :deployment_id, :relation_id, 'invalidated', 'exact',
+        :adjudication_id, :relation_id, 'invalidated', 'exact',
         1.0, :features, 'review-2026.07', 'human', :at
     )
     """
@@ -790,11 +705,11 @@ _INSERT_RELATION_ADJUDICATION = text(
 _INSERT_OBSERVATION_ADJUDICATION = text(
     """
     INSERT INTO observation_adjudications (
-        adjudication_id, deployment_id, observation_id, outcome, method,
+        adjudication_id, observation_id, outcome, method,
         confidence, triggering_claim_id, features, adjudicator_version,
         decided_by, decided_at
     ) VALUES (
-        :adjudication_id, :deployment_id, :observation_id, 'invalidated', 'exact',
+        :adjudication_id, :observation_id, 'invalidated', 'exact',
         1.0, :triggering_claim_id, :features, 'review-2026.07', 'human', :at
     )
     """

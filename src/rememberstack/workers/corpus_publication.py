@@ -68,11 +68,17 @@ def document_folder(key: str) -> tuple[str, str] | None:
 
 
 class CorpusPublisher:
-    """Stream desired files, remove stale copies and regenerate DB navigation."""
+    """Stream desired files, remove stale copies and regenerate DB navigation.
+
+    ``deployment_id`` names this deployment's publication session lock
+    (``corpus-publication:<id>``) and the ``uuid5`` namespace of its delayed
+    verification targets; both keep their pre-D182 form.
+    """
 
     def __init__(
         self,
         *,
+        deployment_id: UUID,
         catalog: CorpusPublicationCatalog,
         readers: CorpusReaderCatalog,
         raw_store: CorpusSourceStore,
@@ -80,6 +86,7 @@ class CorpusPublisher:
         corpus_store: CorpusStore,
         policy: CorpusPolicy = DEFAULT_CORPUS_POLICY,
     ) -> None:
+        self.deployment_id = deployment_id
         self._catalog = catalog
         self._readers = readers
         self._raw = raw_store
@@ -87,16 +94,13 @@ class CorpusPublisher:
         self._store = corpus_store
         self.policy = policy
 
-    def seed_current_policy(self, *, deployment_id: UUID) -> int:
+    def seed_current_policy(self) -> int:
         """Use ordinary events for a policy cut or obsolete-policy delivery."""
-        return self._catalog.seed_current_policy(
-            deployment_id=deployment_id, policy=self.policy
-        )
+        return self._catalog.seed_current_policy(policy=self.policy)
 
     def publish_corpus(
         self,
         *,
-        deployment_id: UUID,
         doc_id: UUID,
         work: ClaimedWork | None = None,
         lock: CorpusPublicationLock | None = None,
@@ -110,10 +114,8 @@ class CorpusPublisher:
         with (
             nullcontext(lock)
             if lock
-            else self._catalog.locked(deployment_id=deployment_id, work=work)
+            else self._catalog.locked(deployment_id=self.deployment_id, work=work)
         ) as held:
-            if held.deployment_id != deployment_id:
-                raise ValueError("corpus lock belongs to another deployment")
             folders = self._catalog.paths(lock=held, doc_id=doc_id)
             revision, path = self._publish_document(
                 lock=held, doc_id=doc_id, folders=folders, verify=verify
@@ -124,9 +126,7 @@ class CorpusPublisher:
                 while parent:
                     ancestors.add(parent)
                     parent = posixpath.dirname(parent)
-            self._navigation(
-                deployment_id=held.deployment_id, lock=held, ancestors=ancestors
-            )
+            self._navigation(lock=held, ancestors=ancestors)
             self._catalog.set_paths(
                 lock=held, doc_id=doc_id, paths={path} if path else set()
             )
@@ -134,24 +134,16 @@ class CorpusPublisher:
                 lock=held, doc_id=doc_id, revision=revision, policy=self.policy
             )
 
-    def reconcile(
-        self,
-        *,
-        deployment_id: UUID,
-        verify: bool = True,
-        work: ClaimedWork | None = None,
-    ) -> int:
+    def reconcile(self, *, verify: bool = True, work: ClaimedWork | None = None) -> int:
         """Share one discovery pass; verify digests even behind matching markers."""
-        with self._catalog.locked(deployment_id=deployment_id, work=work) as lock:
+        with self._catalog.locked(deployment_id=self.deployment_id, work=work) as lock:
             folders, navigation = self._discover(lock=lock)
             self._store.abort_uploads(prefix="", before_write=lock.check)
             published: list[tuple[UUID, str | None, str | None]] = []
             # Keep only one document inventory at a time. Discovery stores
             # folder paths, not asset keys, and is shared across this run.
             with lock.transaction() as connection:
-                doc_ids = served_corpus_document_ids_on(
-                    connection=connection, deployment_id=deployment_id
-                )
+                doc_ids = served_corpus_document_ids_on(connection=connection)
             for doc_id in doc_ids:
                 paths = folders.pop(corpus_suffix(doc_id), set())
                 paths.update(self._catalog.paths(lock=lock, doc_id=doc_id))
@@ -162,9 +154,7 @@ class CorpusPublisher:
             for paths in folders.values():
                 for path in paths:
                     self._remove_folder(lock=lock, path=path)
-            self._navigation(
-                deployment_id=lock.deployment_id, lock=lock, existing=navigation
-            )
+            self._navigation(lock=lock, existing=navigation)
             # Only small input identities survive the metadata pass; no stored
             # receipts or export inventories. Concurrent changes get fresh work.
             self._catalog.clear_unselected_paths(lock=lock, doc_ids=doc_ids)
@@ -178,7 +168,7 @@ class CorpusPublisher:
             return len(published)
 
     def erase_document(
-        self, *, deployment_id: UUID, doc_id: UUID, purger: ObjectPurgePort
+        self, *, doc_id: UUID, purger: ObjectPurgePort
     ) -> tuple[bool, tuple[str, ...]]:
         """D159 forget: erase this suffix and regenerate the navigation that listed it.
 
@@ -210,7 +200,7 @@ class CorpusPublisher:
                 ancestors.add(parent)
                 parent = posixpath.dirname(parent)
         if folders or listing:
-            self._navigation(deployment_id=deployment_id, ancestors=ancestors)
+            self._navigation(ancestors=ancestors)
 
         removed = 0
         if folders:
@@ -277,9 +267,7 @@ class CorpusPublisher:
         def git_targets(source_refs: set[str]) -> dict[str, CorpusDocument]:
             with lock.transaction() as connection:
                 return self._readers.git_targets(
-                    deployment_id=lock.deployment_id,
-                    source_refs=source_refs,
-                    connection=connection,
+                    source_refs=source_refs, connection=connection
                 )
 
         export = load_document_export(
@@ -422,7 +410,6 @@ class CorpusPublisher:
     def _navigation(
         self,
         *,
-        deployment_id: UUID,
         lock: CorpusPublicationLock | None = None,
         existing: set[str] | None = None,
         ancestors: set[str] | None = None,
@@ -442,9 +429,7 @@ class CorpusPublisher:
         assert existing is not None
         with (
             lock.transaction() if lock is not None else nullcontext() as connection,
-            self._readers.documents(
-                deployment_id=deployment_id, connection=connection
-            ) as documents,
+            self._readers.documents(connection=connection) as documents,
         ):
             desired = render_navigation(
                 documents, policy=self.policy, ancestors=ancestors
@@ -477,11 +462,9 @@ class PublishCorpusHandler:
         if work.component_version != corpus_policy_version(self._publisher.policy):
             # Stale policy delivery must not write; seed the current policy through
             # ordinary work instead of changing this event or resetting attempts.
-            self._publisher.seed_current_policy(deployment_id=work.deployment_id)
+            self._publisher.seed_current_policy()
             return HandlerOutcome()
-        self._publisher.publish_corpus(
-            deployment_id=work.deployment_id, doc_id=doc_id, work=work
-        )
+        self._publisher.publish_corpus(doc_id=doc_id, work=work)
         return HandlerOutcome()
 
 
@@ -501,11 +484,9 @@ class ReconcileCorpusHandler:
 
     def handle(self, *, work: ClaimedWork, meter: CostMeterPort) -> HandlerOutcome:
         if work.component_version == corpus_policy_version(self._publisher.policy):
-            self._publisher.reconcile(
-                deployment_id=work.deployment_id, verify=True, work=work
-            )
+            self._publisher.reconcile(verify=True, work=work)
         self._catalog.schedule_verification(
-            deployment_id=work.deployment_id,
+            deployment_id=self._publisher.deployment_id,
             interval_s=self._interval_s,
             policy=self._publisher.policy,
         )

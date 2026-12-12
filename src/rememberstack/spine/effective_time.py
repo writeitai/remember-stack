@@ -47,7 +47,11 @@ from rememberstack.spine.period_adjudication import request_window_review_on
 
 
 class EffectiveTimeCatalog:
-    """The period API's writes (D140 §2.3) over an explicitly composed engine."""
+    """The period API's writes (D140 §2.3) over an explicitly composed engine.
+
+    ``deployment_id`` names only the deployment's belief guard, the lock every
+    write stamps its rows under (see ``_BELIEF_KEY``); no row carries it.
+    """
 
     def __init__(self, *, engine: Engine) -> None:
         """Bind the catalog to the spine database."""
@@ -75,10 +79,7 @@ class EffectiveTimeCatalog:
         """
         with self._engine.begin() as connection:
             lineage = _lock_version(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                version_id=version_id,
+                connection=connection, doc_id=doc_id, version_id=version_id
             )
             if lineage["versioning_mode"] != "snapshot":
                 raise EffectiveTimeNotSupportedError(
@@ -86,9 +87,7 @@ class EffectiveTimeCatalog:
                     f" {doc_id} is {lineage['versioning_mode']}"
                 )
             instant = _instant(connection=connection, deployment_id=deployment_id)
-            live = _live_declarations(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
+            live = _live_declarations(connection=connection, doc_id=doc_id)
             for period in periods:
                 holder = live.get(period.effective_from)
                 if holder is not None and holder["version_id"] != version_id:
@@ -127,7 +126,6 @@ class EffectiveTimeCatalog:
                     _INSERT_PERIOD,
                     {
                         "period_id": replacements[start],
-                        "deployment_id": deployment_id,
                         "doc_id": doc_id,
                         "version_id": version_id,
                         "effective_from": start,
@@ -137,28 +135,18 @@ class EffectiveTimeCatalog:
                     },
                 )
             if replacements:
-                _mark_declared_on(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    doc_id=doc_id,
-                    instant=instant,
-                )
+                _mark_declared_on(connection=connection, doc_id=doc_id, instant=instant)
             if replacements or retracted:
                 # D140 §8.2: facts adjudicated against the old periods are
                 # reviewed once this commits and the projection is rewritten.
                 request_window_review_on(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    doc_id=doc_id,
-                    reason="periods_set",
+                    connection=connection, doc_id=doc_id, reason="periods_set"
                 )
             return EffectivePeriodsSet(
                 doc_id=doc_id,
                 version_id=version_id,
                 periods=_version_declarations(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    version_id=version_id,
+                    connection=connection, version_id=version_id
                 ),
                 declared=len(replacements),
                 retracted=retracted,
@@ -175,40 +163,23 @@ class EffectiveTimeCatalog:
         ``DocumentNotFoundError`` for an absent or deleted lineage.
         """
         with self._engine.begin() as connection:
-            locked = connection.execute(
-                _LOCK_LINEAGE, {"deployment_id": deployment_id, "doc_id": doc_id}
-            ).one_or_none()
+            locked = connection.execute(_LOCK_LINEAGE, {"doc_id": doc_id}).one_or_none()
             if locked is None:
                 raise DocumentNotFoundError(f"document {doc_id} does not exist")
             instant = _instant(connection=connection, deployment_id=deployment_id)
             retracted = connection.execute(
-                _RETRACT_LINEAGE,
-                {
-                    "deployment_id": deployment_id,
-                    "doc_id": doc_id,
-                    "retracted_at": instant,
-                },
+                _RETRACT_LINEAGE, {"doc_id": doc_id, "retracted_at": instant}
             ).rowcount
-            if not _periodised_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            ):
+            if not _periodised_on(connection=connection, doc_id=doc_id):
                 return EffectiveTimeCleared(
                     doc_id=doc_id, retracted=retracted, cleared_at=None
                 )
             connection.execute(
                 _INSERT_EVENT,
-                {
-                    "deployment_id": deployment_id,
-                    "doc_id": doc_id,
-                    "event_at": instant,
-                    "event": "cleared",
-                },
+                {"doc_id": doc_id, "event_at": instant, "event": "cleared"},
             )
             request_window_review_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                reason="effective_time_cleared",
+                connection=connection, doc_id=doc_id, reason="effective_time_cleared"
             )
             return EffectiveTimeCleared(
                 doc_id=doc_id, retracted=retracted, cleared_at=instant
@@ -218,7 +189,6 @@ class EffectiveTimeCatalog:
 def resolve_version_key_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     doc_id: UUID,
     version_key: str,
     content_hash: str,
@@ -234,8 +204,7 @@ def resolve_version_key_on(
     ``VersionKeyConflictError`` naming the version that owns it.
     """
     owner = connection.execute(
-        _SELECT_KEYED_VERSION,
-        {"deployment_id": deployment_id, "doc_id": doc_id, "version_key": version_key},
+        _SELECT_KEYED_VERSION, {"doc_id": doc_id, "version_key": version_key}
     ).scalar_one_or_none()
     if owner is None:
         return True
@@ -269,15 +238,14 @@ def declare_at_ingest_on(
     retracted). A start held by a live declaration of another version raises
     ``EffectivePeriodConflictError`` and the whole ingest rolls back. The
     first declaration of an undeclared lineage records a ``declared`` event.
+    ``deployment_id`` names only the belief guard the stamp is taken under.
     """
     if versioning_mode != "snapshot":
         raise EffectiveTimeNotSupportedError(
             "effective periods require a snapshot lineage;"
             f" {doc_id} is {versioning_mode}"
         )
-    live = _live_declarations(
-        connection=connection, deployment_id=deployment_id, doc_id=doc_id
-    )
+    live = _live_declarations(connection=connection, doc_id=doc_id)
     holder = live.get(effective_from)
     if holder is not None and holder["version_id"] != version_id:
         raise EffectivePeriodConflictError(
@@ -300,7 +268,6 @@ def declare_at_ingest_on(
         _INSERT_PERIOD,
         {
             "period_id": period_id,
-            "deployment_id": deployment_id,
             "doc_id": doc_id,
             "version_id": version_id,
             "effective_from": effective_from,
@@ -309,17 +276,12 @@ def declare_at_ingest_on(
             "declared_by": "ingest",
         },
     )
-    _mark_declared_on(
-        connection=connection,
-        deployment_id=deployment_id,
-        doc_id=doc_id,
-        instant=instant,
-    )
+    _mark_declared_on(connection=connection, doc_id=doc_id, instant=instant)
     return True
 
 
 def _lock_version(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID, version_id: UUID
+    *, connection: Connection, doc_id: UUID, version_id: UUID
 ) -> RowMapping:
     """Lock the live lineage and check, in the same statement, its version.
 
@@ -329,30 +291,23 @@ def _lock_version(
     """
     row = (
         connection.execute(
-            _LOCK_LINEAGE_VERSION,
-            {
-                "deployment_id": deployment_id,
-                "doc_id": doc_id,
-                "version_id": version_id,
-            },
+            _LOCK_LINEAGE_VERSION, {"doc_id": doc_id, "version_id": version_id}
         )
         .mappings()
         .one_or_none()
     )
     if row is not None:
         return row
-    if (
-        connection.execute(
-            _LOCK_LINEAGE, {"deployment_id": deployment_id, "doc_id": doc_id}
-        ).one_or_none()
-        is None
-    ):
+    if connection.execute(_LOCK_LINEAGE, {"doc_id": doc_id}).one_or_none() is None:
         raise DocumentNotFoundError(f"document {doc_id} does not exist")
     raise DocumentVersionNotFoundError(
         f"version {version_id} is not a live version of document {doc_id}"
     )
 
 
+# D182 keeps the deployment ID in this key: the watermark holds it as a
+# session lock, and a previous release's holder must still exclude this one.
+# The transaction stamp guard shares the key, so it keeps the ID too.
 _BELIEF_KEY = "'d140-belief:' || CAST(:deployment_id AS text)"
 
 _STAMP_GUARD = text(
@@ -401,71 +356,51 @@ def belief_watermark(*, connection: Connection, deployment_id: UUID) -> datetime
 
 
 def period_holder_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    doc_id: UUID,
-    effective_from: datetime,
+    *, connection: Connection, doc_id: UUID, effective_from: datetime
 ) -> UUID | None:
     """The version whose live declaration starts at ``effective_from``, if any."""
-    holder = _live_declarations(
-        connection=connection, deployment_id=deployment_id, doc_id=doc_id
-    ).get(effective_from)
+    holder = _live_declarations(connection=connection, doc_id=doc_id).get(
+        effective_from
+    )
     return None if holder is None else holder["version_id"]
 
 
 def _live_declarations(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID
+    *, connection: Connection, doc_id: UUID
 ) -> dict[datetime, RowMapping]:
     """The lineage's live declarations, keyed by start (unique while live)."""
     rows = (
-        connection.execute(
-            _SELECT_LIVE_DECLARATIONS,
-            {"deployment_id": deployment_id, "doc_id": doc_id},
-        )
+        connection.execute(_SELECT_LIVE_DECLARATIONS, {"doc_id": doc_id})
         .mappings()
         .all()
     )
     return {row["effective_from"]: row for row in rows}
 
 
-def _periodised_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID
-) -> bool:
+def _periodised_on(*, connection: Connection, doc_id: UUID) -> bool:
     """Whether the lineage's latest effective-time event is ``declared``."""
-    return connection.execute(
-        _SELECT_PERIODISED, {"deployment_id": deployment_id, "doc_id": doc_id}
-    ).scalar_one()
+    return connection.execute(_SELECT_PERIODISED, {"doc_id": doc_id}).scalar_one()
 
 
 def _mark_declared_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID, instant: datetime
+    *, connection: Connection, doc_id: UUID, instant: datetime
 ) -> None:
     """Record the ``declared`` event unless the lineage is already periodised."""
-    if _periodised_on(
-        connection=connection, deployment_id=deployment_id, doc_id=doc_id
-    ):
+    if _periodised_on(connection=connection, doc_id=doc_id):
         return
     connection.execute(
-        _INSERT_EVENT,
-        {
-            "deployment_id": deployment_id,
-            "doc_id": doc_id,
-            "event_at": instant,
-            "event": "declared",
-        },
+        _INSERT_EVENT, {"doc_id": doc_id, "event_at": instant, "event": "declared"}
     )
 
 
 def _version_declarations(
-    *, connection: Connection, deployment_id: UUID, version_id: UUID
+    *, connection: Connection, version_id: UUID
 ) -> tuple[DeclaredEffectivePeriod, ...]:
     """The version's live declarations, by start."""
     return tuple(
         DeclaredEffectivePeriod.model_validate(dict(row))
         for row in connection.execute(
-            _SELECT_VERSION_DECLARATIONS,
-            {"deployment_id": deployment_id, "version_id": version_id},
+            _SELECT_VERSION_DECLARATIONS, {"version_id": version_id}
         ).mappings()
     )
 
@@ -473,8 +408,7 @@ def _version_declarations(
 _LOCK_LINEAGE = text(
     """
     SELECT doc_id FROM documents
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
-      AND deleted_at IS NULL
+    WHERE doc_id = :doc_id AND deleted_at IS NULL
     FOR UPDATE
     """
 )
@@ -484,12 +418,10 @@ _LOCK_LINEAGE_VERSION = text(
     SELECT d.doc_id, d.versioning_mode::text AS versioning_mode, v.version_id
     FROM documents AS d
     JOIN document_versions AS v
-      ON v.deployment_id = d.deployment_id
-     AND v.doc_id = d.doc_id
+      ON v.doc_id = d.doc_id
      AND v.version_id = :version_id
      AND v.deleted_at IS NULL
-    WHERE d.deployment_id = :deployment_id AND d.doc_id = :doc_id
-      AND d.deleted_at IS NULL
+    WHERE d.doc_id = :doc_id AND d.deleted_at IS NULL
     FOR UPDATE OF d
     FOR KEY SHARE OF v
     """
@@ -498,8 +430,7 @@ _LOCK_LINEAGE_VERSION = text(
 _SELECT_KEYED_VERSION = text(
     """
     SELECT version_id FROM document_versions
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
-      AND version_key = :version_key
+    WHERE doc_id = :doc_id AND version_key = :version_key
     """
 )
 
@@ -507,8 +438,7 @@ _SELECT_LIVE_DECLARATIONS = text(
     """
     SELECT period_id, version_id, effective_from, effective_until
     FROM document_effective_periods
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
-      AND retracted_at IS NULL
+    WHERE doc_id = :doc_id AND retracted_at IS NULL
     """
 )
 
@@ -516,8 +446,7 @@ _SELECT_VERSION_DECLARATIONS = text(
     """
     SELECT period_id, effective_from, effective_until, declared_at
     FROM document_effective_periods
-    WHERE deployment_id = :deployment_id AND version_id = :version_id
-      AND retracted_at IS NULL
+    WHERE version_id = :version_id AND retracted_at IS NULL
     ORDER BY effective_from
     """
 )
@@ -526,7 +455,7 @@ _SELECT_PERIODISED = text(
     """
     SELECT coalesce(
         (SELECT event = 'declared' FROM document_effective_time_events
-         WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+         WHERE doc_id = :doc_id
          ORDER BY event_at DESC LIMIT 1),
         false
     )
@@ -536,11 +465,11 @@ _SELECT_PERIODISED = text(
 _INSERT_PERIOD = text(
     """
     INSERT INTO document_effective_periods (
-        period_id, deployment_id, doc_id, version_id, effective_from,
-        effective_until, declared_at, declared_by
+        period_id, doc_id, version_id, effective_from, effective_until,
+        declared_at, declared_by
     ) VALUES (
-        :period_id, :deployment_id, :doc_id, :version_id, :effective_from,
-        :effective_until, :declared_at, :declared_by
+        :period_id, :doc_id, :version_id, :effective_from, :effective_until,
+        :declared_at, :declared_by
     )
     """
 )
@@ -557,14 +486,13 @@ _RETRACT_LINEAGE = text(
     """
     UPDATE document_effective_periods
     SET retracted_at = :retracted_at
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
-      AND retracted_at IS NULL
+    WHERE doc_id = :doc_id AND retracted_at IS NULL
     """
 )
 
 _INSERT_EVENT = text(
     """
-    INSERT INTO document_effective_time_events (deployment_id, doc_id, event_at, event)
-    VALUES (:deployment_id, :doc_id, :event_at, :event)
+    INSERT INTO document_effective_time_events (doc_id, event_at, event)
+    VALUES (:doc_id, :event_at, :event)
     """
 )

@@ -41,7 +41,6 @@ def test_nested_channels_share_one_provider_call_and_receipt() -> None:
     provider = FakeModelProvider()
     recorder = MagicMock()
     engine = _engine(provider=provider, recorder=recorder)
-    deployment = uuid4()
     with open_surface_scope(surface=SurfaceCostKind.OPERATION) as parent:
         for site in (
             SurfaceCallSite.CLAIMS_AND_SOURCES_CLAIMS,
@@ -50,9 +49,7 @@ def test_nested_channels_share_one_provider_call_and_receipt() -> None:
         ):
             with open_surface_scope(surface=SurfaceCostKind.LIBRARY) as child:
                 assert child is parent
-                engine._embed(
-                    query="same question", call_site=site, deployment_id=deployment
-                )
+                engine._embed(query="same question", call_site=site)
     assert provider.embedded_texts == ["same question"]
     recorder.record.assert_called_once()
     assert (
@@ -62,34 +59,25 @@ def test_nested_channels_share_one_provider_call_and_receipt() -> None:
     assert current_surface_scope() is None
     assert parent.work.embedding_vectors == {}
     with open_surface_scope(surface=SurfaceCostKind.OPERATION):
-        engine._embed(
-            query="same question",
-            call_site=SurfaceCallSite.FACTS_CONTEXT,
-            deployment_id=deployment,
-        )
+        engine._embed(query="same question", call_site=SurfaceCallSite.FACTS_CONTEXT)
     assert provider.embedded_texts == ["same question", "same question"]
     assert recorder.record.call_count == 2
 
 
-def test_cache_isolates_deployments_engines_and_exact_text() -> None:
+def test_cache_isolates_engines_and_exact_text() -> None:
     """Only the exact configured vector space and input can reuse a vector."""
     provider = FakeModelProvider()
     first = _engine(provider=provider)
     second = _engine(provider=provider)
-    deployment = uuid4()
     with bind_surface_scope(request_id=uuid4(), surface=SurfaceCostKind.OPEN_QUERY):
-        for engine, owner, query in (
-            (first, deployment, "question"),
-            (first, uuid4(), "question"),
-            (second, deployment, "question"),
-            (first, deployment, "Question"),
+        for engine, query in (
+            (first, "question"),
+            (first, "question"),
+            (second, "question"),
+            (first, "Question"),
         ):
-            engine._embed(
-                query=query,
-                call_site=SurfaceCallSite.FACTS_CONTEXT,
-                deployment_id=owner,
-            )
-    assert provider.embedded_texts == ["question", "question", "question", "Question"]
+            engine._embed(query=query, call_site=SurfaceCallSite.FACTS_CONTEXT)
+    assert provider.embedded_texts == ["question", "question", "Question"]
 
 
 def test_failed_receipt_does_not_populate_cache() -> None:
@@ -98,19 +86,10 @@ def test_failed_receipt_does_not_populate_cache() -> None:
     recorder = MagicMock()
     recorder.record.side_effect = [RuntimeError("no durable receipt"), None]
     engine = _engine(provider=provider, recorder=recorder)
-    deployment = uuid4()
     with open_surface_scope(surface=SurfaceCostKind.OPERATION):
         with pytest.raises(RuntimeError, match="no durable receipt"):
-            engine._embed(
-                query="retry",
-                call_site=SurfaceCallSite.FACTS_CONTEXT,
-                deployment_id=deployment,
-            )
-        engine._embed(
-            query="retry",
-            call_site=SurfaceCallSite.FACTS_CONTEXT,
-            deployment_id=deployment,
-        )
+            engine._embed(query="retry", call_site=SurfaceCallSite.FACTS_CONTEXT)
+        engine._embed(query="retry", call_site=SurfaceCallSite.FACTS_CONTEXT)
     assert provider.embedded_texts == ["retry", "retry"]
     assert recorder.record.call_count == 2
 
@@ -130,17 +109,12 @@ def test_inherited_request_context_serializes_provider_calls(same_query: bool) -
 
     recorder.record.side_effect = record
     engine = _engine(provider=provider, recorder=recorder)
-    deployment = uuid4()
     ready = Barrier(parties=2)
 
     def embed(*, query: str) -> tuple[float, ...]:
         """Enter the embed path concurrently in two inherited thread contexts."""
         ready.wait(timeout=5)
-        return engine._embed(
-            query=query,
-            call_site=SurfaceCallSite.FACTS_CONTEXT,
-            deployment_id=deployment,
-        )
+        return engine._embed(query=query, call_site=SurfaceCallSite.FACTS_CONTEXT)
 
     with open_surface_scope(surface=SurfaceCostKind.OPERATION) as scope:
         with ThreadPoolExecutor(max_workers=2) as executor:

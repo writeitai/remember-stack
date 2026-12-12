@@ -123,7 +123,6 @@ class _Rig:
         with self.engine.begin() as connection:
             merge_converter_metadata_on(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 version_id=version_id,
                 metadata=metadata,
                 mapping_version="test@1",
@@ -136,11 +135,11 @@ class _Rig:
             connection.execute(
                 text(
                     "INSERT INTO document_representations (representation_id,"
-                    " deployment_id, version_id, route, markdown_uri, pageindex_uri,"
+                    " version_id, route, markdown_uri, pageindex_uri,"
                     " conversion_uri, blocks_uri, meta_uri, status) VALUES"
-                    " (:r, :d, :v, 'passthrough', 'm', 'p', 'c', 'b', 'meta', 'ready')"
+                    " (:r, :v, 'passthrough', 'm', 'p', 'c', 'b', 'meta', 'ready')"
                 ),
-                {"r": representation_id, "d": _DEPLOYMENT_ID, "v": ingested.version_id},
+                {"r": representation_id, "v": ingested.version_id},
             )
             connection.execute(
                 text(
@@ -153,16 +152,15 @@ class _Rig:
                 chunk_id = uuid4()
                 connection.execute(
                     text(
-                        "INSERT INTO chunks (chunk_id, deployment_id, doc_id,"
+                        "INSERT INTO chunks (chunk_id, doc_id,"
                         " version_id, representation_id, ordinal, block_start,"
                         " block_end, chunk_content_hash, extraction_input_hash,"
                         " char_start, char_end, context_prefix, created_at) VALUES"
-                        " (:c, :d, :doc, :v, :r, :ordinal, 0, 0, :hash, :hash, 0, 10,"
+                        " (:c, :doc, :v, :r, :ordinal, 0, 0, :hash, :hash, 0, 10,"
                         " '', now())"
                     ),
                     {
                         "c": chunk_id,
-                        "d": _DEPLOYMENT_ID,
                         "doc": ingested.doc_id,
                         "v": ingested.version_id,
                         "r": representation_id,
@@ -172,10 +170,10 @@ class _Rig:
                 )
                 connection.execute(
                     text(
-                        "INSERT INTO chunk_search (deployment_id, chunk_id,"
-                        " search_text) VALUES (:d, :c, :body)"
+                        "INSERT INTO chunk_search (chunk_id, search_text)"
+                        " VALUES (:c, :body)"
                     ),
-                    {"d": _DEPLOYMENT_ID, "c": chunk_id, "body": body},
+                    {"c": chunk_id, "body": body},
                 )
 
     def search(
@@ -206,9 +204,17 @@ class _Rig:
 
 @pytest.fixture()
 def rig(database_engine: Engine, tmp_path: Path) -> _Rig:
-    """A fresh deployment and ingest/search pair per proof."""
+    """An emptied database, its one deployment and an ingest/search pair per proof."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')"
+                " FROM pg_tables WHERE schemaname = 'public'"
+                " AND tablename NOT IN ('alembic_version',"
+                " 'part_config', 'part_config_sub')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables}"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,

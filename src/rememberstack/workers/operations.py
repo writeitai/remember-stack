@@ -20,7 +20,6 @@ class DeadLetterReplayer:
     def replay(
         self,
         *,
-        deployment_id: UUID,
         processing_id: UUID,
         attempt_allowance: int = 1,
         lane: ProcessingLane | None = None,
@@ -28,7 +27,6 @@ class DeadLetterReplayer:
     ) -> DeadLetterReplayResult:
         """Commit one explicit replay transition, then wake its returned route."""
         replayed = self._ledger.replay_dead_letter(
-            deployment_id=deployment_id,
             processing_id=processing_id,
             attempt_allowance=attempt_allowance,
             lane=lane,

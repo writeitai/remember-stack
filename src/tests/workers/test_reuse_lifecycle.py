@@ -98,6 +98,7 @@ from rememberstack.workers import SummarySettings
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.t4_test_doubles import matching_systemone
 from tests.t4_test_doubles import T4_WIRE_MODEL
 from tests.workers.e3_test_doubles import matching_fact_systemone
@@ -209,15 +210,7 @@ def _fresh_deployment(*, engine: Engine) -> None:
     """Empty every table a proof writes and bootstrap the deployment again."""
     database_engine = engine
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
-        for table in (
-            "chunks",
-            "chunk_claims",
-            "claims",
-            "claim_extraction_decisions",
-            "tags",
-        ):
-            connection.execute(statement=text(f"TRUNCATE TABLE {table} CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -284,6 +277,7 @@ class _ReuseRig:
                 router=ConversionRouter(
                     routes={"text/markdown": MarkdownPassthroughConverter()}
                 ),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -361,6 +355,7 @@ class _ReuseRig:
                     model_provider=self.provider,
                     settings=E3Settings(),
                     chunker_version=chunker_version(params=_PARAMS),
+                    deployment_id=_DEPLOYMENT_ID,
                 ),
             )
         self.worker = Worker(
@@ -371,6 +366,7 @@ class _ReuseRig:
                 ),
             ),
             registry=registry,
+            deployment_id=_DEPLOYMENT_ID,
         )
 
     def observe(
@@ -403,9 +399,7 @@ class _ReuseRig:
             progressed = False
             for stage in self.stages:
                 outcome = self.worker.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=stage,
-                    lane=ProcessingLane.STEADY,
+                    stage=stage, lane=ProcessingLane.STEADY
                 ).outcome
                 if outcome is not RunResultOutcome.NO_WORK:
                     progressed = True
@@ -505,32 +499,26 @@ def _seed_profiled_entity(*, rig: _ReuseRig, name: str, statement: str) -> UUID:
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:e, :d, :name, :lemma)"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:e, :name, :lemma)"
             ),
-            {"e": entity_id, "d": _DEPLOYMENT_ID, "name": name, "lemma": lemma},
+            {"e": entity_id, "name": name, "lemma": lemma},
         )
         connection.execute(
             text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id, alias_text,"
+                "INSERT INTO aliases (alias_id, entity_id, alias_text,"
                 " normalized_lemma, provenance)"
-                " VALUES (:a, :d, :e, :name, :lemma, 'llm_canonical')"
+                " VALUES (:a, :e, :name, :lemma, 'llm_canonical')"
             ),
-            {
-                "a": uuid4(),
-                "d": _DEPLOYMENT_ID,
-                "e": entity_id,
-                "name": name,
-                "lemma": lemma,
-            },
+            {"a": uuid4(), "e": entity_id, "name": name, "lemma": lemma},
         )
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:o, :d, :e, :statement, 1, 'reuse-test')"
+                " VALUES (:o, :e, :statement, 1, 'reuse-test')"
             ),
-            {"o": uuid4(), "d": _DEPLOYMENT_ID, "e": entity_id, "statement": statement},
+            {"o": uuid4(), "e": entity_id, "statement": statement},
         )
     EntityProfileRefresher(
         identity_interval_s=60.0,
@@ -623,9 +611,7 @@ def _carried_claim_texts(*, rig: _ReuseRig) -> dict[UUID, str]:
                     " JOIN chunks c ON c.version_id = d.current_version_id"
                     " JOIN chunk_claims cc ON cc.chunk_id = c.chunk_id"
                     " JOIN claims cl ON cl.claim_id = cc.claim_id"
-                    " WHERE d.deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                )
             )
         }
 
@@ -864,7 +850,6 @@ def test_pure_summary_seat_swap_reextracts_and_reprefixes_nothing(
     ).handle(
         work=ClaimedWork(
             processing_id=uuid4(),
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=first.version_id,
             stage=PipelineStage.STRUCTURE,
@@ -1001,8 +986,7 @@ def _edit_trace(
                 for row in connection.execute(
                     text(
                         f"SELECT {columns} FROM chunks c JOIN chunk_search s"
-                        "   ON s.deployment_id = c.deployment_id"
-                        "  AND s.chunk_id = c.chunk_id"
+                        "   ON s.chunk_id = c.chunk_id"
                         " JOIN document_representations r"
                         "   ON r.representation_id = c.representation_id"
                         " WHERE c.version_id = :v ORDER BY c.ordinal"
@@ -1345,7 +1329,6 @@ def test_repacking_same_version_reuses_vectors_and_chains_fresh_embedding_work(
         )
     outcome = WorkLedger(engine=rig.engine, settings=WorkLedgerSettings()).enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=version.version_id,
             stage=PipelineStage.CHUNK,
@@ -1363,7 +1346,7 @@ def test_repacking_same_version_reuses_vectors_and_chains_fresh_embedding_work(
     with rig.engine.connect() as connection:
         after = connection.execute(
             text(
-                "SELECT c.chunk_id, c.extraction_input_hash, c.embedding_text_hash, s.embedding_text_hash AS indexed_hash FROM chunks c JOIN chunk_search s USING (deployment_id, chunk_id) WHERE c.version_id = :v AND c.chunker_version = :g ORDER BY c.ordinal"
+                "SELECT c.chunk_id, c.extraction_input_hash, c.embedding_text_hash, s.embedding_text_hash AS indexed_hash FROM chunks c JOIN chunk_search s USING (chunk_id) WHERE c.version_id = :v AND c.chunker_version = :g ORDER BY c.ordinal"
             ),
             {"v": version.version_id, "g": chunker_version(params=_PARAMS)},
         ).all()
@@ -1440,12 +1423,10 @@ def test_tag_writes_make_no_model_call_and_no_version(rig: _ReuseRig) -> None:
 
     catalog = TagCatalog(engine=rig.engine)
     autoboard = catalog.create_tag(
-        deployment_id=_DEPLOYMENT_ID,
-        request=TagCreate(name="project:autoboard", description="Autoboard."),
+        request=TagCreate(name="project:autoboard", description="Autoboard.")
     )
     catalog.create_tag(
-        deployment_id=_DEPLOYMENT_ID,
-        request=TagCreate(name="kind:decision", description="Decision records."),
+        request=TagCreate(name="kind:decision", description="Decision records.")
     )
     for update in (
         DocumentTagsUpdate(add=("project:autoboard",)),
@@ -1454,15 +1435,12 @@ def test_tag_writes_make_no_model_call_and_no_version(rig: _ReuseRig) -> None:
         DocumentTagsUpdate(add=("project:autoboard", "kind:decision")),
         DocumentTagsUpdate(remove=("kind:decision",)),
     ):
-        catalog.update_document_tags(
-            deployment_id=_DEPLOYMENT_ID, doc_id=first.doc_id, request=update
-        )
+        catalog.update_document_tags(doc_id=first.doc_id, request=update)
     catalog.update_tag(
-        deployment_id=_DEPLOYMENT_ID,
         tag=str(autoboard.tag_id),
         request=TagUpdate(name="project:board", description="Renamed."),
     )
-    catalog.delete_tag(deployment_id=_DEPLOYMENT_ID, tag="kind:decision")
+    catalog.delete_tag(tag="kind:decision")
     resent = rig.observe(content=_paragraphs(edited=False), tags=("project:board",))
     rig.drain()
 
@@ -1490,10 +1468,7 @@ def test_tagged_versions_reuse_exactly_what_untagged_versions_reuse(
         if tagged:
             catalog = TagCatalog(engine=rig.engine)
             for name in ("project:autoboard", "project:legalit"):
-                catalog.create_tag(
-                    deployment_id=_DEPLOYMENT_ID,
-                    request=TagCreate(name=name, description=name),
-                )
+                catalog.create_tag(request=TagCreate(name=name, description=name))
         trace: list[object] = []
         for edited, tags in (
             (False, ("project:autoboard",)),
@@ -1535,6 +1510,6 @@ def test_tagged_versions_reuse_exactly_what_untagged_versions_reuse(
         assert connection.execute(
             text(
                 "SELECT array_agg(t.name ORDER BY t.name) FROM document_tags dt"
-                " JOIN tags t USING (deployment_id, tag_id)"
+                " JOIN tags t USING (tag_id)"
             )
         ).scalar_one() == ["project:autoboard", "project:legalit"]

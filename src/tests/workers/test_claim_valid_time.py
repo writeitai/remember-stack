@@ -40,7 +40,6 @@ _UNDATED_CHUNK = ChunkForEmbedding(
 def test_document_header_keeps_absent_source_time_unknown() -> None:
     """E2 must not replace missing source event time with ingestion time."""
     source = ChunkSource(
-        deployment_id=UUID("79000000-0000-0000-0000-000000000001"),
         doc_id=UUID("79000000-0000-0000-0000-000000000002"),
         version_id=UUID("79000000-0000-0000-0000-000000000003"),
         representation_id=UUID("79000000-0000-0000-0000-000000000004"),
@@ -320,7 +319,6 @@ def test_all_taught_window_kinds_survive_the_deterministic_gate(
 def test_two_same_day_sources_keep_distinct_temporal_anchors() -> None:
     """Header rendering must retain the exact instant used by relative-hour reasoning."""
     source = ChunkSource(
-        deployment_id=UUID(int=1),
         doc_id=UUID(int=2),
         version_id=UUID(int=3),
         representation_id=UUID(int=4),

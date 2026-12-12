@@ -10,8 +10,7 @@ of a LoCoMo database), never against a database a benchmark or a user is
 using: ``EXPLAIN ANALYZE`` executes the statements.
 
     REMEMBERSTACK_DATABASE_URL=<copy> uv run python -m benchmarks.p1_ranked.explain_real \\
-        --deployment <uuid> --query "kayaking trip" --query "job interview" \\
-        --out explain_real.json
+        --query "kayaking trip" --query "job interview" --out explain_real.json
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ from __future__ import annotations
 import argparse
 import json
 from typing import Any
-from uuid import UUID
 
 from sqlalchemy import create_engine
 from sqlalchemy import text
@@ -32,12 +30,9 @@ SELECT indexed.chunk_id::text AS item_id,
        -(indexed.search_text <@> to_bm25query(:q, 'ix_chunk_search_bm25'))::double precision
 FROM chunk_search AS indexed
 JOIN memory_v1.chunks_all_versions_live AS published
-  ON published.deployment_id = indexed.deployment_id
- AND published.chunk_id = indexed.chunk_id
+  ON published.chunk_id = indexed.chunk_id
 JOIN memory_v1.documents_live AS document
-  ON document.deployment_id = published.deployment_id
- AND document.doc_id = published.doc_id
-WHERE indexed.deployment_id = :d
+  ON document.doc_id = published.doc_id
 ORDER BY indexed.search_text <@> to_bm25query(:q, 'ix_chunk_search_bm25'),
          indexed.chunk_id
 LIMIT :k
@@ -47,7 +42,6 @@ _NOMINATION = """
 SELECT chunk_id::text AS item_id,
        -(search_text <@> to_bm25query(:q, 'ix_chunk_search_bm25'))::double precision
 FROM chunk_search
-WHERE deployment_id = :d
 ORDER BY search_text <@> to_bm25query(:q, 'ix_chunk_search_bm25')
 LIMIT :k
 """
@@ -84,20 +78,18 @@ def explain(engine: Engine, *, sql: str, parameters: dict[str, Any]) -> dict[str
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("--deployment", type=UUID, required=True)
     parser.add_argument("--query", action="append", required=True)
     parser.add_argument("--k", type=int, default=20)
     parser.add_argument("--out", default="explain_real.json")
     args = parser.parse_args()
     engine = create_engine(load_database_settings().database_url.get_secret_value())
-    report: dict[str, Any] = {"deployment": str(args.deployment), "queries": {}}
+    report: dict[str, Any] = {"queries": {}}
     with engine.connect() as connection:
         report["chunks"] = connection.execute(
-            text("SELECT count(*) FROM chunk_search WHERE deployment_id = :d"),
-            {"d": args.deployment},
+            text("SELECT count(*) FROM chunk_search")
         ).scalar_one()
     for query in args.query:
-        parameters = {"q": query, "d": args.deployment, "k": args.k}
+        parameters = {"q": query, "k": args.k}
         report["queries"][query] = {
             "main_one_statement": explain(
                 engine, sql=_ONE_STATEMENT, parameters=parameters

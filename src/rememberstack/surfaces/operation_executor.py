@@ -51,7 +51,6 @@ class OperationExecutor:
     def execute(
         self,
         *,
-        deployment_id: UUID,
         operation: AssuredOperation,
         arguments: dict[str, object],
         evaluated_at: datetime | None = None,
@@ -64,25 +63,19 @@ class OperationExecutor:
         """
         with open_surface_scope(surface=SurfaceCostKind.OPERATION):
             return self._execute_named(
-                deployment_id=deployment_id,
                 operation=operation,
                 arguments=arguments,
                 evaluated_at=evaluated_at,
                 layers=layers,
             )
 
-    def adjacent_chunks(
-        self, *, deployment_id: UUID, chunk_id: UUID, window: int = 1
-    ) -> Envelope:
+    def adjacent_chunks(self, *, chunk_id: UUID, window: int = 1) -> Envelope:
         """Fetch surrounding chunks through the composed query engine."""
-        return self._engine.adjacent_chunks(
-            deployment_id=deployment_id, chunk_id=chunk_id, window=window
-        )
+        return self._engine.adjacent_chunks(chunk_id=chunk_id, window=window)
 
     def _execute_named(
         self,
         *,
-        deployment_id: UUID,
         operation: AssuredOperation,
         arguments: dict[str, object],
         evaluated_at: datetime | None,
@@ -91,12 +84,8 @@ class OperationExecutor:
         """Run one named plan inside an already-open request scope."""
         name = operation.name
         if name is AssuredOperationName.RESOLVE_ENTITY:
-            self._engine.layer_admission(
-                deployment_id=deployment_id, channels=_FACTS, requested=layers
-            )
-            return self._engine.resolve(
-                deployment_id=deployment_id, name=cast(str, arguments["name"])
-            )
+            self._engine.layer_admission(channels=_FACTS, requested=layers)
+            return self._engine.resolve(name=cast(str, arguments["name"]))
         evaluation = evaluated_at or datetime.now(UTC)
         query = cast(str, arguments["query"])
         entity_ids = cast(tuple[UUID, ...], arguments.get("entity_ids", ()))
@@ -109,7 +98,6 @@ class OperationExecutor:
         )
         if name is AssuredOperationName.CLAIMS_AND_SOURCES_CONTEXT:
             return self._engine.claims_and_sources_context(
-                deployment_id=deployment_id,
                 query=query,
                 entity_ids=entity_ids,
                 k=budget.k,
@@ -120,11 +108,8 @@ class OperationExecutor:
                 documents=documents,
             )
         if name is AssuredOperationName.FACTS_CONTEXT:
-            self._engine.layer_admission(
-                deployment_id=deployment_id, channels=_FACTS, requested=layers
-            )
+            self._engine.layer_admission(channels=_FACTS, requested=layers)
             return self._engine.default_facts_context(
-                deployment_id=deployment_id,
                 graph_queries=self._graph,
                 query=query,
                 entity_ids=entity_ids,
@@ -141,7 +126,6 @@ class OperationExecutor:
             # D143 §7.3: each child runs over its admitted channels; a child
             # with none admitted is the one synthetic child the bundle builds.
             admission = self._engine.layer_admission(
-                deployment_id=deployment_id,
                 channels=_ALL_LAYERS,
                 requested=layers,
                 mandatory=_FACTS if entity_ids else frozenset(),
@@ -149,7 +133,6 @@ class OperationExecutor:
             evidence_layers = admission.consulted & _EVIDENCE
             claims_and_sources = (
                 self._engine.claims_and_sources_context(
-                    deployment_id=deployment_id,
                     query=query,
                     entity_ids=entity_ids,
                     k=budget.k,
@@ -169,7 +152,6 @@ class OperationExecutor:
             )
             facts = (
                 self._engine.default_facts_context(
-                    deployment_id=deployment_id,
                     graph_queries=self._graph,
                     query=query,
                     entity_ids=entity_ids,

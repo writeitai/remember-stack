@@ -103,15 +103,12 @@ are ISO 8601 timestamps with a time zone.
 | `identity_as_of` | How an entity's identity was decided, up to an instant. | entity ID, instant | 100 |
 | `entity_timeline` | An entity's facts counted per day. | entity ID | 200 |
 | `explain` | Why a fact is held: history, evidence, documents. | fact ID | 100 |
-| `multi_hop_context` | Claims along a route between two entities that match a search. | deployment ID, from entity ID, to entity ID, search text | 100 |
+| `multi_hop_context` | Claims along a route between two entities that match a search. | from entity ID, to entity ID, search text | 100 |
 | `changed_since` | What the memory learned after an instant. | instant | 100 |
-| `graph_neighborhood` | Relations within two hops of an entity. | deployment ID, entity ID | graph budget |
-| `graph_path` | Routes of up to four hops between two entities. | deployment ID, from entity ID, to entity ID | graph budget |
-| `graph_citation_path` | Citation routes of up to six hops between two documents. | deployment ID, from document ID, to document ID | graph budget |
+| `graph_neighborhood` | Relations within two hops of an entity. | entity ID | graph budget |
+| `graph_path` | Routes of up to four hops between two entities. | from entity ID, to entity ID | graph budget |
+| `graph_citation_path` | Citation routes of up to six hops between two documents. | from document ID, to document ID | graph budget |
 | `facts_by_tag` | Current facts supported by documents that carry a [tag](/docs/guides/tag-documents), with how many of those documents support each. | tag name (any letter case) | 50 |
-
-The graph queries take your deployment ID first. It is in every ingest
-result (`deployment_id`) and every SQL result.
 
 ## Look at one
 

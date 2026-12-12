@@ -16,11 +16,9 @@ from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.exc import SQLAlchemyError
 
 from rememberstack.model import ComponentVersionConflictError
-from rememberstack.model import ComponentVersionError
 from rememberstack.model import ComponentVersionNotFoundError
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import PipelineComponent
@@ -32,7 +30,6 @@ from tests.database_reset import reset_database
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("30000000-0000-0000-0000-000000000001")
-_SECOND_DEPLOYMENT_ID = UUID("30000000-0000-0000-0000-000000000002")
 _PROMPT_HASH = "a" * 64
 
 
@@ -62,7 +59,17 @@ def database_engine() -> Iterator[Engine]:
 def empty_deployment_state(database_engine: Engine) -> None:
     """Give every proof a fresh post-head deployment and component boundary."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+                " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+                " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+                " WHERE d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalar_one()
+        connection.execute(statement=text(f"TRUNCATE TABLE {tables} CASCADE"))
 
 
 def test_fresh_registration_commits_exact_default_owned_row_and_resolves(
@@ -83,7 +90,6 @@ def test_fresh_registration_commits_exact_default_owned_row_and_resolves(
     )
 
     assert result.model_dump() == {
-        "deployment_id": _DEPLOYMENT_ID,
         "component": PipelineComponent.EXTRACTOR,
         "version": "extractor-v1",
         "created": True,
@@ -94,7 +100,6 @@ def test_fresh_registration_commits_exact_default_owned_row_and_resolves(
                 statement=text(
                     """
                     SELECT
-                        deployment_id,
                         component,
                         version,
                         model_name,
@@ -110,7 +115,6 @@ def test_fresh_registration_commits_exact_default_owned_row_and_resolves(
             .mappings()
             .one()
         )
-    assert row["deployment_id"] == component_input.deployment_id
     assert row["component"] == component_input.component.value
     assert row["version"] == component_input.version
     assert row["model_name"] == component_input.model_name
@@ -121,9 +125,7 @@ def test_fresh_registration_commits_exact_default_owned_row_and_resolves(
     assert isinstance(row["configured_at"], datetime)
 
     resolved = registrar.resolve_component_version(
-        deployment_id=_DEPLOYMENT_ID,
-        component=PipelineComponent.EXTRACTOR,
-        version="extractor-v1",
+        component=PipelineComponent.EXTRACTOR, version="extractor-v1"
     )
     assert {
         key: value
@@ -231,38 +233,13 @@ def test_each_pinned_field_conflict_is_typed_and_write_free(
     assert _component_count(engine=database_engine) == 1
 
 
-def test_primary_key_triple_keeps_components_and_deployments_independent(
-    database_engine: Engine,
-) -> None:
-    """Permit a shared version across another component and another deployment."""
-    _bootstrap_deployment(
-        database_engine=database_engine,
-        deployment_id=_DEPLOYMENT_ID,
-        slug="personal-primary",
-    )
-    _bootstrap_deployment(
-        database_engine=database_engine,
-        deployment_id=_SECOND_DEPLOYMENT_ID,
-        slug="personal-secondary",
-    )
-    registrar = ComponentVersionRegistrar(engine=database_engine)
+def test_primary_key_pair_keeps_components_independent(database_engine: Engine) -> None:
+    """Permit a shared version across another component."""
+    registrar = _bootstrapped_registrar(database_engine=database_engine)
 
     inputs = (
-        _component_input(
-            deployment_id=_DEPLOYMENT_ID,
-            component=PipelineComponent.EXTRACTOR,
-            version="shared-v1",
-        ),
-        _component_input(
-            deployment_id=_DEPLOYMENT_ID,
-            component=PipelineComponent.GROUNDER,
-            version="shared-v1",
-        ),
-        _component_input(
-            deployment_id=_SECOND_DEPLOYMENT_ID,
-            component=PipelineComponent.EXTRACTOR,
-            version="shared-v1",
-        ),
+        _component_input(component=PipelineComponent.EXTRACTOR, version="shared-v1"),
+        _component_input(component=PipelineComponent.GROUNDER, version="shared-v1"),
     )
     assert all(
         registrar.register_component_version(
@@ -270,7 +247,7 @@ def test_primary_key_triple_keeps_components_and_deployments_independent(
         ).created
         for component_input in inputs
     )
-    assert _component_count(engine=database_engine) == 3
+    assert _component_count(engine=database_engine) == 2
 
 
 def test_resolution_miss_is_typed_and_write_free(database_engine: Engine) -> None:
@@ -280,32 +257,10 @@ def test_resolution_miss_is_typed_and_write_free(database_engine: Engine) -> Non
 
     with pytest.raises(ComponentVersionNotFoundError):
         registrar.resolve_component_version(
-            deployment_id=_DEPLOYMENT_ID,
-            component=PipelineComponent.JUDGE,
-            version="judge-missing",
+            component=PipelineComponent.JUDGE, version="judge-missing"
         )
 
     assert _state_hash(engine=database_engine) == before
-
-
-def test_unknown_deployment_is_typed_preserves_fk_cause_and_writes_nothing(
-    database_engine: Engine,
-) -> None:
-    """Wrap the real deployment FK violation while retaining its database cause."""
-    registrar = ComponentVersionRegistrar(engine=database_engine)
-
-    with pytest.raises(ComponentVersionError) as caught:
-        registrar.register_component_version(
-            component_version_input=_component_input(
-                deployment_id=UUID("30000000-0000-0000-0000-000000000099"),
-                component=PipelineComponent.INGESTER,
-                version="ingester-v1",
-            )
-        )
-
-    assert isinstance(caught.value.__cause__, IntegrityError)
-    assert getattr(caught.value.__cause__.orig, "sqlstate", None) == "23503"
-    assert _component_count(engine=database_engine) == 0
 
 
 def test_real_post_insert_failure_rolls_back_then_same_input_succeeds(
@@ -374,7 +329,6 @@ def _component_input(
     *,
     component: PipelineComponent,
     version: str,
-    deployment_id: UUID = _DEPLOYMENT_ID,
     model_name: str | None = None,
     prompt_hash: str | None = None,
     embedding_dim: int | None = None,
@@ -383,7 +337,6 @@ def _component_input(
 ) -> RegisterComponentVersionInput:
     """Build one complete explicit component-version input for integration proofs."""
     return RegisterComponentVersionInput(
-        deployment_id=deployment_id,
         component=component,
         version=version,
         model_name=model_name,
@@ -396,21 +349,10 @@ def _component_input(
 
 def _bootstrapped_registrar(*, database_engine: Engine) -> ComponentVersionRegistrar:
     """Bootstrap the accepted deployment fixture and return the bound registrar."""
-    _bootstrap_deployment(
-        database_engine=database_engine,
-        deployment_id=_DEPLOYMENT_ID,
-        slug="personal-primary",
-    )
-    return ComponentVersionRegistrar(engine=database_engine)
-
-
-def _bootstrap_deployment(
-    *, database_engine: Engine, deployment_id: UUID, slug: str
-) -> None:
-    """Create a deployment only through the accepted L07 library operation."""
+    slug = "personal-primary"
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
-            deployment_id=deployment_id,
+            deployment_id=_DEPLOYMENT_ID,
             slug=slug,
             name=f"Deployment {slug}",
             description=None,
@@ -421,6 +363,7 @@ def _bootstrap_deployment(
             knowledge_repo_uri=None,
         )
     )
+    return ComponentVersionRegistrar(engine=database_engine)
 
 
 def _state_hash(*, engine: Engine) -> str:
@@ -432,18 +375,17 @@ def _state_hash(*, engine: Engine) -> str:
                 query="SELECT * FROM deployments ORDER BY deployment_id",
             ),
             "entity_types": _rows(
-                connection=connection,
-                query="SELECT * FROM entity_types ORDER BY deployment_id, type",
+                connection=connection, query="SELECT * FROM entity_types ORDER BY type"
             ),
             "predicates": _rows(
                 connection=connection,
-                query="SELECT * FROM predicates ORDER BY deployment_id, predicate",
+                query="SELECT * FROM predicates ORDER BY predicate",
             ),
             "pipeline_component_versions": _rows(
                 connection=connection,
                 query=(
                     "SELECT * FROM pipeline_component_versions "
-                    "ORDER BY deployment_id, component, version"
+                    "ORDER BY component, version"
                 ),
             ),
         }

@@ -420,7 +420,6 @@ class EmbedChunksHandler:
                 rows=tuple(
                     P1ChunkRow(
                         chunk_id=chunk.chunk_id,
-                        deployment_id=work.deployment_id,
                         doc_id=chunk.doc_id,
                         version_id=chunk.version_id,
                         section_role=chunk.section_role,
@@ -466,7 +465,6 @@ class EmbedChunksHandler:
         active_ids = tuple(str(chunk.chunk_id) for chunk, _ in active)
         if active_ids and hasattr(self._chunk_index, "match_chunk_embeddings"):
             matched = self._chunk_index.match_chunk_embeddings(
-                deployment_id=str(work.deployment_id),
                 chunk_ids=active_ids,
                 policy_generation=policy_generation,
                 embedder_generation=embedder_generation,
@@ -506,7 +504,6 @@ class EmbedChunksHandler:
         )
         if recovered_pairs:
             self._commit_batch(
-                work=work,
                 source=source,
                 chunk_count=len(chunks),
                 batch=recovered_pairs,
@@ -681,7 +678,6 @@ class EmbedChunksHandler:
         for (chunk, _rendered), vector in zip(batch, response.vectors, strict=True):
             vectors[chunk.chunk_id] = vector
         self._commit_batch(
-            work=work,
             source=source,
             chunk_count=chunk_count,
             batch=batch,
@@ -693,7 +689,6 @@ class EmbedChunksHandler:
     def _commit_batch(
         self,
         *,
-        work: ClaimedWork,
         source: ChunkSource,
         chunk_count: int,
         batch: tuple[tuple[ChunkForEmbedding, EmbeddingInputRender], ...]
@@ -713,7 +708,6 @@ class EmbedChunksHandler:
             p1_rows.append(
                 P1ChunkRow(
                     chunk_id=chunk.chunk_id,
-                    deployment_id=work.deployment_id,
                     doc_id=chunk.doc_id,
                     version_id=chunk.version_id,
                     section_role=chunk.section_role,
@@ -936,7 +930,6 @@ def _chunk_record(
     )
     return ChunkRecord(
         chunk_id=uuid4(),
-        deployment_id=source.deployment_id,
         doc_id=source.doc_id,
         version_id=source.version_id,
         representation_id=source.representation_id,
@@ -1057,7 +1050,6 @@ def _embed_follow_up(*, work: ClaimedWork, source: ChunkSource) -> HandlerOutcom
     return HandlerOutcome(
         follow_up=(
             EnqueueWork(
-                deployment_id=work.deployment_id,
                 target_kind=work.target_kind,
                 target_id=work.target_id,
                 stage=PipelineStage.EMBED_CHUNK,
@@ -1090,9 +1082,7 @@ def _extract_follow_up(
     from rememberstack.workers.base import EmptyObsFlushComplete
     from rememberstack.workers.e3 import E3_NORMALIZER_VERSION
 
-    boundary = ClaimsBoundary(
-        deployment_id=work.deployment_id, version_id=source.version_id, lane=work.lane
-    )
+    boundary = ClaimsBoundary(version_id=source.version_id, lane=work.lane)
     if not chunks:
         # D90: no claims ⇒ durable empty_complete + supersession + embed_claim.
         # Never insert a document_version adjudicate_observations row at the
@@ -1101,7 +1091,6 @@ def _extract_follow_up(
             follow_up=(),
             claims_boundary=boundary,
             empty_obs_flush=EmptyObsFlushComplete(
-                deployment_id=work.deployment_id,
                 version_id=source.version_id,
                 representation_id=source.representation_id,
                 doc_id=source.doc_id,
@@ -1116,7 +1105,6 @@ def _extract_follow_up(
         claims_boundary=boundary,
         follow_up=tuple(
             EnqueueWork(
-                deployment_id=work.deployment_id,
                 target_kind=ProcessingTarget.CHUNK,
                 target_id=chunk.chunk_id,
                 stage=PipelineStage.EXTRACT_CLAIMS,

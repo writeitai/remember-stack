@@ -65,7 +65,7 @@ CORRECT_FACTS_CURRENT_SQL: Final = """\
 SELECT f.*, e.claim_id, e.stance, e.source_handle
 FROM facts_current AS f
 JOIN fact_claim_evidence_live AS e
-  USING (deployment_id, fact_kind, fact_id)
+  USING (fact_kind, fact_id)
 ORDER BY f.fact_kind, f.fact_id, e.stance, e.claim_id;\
 """
 
@@ -82,12 +82,11 @@ SELECT f.fact_kind, f.fact_id, f.predicate,
        d.doc_id
 FROM facts_current AS f
 JOIN fact_claim_evidence_live AS e
-  USING (deployment_id, fact_kind, fact_id)
+  USING (fact_kind, fact_id)
 JOIN claims_live AS c
-  USING (deployment_id, claim_id)
+  USING (claim_id)
 JOIN documents_live AS d
-  ON d.deployment_id = c.deployment_id
- AND d.doc_id = c.doc_id
+  ON d.doc_id = c.doc_id
 WHERE f.fact_id = $1::uuid
 ORDER BY e.stance, c.asserted_at DESC, d.doc_id, c.claim_id;\
 """
@@ -95,20 +94,20 @@ ORDER BY e.stance, c.asserted_at DESC, d.doc_id, c.claim_id;\
 #: Bound two-layer divergence: newest current testimony contradicts the fact.
 LATEST_CONTRADICTING_TESTIMONY_SQL: Final = """\
 WITH ranked_testimony AS (
-  SELECT e.deployment_id, e.fact_kind, e.fact_id,
+  SELECT e.fact_kind, e.fact_id,
          e.claim_id, e.stance, c.claim_text, c.asserted_at,
          row_number() OVER (
-           PARTITION BY e.deployment_id, e.fact_kind, e.fact_id
+           PARTITION BY e.fact_kind, e.fact_id
            ORDER BY c.asserted_at DESC NULLS LAST, c.claim_id
          ) AS testimony_rank
   FROM fact_claim_evidence_live AS e
   JOIN claims_live AS c
-    USING (deployment_id, claim_id)
+    USING (claim_id)
 )
 SELECT f.*, r.claim_id, r.claim_text, r.asserted_at, r.stance
 FROM facts_current AS f
 JOIN ranked_testimony AS r
-  USING (deployment_id, fact_kind, fact_id)
+  USING (fact_kind, fact_id)
 WHERE r.testimony_rank = 1
   AND r.stance = 'contradicts';\
 """
@@ -116,14 +115,14 @@ WHERE r.testimony_rank = 1
 LIVE_GRAPH_NEIGHBORHOOD_SQL: Final = """\
 SELECT g.hops, g.relation_ids, g.node_ids,
        g.examined_edges, g.returned_paths
-FROM graph_neighborhood($1::uuid, $2::uuid, 2) AS g
+FROM graph_neighborhood($1::uuid, 2) AS g
 ORDER BY g.hops, g.relation_ids;\
 """
 
 LIVE_GRAPH_PATH_SQL: Final = """\
 SELECT g.hops, g.relation_ids, g.node_ids,
        g.examined_edges, g.returned_paths
-FROM graph_path($1::uuid, $2::uuid, $3::uuid, 6) AS g
+FROM graph_path($1::uuid, $2::uuid, 6) AS g
 ORDER BY g.hops, g.relation_ids;\
 """
 

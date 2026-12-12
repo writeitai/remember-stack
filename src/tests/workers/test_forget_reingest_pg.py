@@ -56,6 +56,7 @@ from rememberstack.workers import SyncCycleRunner
 from rememberstack.workers import SyncSettings
 from rememberstack.workers import UploadIngestor
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.discards import defer_discards
 from tests.discards import discard_items
 from tests.discards import run_discards
@@ -164,7 +165,7 @@ class _Rig:
                 }
             if all(
                 record.status is ForgetStatus.COMPLETE
-                for record in self.catalog.records(deployment_id=_DEPLOYMENT_ID)
+                for record in self.catalog.records()
             ):
                 return
         raise AssertionError("a forget never completed")
@@ -225,7 +226,7 @@ class _Rig:
 def rig(database_engine: Engine, tmp_path: Path) -> _Rig:
     """A fresh deployment per proof."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -287,9 +288,7 @@ def test_a_forgotten_lineage_comes_back_only_deliberately_and_only_once_erased(
     assert rig.originals(old) == []
     rig.restore(old_backup)
     assert rig.originals(old) == sorted(old_backup)
-    assert rig.profile.forget()._service.reapply(  # noqa: SLF001
-        deployment_id=_DEPLOYMENT_ID
-    ) == (first,)
+    assert rig.profile.forget()._service.reapply() == (first,)  # noqa: SLF001
     rig.settle()
     assert rig.originals(readded.doc_id) == kept
     assert rig.rows(readded.doc_id) == 2
@@ -313,7 +312,7 @@ def test_a_forgotten_lineage_comes_back_only_deliberately_and_only_once_erased(
     kept = rig.originals(third.doc_id)
     rig.restore(old_backup)
     rig.restore(readded_backup)
-    rig.profile.forget()._service.reapply(deployment_id=_DEPLOYMENT_ID)  # noqa: SLF001
+    rig.profile.forget()._service.reapply()  # noqa: SLF001
     rig.settle()
     assert rig.originals(old) == [] and rig.originals(readded.doc_id) == []
     assert rig.originals(third.doc_id) == kept and rig.rows(third.doc_id) == 2
@@ -537,10 +536,7 @@ def test_a_refused_byte_ingest_leaves_no_forgotten_bytes(
     ]
     defer_discards(engine=rig.engine)
     rig.settle()
-    assert (
-        rig.catalog.record(deployment_id=_DEPLOYMENT_ID, forget_id=forget_id).status
-        is ForgetStatus.COMPLETE
-    )
+    assert rig.catalog.record(forget_id=forget_id).status is ForgetStatus.COMPLETE
     with pytest.raises(FileNotFoundError):
         rig.raw.read_bytes(key=written_key)
     # The finished item keeps no key (no forgotten ID or file extension).
@@ -641,9 +637,7 @@ def _dead_letter_discard(
     with monkeypatch.context() as patch:
         patch.setattr(rig.raw, "purge_objects", denied)
         for _ in range(4):
-            outcomes += run_discards(
-                engine=rig.engine, raw_store=rig.raw, deployment_id=_DEPLOYMENT_ID
-            )
+            outcomes += run_discards(engine=rig.engine, raw_store=rig.raw)
             wake_discards(engine=rig.engine)
     # Retried twice, dead-lettered on the third attempt, never claimed again.
     assert outcomes == [
@@ -701,9 +695,9 @@ def test_a_re_recorded_key_supersedes_its_dead_lettered_discard(
         ("pending", "", abandoned.root),
     ]
     # Once the store allows the delete, the replacement item finishes it.
-    assert run_discards(
-        engine=rig.engine, raw_store=rig.raw, deployment_id=_DEPLOYMENT_ID
-    ) == [RunResultOutcome.SUCCEEDED]
+    assert run_discards(engine=rig.engine, raw_store=rig.raw) == [
+        RunResultOutcome.SUCCEEDED
+    ]
     with pytest.raises(FileNotFoundError):
         rig.raw.read_bytes(key=abandoned)
     assert discard_items(engine=rig.engine) == [("succeeded", "", None)] * 3

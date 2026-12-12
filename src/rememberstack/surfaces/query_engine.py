@@ -392,10 +392,7 @@ def _requires_layer[**P](
         @wraps(method)
         def wrapped(*args: P.args, **kwargs: P.kwargs) -> Envelope:
             engine = cast("QueryEngine", args[0])
-            admission = engine.layer_admission(
-                deployment_id=cast(UUID, kwargs["deployment_id"]),
-                channels=frozenset({layer}),
-            )
+            admission = engine.layer_admission(channels=frozenset({layer}))
             return disclose_layers(
                 envelope=method(*args, **kwargs), admission=admission
             )
@@ -688,23 +685,16 @@ class QueryEngine:
             yield connection
 
     def _resolve_documents(
-        self, *, deployment_id: UUID, documents: DocumentSearchFilters | None
+        self, *, documents: DocumentSearchFilters | None
     ) -> DocumentSearchFilters | None:
         """Resolve the filter's D156 tags to ids, refusing unknown tags first."""
         if documents is None or documents.tags is None:
             return documents
         with self._read() as connection:
-            return resolve_filter_tags_on(
-                connection=connection, deployment_id=deployment_id, filters=documents
-            )
+            return resolve_filter_tags_on(connection=connection, filters=documents)
 
     def _empty_explanation(
-        self,
-        *,
-        deployment_id: UUID,
-        documents: DocumentSearchFilters | None,
-        empty: bool,
-        unfiltered: str,
+        self, *, documents: DocumentSearchFilters | None, empty: bool, unfiltered: str
     ) -> str:
         """The ``known_empty`` explanation of a completed read (D156 §4.5).
 
@@ -718,9 +708,7 @@ class QueryEngine:
             filters=documents, prefix="documents_"
         )
         with self._read() as connection:
-            matched = connection.execute(
-                text(statement), {"deployment_id": deployment_id, **parameters}
-            ).scalar_one()
+            matched = connection.execute(text(statement), {**parameters}).scalar_one()
         if matched:
             return (
                 f"{unfiltered}: live documents match the documents filter,"
@@ -731,7 +719,6 @@ class QueryEngine:
     def _touched_pending(
         self,
         *,
-        deployment_id: UUID,
         scope: TextScope,
         query: str,
         documents: DocumentSearchFilters | None,
@@ -776,7 +763,6 @@ class QueryEngine:
                 connection.execute(
                     _PENDING_IN_FORCE,
                     {
-                        "deployment_id": deployment_id,
                         "limit": SCOPE_PENDING_PROBE_LINEAGES + 1,
                         "pending_doc_ids": [str(item) for item in documents.doc_ids]
                         if documents is not None and documents.doc_ids
@@ -792,7 +778,6 @@ class QueryEngine:
         testimony = getattr(index, "nominate_testimony_scored", None)
         if entity_ids and callable(testimony):
             touched_by_testimony = self._touched_by_testimony(
-                deployment_id=deployment_id,
                 scope=scope,
                 query=query,
                 probes=probes,
@@ -816,7 +801,6 @@ class QueryEngine:
             if not callable(method):
                 continue
             arguments: dict[str, Any] = {
-                "deployment_id": str(deployment_id),
                 "k": k,
                 "entity_ids": tuple(str(entity) for entity in entity_ids),
             }
@@ -833,7 +817,6 @@ class QueryEngine:
                         if grain == "claim"
                         else SurfaceCallSite.SEARCH_CHUNKS
                     ),
-                    deployment_id=deployment_id,
                 )
             else:
                 arguments["query"] = query
@@ -862,7 +845,7 @@ class QueryEngine:
             with self._read() as connection:
                 for doc_id in connection.execute(
                     _PENDING_CLAIM_DOCS if grain == "claim" else _PENDING_ITEM_DOCS,
-                    {"deployment_id": deployment_id, "ids": hits},
+                    {"ids": hits},
                 ).scalars():
                     touched[doc_id] = None
         return _Touched(touched, complete=complete)
@@ -870,7 +853,6 @@ class QueryEngine:
     def _touched_by_testimony(
         self,
         *,
-        deployment_id: UUID,
         scope: TextScope,
         query: str,
         probes: tuple[
@@ -896,7 +878,6 @@ class QueryEngine:
         complete = True
         for grain, channel, k in probes:
             arguments: dict[str, Any] = {
-                "deployment_id": str(deployment_id),
                 "grain": grain,
                 "channel": channel,
                 "k": k,
@@ -914,7 +895,6 @@ class QueryEngine:
                         if grain == "claim"
                         else SurfaceCallSite.CLAIMS_AND_SOURCES_CHUNKS
                     ),
-                    deployment_id=deployment_id,
                 )
             else:
                 arguments["query"] = query
@@ -926,7 +906,7 @@ class QueryEngine:
             with self._read() as connection:
                 for doc_id in connection.execute(
                     _PENDING_CLAIM_DOCS if grain == "claim" else _PENDING_ITEM_DOCS,
-                    {"deployment_id": deployment_id, "ids": hits},
+                    {"ids": hits},
                 ).scalars():
                     if doc_id in candidates:
                         touched[doc_id] = None
@@ -935,7 +915,6 @@ class QueryEngine:
     def _scoped_freshness(
         self,
         *,
-        deployment_id: UUID,
         scope: TextScope,
         doc_ids: Sequence[UUID],
         pending_complete: bool = True,
@@ -950,7 +929,6 @@ class QueryEngine:
         with self._read() as connection:
             pending = _scope_pending(
                 connection=connection,
-                deployment_id=deployment_id,
                 scope=scope,
                 doc_ids=doc_ids,
                 complete=pending_complete,
@@ -960,7 +938,6 @@ class QueryEngine:
     def layer_admission(
         self,
         *,
-        deployment_id: UUID,
         channels: frozenset[ProcessingLayer],
         requested: frozenset[ProcessingLayer] | None = None,
         mandatory: frozenset[ProcessingLayer] = frozenset(),
@@ -973,7 +950,6 @@ class QueryEngine:
         with self._read() as connection:
             return admit_layers_on(
                 connection=connection,
-                deployment_id=deployment_id,
                 channels=channels,
                 requested=requested,
                 mandatory=mandatory,
@@ -982,11 +958,7 @@ class QueryEngine:
     @_with_surface(SurfaceCostKind.LOOKUP)
     @_requires_layer(ProcessingLayer.FACTS)
     def resolve(
-        self,
-        *,
-        deployment_id: UUID,
-        name: str,
-        context_entity_ids: tuple[UUID, ...] = (),
+        self, *, name: str, context_entity_ids: tuple[UUID, ...] = ()
     ) -> Envelope:
         """Resolve a name to ranked current entities over T0–T3, never T4.
 
@@ -1015,10 +987,7 @@ class QueryEngine:
         try:
             with self._operation(evaluated_at=None):
                 return self._resolve_in_operation(
-                    deployment_id=deployment_id,
-                    name=name,
-                    lemma=lemma,
-                    context_entity_ids=context_entity_ids,
+                    name=name, lemma=lemma, context_entity_ids=context_entity_ids
                 )
         except (DBAPIError, SQLAlchemyTimeoutError, TimeoutError) as error:
             if not _deadline_expired(error):
@@ -1027,23 +996,14 @@ class QueryEngine:
             return _operation_deadline_boundary(grain=Grain.FACT)
 
     def _resolve_in_operation(
-        self,
-        *,
-        deployment_id: UUID,
-        name: str,
-        lemma: str,
-        context_entity_ids: tuple[UUID, ...],
+        self, *, name: str, lemma: str, context_entity_ids: tuple[UUID, ...]
     ) -> Envelope:
         """The tiers of ``resolve`` inside its operation context."""
         stop_reason: str | None = None
         with self._read() as connection:
-            hits, truncated = _string_resolve_hits(
-                connection=connection, deployment_id=deployment_id, lemma=lemma
-            )
+            hits, truncated = _string_resolve_hits(connection=connection, lemma=lemma)
         if not hits:
-            embedding = self._embedding_resolve_hits(
-                deployment_id=deployment_id, name=name
-            )
+            embedding = self._embedding_resolve_hits(name=name)
             if isinstance(embedding, Envelope):
                 return embedding
             hits, truncated, stop_reason = embedding
@@ -1052,7 +1012,6 @@ class QueryEngine:
             with self._read() as connection:
                 context_hits = _context_hit_counts(
                     connection=connection,
-                    deployment_id=deployment_id,
                     candidate_ids=tuple(hit.entity_id for hit in hits),
                     context_entity_ids=context_entity_ids,
                 )
@@ -1092,25 +1051,18 @@ class QueryEngine:
             truncation=truncation,
         )
 
-    def documents_about(
-        self, *, deployment_id: UUID, entity: str, k: int = 20
-    ) -> Envelope:
+    def documents_about(self, *, entity: str, k: int = 20) -> Envelope:
         """List live ingested documents carrying a resolved mention of an entity."""
         _validate_batch_b_k(k=k)
         entity_id, resolution = self._resolve_context_entity(
-            deployment_id=deployment_id, entity=entity, grain=Grain.EVIDENCE
+            entity=entity, grain=Grain.EVIDENCE
         )
         if resolution is not None:
             return resolution
         with self._engine.connect() as connection:
             rows = (
                 connection.execute(
-                    _DOCUMENTS_ABOUT,
-                    {
-                        "deployment_id": deployment_id,
-                        "entity_id": entity_id,
-                        "limit": k,
-                    },
+                    _DOCUMENTS_ABOUT, {"entity_id": entity_id, "limit": k}
                 )
                 .mappings()
                 .all()
@@ -1147,12 +1099,12 @@ class QueryEngine:
 
     @_with_surface(SurfaceCostKind.LIBRARY)
     def claims_about(
-        self, *, deployment_id: UUID, entity: str, query: str | None = None, k: int = 20
+        self, *, entity: str, query: str | None = None, k: int = 20
     ) -> Envelope:
         """Return current testimony from chunks mentioning one resolved entity."""
         _validate_batch_b_k(k=k)
         entity_id, resolution = self._resolve_context_entity(
-            deployment_id=deployment_id, entity=entity, grain=Grain.EVIDENCE
+            entity=entity, grain=Grain.EVIDENCE
         )
         if resolution is not None:
             return resolution
@@ -1161,11 +1113,7 @@ class QueryEngine:
             rows = (
                 connection.execute(
                     _CLAIMS_ABOUT_CANDIDATES,
-                    {
-                        "deployment_id": deployment_id,
-                        "entity_id": entity_id,
-                        "candidate_limit": candidate_limit,
-                    },
+                    {"entity_id": entity_id, "candidate_limit": candidate_limit},
                 )
                 .mappings()
                 .all()
@@ -1173,15 +1121,12 @@ class QueryEngine:
         candidate_ids = tuple(row["claim_id"] for row in rows)
         total = int(rows[0]["total_count"]) if rows else 0
         ordered_ids, ranking = self._rank_bounded_claims(
-            deployment_id=deployment_id,
             claim_ids=candidate_ids,
             query=query,
             k=k,
             call_site=SurfaceCallSite.CLAIMS_ABOUT,
         )
-        evidence, dropped, _coverage = self._confirm_claims(
-            deployment_id=deployment_id, claim_ids=ordered_ids
-        )
+        evidence, dropped, _coverage = self._confirm_claims(claim_ids=ordered_ids)
         confirmed = {record.claim_id for record in evidence}
         return _envelope(
             grain=Grain.EVIDENCE,
@@ -1201,13 +1146,7 @@ class QueryEngine:
 
     @_with_surface(SurfaceCostKind.LIBRARY)
     def claims_as_of(
-        self,
-        *,
-        deployment_id: UUID,
-        from_: datetime,
-        to: datetime,
-        query: str | None = None,
-        k: int = 20,
+        self, *, from_: datetime, to: datetime, query: str | None = None, k: int = 20
     ) -> Envelope:
         """Return historical testimony whose source-valid interval intersects a window."""
         _validate_batch_b_k(k=k)
@@ -1224,7 +1163,6 @@ class QueryEngine:
                 connection.execute(
                     _CLAIMS_AS_OF_CANDIDATES,
                     {
-                        "deployment_id": deployment_id,
                         "from": window.start,
                         "to_exclusive": window.end,
                         "candidate_limit": candidate_limit,
@@ -1234,21 +1172,18 @@ class QueryEngine:
                 .all()
             )
             excluded_unstamped = int(
-                connection.execute(
-                    _UNSTAMPED_CLAIM_COUNT, {"deployment_id": deployment_id}
-                ).scalar_one()
+                connection.execute(_UNSTAMPED_CLAIM_COUNT).scalar_one()
             )
         candidate_ids = tuple(row["claim_id"] for row in rows)
         total = int(rows[0]["total_count"]) if rows else 0
         ordered_ids, ranking = self._rank_bounded_claims(
-            deployment_id=deployment_id,
             claim_ids=candidate_ids,
             query=query,
             k=k,
             call_site=SurfaceCallSite.CLAIMS_AS_OF,
         )
         evidence, dropped, _coverage = self._confirm_claims(
-            deployment_id=deployment_id, claim_ids=ordered_ids, current_only=False
+            claim_ids=ordered_ids, current_only=False
         )
         confirmed = {record.claim_id for record in evidence}
         return _envelope(
@@ -1268,21 +1203,14 @@ class QueryEngine:
             ),
         )
 
-    def chunk_neighbors(
-        self, *, deployment_id: UUID, chunk_id: UUID, radius: int = 1
-    ) -> Envelope:
+    def chunk_neighbors(self, *, chunk_id: UUID, radius: int = 1) -> Envelope:
         """Read a current source chunk and its section-order neighbors."""
         if not 1 <= radius <= 2:
             raise ValueError("chunk neighbor radius must be between 1 and 2")
         with self._engine.connect() as connection:
             rows = (
                 connection.execute(
-                    _CHUNK_NEIGHBORS,
-                    {
-                        "deployment_id": deployment_id,
-                        "chunk_id": chunk_id,
-                        "radius": radius,
-                    },
+                    _CHUNK_NEIGHBORS, {"chunk_id": chunk_id, "radius": radius}
                 )
                 .mappings()
                 .all()
@@ -1300,9 +1228,7 @@ class QueryEngine:
                     workaround="search live source chunks again and use a returned chunk_id",
                 ),
             )
-        chunks, dropped, _coverage = self._confirm_chunks(
-            deployment_id=deployment_id, chunk_ids=candidate_ids
-        )
+        chunks, dropped, _coverage = self._confirm_chunks(chunk_ids=candidate_ids)
         requested = radius * 2 + 1
         edge_truncated = len(candidate_ids) < requested
         return _envelope(
@@ -1330,7 +1256,6 @@ class QueryEngine:
     def facts_context(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         entity_ids: tuple[UUID, ...] = (),
         k: int = DEFAULT_CONTEXT_K,
@@ -1361,7 +1286,6 @@ class QueryEngine:
         try:
             with self._operation(evaluated_at=evaluated_at) as evaluation:
                 return self._facts_context_in_operation(
-                    deployment_id=deployment_id,
                     query=query,
                     entity_ids=entity_ids,
                     k=k,
@@ -1395,7 +1319,6 @@ class QueryEngine:
     def _facts_context_in_operation(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         entity_ids: tuple[UUID, ...] = (),
         k: int = DEFAULT_CONTEXT_K,
@@ -1412,8 +1335,7 @@ class QueryEngine:
         """The facts_context body inside its operation context."""
         _validate_facts_context_bounds(k=k, evidence_per_fact=evidence_per_fact)
         documents = self._resolve_documents(
-            deployment_id=deployment_id,
-            documents=None if documents is None or is_empty(documents) else documents,
+            documents=None if documents is None or is_empty(documents) else documents
         )
         candidate_k = ContextRetrievalBudget(
             k=k, candidate_k=candidate_k
@@ -1454,9 +1376,7 @@ class QueryEngine:
                     connection=connection, deadline=database_deadline
                 )
                 if not _context_entities_are_current(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    entity_ids=required_entity_ids,
+                    connection=connection, entity_ids=required_entity_ids
                 ):
                     return _unknown_context_entity(
                         grain=Grain.FACT,
@@ -1466,7 +1386,6 @@ class QueryEngine:
                         ),
                     )
         nominated = self._nominate_facts_context(
-            deployment_id=deployment_id,
             query=query,
             entity_ids=entity_ids,
             ranking_entity_ids=required_entity_ids,
@@ -1495,9 +1414,7 @@ class QueryEngine:
                     connection=connection, deadline=database_deadline
                 )
                 current_scope_ids = _current_context_entity_ids(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    entity_ids=entity_ids,
+                    connection=connection, entity_ids=entity_ids
                 )
                 if not set(required_entity_ids).issubset(current_scope_ids):
                     return _unknown_context_entity(
@@ -1523,7 +1440,6 @@ class QueryEngine:
             for batch in batched(candidate_keys, confirmation_batch_size):
                 batch_rows = _confirm_facts_context(
                     connection=connection,
-                    deployment_id=deployment_id,
                     candidate_keys=tuple(batch),
                     time=selected_time,
                     evaluated_at=evaluation,
@@ -1544,7 +1460,6 @@ class QueryEngine:
             evidence_rows = (
                 _facts_context_evidence(
                     connection=connection,
-                    deployment_id=deployment_id,
                     fact_rows=fact_rows,
                     evidence_per_fact=evidence_per_fact,
                     deadline=database_deadline,
@@ -1570,7 +1485,6 @@ class QueryEngine:
                     occurrences.update(
                         _selected_occurrences(
                             connection=connection,
-                            deployment_id=deployment_id,
                             claim_ids=periodised_claims,
                             scope=gate_scope,
                             documents=documents if matching else None,
@@ -1588,7 +1502,6 @@ class QueryEngine:
                 evidence_by_fact_stance.setdefault(key, []).append(row)
             confirmed_facts = self._enrich_facts_context_facts(
                 connection=connection,
-                deployment_id=deployment_id,
                 rows=fact_rows,
                 time=selected_time,
                 evaluated_at=evaluation,
@@ -1678,7 +1591,6 @@ class QueryEngine:
         nomination_account = search_account(nominated)
         nomination_stopped = not nomination_account.termination.complete
         explanation = self._empty_explanation(
-            deployment_id=deployment_id,
             documents=documents,
             empty=not facts and not nomination_stopped,
             unfiltered=f"no adjudicated facts match {query!r}",
@@ -1730,7 +1642,6 @@ class QueryEngine:
     def default_facts_context(
         self,
         *,
-        deployment_id: UUID,
         graph_queries: "GraphQueries | None",
         query: str,
         entity_ids: tuple[UUID, ...] = (),
@@ -1747,9 +1658,7 @@ class QueryEngine:
     ) -> Envelope:
         """D97's facts context; evidence of an archived document is marked (D159)."""
         return self.mark_archived(
-            deployment_id=deployment_id,
             envelope=self._default_facts_context(
-                deployment_id=deployment_id,
                 graph_queries=graph_queries,
                 query=query,
                 entity_ids=entity_ids,
@@ -1763,13 +1672,12 @@ class QueryEngine:
                 documents=documents,
                 _database_deadline=_database_deadline,
                 _snapshot_connection=_snapshot_connection,
-            ),
+            )
         )
 
     def _default_facts_context(
         self,
         *,
-        deployment_id: UUID,
         graph_queries: "GraphQueries | None",
         query: str,
         entity_ids: tuple[UUID, ...] = (),
@@ -1807,8 +1715,7 @@ class QueryEngine:
         anchors = _validate_context_entity_ids(entity_ids=entity_ids)
         _validate_default_facts_context_anchor_count(anchors=anchors)
         documents = self._resolve_documents(
-            deployment_id=deployment_id,
-            documents=None if documents is None or is_empty(documents) else documents,
+            documents=None if documents is None or is_empty(documents) else documents
         )
         evaluation = evaluated_at or datetime.now(UTC)
         selected_time = time or CurrentFactTime()
@@ -1831,7 +1738,6 @@ class QueryEngine:
             """Run fact confirmation inside the shared operation deadline."""
             try:
                 return self.facts_context(
-                    deployment_id=deployment_id,
                     query=query,
                     entity_ids=scoped_entity_ids,
                     k=k,
@@ -1879,9 +1785,7 @@ class QueryEngine:
                     connection=connection, deadline=database_deadline
                 )
                 if not _context_entities_are_current(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    entity_ids=anchors,
+                    connection=connection, entity_ids=anchors
                 ):
                     return _unknown_context_entity(
                         grain=Grain.FACT,
@@ -1991,9 +1895,7 @@ class QueryEngine:
                     connection=connection, deadline=database_deadline
                 )
                 current_neighbor_ids = _current_context_entity_ids(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    entity_ids=tuple(neighbors),
+                    connection=connection, entity_ids=tuple(neighbors)
                 )
         except (DBAPIError, SQLAlchemyTimeoutError, TimeoutError) as error:
             _report_query_read_failure(error=error)
@@ -2082,7 +1984,6 @@ class QueryEngine:
     def claims_and_sources_context(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         entity_ids: tuple[UUID, ...] = (),
         k: int = DEFAULT_CONTEXT_K,
@@ -2094,9 +1995,7 @@ class QueryEngine:
     ) -> Envelope:
         """Claims and passages; an archived document's are marked (D159)."""
         return self.mark_archived(
-            deployment_id=deployment_id,
             envelope=self._claims_and_sources_context(
-                deployment_id=deployment_id,
                 query=query,
                 entity_ids=entity_ids,
                 k=k,
@@ -2105,13 +2004,12 @@ class QueryEngine:
                 time=time,
                 layers=layers,
                 documents=documents,
-            ),
+            )
         )
 
     def _claims_and_sources_context(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         entity_ids: tuple[UUID, ...] = (),
         k: int = DEFAULT_CONTEXT_K,
@@ -2137,14 +2035,12 @@ class QueryEngine:
         entity_ids = _validate_context_entity_ids(entity_ids=entity_ids)
         documents = None if documents is None or is_empty(documents) else documents
         admission = self.layer_admission(
-            deployment_id=deployment_id,
             channels=_EVIDENCE_LAYERS,
             requested=layers,
             mandatory=_FACTS_ONLY if entity_ids else frozenset(),
         )
         return disclose_layers(
             envelope=self._claims_and_sources_context_admitted(
-                deployment_id=deployment_id,
                 query=query,
                 entity_ids=entity_ids,
                 k=k,
@@ -2160,7 +2056,6 @@ class QueryEngine:
     def _claims_and_sources_context_admitted(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         entity_ids: tuple[UUID, ...],
         k: int,
@@ -2176,16 +2071,12 @@ class QueryEngine:
         # deadline and authority instant.
         try:
             with self._operation(evaluated_at=evaluated_at) as evaluation:
-                documents = self._resolve_documents(
-                    deployment_id=deployment_id, documents=documents
-                )
+                documents = self._resolve_documents(documents=documents)
                 scope = TextScope.of(time=time, evaluated_at=evaluation)
                 if entity_ids:
                     with self._read() as connection:
                         if not _context_entities_are_current(
-                            connection=connection,
-                            deployment_id=deployment_id,
-                            entity_ids=entity_ids,
+                            connection=connection, entity_ids=entity_ids
                         ):
                             return _unknown_context_entity(
                                 grain=Grain.EVIDENCE,
@@ -2193,7 +2084,6 @@ class QueryEngine:
                                 temporal_scope=_text_temporal_scope(scope=scope),
                             )
                 return self._claims_and_sources_context_in_snapshot(
-                    deployment_id=deployment_id,
                     query=query,
                     k=k,
                     candidate_k=candidate_k,
@@ -2215,7 +2105,6 @@ class QueryEngine:
     def _claims_and_sources_context_in_snapshot(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int,
         candidate_k: int,
@@ -2235,7 +2124,6 @@ class QueryEngine:
         says whether any live document matched the filter (D156 §4.5).
         """
         answer = self._claims_and_sources_context_retrieval(
-            deployment_id=deployment_id,
             query=query,
             k=k,
             candidate_k=candidate_k,
@@ -2260,7 +2148,6 @@ class QueryEngine:
             ),
         )
         touched = self._touched_pending(
-            deployment_id=deployment_id,
             scope=scope,
             query=query,
             documents=documents,
@@ -2268,7 +2155,6 @@ class QueryEngine:
             entity_ids=entity_ids,
         )
         scoped = self._scoped_freshness(
-            deployment_id=deployment_id,
             scope=scope,
             doc_ids=(
                 *(record.doc_id for record in answer.evidence),
@@ -2293,10 +2179,7 @@ class QueryEngine:
             update["negative"] = negative.model_copy(
                 update={
                     "explanation": self._empty_explanation(
-                        deployment_id=deployment_id,
-                        documents=documents,
-                        empty=True,
-                        unfiltered=negative.explanation,
+                        documents=documents, empty=True, unfiltered=negative.explanation
                     )
                 }
             )
@@ -2322,7 +2205,8 @@ class QueryEngine:
         instant. Without ``valid_at``, current means both clocks: still
         believed AND the valid-time window covers now. With ``valid_at``, the
         window test moves to that instant. An existing entity with no matching
-        facts is ``known_empty`` (S39).
+        facts is ``known_empty`` (S39). ``deployment_id`` names only the
+        deployment's belief guard the first page's watermark waits on.
         """
         if not 1 <= limit <= MAX_LOOKUP_BROWSE_LIMIT:
             raise ValueError(
@@ -2353,7 +2237,6 @@ class QueryEngine:
                             has_object=object_entity_id is not None,
                         ),
                         {
-                            "deployment_id": deployment_id,
                             "entity_ids": [scoped_entity_id]
                             if scoped_entity_id
                             else [],
@@ -2375,7 +2258,6 @@ class QueryEngine:
         has_more = len(rows) > limit
         rows = rows[:limit]
         facts = self._enrich_facts(
-            deployment_id=deployment_id,
             facts=tuple(_fact_result(row=row, kind="relation") for row in rows),
             kind="relation",
         )
@@ -2431,7 +2313,8 @@ class QueryEngine:
         With a property query the facts channel nominates by label similarity
         and the spine confirms live rows (D48); ranked top-``k`` always
         discloses ``truncation`` when more than ``k`` matched. ``cursor`` with
-        ``property_query`` is rejected.
+        ``property_query`` is rejected. ``deployment_id`` names only the
+        deployment's belief guard the first browse page's watermark waits on.
         """
         if property_query is not None and cursor is not None:
             raise ValueError(
@@ -2464,7 +2347,6 @@ class QueryEngine:
                         connection.execute(
                             _lookup_observations_sql(),
                             {
-                                "deployment_id": deployment_id,
                                 "entity_ids": [entity_id],
                                 "as_of": as_of,
                                 "evaluated_at": evaluated_at,
@@ -2498,13 +2380,10 @@ class QueryEngine:
             # known_empty describe this entity's matches, not the corpus.
             search_scored = getattr(self._search_index, "search_facts_scored", None)
             vector = self._embed(
-                query=property_query,
-                call_site=SurfaceCallSite.LOOKUP_OBSERVATIONS,
-                deployment_id=deployment_id,
+                query=property_query, call_site=SurfaceCallSite.LOOKUP_OBSERVATIONS
             )
             if search_scored is not None:
                 scored = search_scored(
-                    deployment_id=str(deployment_id),
                     vector=vector,
                     k=k + 1,
                     kind="observation",
@@ -2520,14 +2399,10 @@ class QueryEngine:
             else:
                 nominated = tuple(
                     self._search_index.search_facts(
-                        deployment_id=str(deployment_id),
-                        vector=vector,
-                        k=k + 1,
-                        kind="observation",
+                        vector=vector, k=k + 1, kind="observation"
                     )
                 )
             confirmed, dropped = self._confirm_observations(
-                deployment_id=deployment_id,
                 entity_id=entity_id,
                 observation_ids=tuple(UUID(item) for item in nominated),
                 as_of=as_of,
@@ -2535,7 +2410,6 @@ class QueryEngine:
             truncated = len(nominated) > k
             rows = confirmed[:k]
         facts = self._enrich_facts(
-            deployment_id=deployment_id,
             facts=tuple(_fact_result(row=row, kind="observation") for row in rows),
             kind="observation",
         )
@@ -2567,7 +2441,6 @@ class QueryEngine:
     def search_claims(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int = 10,
         channel: Literal["semantic", "bm25"] = "semantic",
@@ -2576,21 +2449,14 @@ class QueryEngine:
     ) -> Envelope:
         """Claim search; archived documents only on request, marked (D159)."""
         return self.mark_archived(
-            deployment_id=deployment_id,
             envelope=self._search_claims(
-                deployment_id=deployment_id,
-                query=query,
-                k=k,
-                channel=channel,
-                documents=documents,
-                time=time,
-            ),
+                query=query, k=k, channel=channel, documents=documents, time=time
+            )
         )
 
     def _search_claims(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int = 10,
         channel: Literal["semantic", "bm25"] = "semantic",
@@ -2617,12 +2483,9 @@ class QueryEngine:
         # for nomination, confirmation and the pending/freshness reads.
         try:
             with self._operation(evaluated_at=None) as evaluation:
-                documents = self._resolve_documents(
-                    deployment_id=deployment_id, documents=documents
-                )
+                documents = self._resolve_documents(documents=documents)
                 scope = TextScope.of(time=time, evaluated_at=evaluation)
                 nominated = self._nominate_claim_ids(
-                    deployment_id=deployment_id,
                     query=query,
                     k=k,
                     channel=channel,
@@ -2631,20 +2494,17 @@ class QueryEngine:
                     time=scope,
                 )
                 evidence, dropped, _coverage = self._confirm_claims(
-                    deployment_id=deployment_id,
                     claim_ids=tuple(UUID(item) for item in nominated),
                     documents=documents,
                     scope=scope,
                 )
                 touched = self._touched_pending(
-                    deployment_id=deployment_id,
                     scope=scope,
                     query=query,
                     documents=documents,
                     probes=(("claim", channel, k),),
                 )
                 freshness = self._scoped_freshness(
-                    deployment_id=deployment_id,
                     scope=scope,
                     doc_ids=(
                         *(record.doc_id for record in evidence),
@@ -2655,7 +2515,6 @@ class QueryEngine:
                 )
                 account = search_account(nominated)
                 explanation = self._empty_explanation(
-                    deployment_id=deployment_id,
                     documents=documents,
                     empty=not evidence and account.termination.complete,
                     unfiltered="no current-testimony claims match the query",
@@ -2685,7 +2544,6 @@ class QueryEngine:
     def nominate_claims(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int = 10,
         channel: Literal["semantic", "bm25"] = "semantic",
@@ -2703,7 +2561,6 @@ class QueryEngine:
         try:
             with self._operation(evaluated_at=None):
                 nominated = self._nominate_claim_ids(
-                    deployment_id=deployment_id,
                     query=query,
                     k=k,
                     channel=channel,
@@ -2724,7 +2581,6 @@ class QueryEngine:
     def search_chunks(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int = 10,
         channel: Literal["semantic", "bm25"] = "semantic",
@@ -2733,21 +2589,14 @@ class QueryEngine:
     ) -> Envelope:
         """Chunk search; archived documents only on request, marked (D159)."""
         return self.mark_archived(
-            deployment_id=deployment_id,
             envelope=self._search_chunks(
-                deployment_id=deployment_id,
-                query=query,
-                k=k,
-                channel=channel,
-                documents=documents,
-                time=time,
-            ),
+                query=query, k=k, channel=channel, documents=documents, time=time
+            )
         )
 
     def _search_chunks(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int = 10,
         channel: Literal["semantic", "bm25"] = "semantic",
@@ -2767,12 +2616,9 @@ class QueryEngine:
         # for nomination, confirmation and the pending/freshness reads.
         try:
             with self._operation(evaluated_at=None) as evaluation:
-                documents = self._resolve_documents(
-                    deployment_id=deployment_id, documents=documents
-                )
+                documents = self._resolve_documents(documents=documents)
                 scope = TextScope.of(time=time, evaluated_at=evaluation)
                 nominated = self._nominate_chunk_ids(
-                    deployment_id=deployment_id,
                     query=query,
                     k=k,
                     channel=channel,
@@ -2781,20 +2627,17 @@ class QueryEngine:
                     time=scope,
                 )
                 chunks, dropped, _coverage = self._confirm_chunks(
-                    deployment_id=deployment_id,
                     chunk_ids=tuple(UUID(item) for item in nominated),
                     documents=documents,
                     scope=scope,
                 )
                 touched = self._touched_pending(
-                    deployment_id=deployment_id,
                     scope=scope,
                     query=query,
                     documents=documents,
                     probes=(("chunk", channel, k),),
                 )
                 freshness = self._scoped_freshness(
-                    deployment_id=deployment_id,
                     scope=scope,
                     doc_ids=(
                         *(record.doc_id for record in chunks),
@@ -2805,7 +2648,6 @@ class QueryEngine:
                 )
                 account = search_account(nominated)
                 explanation = self._empty_explanation(
-                    deployment_id=deployment_id,
                     documents=documents,
                     empty=not chunks and account.termination.complete,
                     unfiltered="no live source chunks match the query",
@@ -2832,7 +2674,7 @@ class QueryEngine:
         )
 
     @_with_surface(SurfaceCostKind.SEARCH)
-    def mark_archived(self, *, deployment_id: UUID, envelope: Envelope) -> Envelope:
+    def mark_archived(self, *, envelope: Envelope) -> Envelope:
         """Mark the claims and passages of archived documents (D159).
 
         Only a ``documents.include_archived`` read returns them; one indexed
@@ -2847,8 +2689,7 @@ class QueryEngine:
         with self._read() as connection:
             archived = set(
                 connection.execute(
-                    _ARCHIVED_DOCUMENTS,
-                    {"deployment_id": deployment_id, "doc_ids": sorted(doc_ids)},
+                    _ARCHIVED_DOCUMENTS, {"doc_ids": sorted(doc_ids)}
                 ).scalars()
             )
         if not archived:
@@ -2870,9 +2711,7 @@ class QueryEngine:
             }
         )
 
-    def adjacent_chunks(
-        self, *, deployment_id: UUID, chunk_id: UUID, window: int = 1
-    ) -> Envelope:
+    def adjacent_chunks(self, *, chunk_id: UUID, window: int = 1) -> Envelope:
         """Fetch surrounding source chunks within a window around a target chunk in document order.
 
         The target may be a chunk of any live ready version (D140 §3.3); its
@@ -2886,10 +2725,7 @@ class QueryEngine:
             isolation_level="REPEATABLE READ"
         ) as connection:
             target = (
-                connection.execute(
-                    _TARGET_CHUNK_COORDINATES,
-                    {"deployment_id": deployment_id, "chunk_id": chunk_id},
-                )
+                connection.execute(_TARGET_CHUNK_COORDINATES, {"chunk_id": chunk_id})
                 .mappings()
                 .one_or_none()
             )
@@ -2908,7 +2744,6 @@ class QueryEngine:
                 connection.execute(
                     _ADJACENT_CHUNKS,
                     {
-                        "deployment_id": deployment_id,
                         "doc_id": target["doc_id"],
                         "version_id": target["version_id"],
                         "representation_id": target["representation_id"],
@@ -2923,10 +2758,9 @@ class QueryEngine:
         # An exact handle reads its neighbours even in an archived document
         # (D140 §3.3); the passages are marked archived (D159).
         chunks, dropped, _ = self._confirm_chunks(
-            deployment_id=deployment_id, chunk_ids=adjacent_ids, include_archived=True
+            chunk_ids=adjacent_ids, include_archived=True
         )
         return self.mark_archived(
-            deployment_id=deployment_id,
             envelope=_envelope(
                 grain=Grain.EVIDENCE,
                 chunks=chunks,
@@ -2939,14 +2773,13 @@ class QueryEngine:
                     explanation=f"adjacent chunks for {chunk_id} are not currently visible in storage",
                     workaround="verify that neighboring chunks are indexed in storage",
                 ),
-            ),
+            )
         )
 
     @_with_surface(SurfaceCostKind.LIBRARY)
     def nominate_chunks(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int = 10,
         channel: Literal["semantic", "bm25"] = "semantic",
@@ -2962,7 +2795,6 @@ class QueryEngine:
         try:
             with self._operation(evaluated_at=None):
                 nominated = self._nominate_chunk_ids(
-                    deployment_id=deployment_id,
                     query=query,
                     k=k,
                     channel=channel,
@@ -2982,7 +2814,6 @@ class QueryEngine:
     def _nominate_claim_ids(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int,
         channel: Literal["semantic", "bm25"],
@@ -2998,26 +2829,18 @@ class QueryEngine:
         scope = _nomination_scope(documents=documents, time=time)
         if channel == "semantic":
             return self._search_index.search_claims(
-                deployment_id=str(deployment_id),
-                vector=self._embed(
-                    query=query, call_site=call_site, deployment_id=deployment_id
-                ),
+                vector=self._embed(query=query, call_site=call_site),
                 k=k,
                 current_only=True,
                 **scope,
             )
         return self._search_index.search_claims_lexical(
-            deployment_id=str(deployment_id),
-            query=query,
-            k=k,
-            current_only=True,
-            **scope,
+            query=query, k=k, current_only=True, **scope
         )
 
     def _nominate_chunk_ids(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int,
         channel: Literal["semantic", "bm25"],
@@ -3030,17 +2853,13 @@ class QueryEngine:
         scope = _nomination_scope(documents=documents, time=time)
         if channel == "semantic":
             return self._search_index.search_chunks(
-                deployment_id=str(deployment_id),
-                vector=self._embed(
-                    query=query, call_site=call_site, deployment_id=deployment_id
-                ),
+                vector=self._embed(query=query, call_site=call_site),
                 k=k,
                 policy_generation=self._policy_generation,
                 embedder_generation=self._embedder_generation,
                 **scope,
             )
         return self._search_index.search_chunks_lexical(
-            deployment_id=str(deployment_id),
             query=query,
             k=k,
             policy_generation=self._policy_generation,
@@ -3049,7 +2868,7 @@ class QueryEngine:
         )
 
     @_requires_layer(ProcessingLayer.FACTS)
-    def hydrate_relation(self, *, deployment_id: UUID, relation_id: UUID) -> Envelope:
+    def hydrate_relation(self, *, relation_id: UUID) -> Envelope:
         """The S5 chain: relation → evidence claims → source documents.
 
         Composite grain: the fact, its supporting evidence-grain claims
@@ -3062,10 +2881,7 @@ class QueryEngine:
         """
         with self._engine.connect() as connection:
             relation = (
-                connection.execute(
-                    _HYDRATE_RELATION,
-                    {"deployment_id": deployment_id, "relation_id": relation_id},
-                )
+                connection.execute(_HYDRATE_RELATION, {"relation_id": relation_id})
                 .mappings()
                 .one_or_none()
             )
@@ -3081,26 +2897,20 @@ class QueryEngine:
                 )
             claims = (
                 connection.execute(
-                    _HYDRATE_EVIDENCE_CLAIMS,
-                    {"deployment_id": deployment_id, "relation_id": relation_id},
+                    _HYDRATE_EVIDENCE_CLAIMS, {"relation_id": relation_id}
                 )
                 .mappings()
                 .all()
             )
             sources = (
-                connection.execute(
-                    _HYDRATE_SOURCES,
-                    {"deployment_id": deployment_id, "relation_id": relation_id},
-                )
+                connection.execute(_HYDRATE_SOURCES, {"relation_id": relation_id})
                 .mappings()
                 .all()
             )
         # the audit hop discloses the same S23 contradiction and D54 support
         # as a lookup — a contradicted relation is never hydrated one-sided
         facts = self._enrich_facts(
-            deployment_id=deployment_id,
-            facts=(_fact_result(row=relation, kind="relation"),),
-            kind="relation",
+            facts=(_fact_result(row=relation, kind="relation"),), kind="relation"
         )
         return _envelope(
             grain=Grain.COMPOSITE,
@@ -3113,7 +2923,6 @@ class QueryEngine:
     def transcript(
         self,
         *,
-        deployment_id: UUID,
         subject_kind: str,
         subject_id: UUID,
         limit: int = DEFAULT_TRANSCRIPT_LIMIT,
@@ -3148,10 +2957,7 @@ class QueryEngine:
             )
         with self._engine.connect() as connection:
             rows = list(
-                connection.execute(
-                    statement,
-                    {"deployment_id": deployment_id, "subject_id": subject_id},
-                )
+                connection.execute(statement, {"subject_id": subject_id})
                 .mappings()
                 .all()
             )
@@ -3181,14 +2987,10 @@ class QueryEngine:
         )
 
     @_requires_layer(ProcessingLayer.FACTS)
-    def transcript_relation(
-        self, *, deployment_id: UUID, relation_id: UUID
-    ) -> Envelope:
+    def transcript_relation(self, *, relation_id: UUID) -> Envelope:
         """A relation's decision history — the `transcript` primitive, relation
         arm (kept as the named surface the HTTP API and saved queries bind to)."""
-        return self.transcript(
-            deployment_id=deployment_id, subject_kind="relation", subject_id=relation_id
-        )
+        return self.transcript(subject_kind="relation", subject_id=relation_id)
 
     def fuse(
         self,
@@ -3227,7 +3029,6 @@ class QueryEngine:
     def hydrate_claims(
         self,
         *,
-        deployment_id: UUID,
         claim_ids: Sequence[UUID],
         ranking: Sequence[RankedItem] = (),
         limit: int | None = None,
@@ -3251,7 +3052,6 @@ class QueryEngine:
             raise ValueError("hydrate_claims limit must be at least 1")
         ordered_ids = tuple(claim_ids)
         evidence, dropped, coverage = self._confirm_claims(
-            deployment_id=deployment_id,
             claim_ids=ordered_ids,
             entity_ids=entity_ids,
             documents=documents,
@@ -3297,7 +3097,6 @@ class QueryEngine:
     def hydrate_chunks(
         self,
         *,
-        deployment_id: UUID,
         chunk_ids: Sequence[UUID],
         ranking: Sequence[RankedItem] = (),
         limit: int | None = None,
@@ -3315,7 +3114,6 @@ class QueryEngine:
             raise ValueError("hydrate_chunks limit must be at least 1")
         ordered_ids = tuple(chunk_ids)
         chunks, dropped, coverage = self._confirm_chunks(
-            deployment_id=deployment_id,
             chunk_ids=ordered_ids,
             entity_ids=entity_ids,
             documents=documents,
@@ -3483,7 +3281,6 @@ class QueryEngine:
     def delta(
         self,
         *,
-        deployment_id: UUID,
         since: datetime,
         kinds: tuple[str, ...] | None = None,
         limit: int = DEFAULT_DELTA_LIMIT,
@@ -3513,7 +3310,6 @@ class QueryEngine:
                 connection.execute(
                     _DELTA_FEED,
                     {
-                        "deployment_id": deployment_id,
                         "since": since,
                         "kinds": list(kinds) if kinds else None,
                         "cursor_at": feed_cursor[0] if feed_cursor else None,
@@ -3566,7 +3362,6 @@ class QueryEngine:
     def pages_about(
         self,
         *,
-        deployment_id: UUID,
         entity_id: UUID | None = None,
         key_kind: str | None = None,
         key_value: str | None = None,
@@ -3589,12 +3384,7 @@ class QueryEngine:
         with self._engine.connect() as connection:
             rows = (
                 connection.execute(
-                    _PAGES_ABOUT,
-                    {
-                        "deployment_id": deployment_id,
-                        "key_kind": key_kind,
-                        "key_value": key_value,
-                    },
+                    _PAGES_ABOUT, {"key_kind": key_kind, "key_value": key_value}
                 )
                 .mappings()
                 .all()
@@ -3629,7 +3419,6 @@ class QueryEngine:
     def aggregate(
         self,
         *,
-        deployment_id: UUID,
         form: str,
         subject_entity_id: UUID | None = None,
         predicate: str | None = None,
@@ -3672,7 +3461,6 @@ class QueryEngine:
         if form != "delta_top_entities":
             statement = text(_AGGREGATE_TIME_CTE + str(statement))
         parameters = {
-            "deployment_id": deployment_id,
             "subject_entity_id": subject_entity_id,
             "predicate": predicate,
             "since": since,
@@ -3726,7 +3514,7 @@ class QueryEngine:
 
     @_with_surface(SurfaceCostKind.LIBRARY)
     def scan(
-        self, *, deployment_id: UUID, kind: str, batch_size: int = DEFAULT_SCAN_BATCH
+        self, *, kind: str, batch_size: int = DEFAULT_SCAN_BATCH
     ) -> Iterator[ScanRow]:
         """The batch surface (S53): stream a filtered export, row by row.
 
@@ -3746,7 +3534,7 @@ class QueryEngine:
             )
         connection = self._batch_engine.connect().execution_options(stream_results=True)
         try:
-            result = connection.execute(statement, {"deployment_id": deployment_id})
+            result = connection.execute(statement)
             for partition in result.mappings().partitions(batch_size):
                 for row in partition:
                     yield ScanRow(
@@ -3758,7 +3546,6 @@ class QueryEngine:
     def _claims_and_sources_context_retrieval(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int = DEFAULT_CONTEXT_K,
         candidate_k: int = DEFAULT_CONTEXT_CANDIDATES,
@@ -3788,7 +3575,6 @@ class QueryEngine:
 
         def hydrate_claim_context() -> Envelope:
             semantic = self._nominate_claims_and_sources_claims(
-                deployment_id=deployment_id,
                 query=query,
                 k=candidate_k,
                 channel="semantic",
@@ -3797,7 +3583,6 @@ class QueryEngine:
                 documents=documents,
             )
             lexical = self._nominate_claims_and_sources_claims(
-                deployment_id=deployment_id,
                 query=query,
                 k=candidate_k,
                 channel="bm25",
@@ -3814,7 +3599,6 @@ class QueryEngine:
             )
             return _bound_testimony_result(
                 envelope=self.hydrate_claims(
-                    deployment_id=deployment_id,
                     claim_ids=tuple(item.item_id for item in fused.ranking),
                     ranking=fused.ranking,
                     group_exact_text=True,
@@ -3834,7 +3618,6 @@ class QueryEngine:
 
         def hydrate_chunk_context() -> Envelope:
             semantic = self._nominate_claims_and_sources_chunks(
-                deployment_id=deployment_id,
                 query=query,
                 k=candidate_k,
                 channel="semantic",
@@ -3843,7 +3626,6 @@ class QueryEngine:
                 documents=documents,
             )
             lexical = self._nominate_claims_and_sources_chunks(
-                deployment_id=deployment_id,
                 query=query,
                 k=candidate_k,
                 channel="bm25",
@@ -3860,7 +3642,6 @@ class QueryEngine:
             )
             return _bound_testimony_result(
                 envelope=self.hydrate_chunks(
-                    deployment_id=deployment_id,
                     chunk_ids=tuple(item.item_id for item in fused.ranking),
                     ranking=fused.ranking,
                     entity_ids=entity_ids,
@@ -3890,7 +3671,6 @@ class QueryEngine:
     def _nominate_claims_and_sources_claims(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int,
         channel: Literal["semantic", "bm25"],
@@ -3901,12 +3681,7 @@ class QueryEngine:
         """Nominate claims globally or through one normalized entity join."""
         if not entity_ids:
             return self.nominate_claims(
-                deployment_id=deployment_id,
-                query=query,
-                k=k,
-                channel=channel,
-                time=time,
-                documents=documents,
+                query=query, k=k, channel=channel, time=time, documents=documents
             )
         in_scope: dict[str, Any] = {} if time is None else {"time": time}
         if documents is not None:
@@ -3918,7 +3693,6 @@ class QueryEngine:
             nominations = cast(
                 "tuple[P1Nomination, ...]",
                 nomination_method(
-                    deployment_id=str(deployment_id),
                     grain="claim",
                     channel=channel,
                     k=k,
@@ -3929,7 +3703,6 @@ class QueryEngine:
                             "vector": self._embed(
                                 query=query,
                                 call_site=SurfaceCallSite.CLAIMS_AND_SOURCES_CLAIMS,
-                                deployment_id=deployment_id,
                             )
                         }
                         if channel == "semantic"
@@ -3952,13 +3725,11 @@ class QueryEngine:
         nominations = cast(
             "tuple[P1Nomination, ...]",
             method(
-                deployment_id=str(deployment_id),
                 **(
                     {
                         "vector": self._embed(
                             query=query,
                             call_site=SurfaceCallSite.CLAIMS_AND_SOURCES_CLAIMS,
-                            deployment_id=deployment_id,
                         )
                     }
                     if channel == "semantic"
@@ -3978,7 +3749,6 @@ class QueryEngine:
     def _nominate_claims_and_sources_chunks(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         k: int,
         channel: Literal["semantic", "bm25"],
@@ -3989,12 +3759,7 @@ class QueryEngine:
         """Nominate passages globally or through one normalized entity join."""
         if not entity_ids:
             return self.nominate_chunks(
-                deployment_id=deployment_id,
-                query=query,
-                k=k,
-                channel=channel,
-                time=time,
-                documents=documents,
+                query=query, k=k, channel=channel, time=time, documents=documents
             )
         in_scope: dict[str, Any] = {} if time is None else {"time": time}
         if documents is not None:
@@ -4006,7 +3771,6 @@ class QueryEngine:
             nominations = cast(
                 "tuple[P1Nomination, ...]",
                 nomination_method(
-                    deployment_id=str(deployment_id),
                     grain="chunk",
                     channel=channel,
                     k=k,
@@ -4019,7 +3783,6 @@ class QueryEngine:
                             "vector": self._embed(
                                 query=query,
                                 call_site=SurfaceCallSite.CLAIMS_AND_SOURCES_CHUNKS,
-                                deployment_id=deployment_id,
                             )
                         }
                         if channel == "semantic"
@@ -4042,13 +3805,11 @@ class QueryEngine:
         nominations = cast(
             "tuple[P1Nomination, ...]",
             method(
-                deployment_id=str(deployment_id),
                 **(
                     {
                         "vector": self._embed(
                             query=query,
                             call_site=SurfaceCallSite.CLAIMS_AND_SOURCES_CHUNKS,
-                            deployment_id=deployment_id,
                         )
                     }
                     if channel == "semantic"
@@ -4069,7 +3830,6 @@ class QueryEngine:
     def _nominate_facts_context(
         self,
         *,
-        deployment_id: UUID,
         query: str,
         entity_ids: tuple[UUID, ...],
         ranking_entity_ids: tuple[UUID, ...],
@@ -4097,18 +3857,13 @@ class QueryEngine:
             method = getattr(self._search_index, "search_facts_scored", None)
         if not callable(method):
             raise RuntimeError("facts_context requires scored, time-filtered P1 search")
-        query_vector = self._embed(
-            query=query,
-            call_site=SurfaceCallSite.FACTS_CONTEXT,
-            deployment_id=deployment_id,
-        )
+        query_vector = self._embed(query=query, call_site=SurfaceCallSite.FACTS_CONTEXT)
 
         def nominate(
             *, scope: tuple[UUID, ...], ranking_scope: tuple[UUID, ...]
         ) -> tuple[P1Nomination, ...]:
             """Run the selected bounded P1 fact nomination in one entity scope."""
             arguments: dict[str, object] = {
-                "deployment_id": str(deployment_id),
                 "vector": query_vector,
                 "k": candidate_k + 1,
                 "kind": None,
@@ -4132,7 +3887,6 @@ class QueryEngine:
             profile_entities = cast(
                 "tuple[P1Nomination, ...]",
                 entity_method(
-                    deployment_id=str(deployment_id),
                     vector=query_vector,
                     k=FACTS_CONTEXT_PROFILE_ENTITY_K,
                     deadline=deadline,
@@ -4167,7 +3921,7 @@ class QueryEngine:
         )
 
     def _resolve_context_entity(
-        self, *, deployment_id: UUID, entity: str, grain: Grain
+        self, *, entity: str, grain: Grain
     ) -> tuple[UUID | None, Envelope | None]:
         """Apply principle 9 to one string entity parameter.
 
@@ -4175,7 +3929,7 @@ class QueryEngine:
         Context retrieval never silently takes the first ambiguity: candidates remain in
         ``entities[]`` and the negative names the boundary.
         """
-        resolved = self.resolve(deployment_id=deployment_id, name=entity)
+        resolved = self.resolve(name=entity)
         if not resolved.entities:
             return None, _envelope(
                 grain=grain, freshness=_freshness(), negative=resolved.negative
@@ -4213,7 +3967,6 @@ class QueryEngine:
     def _rank_bounded_claims(
         self,
         *,
-        deployment_id: UUID,
         claim_ids: tuple[UUID, ...],
         query: str | None,
         k: int,
@@ -4226,12 +3979,9 @@ class QueryEngine:
             raise RuntimeError(
                 "bounded semantic claim reranking requires ClaimVectorLookupPort"
             )
-        query_vector = self._embed(
-            query=query, call_site=call_site, deployment_id=deployment_id
-        )
+        query_vector = self._embed(query=query, call_site=call_site)
         vectors = self._claim_vector_index.claim_vectors(
-            deployment_id=str(deployment_id),
-            claim_ids=tuple(str(claim_id) for claim_id in claim_ids),
+            claim_ids=tuple(str(claim_id) for claim_id in claim_ids)
         )
         scored = tuple(
             (
@@ -4271,7 +4021,6 @@ class QueryEngine:
     def _enrich_facts(
         self,
         *,
-        deployment_id: UUID,
         facts: tuple[FactResult, ...],
         kind: str,
         support_by_fact: dict[UUID, str] | None = None,
@@ -4292,7 +4041,6 @@ class QueryEngine:
             with self._read() as own_connection:
                 return self._enrich_facts(
                     connection=own_connection,
-                    deployment_id=deployment_id,
                     facts=facts,
                     kind=kind,
                     support_by_fact=support_by_fact,
@@ -4312,8 +4060,7 @@ class QueryEngine:
             member_rows = [
                 dict(row)
                 for row in connection.execute(
-                    _CONTRADICTION_MEMBERS[kind],
-                    {"deployment_id": deployment_id, "groups": groups},
+                    _CONTRADICTION_MEMBERS[kind], {"groups": groups}
                 )
                 .mappings()
                 .all()
@@ -4326,11 +4073,7 @@ class QueryEngine:
                     row["fact_id"]: row["label"]
                     for row in connection.execute(
                         _CURRENT_FACT_LABELS,
-                        {
-                            "deployment_id": deployment_id,
-                            "fact_kind": kind,
-                            "fact_ids": missing_label_ids,
-                        },
+                        {"fact_kind": kind, "fact_ids": missing_label_ids},
                     )
                     .mappings()
                     .all()
@@ -4350,7 +4093,6 @@ class QueryEngine:
                 for row in connection.execute(
                     _OPEN_SUPPORT_FLAGS,
                     {
-                        "deployment_id": deployment_id,
                         "fact_kind": kind,
                         "fact_ids": [str(fact.fact_id) for fact in facts],
                     },
@@ -4375,7 +4117,6 @@ class QueryEngine:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         rows: tuple[RowMapping, ...],
         time: FactTime,
         evaluated_at: datetime,
@@ -4430,8 +4171,7 @@ class QueryEngine:
                     in_filter_sql=in_filter_sql
                 )
             member_rows = connection.execute(
-                statement,
-                {"deployment_id": deployment_id, "groups": list(groups), **params},
+                statement, {"groups": list(groups), **params}
             ).mappings()
             for row in member_rows:
                 key = (str(row["kind"]), row["contradiction_group"])
@@ -4480,7 +4220,6 @@ class QueryEngine:
     def _confirm_claims(
         self,
         *,
-        deployment_id: UUID,
         claim_ids: tuple[UUID, ...],
         current_only: bool = True,
         entity_ids: tuple[UUID, ...] = (),
@@ -4548,7 +4287,6 @@ class QueryEngine:
                     connection.execute(
                         statement,
                         {
-                            "deployment_id": deployment_id,
                             "claim_ids": list(batch),
                             "entity_ids": list(entity_ids),
                             **extra,
@@ -4561,7 +4299,6 @@ class QueryEngine:
             if scope is not None and periodised:
                 occurrences = _selected_occurrences(
                     connection=connection,
-                    deployment_id=deployment_id,
                     claim_ids=periodised,
                     scope=scope,
                     documents=documents,
@@ -4604,7 +4341,6 @@ class QueryEngine:
     def _confirm_chunks(
         self,
         *,
-        deployment_id: UUID,
         chunk_ids: tuple[UUID, ...],
         entity_ids: tuple[UUID, ...] = (),
         documents: DocumentSearchFilters | None = None,
@@ -4652,7 +4388,6 @@ class QueryEngine:
                     connection.execute(
                         statement,
                         {
-                            "deployment_id": deployment_id,
                             "chunk_ids": list(batch),
                             "entity_ids": list(entity_ids),
                             **extra,
@@ -4662,9 +4397,7 @@ class QueryEngine:
                     .all()
                 )
             effective = _effective_by_version(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_ids=tuple({row["doc_id"] for row in rows}),
+                connection=connection, doc_ids=tuple({row["doc_id"] for row in rows})
             )
         confirmed = {row["chunk_id"]: row for row in rows}
         coverage = {
@@ -4672,7 +4405,6 @@ class QueryEngine:
             for chunk_id, row in confirmed.items()
         }
         texts = self._search_index.chunk_texts(
-            deployment_id=str(deployment_id),
             chunk_ids=tuple(str(item) for item in confirmed),
             policy_generation=self._policy_generation,
             embedder_generation=self._embedder_generation,
@@ -4709,12 +4441,7 @@ class QueryEngine:
         return tuple(results), len(chunk_ids) - len(results), coverage
 
     def _confirm_observations(
-        self,
-        *,
-        deployment_id: UUID,
-        entity_id: UUID,
-        observation_ids: tuple[UUID, ...],
-        as_of: datetime,
+        self, *, entity_id: UUID, observation_ids: tuple[UUID, ...], as_of: datetime
     ) -> tuple[tuple[dict[str, object], ...], int]:
         """The D48 confirmation hop for observation nominations."""
         if not observation_ids:
@@ -4726,7 +4453,6 @@ class QueryEngine:
                     connection.execute(
                         _CONFIRM_OBSERVATIONS,
                         {
-                            "deployment_id": deployment_id,
                             "entity_id": entity_id,
                             "observation_ids": list(batch),
                             "as_of": as_of,
@@ -4751,7 +4477,7 @@ class QueryEngine:
         return results, len(observation_ids) - len(results)
 
     def _embedding_resolve_hits(
-        self, *, deployment_id: UUID, name: str
+        self, *, name: str
     ) -> tuple[tuple[_ResolveHit, ...], bool, str | None] | Envelope:
         """Return T3 profile neighbors, or a terminal negative when none qualify.
 
@@ -4765,19 +4491,14 @@ class QueryEngine:
         if not callable(search_entities):
             return _embedding_channel_boundary()
         channel_ready = getattr(self._search_index, "entity_semantic_ready", None)
-        if callable(channel_ready) and not channel_ready(
-            deployment_id=str(deployment_id)
-        ):
+        if callable(channel_ready) and not channel_ready():
             return _embedding_channel_boundary()
         try:
             nominations = cast(
                 "tuple[P1Nomination, ...]",
                 search_entities(
-                    deployment_id=str(deployment_id),
                     vector=self._embed(
-                        query=name,
-                        call_site=SurfaceCallSite.RESOLVE_ENTITY,
-                        deployment_id=deployment_id,
+                        query=name, call_site=SurfaceCallSite.RESOLVE_ENTITY
                     ),
                     k=QUERY_RESOLVE_CANDIDATE_LIMIT + 1,
                 ),
@@ -4810,8 +4531,7 @@ class QueryEngine:
         with self._read() as connection:
             rows = (
                 connection.execute(
-                    _CONFIRM_CONTEXT_ENTITIES,
-                    {"deployment_id": deployment_id, "entity_ids": list(score_by_id)},
+                    _CONFIRM_CONTEXT_ENTITIES, {"entity_ids": list(score_by_id)}
                 )
                 .mappings()
                 .all()
@@ -4830,25 +4550,21 @@ class QueryEngine:
             return _resolve_miss(name=name, account=account)
         return hits, truncated, stop_reason
 
-    def _embed(
-        self, *, query: str, call_site: SurfaceCallSite, deployment_id: UUID
-    ) -> tuple[float, ...]:
-        """Embed identical text once per engine/deployment in this request."""
+    def _embed(self, *, query: str, call_site: SurfaceCallSite) -> tuple[float, ...]:
+        """Embed identical text once per engine in this request."""
         scope = current_surface_scope()
         if scope is None:
-            return self._embed_uncached(
-                query=query, call_site=call_site, deployment_id=deployment_id
-            )
-        key = (self, deployment_id, self._embedding_model, query, P1_VECTOR_DIMENSIONS)
+            return self._embed_uncached(query=query, call_site=call_site)
+        key = (self, self._embedding_model, query, P1_VECTOR_DIMENSIONS)
         with scope.work.embedding_lock:
             if key not in scope.work.embedding_vectors:
                 scope.work.embedding_vectors[key] = self._embed_uncached(
-                    query=query, call_site=call_site, deployment_id=deployment_id
+                    query=query, call_site=call_site
                 )
             return scope.work.embedding_vectors[key]
 
     def _embed_uncached(
-        self, *, query: str, call_site: SurfaceCallSite, deployment_id: UUID
+        self, *, query: str, call_site: SurfaceCallSite
     ) -> tuple[float, ...]:
         """Make and meter one provider call; failures never enter the cache."""
         try:
@@ -4865,15 +4581,11 @@ class QueryEngine:
                     usage=error.usage,
                     outcome=SurfaceCostOutcome.PROVIDER_ERROR,
                     call_site=call_site,
-                    deployment_id=deployment_id,
                 )
             raise
         if self._surface_cost is not None:
             self._surface_cost.record(
-                usage=response.usage,
-                outcome=SurfaceCostOutcome.OK,
-                call_site=call_site,
-                deployment_id=deployment_id,
+                usage=response.usage, outcome=SurfaceCostOutcome.OK, call_site=call_site
             )
         return response.vectors[0]
 
@@ -5065,23 +4777,22 @@ def _validate_context_entity_ids(*, entity_ids: tuple[UUID, ...]) -> tuple[UUID,
 
 
 def _context_entities_are_current(
-    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+    *, connection: Connection, entity_ids: tuple[UUID, ...]
 ) -> bool:
     """Confirm every supplied ID as a current survivor in this deployment."""
     return _current_context_entity_ids(
-        connection=connection, deployment_id=deployment_id, entity_ids=entity_ids
+        connection=connection, entity_ids=entity_ids
     ) == set(entity_ids)
 
 
 def _current_context_entity_ids(
-    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+    *, connection: Connection, entity_ids: tuple[UUID, ...]
 ) -> set[UUID]:
     """Return the subset that still names current survivors in this deployment."""
     if not entity_ids:
         return set()
     confirmed = connection.execute(
-        _CONFIRM_CONTEXT_ENTITIES,
-        {"deployment_id": deployment_id, "entity_ids": list(entity_ids)},
+        _CONFIRM_CONTEXT_ENTITIES, {"entity_ids": list(entity_ids)}
     ).mappings()
     return {row["entity_id"] for row in confirmed}
 
@@ -5107,7 +4818,6 @@ def _fact_time_parameters(
 def _confirm_facts_context(
     *,
     connection: Connection,
-    deployment_id: UUID,
     candidate_keys: tuple[tuple[str, UUID], ...],
     time: FactTime,
     evaluated_at: datetime,
@@ -5146,7 +4856,6 @@ def _confirm_facts_context(
         rows = connection.execute(
             statement,
             {
-                "deployment_id": deployment_id,
                 "fact_ids": fact_ids,
                 "entity_ids": list(entity_ids),
                 "ranking_entity_ids": list(ranking_entity_ids),
@@ -5172,7 +4881,6 @@ def _confirm_facts_context(
 def _facts_context_evidence(
     *,
     connection: Connection,
-    deployment_id: UUID,
     fact_rows: tuple[RowMapping, ...],
     evidence_per_fact: int,
     deadline: float,
@@ -5199,7 +4907,6 @@ def _facts_context_evidence(
         connection.execute(
             statement,
             {
-                "deployment_id": deployment_id,
                 "fact_ids": [row["fact_id"] for row in fact_rows],
                 "fact_kinds": [row["kind"] for row in fact_rows],
                 "per_stance_limit": evidence_per_fact,
@@ -5724,19 +5431,14 @@ _DOCUMENTS_ABOUT = text(
                max(m.created_at) AS last_mentioned_at
         FROM resolution_decisions rd
         JOIN mentions m
-          ON m.deployment_id = rd.deployment_id
-         AND m.mention_id = rd.mention_id
+          ON m.mention_id = rd.mention_id
         JOIN documents d
-          ON d.deployment_id = m.deployment_id
-         AND d.doc_id = m.doc_id
+          ON d.doc_id = m.doc_id
         LEFT JOIN document_versions v
-          ON v.deployment_id = d.deployment_id
-         AND v.version_id = d.current_version_id
+          ON v.version_id = d.current_version_id
         LEFT JOIN document_representations r
-          ON r.deployment_id = v.deployment_id
-         AND r.representation_id = v.current_representation_id
-        WHERE rd.deployment_id = :deployment_id
-          AND rd.entity_id = :entity_id
+          ON r.representation_id = v.current_representation_id
+        WHERE rd.entity_id = :entity_id
           AND rd.superseded_by IS NULL
           AND d.deleted_at IS NULL
           AND d.archived_at IS NULL
@@ -5756,19 +5458,14 @@ _CLAIMS_ABOUT_CANDIDATES = text(
                max(c.ingested_at) AS ingested_at
         FROM resolution_decisions rd
         JOIN mentions m
-          ON m.deployment_id = rd.deployment_id
-         AND m.mention_id = rd.mention_id
+          ON m.mention_id = rd.mention_id
         JOIN chunk_claims cc
-          ON cc.deployment_id = m.deployment_id
-         AND cc.chunk_id = m.chunk_id
+          ON cc.chunk_id = m.chunk_id
         JOIN claims c
-          ON c.deployment_id = cc.deployment_id
-         AND c.claim_id = cc.claim_id
+          ON c.claim_id = cc.claim_id
         LEFT JOIN documents d
-          ON d.deployment_id = c.deployment_id
-         AND d.doc_id = c.doc_id
-        WHERE rd.deployment_id = :deployment_id
-          AND rd.entity_id = :entity_id
+          ON d.doc_id = c.doc_id
+        WHERE rd.entity_id = :entity_id
           AND rd.superseded_by IS NULL
           AND c.is_current_testimony
           AND (d.doc_id IS NULL OR d.deleted_at IS NULL)
@@ -5786,10 +5483,8 @@ _CLAIMS_AS_OF_CANDIDATES = text(
     SELECT c.claim_id, count(*) OVER () AS total_count
     FROM claims c
     LEFT JOIN documents d
-      ON d.deployment_id = c.deployment_id
-     AND d.doc_id = c.doc_id
-    WHERE c.deployment_id = :deployment_id
-      AND c.claim_valid_precision <> 'unknown'
+      ON d.doc_id = c.doc_id
+    WHERE c.claim_valid_precision <> 'unknown'
       -- D107 §5: half-open canonical overlap with the caller's window, whose
       -- inclusive `to` arrives as an exclusive `to_exclusive` (to + 1 µs).
       AND claim_canonical_start(c.claim_valid_from, c.claim_valid_precision)
@@ -5808,8 +5503,7 @@ _UNSTAMPED_CLAIM_COUNT = text(
     """
     SELECT count(*)
     FROM claims
-    WHERE deployment_id = :deployment_id
-      AND claim_valid_precision = 'unknown'
+    WHERE claim_valid_precision = 'unknown'
     """
 )
 
@@ -5819,14 +5513,12 @@ _CHUNK_NEIGHBORS = text(
         SELECT ch.doc_id, ch.version_id, ch.representation_id, ch.ordinal
         FROM chunks ch
         JOIN documents d
-          ON d.deployment_id = ch.deployment_id AND d.doc_id = ch.doc_id
+          ON d.doc_id = ch.doc_id
         JOIN document_versions v
-          ON v.deployment_id = ch.deployment_id AND v.version_id = ch.version_id
+          ON v.version_id = ch.version_id
         JOIN document_representations r
-          ON r.deployment_id = ch.deployment_id
-         AND r.representation_id = ch.representation_id
-        WHERE ch.deployment_id = :deployment_id
-          AND ch.chunk_id = :chunk_id
+          ON r.representation_id = ch.representation_id
+        WHERE ch.chunk_id = :chunk_id
           AND d.deleted_at IS NULL
           AND d.current_version_id = ch.version_id
           AND v.current_representation_id = ch.representation_id
@@ -5837,8 +5529,7 @@ _CHUNK_NEIGHBORS = text(
     SELECT ch.chunk_id, ch.ordinal
     FROM focal
     JOIN chunks ch
-      ON ch.deployment_id = :deployment_id
-     AND ch.doc_id = focal.doc_id
+      ON ch.doc_id = focal.doc_id
      AND ch.version_id = focal.version_id
      AND ch.representation_id = focal.representation_id
      AND ch.ordinal BETWEEN focal.ordinal - :radius AND focal.ordinal + :radius
@@ -5922,7 +5613,7 @@ def _resolve_truncation(*, returned: int, truncated: bool) -> Truncation | None:
 
 
 def _string_resolve_hits(
-    *, connection: Connection, deployment_id: UUID, lemma: str
+    *, connection: Connection, lemma: str
 ) -> tuple[tuple[_ResolveHit, ...], bool]:
     """Exact alias hits, or the write path's trigram/phonetic block when none.
 
@@ -5932,13 +5623,7 @@ def _string_resolve_hits(
     Trigram hits outrank phonetic hits for the same survivor, so a name that
     reaches both tiers is returned once, as T1.
     """
-    exact = (
-        connection.execute(
-            _RESOLVE_T0, {"deployment_id": deployment_id, "lemma": lemma}
-        )
-        .mappings()
-        .all()
-    )
+    exact = connection.execute(_RESOLVE_T0, {"lemma": lemma}).mappings().all()
     if exact:
         return (
             tuple(
@@ -5959,7 +5644,6 @@ def _string_resolve_hits(
         connection.execute(
             _RESOLVE_T1_T2,
             {
-                "deployment_id": deployment_id,
                 "lemma": lemma,
                 "floor": QUERY_RESOLVE_TRIGRAM_FLOOR,
                 "limit": QUERY_RESOLVE_CANDIDATE_LIMIT + 1,
@@ -5986,7 +5670,6 @@ def _string_resolve_hits(
 def _context_hit_counts(
     *,
     connection: Connection,
-    deployment_id: UUID,
     candidate_ids: tuple[UUID, ...],
     context_entity_ids: tuple[UUID, ...],
 ) -> dict[UUID, int]:
@@ -5998,7 +5681,6 @@ def _context_hit_counts(
         for row in connection.execute(
             _RESOLVE_CONTEXT_HITS,
             {
-                "deployment_id": deployment_id,
                 "candidate_ids": list(candidate_ids),
                 "context_entity_ids": list(context_entity_ids),
             },
@@ -6010,16 +5692,14 @@ _RESOLVE_T0_SQL = """
     WITH candidates AS MATERIALIZED (
         SELECT DISTINCT alias.entity_id
         FROM memory_v1.entity_aliases_current AS alias
-        WHERE alias.deployment_id = :deployment_id
-          AND alias.normalized_lemma = :lemma
+        WHERE alias.normalized_lemma = :lemma
     )
     SELECT entity.entity_id, entity.canonical_name
     FROM candidates
     CROSS JOIN LATERAL (
         SELECT entity.entity_id, entity.canonical_name
         FROM memory_v1.entities_current AS entity
-        WHERE entity.deployment_id = :deployment_id
-          AND entity.entity_id = candidates.entity_id
+        WHERE entity.entity_id = candidates.entity_id
         OFFSET 0
     ) AS entity
     """
@@ -6036,8 +5716,7 @@ _RESOLVE_T1_T2_SQL = """
                alias.entity_id,
                similarity(alias.normalized_lemma, :lemma) AS score
         FROM memory_v1.entity_aliases_current AS alias
-        WHERE alias.deployment_id = :deployment_id
-          AND alias.normalized_lemma % :lemma
+        WHERE alias.normalized_lemma % :lemma
           AND similarity(alias.normalized_lemma, :lemma) >= :floor
         ORDER BY alias.entity_id,
                  similarity(alias.normalized_lemma, :lemma) DESC
@@ -6046,8 +5725,7 @@ _RESOLVE_T1_T2_SQL = """
         SELECT DISTINCT alias.entity_id
         FROM memory_v1.entity_aliases_current AS alias
         LEFT JOIN t1 ON t1.entity_id = alias.entity_id
-        WHERE alias.deployment_id = :deployment_id
-          AND daitch_mokotoff(alias.normalized_lemma)
+        WHERE daitch_mokotoff(alias.normalized_lemma)
               && daitch_mokotoff(:lemma)
           AND t1.entity_id IS NULL
     ),
@@ -6065,8 +5743,7 @@ _RESOLVE_T1_T2_SQL = """
     CROSS JOIN LATERAL (
         SELECT entity.entity_id, entity.canonical_name, entity.normalized_name
         FROM memory_v1.entities_current AS entity
-        WHERE entity.deployment_id = :deployment_id
-          AND entity.entity_id = blocked.entity_id
+        WHERE entity.entity_id = blocked.entity_id
         OFFSET 0
     ) AS entity
     ORDER BY blocked.score DESC,
@@ -6081,8 +5758,7 @@ _CONFIRM_CONTEXT_ENTITIES = text(
     """
     SELECT entity_id, canonical_name
     FROM memory_v1.entities_current
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(:entity_ids)
+    WHERE entity_id = ANY(:entity_ids)
     """
 )
 
@@ -6093,15 +5769,13 @@ _RESOLVE_CONTEXT_HITS = text(
         SELECT edge.subject_entity_id AS candidate_id,
                edge.object_entity_id AS context_entity_id
         FROM memory_v1.graph_edges_current AS edge
-        WHERE deployment_id = :deployment_id
-          AND edge.subject_entity_id = ANY(:candidate_ids)
+        WHERE edge.subject_entity_id = ANY(:candidate_ids)
           AND edge.object_entity_id = ANY(:context_entity_ids)
         UNION ALL
         SELECT edge.object_entity_id AS candidate_id,
                edge.subject_entity_id AS context_entity_id
         FROM memory_v1.graph_edges_current AS edge
-        WHERE deployment_id = :deployment_id
-          AND edge.object_entity_id = ANY(:candidate_ids)
+        WHERE edge.object_entity_id = ANY(:candidate_ids)
           AND edge.subject_entity_id = ANY(:context_entity_ids)
     ) adjacent
     GROUP BY candidate_id
@@ -6112,8 +5786,7 @@ _RESOLVE_CONTEXT_HITS = text(
 _ARCHIVED_DOCUMENTS = text(
     """
     SELECT doc_id FROM documents
-    WHERE deployment_id = :deployment_id
-      AND doc_id = ANY(CAST(:doc_ids AS uuid[]))
+    WHERE doc_id = ANY(CAST(:doc_ids AS uuid[]))
       AND archived_at IS NOT NULL
     """
 )
@@ -6145,8 +5818,7 @@ def _lookup_matches_survivor(
     return f"""
     EXISTS (
         SELECT 1 FROM public.v_memory_entity_survivor AS survivor
-        WHERE survivor.deployment_id = fact.deployment_id
-          AND survivor.entity_id = fact.{endpoint}_entity_id
+        WHERE survivor.entity_id = fact.{endpoint}_entity_id
           AND survivor.survivor_entity_id = :{parameter}
         OFFSET 0
     )
@@ -6208,8 +5880,7 @@ def _lookup_relations_sql(*, has_subject: bool, has_object: bool) -> TextClause:
            evidence_count, valid_from, valid_until, valid_precision, ingested_at, invalidated_at,
            contradiction_group
     FROM relations AS fact
-    WHERE deployment_id = :deployment_id
-      AND {_lookup_belief_predicate(fact_kind="relation", fact_id="relation_id")}
+    WHERE {_lookup_belief_predicate(fact_kind="relation", fact_id="relation_id")}
       AND (valid_from IS NULL OR valid_from <= :as_of)
       AND (valid_until IS NULL OR valid_until > :as_of)
       AND (CAST(:predicate AS text) IS NULL OR predicate = :predicate)
@@ -6233,8 +5904,7 @@ def _lookup_observations_sql() -> TextClause:
            evidence_count, valid_from, valid_until, valid_precision, ingested_at, invalidated_at,
            contradiction_group
     FROM observations AS fact
-    WHERE deployment_id = :deployment_id
-      AND {_lookup_belief_predicate(fact_kind="observation", fact_id="observation_id")}
+    WHERE {_lookup_belief_predicate(fact_kind="observation", fact_id="observation_id")}
       AND (valid_from IS NULL OR valid_from <= :as_of)
       AND (valid_until IS NULL OR valid_until > :as_of)
       AND (
@@ -6325,8 +5995,8 @@ _CONFIRM_FACTS_CONTEXT_BY_KIND: dict[Literal["relation", "observation"], TextCla
 
 _CONTRADICTION_CANDIDATES = " UNION ALL ".join(
     f"SELECT '{kind}'::text AS fact_kind, indexed.{identifier} AS fact_id"
-    f" FROM {table} indexed WHERE indexed.deployment_id = :deployment_id"
-    " AND indexed.contradiction_group = ANY(CAST(:groups AS uuid[]))"
+    f" FROM {table} indexed"
+    " WHERE indexed.contradiction_group = ANY(CAST(:groups AS uuid[]))"
     + _FACTS_CONTEXT_TIME_PREDICATE.replace("fact.", "indexed.")
     for table, kind, identifier in (
         ("relations", "relation", "relation_id"),
@@ -6352,8 +6022,7 @@ def _contradiction_members_statement(*, in_filter_sql: str | None) -> TextClause
            fact.valid_from, fact.valid_until, fact.valid_precision, fact.ingested_at,
            fact.invalidated_at, fact.support_state_current AS support_state{in_filter}
     FROM eligible_facts AS fact
-    WHERE fact.deployment_id = :deployment_id
-      AND fact.contradiction_group = ANY(CAST(:groups AS uuid[]))
+    WHERE fact.contradiction_group = ANY(CAST(:groups AS uuid[]))
       {_FACTS_CONTEXT_TIME_PREDICATE}
       AND {fact_in_scope_by_kind(kind="fact.fact_kind", fact_id="fact.fact_id")}
     ORDER BY fact.contradiction_group, fact.ingested_at, fact.fact_kind, fact.fact_id
@@ -6422,8 +6091,7 @@ def _fact_evidence_statement(*, in_filter_sql: str | None) -> TextClause:
                max(evidence.asserted_at) AS asserted_to{lineage_match}
         FROM requested
         JOIN v_memory_fact_claim_live AS evidence
-          ON evidence.deployment_id = :deployment_id
-         AND evidence.fact_kind = requested.kind
+          ON evidence.fact_kind = requested.kind
          AND evidence.fact_id = requested.fact_id{match_join}
         WHERE {claim_in_scope(claim="evidence.claim_id")}
         GROUP BY requested.fact_id, requested.kind, requested.nomination_rank,
@@ -6456,17 +6124,14 @@ def _fact_evidence_statement(*, in_filter_sql: str | None) -> TextClause:
         -- a periodised lineage by a carrying version, D140 §3.4); only its
         -- immutable fields are read here, so a deleted origin cannot hide it
         JOIN claims AS claim
-          ON claim.deployment_id = :deployment_id
-         AND claim.claim_id = lineage.representative_claim_id
+          ON claim.claim_id = lineage.representative_claim_id
          AND claim.doc_id = lineage.doc_id
         JOIN memory_v1.documents_live AS document
-          ON document.deployment_id = claim.deployment_id
-         AND document.doc_id = claim.doc_id
+          ON document.doc_id = claim.doc_id
         LEFT JOIN LATERAL (
             SELECT cc.evidence_spans
             FROM chunk_claims cc
-            WHERE cc.deployment_id = claim.deployment_id
-              AND cc.claim_id = claim.claim_id
+            WHERE cc.claim_id = claim.claim_id
               AND cc.chunk_id = claim.chunk_id
             ORDER BY cc.created_at, cc.derivation_kind NULLS FIRST
             LIMIT 1
@@ -6498,8 +6163,7 @@ _CONFIRM_OBSERVATIONS = text(
                evidence_count, valid_from, valid_until, valid_precision, ingested_at, invalidated_at,
                contradiction_group
         FROM observations AS fact
-        WHERE deployment_id = :deployment_id
-          AND observation_id = nominated.id
+        WHERE observation_id = nominated.id
           AND {_lookup_matches_survivor(endpoint="subject", parameter="entity_id")}
           AND invalidated_at IS NULL
           AND (valid_from IS NULL OR valid_from <= :as_of)
@@ -6522,18 +6186,16 @@ _CONFIRM_CLAIMS_CURRENT = text(
            d.title AS document_title, d.source_kind
     FROM memory_v1.claims_live c
     JOIN memory_v1.documents_live d
-      ON d.deployment_id = c.deployment_id AND d.doc_id = c.doc_id
+      ON d.doc_id = c.doc_id
     LEFT JOIN LATERAL (
         SELECT cc.evidence_spans
         FROM chunk_claims cc
-        WHERE cc.deployment_id = c.deployment_id
-          AND cc.claim_id = c.claim_id
+        WHERE cc.claim_id = c.claim_id
           AND cc.chunk_id = c.chunk_id
         ORDER BY cc.created_at, cc.derivation_kind NULLS FIRST
         LIMIT 1
     ) AS occ ON true
-    WHERE c.deployment_id = :deployment_id
-      AND c.claim_id = ANY(:claim_ids)
+    WHERE c.claim_id = ANY(:claim_ids)
     """
 )
 
@@ -6550,19 +6212,17 @@ _CONFIRM_CLAIMS_CURRENT_SCOPED = text(
            d.title AS document_title, d.source_kind, scope.coverage
     FROM memory_v1.claims_live c
     JOIN memory_v1.documents_live d
-      ON d.deployment_id = c.deployment_id AND d.doc_id = c.doc_id
+      ON d.doc_id = c.doc_id
     LEFT JOIN LATERAL (
         SELECT cc.evidence_spans
         FROM chunk_claims cc
-        WHERE cc.deployment_id = c.deployment_id
-          AND cc.claim_id = c.claim_id
+        WHERE cc.claim_id = c.claim_id
           AND cc.chunk_id = c.chunk_id
         ORDER BY cc.created_at, cc.derivation_kind NULLS FIRST
         LIMIT 1
     ) AS occ ON true
     JOIN scope_coverage AS scope ON scope.item_id = c.claim_id
-    WHERE c.deployment_id = :deployment_id
-      AND c.claim_id = ANY(:claim_ids)
+    WHERE c.claim_id = ANY(:claim_ids)
     """  # noqa: S608 -- internal eligibility builder
 )
 
@@ -6577,18 +6237,16 @@ _CONFIRM_CLAIMS_HISTORY = text(
            d.title AS document_title, d.source_kind
     FROM memory_v1.claims_visible_history c
     JOIN memory_v1.documents_live d
-      ON d.deployment_id = c.deployment_id AND d.doc_id = c.doc_id
+      ON d.doc_id = c.doc_id
     LEFT JOIN LATERAL (
         SELECT cc.evidence_spans
         FROM chunk_claims cc
         WHERE cc.claim_id = c.claim_id
-          AND cc.deployment_id = c.deployment_id
           AND cc.chunk_id = c.chunk_id
         ORDER BY cc.created_at, cc.derivation_kind NULLS FIRST
         LIMIT 1
     ) AS occ ON true
-    WHERE c.deployment_id = :deployment_id
-      AND c.claim_id = ANY(:claim_ids)
+    WHERE c.claim_id = ANY(:claim_ids)
     """
 )
 
@@ -6608,16 +6266,15 @@ _CONFIRM_CHUNK_COLUMNS = """
 _CONFIRM_CHUNK_SOURCES = """
     FROM memory_v1.chunks_all_versions_live ch
     JOIN memory_v1.document_versions_visible v
-      ON v.deployment_id = ch.deployment_id AND v.version_id = ch.version_id
+      ON v.version_id = ch.version_id
     JOIN memory_v1.documents_live d
-      ON d.deployment_id = ch.deployment_id AND d.doc_id = ch.doc_id
+      ON d.doc_id = ch.doc_id
     LEFT JOIN document_sections s
-      ON s.deployment_id = ch.deployment_id AND s.section_id = ch.section_id"""
+      ON s.section_id = ch.section_id"""
 
 _CONFIRM_CHUNKS = text(
     f"""{_CONFIRM_CHUNK_COLUMNS}{_CONFIRM_CHUNK_SOURCES}
-    WHERE ch.deployment_id = :deployment_id
-      AND ch.chunk_id = ANY(:chunk_ids)
+    WHERE ch.chunk_id = ANY(:chunk_ids)
     """  # noqa: S608 -- interpolated fragments are module constants
 )
 
@@ -6625,8 +6282,7 @@ _CONFIRM_CHUNKS_SCOPED = text(
     f"""WITH RECURSIVE {candidate_mention_coverage_ctes(grain="chunk", candidate_parameter="chunk_ids")}
     {_CONFIRM_CHUNK_COLUMNS}, scope.coverage{_CONFIRM_CHUNK_SOURCES}
     JOIN scope_coverage AS scope ON scope.item_id = ch.chunk_id
-    WHERE ch.deployment_id = :deployment_id
-      AND ch.chunk_id = ANY(:chunk_ids)
+    WHERE ch.chunk_id = ANY(:chunk_ids)
     """  # noqa: S608 -- interpolated fragments are module constants
 )
 
@@ -6636,7 +6292,7 @@ _TARGET_CHUNK_COORDINATES = text(
     """
     SELECT doc_id, version_id, representation_id, ordinal
     FROM memory_v1.chunks_all_versions_live
-    WHERE deployment_id = :deployment_id AND chunk_id = :chunk_id
+    WHERE chunk_id = :chunk_id
     """
 )
 
@@ -6644,8 +6300,7 @@ _ADJACENT_CHUNKS = text(
     """
     SELECT chunk_id
     FROM memory_v1.chunks_all_versions_live
-    WHERE deployment_id = :deployment_id
-      AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
       AND version_id = :version_id
       AND representation_id = :representation_id
       AND ordinal >= :ordinal_start
@@ -6674,8 +6329,7 @@ def _confirm_claims_in_scope_statement(
     )
     current_testimony = (
         f"EXISTS (SELECT 1 FROM {published} AS published"
-        " WHERE published.deployment_id = c.deployment_id"
-        " AND published.claim_id = c.claim_id)"
+        " WHERE published.claim_id = c.claim_id)"
     )
     parameters: dict[str, Any] = {}
     if documents is None:
@@ -6724,18 +6378,16 @@ def _confirm_claims_in_scope_statement(
            {lineage_periodised(doc="c.doc_id")} AS periodised{coverage_column}
     FROM claims c
     JOIN memory_v1.documents_live d
-      ON d.deployment_id = c.deployment_id AND d.doc_id = c.doc_id
+      ON d.doc_id = c.doc_id
     LEFT JOIN LATERAL (
         SELECT cc.evidence_spans
         FROM chunk_claims cc
-        WHERE cc.deployment_id = c.deployment_id
-          AND cc.claim_id = c.claim_id
+        WHERE cc.claim_id = c.claim_id
           AND cc.chunk_id = c.chunk_id
         ORDER BY cc.created_at, cc.derivation_kind NULLS FIRST
         LIMIT 1
     ) AS occ ON true{coverage_join}
-    WHERE c.deployment_id = :deployment_id
-      AND c.claim_id = ANY(:claim_ids)
+    WHERE c.claim_id = ANY(:claim_ids)
       {"AND c.is_current_testimony" if current_only else ""}
       AND {selected}
     """  # noqa: S608 -- interpolated fragments are module constants
@@ -6752,15 +6404,13 @@ _SELECTED_OCCURRENCES = f"""
            (ch.version_id = d.current_version_id) AS served_version
     FROM chunk_claims cc
     JOIN chunks ch
-      ON ch.deployment_id = cc.deployment_id AND ch.chunk_id = cc.chunk_id
+      ON ch.chunk_id = cc.chunk_id
     JOIN document_versions v
-      ON v.deployment_id = ch.deployment_id
-     AND v.version_id = ch.version_id
+      ON v.version_id = ch.version_id
      AND v.current_representation_id = ch.representation_id
     JOIN documents d
-      ON d.deployment_id = ch.deployment_id AND d.doc_id = ch.doc_id
-    WHERE cc.deployment_id = :deployment_id
-      AND cc.claim_id = ANY(CAST(:claim_ids AS uuid[]))
+      ON d.doc_id = ch.doc_id
+    WHERE cc.claim_id = ANY(CAST(:claim_ids AS uuid[]))
       AND {version_selected(version="ch.version_id")}
       {{documents}}
     ORDER BY cc.claim_id, ch.version_id, cc.created_at,
@@ -6771,7 +6421,7 @@ _EFFECTIVE_INTERVALS = text(
     """
     SELECT i.version_id, i.effective_from, i.effective_until, i.until_declared
     FROM memory_v1.effective_intervals(
-        CAST(:deployment_id AS uuid), CAST(:doc_ids AS uuid[]),
+        CAST(:doc_ids AS uuid[]),
         coalesce(CAST(:believed_at AS timestamptz), 'infinity'::timestamptz)
     ) AS i
     ORDER BY i.version_id, i.effective_from
@@ -6782,8 +6432,7 @@ _SCOPE_PENDING = text(
     f"""
     SELECT DISTINCT s.doc_id
     FROM document_version_scope s
-    WHERE s.deployment_id = :deployment_id
-      AND s.doc_id = ANY(CAST(:doc_ids AS uuid[]))
+    WHERE s.doc_id = ANY(CAST(:doc_ids AS uuid[]))
       AND NOT s.selectable
       AND s.in_force && {WINDOW_SQL}
       -- D159: an archived lineage is never pending for a read
@@ -6798,7 +6447,6 @@ _SCOPE_PENDING = text(
 def _selected_occurrences(
     *,
     connection: Connection,
-    deployment_id: UUID,
     claim_ids: tuple[UUID, ...],
     scope: TextScope,
     documents: DocumentSearchFilters | None = None,
@@ -6819,7 +6467,6 @@ def _selected_occurrences(
         connection.execute(
             text(_SELECTED_OCCURRENCES.format(documents=document_sql)),
             {
-                "deployment_id": deployment_id,
                 "claim_ids": [str(claim_id) for claim_id in claim_ids],
                 **scope.parameters(),
                 **document_parameters,
@@ -6830,7 +6477,6 @@ def _selected_occurrences(
     )
     effective = _effective_by_version(
         connection=connection,
-        deployment_id=deployment_id,
         doc_ids=tuple({row["doc_id"] for row in rows}),
         believed_at=scope.believed_at,
     )
@@ -6871,7 +6517,6 @@ def _selected_occurrences(
 def _effective_by_version(
     *,
     connection: Connection,
-    deployment_id: UUID,
     doc_ids: tuple[UUID, ...],
     believed_at: datetime | None = None,
 ) -> dict[UUID, tuple[EffectiveInterval, ...]]:
@@ -6881,11 +6526,7 @@ def _effective_by_version(
     by_version: dict[UUID, list[EffectiveInterval]] = {}
     for row in connection.execute(
         _EFFECTIVE_INTERVALS,
-        {
-            "deployment_id": deployment_id,
-            "doc_ids": [str(doc_id) for doc_id in doc_ids],
-            "believed_at": believed_at,
-        },
+        {"doc_ids": [str(doc_id) for doc_id in doc_ids], "believed_at": believed_at},
     ).mappings():
         by_version.setdefault(row["version_id"], []).append(
             EffectiveInterval.model_validate(
@@ -6906,8 +6547,7 @@ _PENDING_IN_FORCE = text(
     f"""
     SELECT DISTINCT s.doc_id
     FROM document_version_scope s
-    WHERE s.deployment_id = :deployment_id
-      AND NOT s.selectable
+    WHERE NOT s.selectable
       AND s.in_force && {WINDOW_SQL}
       AND (CAST(:pending_doc_ids AS uuid[]) IS NULL
            OR s.doc_id = ANY(CAST(:pending_doc_ids AS uuid[])))
@@ -6923,16 +6563,14 @@ _PENDING_IN_FORCE = text(
 _PENDING_CLAIM_DOCS = text(
     """
     SELECT DISTINCT doc_id FROM claims
-    WHERE deployment_id = :deployment_id
-      AND claim_id = ANY(CAST(:ids AS uuid[]))
+    WHERE claim_id = ANY(CAST(:ids AS uuid[]))
     """
 )
 
 _PENDING_ITEM_DOCS = text(
     """
     SELECT DISTINCT doc_id FROM chunks
-    WHERE deployment_id = :deployment_id
-      AND chunk_id = ANY(CAST(:ids AS uuid[]))
+    WHERE chunk_id = ANY(CAST(:ids AS uuid[]))
     """
 )
 
@@ -6940,7 +6578,6 @@ _PENDING_ITEM_DOCS = text(
 def _scope_pending(
     *,
     connection: Connection,
-    deployment_id: UUID,
     scope: TextScope,
     doc_ids: Sequence[UUID],
     complete: bool = True,
@@ -6952,11 +6589,7 @@ def _scope_pending(
     pending = tuple(
         connection.execute(
             _SCOPE_PENDING,
-            {
-                "deployment_id": deployment_id,
-                "doc_ids": [str(doc_id) for doc_id in touched],
-                **scope.parameters(),
-            },
+            {"doc_ids": [str(doc_id) for doc_id in touched], **scope.parameters()},
         ).scalars()
     )
     if not pending:
@@ -6998,7 +6631,7 @@ _HYDRATE_RELATION = text(
            evidence_count, valid_from, valid_until, valid_precision, ingested_at, invalidated_at,
            contradiction_group
     FROM relations
-    WHERE deployment_id = :deployment_id AND relation_id = :relation_id
+    WHERE relation_id = :relation_id
     """
 )
 
@@ -7012,22 +6645,19 @@ _HYDRATE_EVIDENCE_CLAIMS = text(
            c.claim_valid_precision::text, c.claim_valid_kind::text,
            d.title AS document_title, d.source_kind
     FROM relation_evidence e
-    JOIN claims c ON c.deployment_id = e.deployment_id
-                 AND c.claim_id = e.claim_id
+    JOIN claims c ON c.claim_id = e.claim_id
                  AND c.doc_id = e.doc_id
     LEFT JOIN documents d
-      ON d.deployment_id = c.deployment_id AND d.doc_id = c.doc_id
+      ON d.doc_id = c.doc_id
     LEFT JOIN LATERAL (
         SELECT cc.evidence_spans
         FROM chunk_claims cc
         WHERE cc.claim_id = c.claim_id
-          AND cc.deployment_id = c.deployment_id
           AND cc.chunk_id = c.chunk_id
         ORDER BY cc.created_at, cc.derivation_kind NULLS FIRST
         LIMIT 1
     ) AS occ ON true
-    WHERE e.deployment_id = :deployment_id
-      AND e.relation_id = :relation_id
+    WHERE e.relation_id = :relation_id
       AND e.stance = 'supports'
       AND c.is_current_testimony
       AND (d.doc_id IS NULL OR d.deleted_at IS NULL)
@@ -7039,18 +6669,13 @@ _HYDRATE_SOURCES = text(
     """
     SELECT DISTINCT d.doc_id, d.title, d.source_kind, r.markdown_uri
     FROM relation_evidence e
-    JOIN claims c ON c.deployment_id = e.deployment_id
-                 AND c.claim_id = e.claim_id
+    JOIN claims c ON c.claim_id = e.claim_id
                  AND c.doc_id = e.doc_id
-    JOIN chunks ch ON ch.deployment_id = c.deployment_id
-                  AND ch.chunk_id = c.chunk_id
-    JOIN documents d ON d.deployment_id = e.deployment_id
-                    AND d.doc_id = e.doc_id
+    JOIN chunks ch ON ch.chunk_id = c.chunk_id
+    JOIN documents d ON d.doc_id = e.doc_id
     LEFT JOIN document_representations r
-           ON r.deployment_id = ch.deployment_id
-          AND r.representation_id = ch.representation_id
-    WHERE e.deployment_id = :deployment_id
-      AND e.relation_id = :relation_id
+           ON r.representation_id = ch.representation_id
+    WHERE e.relation_id = :relation_id
       AND e.stance = 'supports'
       AND c.is_current_testimony
       AND d.deleted_at IS NULL
@@ -7067,8 +6692,7 @@ _RELATION_TRANSCRIPT = text(
                 ELSE relation_id END AS related_id,
            decided_by::text AS decided_by, decided_at, features
     FROM relation_adjudications
-    WHERE deployment_id = :deployment_id
-      AND (relation_id = :subject_id OR related_relation_id = :subject_id)
+    WHERE (relation_id = :subject_id OR related_relation_id = :subject_id)
     ORDER BY decided_at, adjudication_id
     """
 )
@@ -7081,8 +6705,7 @@ _OBSERVATION_TRANSCRIPT = text(
                 ELSE observation_id END AS related_id,
            decided_by::text AS decided_by, decided_at, features
     FROM observation_adjudications
-    WHERE deployment_id = :deployment_id
-      AND (observation_id = :subject_id OR related_observation_id = :subject_id)
+    WHERE (observation_id = :subject_id OR related_observation_id = :subject_id)
     ORDER BY decided_at, adjudication_id
     """
 )
@@ -7105,7 +6728,7 @@ _ENTITY_TRANSCRIPT = text(
                mention_id AS related_id, decided_by::text AS decided_by,
                decided_at, features, decision_id AS event_id
         FROM resolution_decisions
-        WHERE deployment_id = :deployment_id AND entity_id = :subject_id
+        WHERE entity_id = :subject_id
         UNION ALL
         SELECT 'entity' AS subject_kind,
                CASE WHEN reversed_by IS NOT NULL THEN 'unmerge' ELSE 'merge' END
@@ -7116,8 +6739,7 @@ _ENTITY_TRANSCRIPT = text(
                decided_by::text AS decided_by, decided_at,
                evidence AS features, merge_id AS event_id
         FROM merge_events
-        WHERE deployment_id = :deployment_id
-          AND (survivor_id = :subject_id OR absorbed_id = :subject_id)
+        WHERE (survivor_id = :subject_id OR absorbed_id = :subject_id)
     ) braided
     ORDER BY decided_at, event_id
     """
@@ -7135,7 +6757,7 @@ _KPAGE_TRANSCRIPT = text(
                'evidence_added', evidence_added,
                'evidence_removed', evidence_removed) AS features
     FROM knowledge_compilations
-    WHERE deployment_id = :deployment_id AND artifact_id = :subject_id
+    WHERE artifact_id = :subject_id
     ORDER BY compiled_at, compilation_id
     """
 )
@@ -7158,49 +6780,45 @@ _DELTA_FEED = text(
         SELECT 'relation' AS kind, 'new' AS change, relation_id AS id,
                coalesce(fact_label, predicate) AS label, ingested_at AS at
         FROM relations
-        WHERE deployment_id = :deployment_id AND ingested_at > :since
+        WHERE ingested_at > :since
         UNION ALL
         SELECT 'relation', 'invalidated', relation_id,
                coalesce(fact_label, predicate), invalidated_at
         FROM relations
-        WHERE deployment_id = :deployment_id AND invalidated_at > :since
+        WHERE invalidated_at > :since
         UNION ALL
         -- a supersede caps the OLD relation's window (ra.relation_id), dated
         -- by the adjudication that closed it
         SELECT 'relation', 'capped', r.relation_id,
                coalesce(r.fact_label, r.predicate), ra.decided_at
         FROM relation_adjudications ra
-        JOIN relations r ON r.deployment_id = ra.deployment_id
-                        AND r.relation_id = ra.relation_id
-        WHERE ra.deployment_id = :deployment_id
-          AND ra.outcome = 'supersede' AND ra.decided_at > :since
+        JOIN relations r ON r.relation_id = ra.relation_id
+        WHERE ra.outcome = 'supersede' AND ra.decided_at > :since
         UNION ALL
         SELECT 'observation', 'new', observation_id, statement, ingested_at
         FROM observations
-        WHERE deployment_id = :deployment_id AND ingested_at > :since
+        WHERE ingested_at > :since
         UNION ALL
         SELECT 'observation', 'invalidated', observation_id, statement,
                invalidated_at
         FROM observations
-        WHERE deployment_id = :deployment_id AND invalidated_at > :since
+        WHERE invalidated_at > :since
         UNION ALL
         -- an observation supersede caps the OLD observation's window, dated
         -- by the adjudication (symmetric with the relation cap above)
         SELECT 'observation', 'capped', o.observation_id, o.statement,
                oa.decided_at
         FROM observation_adjudications oa
-        JOIN observations o ON o.deployment_id = oa.deployment_id
-                           AND o.observation_id = oa.observation_id
-        WHERE oa.deployment_id = :deployment_id
-          AND oa.outcome = 'supersede' AND oa.decided_at > :since
+        JOIN observations o ON o.observation_id = oa.observation_id
+        WHERE oa.outcome = 'supersede' AND oa.decided_at > :since
         UNION ALL
         SELECT 'claim', 'new', claim_id, left(claim_text, 80), ingested_at
         FROM claims
-        WHERE deployment_id = :deployment_id AND ingested_at > :since
+        WHERE ingested_at > :since
         UNION ALL
         SELECT 'page', 'recompiled', artifact_id, NULL, compiled_at
         FROM knowledge_compilations
-        WHERE deployment_id = :deployment_id AND compiled_at > :since
+        WHERE compiled_at > :since
     )
     SELECT kind, change, id, label, at
     FROM feed
@@ -7231,14 +6849,12 @@ _PAGES_ABOUT = text(
                (a.page_kind = 'compiled' AND (
                  a.status::text = 'stale' OR EXISTS (
                     SELECT 1 FROM knowledge_refresh_queue q
-                    WHERE q.deployment_id = a.deployment_id
-                      AND q.artifact_id = a.artifact_id
+                    WHERE q.artifact_id = a.artifact_id
                       AND q.processed_at IS NULL
                ))) AS stale,
                CASE WHEN a.page_kind = 'authored' THEN (
                  SELECT count(*) FROM knowledge_refresh_queue q
-                 WHERE q.deployment_id = a.deployment_id
-                   AND q.artifact_id = a.artifact_id
+                 WHERE q.artifact_id = a.artifact_id
                    AND q.trigger = 'authored_review'
                    AND q.processed_at IS NULL
                ) ELSE 0 END AS open_review_flags,
@@ -7247,18 +6863,14 @@ _PAGES_ABOUT = text(
                    COALESCE((q.payload ->> 'redaction_required')::boolean, false)
                  )
                  FROM knowledge_refresh_queue q
-                 WHERE q.deployment_id = a.deployment_id
-                   AND q.artifact_id = a.artifact_id
+                 WHERE q.artifact_id = a.artifact_id
                    AND q.trigger = 'authored_review'
                    AND q.processed_at IS NULL
                ), false) ELSE false END AS redaction_required
         FROM knowledge_rule_keys rk
-        JOIN knowledge_page_rules pr ON pr.deployment_id = rk.deployment_id
-                                    AND pr.rule_id = rk.rule_id
-        JOIN knowledge_artifacts a ON a.deployment_id = pr.deployment_id
-                                  AND a.artifact_id = pr.artifact_id
-        WHERE rk.deployment_id = :deployment_id
-          AND rk.key_kind = CAST(:key_kind AS rule_key_kind)
+        JOIN knowledge_page_rules pr ON pr.rule_id = rk.rule_id
+        JOIN knowledge_artifacts a ON a.artifact_id = pr.artifact_id
+        WHERE rk.key_kind = CAST(:key_kind AS rule_key_kind)
           AND rk.key_value = :key_value
           AND pr.status = 'active'  -- a deprecated rule no longer routes
           AND a.status::text <> 'tombstoned'
@@ -7275,7 +6887,7 @@ _AGGREGATE_TIME_CTE = (
         SELECT fact.*,
             (valid_from IS NOT NULL AND (valid_until IS NOT NULL OR valid_precision='open')) AS confirmed
         FROM {table} fact
-        WHERE deployment_id=:deployment_id AND invalidated_at IS NULL
+        WHERE invalidated_at IS NULL
           AND ingested_at<=:evaluated_at
           AND (valid_from IS NULL OR valid_from <= CASE :time_mode
               WHEN 'at' THEN CAST(:at AS timestamptz)
@@ -7298,7 +6910,7 @@ _AGG_COUNT = text(
     SELECT NULL::text AS key, count(*) FILTER (WHERE confirmed) AS count,
            count(*) FILTER (WHERE NOT confirmed) AS possible_count, NULL::uuid AS entity_id
     FROM eligible_relations
-    WHERE deployment_id = :deployment_id AND invalidated_at IS NULL
+    WHERE invalidated_at IS NULL
       AND (CAST(:subject_entity_id AS uuid) IS NULL
            OR subject_entity_id = :subject_entity_id)
       AND (CAST(:predicate AS text) IS NULL OR predicate = :predicate)
@@ -7310,7 +6922,7 @@ _AGG_GROUP_BY_PREDICATE = text(
     SELECT predicate AS key, count(*) FILTER (WHERE confirmed) AS count,
            count(*) FILTER (WHERE NOT confirmed) AS possible_count, NULL::uuid AS entity_id
     FROM eligible_relations
-    WHERE deployment_id = :deployment_id AND invalidated_at IS NULL
+    WHERE invalidated_at IS NULL
       AND subject_entity_id = :subject_entity_id
     GROUP BY predicate
     ORDER BY count DESC, predicate
@@ -7324,9 +6936,8 @@ _AGG_GROUP_BY_OBJECT = text(
            count(*) FILTER (WHERE NOT confirmed) AS possible_count,
            r.object_entity_id AS entity_id
     FROM eligible_relations r
-    JOIN entities e ON e.deployment_id = r.deployment_id
-                   AND e.entity_id = r.object_entity_id
-    WHERE r.deployment_id = :deployment_id AND r.invalidated_at IS NULL
+    JOIN entities e ON e.entity_id = r.object_entity_id
+    WHERE r.invalidated_at IS NULL
       AND r.subject_entity_id = :subject_entity_id
       AND (CAST(:predicate AS text) IS NULL OR r.predicate = :predicate)
     GROUP BY e.canonical_name, r.object_entity_id
@@ -7346,13 +6957,13 @@ _AGG_TIMELINE = text(
     FROM (
         SELECT valid_from AS ts, confirmed
         FROM eligible_relations
-        WHERE deployment_id = :deployment_id AND invalidated_at IS NULL
+        WHERE invalidated_at IS NULL
           AND (subject_entity_id = :subject_entity_id
                OR object_entity_id = :subject_entity_id)
         UNION ALL
         SELECT valid_from AS ts, confirmed
         FROM eligible_observations
-        WHERE deployment_id = :deployment_id AND invalidated_at IS NULL
+        WHERE invalidated_at IS NULL
           AND subject_entity_id = :subject_entity_id
     ) facts
     GROUP BY 1
@@ -7370,16 +6981,15 @@ _AGG_DELTA_TOP_ENTITIES = text(
     FROM (
         SELECT subject_entity_id AS entity_id, count(*) AS cnt
         FROM relations
-        WHERE deployment_id = :deployment_id AND ingested_at > :since
+        WHERE ingested_at > :since
         GROUP BY subject_entity_id
         UNION ALL
         SELECT subject_entity_id AS entity_id, count(*) AS cnt
         FROM observations
-        WHERE deployment_id = :deployment_id AND ingested_at > :since
+        WHERE ingested_at > :since
         GROUP BY subject_entity_id
     ) gained
-    JOIN entities e ON e.deployment_id = :deployment_id
-                   AND e.entity_id = gained.entity_id
+    JOIN entities e ON e.entity_id = gained.entity_id
     GROUP BY e.canonical_name, gained.entity_id
     ORDER BY count DESC, e.canonical_name
     LIMIT :fetch
@@ -7398,7 +7008,7 @@ _AGG_PREDICATE_ABSENCE = text(
             WHERE r.subject_entity_id=e.entity_id AND r.predicate=:predicate
               AND NOT r.confirmed) AS present
     ) possible
-    WHERE e.deployment_id=:deployment_id AND e.status='active'
+    WHERE e.status='active'
       AND NOT EXISTS (SELECT 1 FROM eligible_relations r
           WHERE r.subject_entity_id=e.entity_id AND r.predicate=:predicate
             AND r.confirmed)
@@ -7422,7 +7032,6 @@ _SCAN_EXPORTS = {
         SELECT relation_id AS id, coalesce(fact_label, predicate) AS label,
                ingested_at AS at
         FROM relations
-        WHERE deployment_id = :deployment_id
         ORDER BY ingested_at, relation_id
         """
     ),
@@ -7430,7 +7039,6 @@ _SCAN_EXPORTS = {
         """
         SELECT observation_id AS id, statement AS label, ingested_at AS at
         FROM observations
-        WHERE deployment_id = :deployment_id
         ORDER BY ingested_at, observation_id
         """
     ),
@@ -7439,7 +7047,6 @@ _SCAN_EXPORTS = {
         SELECT claim_id AS id, left(claim_text, 120) AS label,
                ingested_at AS at
         FROM claims
-        WHERE deployment_id = :deployment_id
         ORDER BY ingested_at, claim_id
         """
     ),
@@ -7455,9 +7062,8 @@ _CONTRADICTION_MEMBERS_RELATIONS = text(
            NULL::timestamptz AS invalidated_at, member.support_state
     FROM memory_v1.contradiction_members_current AS member
     JOIN memory_v1.facts_visible_history AS fact
-      ON fact.deployment_id=member.deployment_id AND fact.fact_kind=member.fact_kind AND fact.fact_id=member.fact_id
-    WHERE member.deployment_id = :deployment_id
-      AND member.fact_kind = 'relation'
+      ON fact.fact_kind=member.fact_kind AND fact.fact_id=member.fact_id
+    WHERE member.fact_kind = 'relation'
       AND member.contradiction_group = ANY(CAST(:groups AS uuid[]))
     ORDER BY member.contradiction_group, member.ingested_at, member.fact_id
     """
@@ -7472,9 +7078,8 @@ _CONTRADICTION_MEMBERS_OBSERVATIONS = text(
            NULL::timestamptz AS invalidated_at, member.support_state
     FROM memory_v1.contradiction_members_current AS member
     JOIN memory_v1.facts_visible_history AS fact
-      ON fact.deployment_id=member.deployment_id AND fact.fact_kind=member.fact_kind AND fact.fact_id=member.fact_id
-    WHERE member.deployment_id = :deployment_id
-      AND member.fact_kind = 'observation'
+      ON fact.fact_kind=member.fact_kind AND fact.fact_id=member.fact_id
+    WHERE member.fact_kind = 'observation'
       AND member.contradiction_group = ANY(CAST(:groups AS uuid[]))
     ORDER BY member.contradiction_group, member.ingested_at, member.fact_id
     """
@@ -7490,8 +7095,7 @@ _CURRENT_FACT_LABELS = text(
     SELECT fact.fact_id,
            coalesce(fact.fact_label, fact.statement, fact.predicate) AS label
     FROM memory_v1.facts_current AS fact
-    WHERE fact.deployment_id = :deployment_id
-      AND fact.fact_kind = :fact_kind
+    WHERE fact.fact_kind = :fact_kind
       AND fact.fact_id = ANY(CAST(:fact_ids AS uuid[]))
     ORDER BY fact.fact_id
     """
@@ -7506,8 +7110,7 @@ _OPEN_SUPPORT_FLAGS = text(
     -- review on an archived document's claim is moot (D159).
     SELECT (q.candidate ->> 'fact_id')::uuid AS fact_id
     FROM review_queue q
-    WHERE q.deployment_id = :deployment_id
-      AND q.item_kind = 'support_withdrawn'
+    WHERE q.item_kind = 'support_withdrawn'
       AND q.status IN ('pending', 'deferred')
       AND q.candidate ->> 'fact_kind' = :fact_kind
       AND (q.candidate ->> 'fact_id') = ANY(:fact_ids)

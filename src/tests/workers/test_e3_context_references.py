@@ -20,10 +20,7 @@ def _run(*, payload: dict[str, object], resolver: RecordingResolver) -> Recordin
         facts=facts,
     )
     handler._normalize_claim(
-        deployment_id=uuid4(),
-        claim=_claim(),
-        version_ids=(uuid4(),),
-        meter=NoopCostMeter(),
+        claim=_claim(), version_ids=(uuid4(),), meter=NoopCostMeter()
     )
     return facts
 

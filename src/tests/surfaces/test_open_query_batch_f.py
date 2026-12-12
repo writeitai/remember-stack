@@ -409,9 +409,7 @@ def test_http_open_routes_and_four_assured_operations(migrated: str) -> None:
     from rememberstack.surfaces import QueryEngine
 
     engine = create_engine(migrated)
-    seed_canonical_operations(
-        registry=AssuredOperationRegistry(engine=engine), deployment_id=_DEPLOYMENT
-    )
+    seed_canonical_operations(registry=AssuredOperationRegistry(engine=engine))
     query_engine = QueryEngine(
         engine=engine,
         search_index=_NullSearch(),
@@ -507,9 +505,7 @@ def test_mcp_lists_seven_open_tools_not_examples(migrated: str) -> None:
     from rememberstack.surfaces import QueryEngine
 
     engine = create_engine(migrated)
-    seed_canonical_operations(
-        registry=AssuredOperationRegistry(engine=engine), deployment_id=_DEPLOYMENT
-    )
+    seed_canonical_operations(registry=AssuredOperationRegistry(engine=engine))
     query_engine = QueryEngine(
         engine=engine,
         search_index=_NullSearch(),
@@ -550,9 +546,7 @@ def test_local_mcp_strict_argument_validation(migrated: str) -> None:
     from rememberstack.surfaces import QueryEngine
 
     engine = create_engine(migrated)
-    seed_canonical_operations(
-        registry=AssuredOperationRegistry(engine=engine), deployment_id=_DEPLOYMENT
-    )
+    seed_canonical_operations(registry=AssuredOperationRegistry(engine=engine))
     surface = OperationSurface(
         registry=AssuredOperationRegistry(engine=engine),
         executor=OperationExecutor(
@@ -743,9 +737,7 @@ def test_assured_operation_descriptors_are_the_complete_catalog(migrated: str) -
     from rememberstack.surfaces import QueryEngine
 
     engine = create_engine(migrated)
-    seed_canonical_operations(
-        registry=AssuredOperationRegistry(engine=engine), deployment_id=_DEPLOYMENT
-    )
+    seed_canonical_operations(registry=AssuredOperationRegistry(engine=engine))
     surface = OperationSurface(
         registry=AssuredOperationRegistry(engine=engine),
         executor=OperationExecutor(
@@ -812,9 +804,7 @@ def _open_api(migrated: str):
     from rememberstack.surfaces import QueryEngine
 
     engine = create_engine(migrated)
-    seed_canonical_operations(
-        registry=AssuredOperationRegistry(engine=engine), deployment_id=_DEPLOYMENT
-    )
+    seed_canonical_operations(registry=AssuredOperationRegistry(engine=engine))
     query_engine = QueryEngine(
         engine=engine,
         search_index=_NullSearch(),
@@ -943,7 +933,7 @@ def test_core_prose_is_authority_for_live_graph_and_claims_verbatim() -> None:
     assert "memory_v1.graph_neighborhood" in graph_entry["example"]
     assert (
         load_manifest()["surface_manifest_hash"]
-        == "66492cd2cf2e3ae165234ed9395c3b64f303da713987f50acae6887662365c5b"
+        == "cea62f70f0a087118ec0c15c08e3e99afe265aae33017d2170630b85bf2fd475"
     )
 
 
@@ -1024,9 +1014,7 @@ def test_mcp_rejects_mixed_deployment_composition(migrated: str) -> None:
 
     engine = create_engine(migrated)
     other = uuid4()
-    seed_canonical_operations(
-        registry=AssuredOperationRegistry(engine=engine), deployment_id=_DEPLOYMENT
-    )
+    seed_canonical_operations(registry=AssuredOperationRegistry(engine=engine))
     surface = OperationSurface(
         registry=AssuredOperationRegistry(engine=engine),
         executor=OperationExecutor(
@@ -1171,9 +1159,7 @@ def test_http_auth_propagates_principal_to_open_execution_routes(migrated: str) 
             raise ValueError("unknown credential")
 
     engine = create_engine(migrated)
-    seed_canonical_operations(
-        registry=AssuredOperationRegistry(engine=engine), deployment_id=_DEPLOYMENT
-    )
+    seed_canonical_operations(registry=AssuredOperationRegistry(engine=engine))
     query_engine = QueryEngine(
         engine=engine,
         search_index=_NullSearch(),

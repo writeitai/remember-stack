@@ -188,7 +188,6 @@ def test_fact_confirmation_splits_kinds_and_restores_global_order() -> None:
     connection.execute.side_effect = execute
     rows = _confirm_facts_context(
         connection=connection,
-        deployment_id=uuid4(),
         candidate_keys=(
             ("observation", observation_first),
             ("relation", relation_second),

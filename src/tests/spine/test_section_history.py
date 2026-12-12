@@ -87,8 +87,17 @@ def database_engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def bootstrapped_deployment(database_engine: Engine) -> None:
+    """Empty every table, then bootstrap the database's one deployment (D182)."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')"
+                " FROM pg_tables WHERE schemaname = 'public'"
+                " AND tablename NOT IN ('alembic_version',"
+                " 'part_config', 'part_config_sub')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables}"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -131,6 +140,7 @@ class _Rig:
                 raw_store=raw_store,
                 artifact_store=self.artifact_store,
                 router=ConversionRouter(routes=routes),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -139,7 +149,9 @@ class _Rig:
                 catalog=self.catalog, artifact_store=self.artifact_store
             ),
         )
-        self.worker = Worker(ledger=ledger, registry=registry)
+        self.worker = Worker(
+            ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+        )
         self.history = SectionHistory(engine=engine)
 
     def ingest(self, *, body: str, process: bool = True) -> IngestedVersion:
@@ -158,9 +170,7 @@ class _Rig:
         if process:
             for stage in (PipelineStage.CONVERT, PipelineStage.STRUCTURE):
                 outcome = self.worker.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=stage,
-                    lane=ProcessingLane.STEADY,
+                    stage=stage, lane=ProcessingLane.STEADY
                 ).outcome
                 assert outcome is RunResultOutcome.SUCCEEDED
         return ingested
@@ -221,7 +231,6 @@ def test_restructuring_a_version_keeps_its_keys_in_a_new_generation(rig: _Rig) -
     generation_id = uuid4()
     rig.catalog.record_section_tree(
         record=SectionTreeRecord(
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=ingested.doc_id,
             version_id=ingested.version_id,
             representation_id=representation_id,
@@ -333,7 +342,7 @@ def test_unindexed_version_is_not_indexed_until_backfilled(rig: _Rig) -> None:
     backfill = SectionIndexBackfill(
         engine=rig.engine, artifact_store=rig.artifact_store
     )
-    result = backfill.run(deployment_id=_DEPLOYMENT_ID)
+    result = backfill.run()
     assert result.generations_indexed == 1
     assert result.sections_updated == len(before)
     after = {
@@ -345,7 +354,7 @@ def test_unindexed_version_is_not_indexed_until_backfilled(rig: _Rig) -> None:
         for row in rig.sections(version_id=first.version_id)
     }
     assert after == before
-    assert backfill.run(deployment_id=_DEPLOYMENT_ID).sections_updated == 0
+    assert backfill.run().sections_updated == 0
 
     page = rig.read(doc_id=first.doc_id, key="per-diem")
     assert [row.status for row in page.rows] == ["present", "present"]
@@ -397,22 +406,21 @@ def _declare(
         connection.execute(
             text(
                 "INSERT INTO document_effective_time_events"
-                " (deployment_id, doc_id, event_at, event)"
-                " SELECT :d, :doc, :at, 'declared' WHERE NOT EXISTS ("
+                " (doc_id, event_at, event)"
+                " SELECT :doc, :at, 'declared' WHERE NOT EXISTS ("
                 "  SELECT 1 FROM document_effective_time_events"
-                "  WHERE deployment_id = :d AND doc_id = :doc)"
+                "  WHERE doc_id = :doc)"
             ),
-            {"d": _DEPLOYMENT_ID, "doc": doc_id, "at": declared_at},
+            {"doc": doc_id, "at": declared_at},
         )
         connection.execute(
             text(
-                "INSERT INTO document_effective_periods (period_id, deployment_id,"
+                "INSERT INTO document_effective_periods (period_id,"
                 " doc_id, version_id, effective_from, declared_at, declared_by)"
-                " VALUES (:p, :d, :doc, :v, :from, :at, 'period_api')"
+                " VALUES (:p, :doc, :v, :from, :at, 'period_api')"
             ),
             {
                 "p": uuid4(),
-                "d": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "v": version_id,
                 "from": effective_from,

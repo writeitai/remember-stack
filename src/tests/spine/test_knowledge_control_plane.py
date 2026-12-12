@@ -94,6 +94,7 @@ from rememberstack.workers import KnowledgeWriterError
 from rememberstack.workers import KnowledgeWriterSettings
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("61000000-0000-0000-0000-000000000001")
@@ -122,7 +123,7 @@ def database_engine() -> Iterator[Engine]:
 def corpus(database_engine: Engine) -> "_Corpus":
     """Give each proof a fresh deployment and compact cross-layer corpus."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -176,7 +177,6 @@ class _Corpus:
         self.control.record_plan_decision(
             decision=KnowledgePlanDecisionCreate(
                 decision_id=decision_id,
-                deployment_id=_DEPLOYMENT_ID,
                 action=KnowledgePlanAction.CREATE_PAGE,
                 payload={"git_path": f"k/{slug}.md"},
                 trigger=KnowledgePlanTrigger.HUMAN,
@@ -187,7 +187,6 @@ class _Corpus:
         self.control.create_artifact(
             artifact=KnowledgeArtifactCreate(
                 artifact_id=artifact_id,
-                deployment_id=_DEPLOYMENT_ID,
                 layer=KnowledgeLayer.K1,
                 page_kind=page_kind,
                 git_path=f"k/{slug}.md",
@@ -206,7 +205,6 @@ class _Corpus:
             rule=KnowledgePageRuleCreate.model_validate(
                 {
                     "rule_id": uuid4(),
-                    "deployment_id": _DEPLOYMENT_ID,
                     "artifact_id": artifact_id,
                     "plan_decision_id": decision_id,
                     "params": params,
@@ -223,7 +221,6 @@ class _Corpus:
         snapshot = self.control.input_snapshot(artifact_id=artifact_id, context=context)
         compilation = KnowledgeCompilationWrite(
             compilation_id=uuid4(),
-            deployment_id=_DEPLOYMENT_ID,
             artifact_id=artifact_id,
             inputs_hash=knowledge_inputs_hash(snapshot=snapshot),
             candidate_count=len(snapshot.facts) + len(snapshot.claims),
@@ -243,10 +240,10 @@ class _Corpus:
         """Seed the scope and canonical entities used by routing."""
         connection.execute(
             text(
-                "INSERT INTO scopes (scope_id, deployment_id, slug, name, git_path)"
-                " VALUES (:s, :d, 'work', 'Work', 'k/work')"
+                "INSERT INTO scopes (scope_id, slug, name, git_path)"
+                " VALUES (:s, 'work', 'Work', 'k/work')"
             ),
-            {"s": self.scope_id, "d": _DEPLOYMENT_ID},
+            {"s": self.scope_id},
         )
         for name, entity_id, entity_type in (
             ("Root", self.entities["root"], "Project"),
@@ -256,11 +253,11 @@ class _Corpus:
         ):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name)"
-                    " VALUES (:e, :d, :n, lower(:n))"
+                    " VALUES (:e, :n, lower(:n))"
                 ),
-                {"e": entity_id, "d": _DEPLOYMENT_ID, "t": entity_type, "n": name},
+                {"e": entity_id, "t": entity_type, "n": name},
             )
         for interest_type, value in (
             ("predicate", "works_for"),
@@ -268,17 +265,11 @@ class _Corpus:
         ):
             connection.execute(
                 text(
-                    "INSERT INTO scope_interests (interest_id, deployment_id,"
+                    "INSERT INTO scope_interests (interest_id,"
                     " scope_id, interest_type, value)"
-                    " VALUES (:i, :d, :s, :t, :v)"
+                    " VALUES (:i, :s, :t, :v)"
                 ),
-                {
-                    "i": uuid4(),
-                    "d": _DEPLOYMENT_ID,
-                    "s": self.scope_id,
-                    "t": interest_type,
-                    "v": value,
-                },
+                {"i": uuid4(), "s": self.scope_id, "t": interest_type, "v": value},
             )
 
     def _seed_evidence(self, *, connection: Connection) -> None:
@@ -286,13 +277,12 @@ class _Corpus:
         for source, source_kind in (("drive", "google_drive"), ("email", "email")):
             connection.execute(
                 text(
-                    "INSERT INTO documents (doc_id, deployment_id, source_kind,"
+                    "INSERT INTO documents (doc_id, source_kind,"
                     " source_ref, origin, title)"
-                    " VALUES (:doc, :d, :source, :ref, 'external', :title)"
+                    " VALUES (:doc, :source, :ref, 'external', :title)"
                 ),
                 {
                     "doc": self.docs[source],
-                    "d": _DEPLOYMENT_ID,
                     "source": source_kind,
                     "ref": f"{source}-ref",
                     "title": source,
@@ -300,15 +290,14 @@ class _Corpus:
             )
             connection.execute(
                 text(
-                    "INSERT INTO chunks (chunk_id, deployment_id, doc_id,"
+                    "INSERT INTO chunks (chunk_id, doc_id,"
                     " version_id, representation_id, ordinal, block_start, block_end,"
                     " chunk_content_hash, extraction_input_hash, char_start, char_end,"
-                    " created_at) VALUES (:ch, :d, :doc, :v, :rep, 0, 0, 0,"
+                    " created_at) VALUES (:ch, :doc, :v, :rep, 0, 0, 0,"
                     " :hash, :input, 0, 20, :at)"
                 ),
                 {
                     "ch": self.chunks[source],
-                    "d": _DEPLOYMENT_ID,
                     "doc": self.docs[source],
                     "v": uuid4(),
                     "rep": uuid4(),
@@ -324,15 +313,14 @@ class _Corpus:
             )
             connection.execute(
                 text(
-                    "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                    "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                     " claim_text, source_span, char_start, char_end, anchor_ok,"
                     " window_membership_ok, extractor_version, ingested_at)"
-                    " VALUES (:c, :d, :doc, :ch, :body, :body, 0, 20, true,"
+                    " VALUES (:c, :doc, :ch, :body, :body, 0, 20, true,"
                     " true, 'extractor-test', :at)"
                 ),
                 {
                     "c": self.claims[source],
-                    "d": _DEPLOYMENT_ID,
                     "doc": self.docs[source],
                     "ch": self.chunks[source],
                     "body": claim_text,
@@ -382,14 +370,13 @@ class _Corpus:
         ):
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id,"
                     " normalizer_version, evidence_count, ingested_at, valid_from, valid_precision, window_claim_ids)"
-                    " VALUES (:r, :d, :s, :p, :o, 'normalizer-test', :count, :at, '2020-01-01Z', 'open', ARRAY[:witness]::uuid[])"
+                    " VALUES (:r, :s, :p, :o, 'normalizer-test', :count, :at, '2020-01-01Z', 'open', ARRAY[:witness]::uuid[])"
                 ),
                 {
                     "r": relation_id,
-                    "d": _DEPLOYMENT_ID,
                     "s": subject,
                     "p": predicate,
                     "o": object_id,
@@ -404,14 +391,13 @@ class _Corpus:
         ):
             connection.execute(
                 text(
-                    "INSERT INTO observations (observation_id, deployment_id,"
+                    "INSERT INTO observations (observation_id,"
                     " subject_entity_id, statement, normalizer_version,"
-                    " evidence_count, ingested_at, valid_from, valid_precision, window_claim_ids) VALUES (:o, :d, :e, :body,"
+                    " evidence_count, ingested_at, valid_from, valid_precision, window_claim_ids) VALUES (:o, :e, :body,"
                     " 'normalizer-test', 1, :at, '2020-01-01Z', 'open', ARRAY[:witness]::uuid[])"
                 ),
                 {
                     "o": observation_id,
-                    "d": _DEPLOYMENT_ID,
                     "e": entity_id,
                     "body": statement,
                     "at": _NOW,
@@ -420,12 +406,11 @@ class _Corpus:
             )
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id, claim_id,"
+                "INSERT INTO relation_evidence (relation_id, claim_id,"
                 " doc_id, stance, normalizer_version) VALUES"
-                " (:d, :r, :c, :doc, 'supports', 'normalizer-test')"
+                " (:r, :c, :doc, 'supports', 'normalizer-test')"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "r": self.relations["root"],
                 "c": self.claims["drive"],
                 "doc": self.docs["drive"],
@@ -433,12 +418,11 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id, claim_id,"
+                "INSERT INTO relation_evidence (relation_id, claim_id,"
                 " doc_id, stance, normalizer_version) VALUES"
-                " (:d, :r, :c, :doc, 'supports', 'normalizer-test')"
+                " (:r, :c, :doc, 'supports', 'normalizer-test')"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "r": self.relations["outside"],
                 "c": self.claims["email"],
                 "doc": self.docs["email"],
@@ -446,12 +430,11 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                "INSERT INTO observation_evidence (observation_id,"
                 " claim_id, doc_id, stance, normalizer_version) VALUES"
-                " (:d, :o, :c, :doc, 'supports', 'normalizer-test')"
+                " (:o, :c, :doc, 'supports', 'normalizer-test')"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "o": self.observations["root"],
                 "c": self.claims["drive"],
                 "doc": self.docs["drive"],
@@ -471,13 +454,12 @@ class _Corpus:
         mention_id = uuid4()
         connection.execute(
             text(
-                "INSERT INTO mentions (mention_id, deployment_id, surface_form,"
+                "INSERT INTO mentions (mention_id, surface_form,"
                 " normalized_lemma, claim_id, doc_id, created_at)"
-                " VALUES (:m, :d, :surface, lower(:surface), :c, :doc, :at)"
+                " VALUES (:m, :surface, lower(:surface), :c, :doc, :at)"
             ),
             {
                 "m": mention_id,
-                "d": _DEPLOYMENT_ID,
                 "surface": surface,
                 "c": claim_id,
                 "doc": doc_id,
@@ -486,18 +468,12 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+                "INSERT INTO resolution_decisions (decision_id,"
                 " mention_id, entity_id, method, confidence, resolver_version,"
-                " decided_at) VALUES (:x, :d, :m, :e, 'T3', 0.9,"
+                " decided_at) VALUES (:x, :m, :e, 'T3', 0.9,"
                 " 'resolver-test', :at)"
             ),
-            {
-                "x": uuid4(),
-                "d": _DEPLOYMENT_ID,
-                "m": mention_id,
-                "e": entity_id,
-                "at": _NOW,
-            },
+            {"x": uuid4(), "m": mention_id, "e": entity_id, "at": _NOW},
         )
 
 
@@ -709,15 +685,11 @@ def test_scope_entity_type_interest_fails_closed(corpus: _Corpus) -> None:
     with corpus.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO scope_interests (interest_id, deployment_id, scope_id,"
+                "INSERT INTO scope_interests (interest_id, scope_id,"
                 " interest_type, value) VALUES"
-                " (:interest, :deployment, :scope, 'entity_type', 'Person')"
+                " (:interest, :scope, 'entity_type', 'Person')"
             ),
-            {
-                "interest": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
-                "scope": corpus.scope_id,
-            },
+            {"interest": uuid4(), "scope": corpus.scope_id},
         )
 
     with pytest.raises(
@@ -752,26 +724,20 @@ def test_stale_set_is_exact_and_claim_reextraction_is_stable(corpus: _Corpus) ->
             text("UPDATE relations SET evidence_count = 7 WHERE relation_id = :r"),
             {"r": corpus.relations["outside"]},
         )
-    assert (
-        corpus.driver.mark_all_manifest_drift(
-            deployment_id=_DEPLOYMENT_ID, contexts=contexts
-        )
-        == ()
-    )
+    assert corpus.driver.mark_all_manifest_drift(contexts=contexts) == ()
 
     replacement_claim = uuid4()
     with corpus.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version, ingested_at)"
-                " VALUES (:c, :d, :doc, :ch, 'rewritten extraction',"
+                " VALUES (:c, :doc, :ch, 'rewritten extraction',"
                 " 'rewritten extraction', 0, 20, true, true, 'extractor-new', :at)"
             ),
             {
                 "c": replacement_claim,
-                "d": _DEPLOYMENT_ID,
                 "doc": corpus.docs["drive"],
                 "ch": corpus.chunks["drive"],
                 "at": _NOW,
@@ -784,12 +750,7 @@ def test_stale_set_is_exact_and_claim_reextraction_is_stable(corpus: _Corpus) ->
             entity_id=corpus.entities["root"],
             surface="Root",
         )
-    assert (
-        corpus.driver.mark_all_manifest_drift(
-            deployment_id=_DEPLOYMENT_ID, contexts=contexts
-        )
-        == ()
-    )
+    assert corpus.driver.mark_all_manifest_drift(contexts=contexts) == ()
 
     with corpus.engine.begin() as connection:
         connection.execute(
@@ -798,7 +759,6 @@ def test_stale_set_is_exact_and_claim_reextraction_is_stable(corpus: _Corpus) ->
         )
     assert set(
         corpus.driver.route_and_mark_stale(
-            deployment_id=_DEPLOYMENT_ID,
             delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],)),
             contexts=contexts,
         )
@@ -820,7 +780,6 @@ def test_stale_set_is_exact_and_claim_reextraction_is_stable(corpus: _Corpus) ->
         )
     assert set(
         corpus.driver.route_and_mark_stale(
-            deployment_id=_DEPLOYMENT_ID,
             delta=KnowledgeEvidenceDelta(
                 observation_ids=(corpus.observations["root"],)
             ),
@@ -842,22 +801,21 @@ def test_subtree_membership_rematerializes_before_routing(corpus: _Corpus) -> No
     with corpus.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
+                "INSERT INTO entities (entity_id,"
                 " canonical_name, normalized_name) VALUES"
-                " (:e, :d, 'Grandchild', 'grandchild')"
+                " (:e, 'Grandchild', 'grandchild')"
             ),
-            {"e": grandchild, "d": _DEPLOYMENT_ID},
+            {"e": grandchild},
         )
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id,"
                 " normalizer_version, evidence_count, valid_from, valid_precision, window_claim_ids) VALUES"
-                " (:r, :d, :s, 'part_of', :o, 'normalizer-test', 1, '2020-01-01Z', 'open', ARRAY[:witness]::uuid[])"
+                " (:r, :s, 'part_of', :o, 'normalizer-test', 1, '2020-01-01Z', 'open', ARRAY[:witness]::uuid[])"
             ),
             {
                 "r": membership,
-                "d": _DEPLOYMENT_ID,
                 "s": grandchild,
                 "o": corpus.entities["child"],
                 "witness": corpus.claims["drive"],
@@ -865,14 +823,13 @@ def test_subtree_membership_rematerializes_before_routing(corpus: _Corpus) -> No
         )
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, normalizer_version, evidence_count)"
-                " VALUES (:o, :d, :e, 'Grandchild is new.', 'normalizer-test', 1)"
+                " VALUES (:o, :e, 'Grandchild is new.', 'normalizer-test', 1)"
             ),
-            {"o": observation, "d": _DEPLOYMENT_ID, "e": grandchild},
+            {"o": observation, "e": grandchild},
         )
     assert corpus.driver.route_and_mark_stale(
-        deployment_id=_DEPLOYMENT_ID,
         delta=KnowledgeEvidenceDelta(relation_ids=(membership,)),
         contexts={page: context},
     ) == (page,)
@@ -899,7 +856,6 @@ def test_new_rule_immediately_stales_a_compiled_owner(corpus: _Corpus) -> None:
     corpus.control.record_plan_decision(
         decision=KnowledgePlanDecisionCreate(
             decision_id=decision_id,
-            deployment_id=_DEPLOYMENT_ID,
             action=KnowledgePlanAction.ADJUST_RULE,
             payload={"artifact_id": str(page)},
             trigger=KnowledgePlanTrigger.HUMAN,
@@ -910,7 +866,6 @@ def test_new_rule_immediately_stales_a_compiled_owner(corpus: _Corpus) -> None:
     corpus.control.add_page_rule(
         rule=KnowledgePageRuleCreate(
             rule_id=uuid4(),
-            deployment_id=_DEPLOYMENT_ID,
             artifact_id=page,
             plan_decision_id=decision_id,
             params=PredicateBeatRuleParams(predicate="works_on"),
@@ -958,17 +913,16 @@ def test_fact_sheet_compiler_renders_exact_rule_candidates(corpus: _Corpus) -> N
         ):
             connection.execute(
                 text(
-                    "INSERT INTO observations (observation_id, deployment_id,"
+                    "INSERT INTO observations (observation_id,"
                     " subject_entity_id, statement, obs_label, valid_from,"
                     " ingested_at, normalizer_version, evidence_count,"
                     " contradict_count, contradiction_group, valid_precision, window_claim_ids) VALUES"
-                    " (:observation_id, :deployment_id, :entity_id, :label, :label,"
+                    " (:observation_id, :entity_id, :label, :label,"
                     " '2025-01-02+00', :ingested_at, 'normalizer-test', 1, 1,"
                     " :contradiction_group, 'open', ARRAY[:witness]::uuid[])"
                 ),
                 {
                     "observation_id": observation_id,
-                    "deployment_id": _DEPLOYMENT_ID,
                     "entity_id": corpus.entities["root"],
                     "label": label,
                     "ingested_at": _NOW,
@@ -978,16 +932,15 @@ def test_fact_sheet_compiler_renders_exact_rule_candidates(corpus: _Corpus) -> N
             )
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, ingested_at, invalidated_at,"
                 " normalizer_version, evidence_count) VALUES"
-                " (:observation_id, :deployment_id, :entity_id,"
+                " (:observation_id, :entity_id,"
                 " 'Retracted root estimate', :ingested_at, :ingested_at,"
                 " 'normalizer-test', 1)"
             ),
             {
                 "observation_id": invalidated,
-                "deployment_id": _DEPLOYMENT_ID,
                 "entity_id": corpus.entities["root"],
                 "ingested_at": _NOW,
             },
@@ -1004,9 +957,7 @@ def test_fact_sheet_compiler_renders_exact_rule_candidates(corpus: _Corpus) -> N
     assert hydrated == selected
 
     artifact = next(
-        item
-        for item in corpus.control.compile_artifacts(deployment_id=_DEPLOYMENT_ID)
-        if item.artifact_id == page
+        item for item in corpus.control.compile_artifacts() if item.artifact_id == page
     )
     output = KnowledgeFactSheetCompiler(
         control_plane=corpus.control, clock=lambda: _NOW
@@ -1038,7 +989,7 @@ def test_fact_sheet_compiler_renders_exact_rule_candidates(corpus: _Corpus) -> N
     validate_knowledge_page_output(
         artifact=artifact,
         output=output,
-        known_git_paths=corpus.control.artifact_git_paths(deployment_id=_DEPLOYMENT_ID),
+        known_git_paths=corpus.control.artifact_git_paths(),
         exclusions=(),
     )
 
@@ -1060,7 +1011,7 @@ def test_fact_sheet_compiler_renders_exact_rule_candidates(corpus: _Corpus) -> N
     validate_knowledge_page_output(
         artifact=artifact,
         output=excluded_output,
-        known_git_paths=corpus.control.artifact_git_paths(deployment_id=_DEPLOYMENT_ID),
+        known_git_paths=corpus.control.artifact_git_paths(),
         exclusions=(exclusion,),
     )
 
@@ -1113,9 +1064,7 @@ def test_prose_compiler_archives_session_and_builds_mechanical_two_band_page(
         slug="writer-success",
     )
     artifact = next(
-        item
-        for item in corpus.control.compile_artifacts(deployment_id=_DEPLOYMENT_ID)
-        if item.artifact_id == page
+        item for item in corpus.control.compile_artifacts() if item.artifact_id == page
     )
     writer = _WriterSession(
         files=_writer_files(
@@ -1124,6 +1073,7 @@ def test_prose_compiler_archives_session_and_builds_mechanical_two_band_page(
     )
     transcripts = _TranscriptStore()
     compiler = KnowledgeProseCompiler(
+        deployment_id=_DEPLOYMENT_ID,
         control_plane=corpus.control,
         writer_session=writer,
         transcript_store=transcripts,
@@ -1177,7 +1127,7 @@ def test_prose_compiler_archives_session_and_builds_mechanical_two_band_page(
     validate_knowledge_page_output(
         artifact=artifact,
         output=output,
-        known_git_paths=corpus.control.artifact_git_paths(deployment_id=_DEPLOYMENT_ID),
+        known_git_paths=corpus.control.artifact_git_paths(),
         exclusions=(),
     )
 
@@ -1191,9 +1141,7 @@ def test_malformed_writer_output_keeps_archived_transcript_and_failure_row(
         slug="writer-malformed",
     )
     artifact = next(
-        item
-        for item in corpus.control.compile_artifacts(deployment_id=_DEPLOYMENT_ID)
-        if item.artifact_id == page
+        item for item in corpus.control.compile_artifacts() if item.artifact_id == page
     )
     files = _writer_files(
         lineage_id=corpus.docs["drive"], chunk_content_hash="chunk-drive"
@@ -1202,6 +1150,7 @@ def test_malformed_writer_output_keeps_archived_transcript_and_failure_row(
     writer = _WriterSession(files=files)
     transcripts = _TranscriptStore()
     compiler = KnowledgeProseCompiler(
+        deployment_id=_DEPLOYMENT_ID,
         control_plane=corpus.control,
         writer_session=writer,
         transcript_store=transcripts,
@@ -1242,9 +1191,7 @@ def test_writer_and_failure_ledger_errors_remain_visible_together(
         slug="writer-double-failure",
     )
     artifact = next(
-        item
-        for item in corpus.control.compile_artifacts(deployment_id=_DEPLOYMENT_ID)
-        if item.artifact_id == page
+        item for item in corpus.control.compile_artifacts() if item.artifact_id == page
     )
     files = _writer_files(
         lineage_id=corpus.docs["drive"], chunk_content_hash="chunk-drive"
@@ -1252,6 +1199,7 @@ def test_writer_and_failure_ledger_errors_remain_visible_together(
     files["output/citations.json"] = "{malformed"
     transcripts = _TranscriptStore()
     compiler = KnowledgeProseCompiler(
+        deployment_id=_DEPLOYMENT_ID,
         control_plane=corpus.control,
         writer_session=_WriterSession(files=files),
         transcript_store=transcripts,
@@ -1283,13 +1231,12 @@ def test_fact_sheet_router_skips_writer_session_entirely(corpus: _Corpus) -> Non
         artifact_kind="fact_sheet",
     )
     artifact = next(
-        item
-        for item in corpus.control.compile_artifacts(deployment_id=_DEPLOYMENT_ID)
-        if item.artifact_id == page
+        item for item in corpus.control.compile_artifacts() if item.artifact_id == page
     )
     writer = _WriterSession(files={})
     transcripts = _TranscriptStore()
     prose = KnowledgeProseCompiler(
+        deployment_id=_DEPLOYMENT_ID,
         control_plane=corpus.control,
         writer_session=writer,
         transcript_store=transcripts,
@@ -1323,7 +1270,6 @@ def test_failed_compilation_is_durable_without_mutating_live_page(
     snapshot = corpus.control.input_snapshot(artifact_id=page, context=context)
     failure = KnowledgeCompilationFailure(
         compilation_id=uuid4(),
-        deployment_id=_DEPLOYMENT_ID,
         artifact_id=page,
         inputs_hash=knowledge_inputs_hash(snapshot=snapshot),
         candidate_count=len(snapshot.facts) + len(snapshot.claims),
@@ -1382,7 +1328,6 @@ def test_compilation_replaces_binding_citations_and_records_deltas(
     snapshot = corpus.control.input_snapshot(artifact_id=page, context=context)
     first = KnowledgeCompilationWrite(
         compilation_id=uuid4(),
-        deployment_id=_DEPLOYMENT_ID,
         artifact_id=page,
         inputs_hash=knowledge_inputs_hash(snapshot=snapshot),
         candidate_count=len(snapshot.facts) + len(snapshot.claims),
@@ -1409,15 +1354,14 @@ def test_compilation_replaces_binding_citations_and_records_deltas(
     with corpus.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version, ingested_at)"
-                " VALUES (:claim, :deployment, :doc, :chunk, 'replacement extraction',"
+                " VALUES (:claim, :doc, :chunk, 'replacement extraction',"
                 " 'replacement extraction', 0, 20, true, true, 'extractor-new', :at)"
             ),
             {
                 "claim": replacement_claim,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": corpus.docs["drive"],
                 "chunk": corpus.chunks["drive"],
                 "at": _NOW,
@@ -1428,8 +1372,7 @@ def test_compilation_replaces_binding_citations_and_records_deltas(
     )
     assert knowledge_inputs_hash(snapshot=replacement_snapshot) == first.inputs_hash
     assert corpus.control.route_delta(
-        deployment_id=_DEPLOYMENT_ID,
-        delta=KnowledgeEvidenceDelta(claim_ids=(replacement_claim,)),
+        delta=KnowledgeEvidenceDelta(claim_ids=(replacement_claim,))
     ) == (page,)
 
     second = first.model_copy(
@@ -1547,7 +1490,6 @@ def _plan_run(
     run_id = uuid4()
     return KnowledgePlanRunWrite(
         run_id=run_id,
-        deployment_id=_DEPLOYMENT_ID,
         run_kind=run_kind,
         trigger=trigger,
         component_version="planner-test",
@@ -1836,10 +1778,7 @@ def test_reflection_and_authored_handover_always_require_review(
         ).scalar_one()
     assert ownership == ("compiled", "stale", "k/authored-handover.curation.md", None)
     assert reflection_status == "stale"
-    assert compiled in {
-        item.artifact_id
-        for item in corpus.control.compile_artifacts(deployment_id=_DEPLOYMENT_ID)
-    }
+    assert compiled in {item.artifact_id for item in corpus.control.compile_artifacts()}
 
 
 def test_compiled_edit_quarantine_is_durable_and_has_explicit_resolutions(
@@ -1873,10 +1812,7 @@ def test_compiled_edit_quarantine_is_durable_and_has_explicit_resolutions(
         corpus.control.reject_plan_decision(
             decision_id=record.decision_id, reviewed_by="generic-reviewer"
         )
-    assert page not in {
-        item.artifact_id
-        for item in corpus.control.compile_artifacts(deployment_id=_DEPLOYMENT_ID)
-    }
+    assert page not in {item.artifact_id for item in corpus.control.compile_artifacts()}
     corpus.control.adopt_quarantined_page(
         quarantine_id=record.quarantine_id, reviewed_by="page-author"
     )
@@ -1973,7 +1909,6 @@ def test_planning_snapshot_reports_only_unhoused_delta_candidates(
         params=EntityRuleParams(entity_id=corpus.entities["root"]), slug="root-owner"
     )
     snapshot = corpus.control.planning_snapshot(
-        deployment_id=_DEPLOYMENT_ID,
         scope_id=None,
         delta=KnowledgeEvidenceDelta(
             relation_ids=(corpus.relations["root"], corpus.relations["outside"]),
@@ -2012,6 +1947,7 @@ def test_planner_worker_archives_then_routes_typed_decisions(corpus: _Corpus) ->
     )
     store = _TranscriptStore()
     worker = KnowledgePlannerWorker(
+        deployment_id=_DEPLOYMENT_ID,
         control_plane=corpus.control,
         agent_session=session,
         transcript_store=store,
@@ -2020,7 +1956,6 @@ def test_planner_worker_archives_then_routes_typed_decisions(corpus: _Corpus) ->
         clock=lambda: _NOW,
     )
     snapshot = KnowledgePlanningSnapshot(
-        deployment_id=_DEPLOYMENT_ID,
         orphan_aggregates=(
             KnowledgeOrphanAggregate(
                 entity_id=corpus.entities["outside"],
@@ -2070,6 +2005,7 @@ def test_planner_worker_records_parse_failure_after_transcript(corpus: _Corpus) 
     session = _PlannerSession(decisions_json="not-json")
     store = _TranscriptStore()
     worker = KnowledgePlannerWorker(
+        deployment_id=_DEPLOYMENT_ID,
         control_plane=corpus.control,
         agent_session=session,
         transcript_store=store,
@@ -2077,7 +2013,7 @@ def test_planner_worker_records_parse_failure_after_transcript(corpus: _Corpus) 
         settings=_planner_settings(),
         clock=lambda: _NOW,
     )
-    snapshot = KnowledgePlanningSnapshot(deployment_id=_DEPLOYMENT_ID, artifacts=())
+    snapshot = KnowledgePlanningSnapshot(artifacts=())
 
     with pytest.raises(KnowledgePlannerError, match="typed contract"):
         worker.run_planner(snapshot=snapshot)
@@ -2118,6 +2054,7 @@ def test_reflection_uses_the_independent_model_and_review_only_band(
         decisions_json=json.dumps([proposal.model_dump(mode="json")])
     )
     worker = KnowledgePlannerWorker(
+        deployment_id=_DEPLOYMENT_ID,
         control_plane=corpus.control,
         agent_session=session,
         transcript_store=_TranscriptStore(),
@@ -2126,9 +2063,7 @@ def test_reflection_uses_the_independent_model_and_review_only_band(
         clock=lambda: _NOW,
     )
 
-    results = worker.run_reflection(
-        snapshot=KnowledgePlanningSnapshot(deployment_id=_DEPLOYMENT_ID, artifacts=())
-    )
+    results = worker.run_reflection(snapshot=KnowledgePlanningSnapshot(artifacts=()))
 
     assert session.requests[0].model == "checker-test"
     assert results[0].band is KnowledgePlanBand.REVIEW
@@ -2162,7 +2097,6 @@ def test_authored_sync_routes_exact_flags_and_page_compile_deltas(
     )
     result = corpus.control.sync_authored_page(
         sync=KnowledgeAuthoredPageSync(
-            deployment_id=_DEPLOYMENT_ID,
             git_path="decisions/ordering.md",
             markdown=markdown,
             content_hash=knowledge_content_hash(markdown=markdown),
@@ -2184,7 +2118,6 @@ def test_authored_sync_routes_exact_flags_and_page_compile_deltas(
     revised_markdown = f"{markdown}\nAn authored clarification.\n"
     preserved = corpus.control.sync_authored_page(
         sync=KnowledgeAuthoredPageSync(
-            deployment_id=_DEPLOYMENT_ID,
             git_path="decisions/ordering.md",
             markdown=revised_markdown,
             content_hash=knowledge_content_hash(markdown=revised_markdown),
@@ -2214,8 +2147,7 @@ def test_authored_sync_routes_exact_flags_and_page_compile_deltas(
     assert counts == {"citations": 1, "rules": 1, "watches": 1}
 
     routed = corpus.control.route_notifications(
-        deployment_id=_DEPLOYMENT_ID,
-        delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],)),
+        delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],))
     )
     assert routed.authored_artifact_ids == (result.artifact_id,)
     state = corpus.control.authored_review_state(artifact_id=result.artifact_id)
@@ -2230,8 +2162,7 @@ def test_authored_sync_routes_exact_flags_and_page_compile_deltas(
             {"r": corpus.relations["outside"]},
         )
     filtered = corpus.control.route_notifications(
-        deployment_id=_DEPLOYMENT_ID,
-        delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["outside"],)),
+        delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["outside"],))
     )
     assert filtered.authored_artifact_ids == ()
 
@@ -2241,7 +2172,6 @@ def test_authored_sync_routes_exact_flags_and_page_compile_deltas(
     snapshot = corpus.control.input_snapshot(artifact_id=watched_id, context=context)
     compilation = KnowledgeCompilationWrite(
         compilation_id=uuid4(),
-        deployment_id=_DEPLOYMENT_ID,
         artifact_id=watched_id,
         inputs_hash=knowledge_inputs_hash(snapshot=snapshot),
         candidate_count=len(snapshot.facts) + len(snapshot.claims),
@@ -2264,7 +2194,6 @@ def test_authored_sync_routes_exact_flags_and_page_compile_deltas(
         f"cites:relation:{corpus.relations['root']}",
     )
     corpus.control.route_notifications(
-        deployment_id=_DEPLOYMENT_ID,
         delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],)),
         tombstone=True,
     )
@@ -2284,7 +2213,6 @@ def test_authored_declaration_lint_and_invalid_citation_are_atomic(
     markdown = "# Ungrounded target state\n"
     result = corpus.control.sync_authored_page(
         sync=KnowledgeAuthoredPageSync(
-            deployment_id=_DEPLOYMENT_ID,
             git_path="targets/ungrounded.md",
             markdown=markdown,
             content_hash=knowledge_content_hash(markdown=markdown),
@@ -2303,7 +2231,6 @@ def test_authored_declaration_lint_and_invalid_citation_are_atomic(
     with pytest.raises(KnowledgeCompilationError, match="citation target"):
         corpus.control.sync_authored_page(
             sync=KnowledgeAuthoredPageSync(
-                deployment_id=_DEPLOYMENT_ID,
                 git_path="targets/invalid.md",
                 markdown=invalid_markdown,
                 content_hash=knowledge_content_hash(markdown=invalid_markdown),
@@ -2321,9 +2248,8 @@ def test_authored_declaration_lint_and_invalid_citation_are_atomic(
         invalid_count = connection.execute(
             text(
                 "SELECT count(*) FROM knowledge_artifacts"
-                " WHERE deployment_id = :d AND git_path = 'targets/invalid.md'"
-            ),
-            {"d": _DEPLOYMENT_ID},
+                " WHERE git_path = 'targets/invalid.md'"
+            )
         ).scalar_one()
     assert invalid_count == 0
 
@@ -2336,7 +2262,6 @@ def test_subscription_dispatch_coalesces_delta_and_materializes_d67_work(
     corpus.control.register_subscription(
         subscription=KnowledgeSubscriptionCreate(
             subscription_id=subscription_id,
-            deployment_id=_DEPLOYMENT_ID,
             name="replan-on-employment-change",
             workflow_endpoint="demo://planning/replan",
             debounce_seconds=60,
@@ -2345,15 +2270,13 @@ def test_subscription_dispatch_coalesces_delta_and_materializes_d67_work(
         )
     )
     first = corpus.control.route_notifications(
-        deployment_id=_DEPLOYMENT_ID,
-        delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],)),
+        delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],))
     )
     second = corpus.control.route_notifications(
-        deployment_id=_DEPLOYMENT_ID,
         delta=KnowledgeEvidenceDelta(
             relation_ids=(corpus.relations["root"],),
             claim_ids=(corpus.claims["drive"],),
-        ),
+        )
     )
     assert first.dispatch_ids == second.dispatch_ids
     dispatch_id = first.dispatch_ids[0]
@@ -2378,7 +2301,7 @@ def test_subscription_dispatch_coalesces_delta_and_materializes_d67_work(
     assert payload["delta"]["claim_ids"] == [str(corpus.claims["drive"])]
 
     materialized = corpus.control.materialize_due_dispatches(
-        deployment_id=_DEPLOYMENT_ID, component_version="dispatch-test-v1"
+        component_version="dispatch-test-v1"
     )
     assert len(materialized) == 1
     assert materialized[0].dispatch_id == dispatch_id
@@ -2427,7 +2350,6 @@ def test_dispatch_worker_delivers_demo_payload_and_dead_letters_failures(
         corpus.control.register_subscription(
             subscription=KnowledgeSubscriptionCreate(
                 subscription_id=subscription_id,
-                deployment_id=_DEPLOYMENT_ID,
                 name=name,
                 workflow_endpoint=f"demo://{name}",
                 debounce_seconds=60,
@@ -2436,8 +2358,7 @@ def test_dispatch_worker_delivers_demo_payload_and_dead_letters_failures(
             )
         )
         dispatch_id = corpus.control.route_notifications(
-            deployment_id=_DEPLOYMENT_ID,
-            delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],)),
+            delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],))
         ).dispatch_ids[0]
         with corpus.engine.begin() as connection:
             connection.execute(
@@ -2449,7 +2370,7 @@ def test_dispatch_worker_delivers_demo_payload_and_dead_letters_failures(
                 {"dispatch_id": dispatch_id},
             )
         corpus.control.materialize_due_dispatches(
-            deployment_id=_DEPLOYMENT_ID, component_version="dispatch-worker-test"
+            component_version="dispatch-worker-test"
         )
         return dispatch_id
 
@@ -2467,9 +2388,9 @@ def test_dispatch_worker_delivers_demo_payload_and_dead_letters_failures(
         ),
     )
 
-    success = Worker(ledger=ledger, registry=success_registry).run_one(
-        deployment_id=_DEPLOYMENT_ID, stage=PipelineStage.DISPATCH_KNOWLEDGE, lane=None
-    )
+    success = Worker(
+        ledger=ledger, registry=success_registry, deployment_id=_DEPLOYMENT_ID
+    ).run_one(stage=PipelineStage.DISPATCH_KNOWLEDGE, lane=None)
 
     assert success.outcome is RunResultOutcome.SUCCEEDED
     assert len(successful_endpoint.deliveries) == 1
@@ -2487,12 +2408,12 @@ def test_dispatch_worker_delivers_demo_payload_and_dead_letters_failures(
             control_plane=corpus.control, dispatcher=failing_endpoint
         ),
     )
-    failure_worker = Worker(ledger=ledger, registry=failure_registry)
+    failure_worker = Worker(
+        ledger=ledger, registry=failure_registry, deployment_id=_DEPLOYMENT_ID
+    )
     outcomes = tuple(
         failure_worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.DISPATCH_KNOWLEDGE,
-            lane=None,
+            stage=PipelineStage.DISPATCH_KNOWLEDGE, lane=None
         ).outcome
         for _ in range(3)
     )
@@ -2525,7 +2446,6 @@ def test_inactive_subscription_terminates_batch_and_unblocks_reactivation(
     corpus.control.register_subscription(
         subscription=KnowledgeSubscriptionCreate(
             subscription_id=subscription_id,
-            deployment_id=_DEPLOYMENT_ID,
             name="pausable-planner",
             workflow_endpoint="demo://pausable-planner",
             debounce_seconds=60,
@@ -2534,8 +2454,7 @@ def test_inactive_subscription_terminates_batch_and_unblocks_reactivation(
         )
     )
     first_dispatch_id = corpus.control.route_notifications(
-        deployment_id=_DEPLOYMENT_ID,
-        delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],)),
+        delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],))
     ).dispatch_ids[0]
     with corpus.engine.begin() as connection:
         connection.execute(
@@ -2546,9 +2465,7 @@ def test_inactive_subscription_terminates_batch_and_unblocks_reactivation(
             ),
             {"dispatch_id": first_dispatch_id},
         )
-    corpus.control.materialize_due_dispatches(
-        deployment_id=_DEPLOYMENT_ID, component_version="dispatch-pause-test"
-    )
+    corpus.control.materialize_due_dispatches(component_version="dispatch-pause-test")
     with corpus.engine.begin() as connection:
         connection.execute(
             text(
@@ -2571,9 +2488,8 @@ def test_inactive_subscription_terminates_batch_and_unblocks_reactivation(
             settings=WorkLedgerSettings(retry_backoff_base_s=0, retry_backoff_max_s=0),
         ),
         registry=registry,
-    ).run_one(
-        deployment_id=_DEPLOYMENT_ID, stage=PipelineStage.DISPATCH_KNOWLEDGE, lane=None
-    )
+        deployment_id=_DEPLOYMENT_ID,
+    ).run_one(stage=PipelineStage.DISPATCH_KNOWLEDGE, lane=None)
 
     assert rejected.outcome is RunResultOutcome.DEAD_LETTERED
     with corpus.engine.begin() as connection:
@@ -2595,8 +2511,7 @@ def test_inactive_subscription_terminates_batch_and_unblocks_reactivation(
             {"subscription_id": subscription_id},
         )
     second_dispatch_id = corpus.control.route_notifications(
-        deployment_id=_DEPLOYMENT_ID,
-        delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],)),
+        delta=KnowledgeEvidenceDelta(relation_ids=(corpus.relations["root"],))
     ).dispatch_ids[0]
     assert second_dispatch_id != first_dispatch_id
     with corpus.engine.begin() as connection:
@@ -2610,7 +2525,7 @@ def test_inactive_subscription_terminates_batch_and_unblocks_reactivation(
         )
     assert (
         corpus.control.materialize_due_dispatches(
-            deployment_id=_DEPLOYMENT_ID, component_version="dispatch-pause-test"
+            component_version="dispatch-pause-test"
         )[0].dispatch_id
         == second_dispatch_id
     )

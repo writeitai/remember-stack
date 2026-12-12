@@ -79,18 +79,22 @@ class ReconcileHandler:
         catalog: LifecycleCatalog,
         review_queue: ReviewQueue,
         profile_refresher: ProfileRefresherPort,
+        deployment_id: UUID,
         extractor_version: str = E2_EXTRACTOR_VERSION,
         chunker_version: str | None = None,
     ) -> None:
         """Bind the handler to the lifecycle catalog and the review queue.
 
-        ``chunker_version`` names the packing generation of the completing
-        basis (the same parameters the composing profile gave the chunk
-        stage); it defaults to the default parameters' generation.
+        ``deployment_id`` comes from the deployment's settings and only feeds
+        the profile refreshes, which derive the identity-check slots they
+        queue from it. ``chunker_version`` names the packing generation of the
+        completing basis (the same parameters the composing profile gave the
+        chunk stage); it defaults to the default parameters' generation.
         """
         self._catalog = catalog
         self._review_queue = review_queue
         self._profile_refresher = profile_refresher
+        self._deployment_id = deployment_id
         self._extractor_version = extractor_version
         self._chunker_version = chunker_version or chunker_version_of(
             params=ChunkerParams()
@@ -106,7 +110,6 @@ class ReconcileHandler:
         version_id = _payload_uuid(work=work, field="version_id")
         representation_id = _payload_uuid(work=work, field="representation_id")
         context = self._catalog.reconciliation_context(version_id=version_id)
-        deployment_id = work.deployment_id
         reconciliation_id = work.processing_id
         if (
             context.get("lineage_deleted_at") is not None
@@ -125,29 +128,24 @@ class ReconcileHandler:
             # as the live lineage it is again (D159 §2.1).
 
         regained = self._regain_after_archive(
-            context=context,
-            deployment_id=deployment_id,
-            version_id=version_id,
-            reconciliation_id=reconciliation_id,
+            context=context, version_id=version_id, reconciliation_id=reconciliation_id
         )
         source_acted: tuple[CurrencyTransition, ...] = ()
         if (
             context["versioning_mode"] == "living"
             and context["current_version_id"] is not None
         ):
-            if self._catalog.layers_configured(deployment_id=deployment_id):
+            if self._catalog.layers_configured():
                 # D143 §4.2: retire only against a current version whose
                 # claim occurrences are complete, checked and applied in one
                 # transaction under the lineage lock.
                 source_acted = self._catalog.apply_guarded_supersession(
-                    deployment_id=deployment_id,
                     doc_id=context["doc_id"],  # type: ignore[arg-type]
                     version_id=version_id,
                     reconciliation_id=reconciliation_id,
                 )
             else:
                 source_acted = self._catalog.stale_for_supersession(
-                    deployment_id=deployment_id,
                     doc_id=context["doc_id"],  # type: ignore[arg-type]
                     current_version_id=context["current_version_id"],  # type: ignore[arg-type]
                 )
@@ -160,7 +158,6 @@ class ReconcileHandler:
         # The regain was written under the lineage lock already; writing it
         # again here could overwrite a concurrent archive's retirement.
         applied = self._catalog.apply_transitions(
-            deployment_id=deployment_id,
             reconciliation_id=reconciliation_id,
             transitions=(*source_acted, *transcription),
         )
@@ -195,17 +192,16 @@ class ReconcileHandler:
             # A returning claim reopens a fact an archive closed for it, by
             # the unarchive rule (D159 §2.3).
             self._catalog.reopen_archive_closures(
-                deployment_id=deployment_id,
                 relation_ids=relation_ids,
                 observation_ids=observation_ids,
                 reconciliation_id=reconciliation_id,
             )
 
         zero_relations = self._catalog.open_zero_support_relations(
-            deployment_id=deployment_id, relation_ids=relation_ids
+            relation_ids=relation_ids
         )
         zero_observations = self._catalog.open_zero_support_observations(
-            deployment_id=deployment_id, observation_ids=observation_ids
+            observation_ids=observation_ids
         )
         source_claims = tuple({t.claim_id for t in source_acted})
         source_relations = set(
@@ -221,7 +217,6 @@ class ReconcileHandler:
             # not cycle-stamped (uploads, direct API ingest): the source
             # acted and there is no move-vs-retract ambiguity — close now
             closed_relations = self._catalog.close_relations(
-                deployment_id=deployment_id,
                 relation_ids=tuple(
                     fact for fact in zero_relations if fact in source_relations
                 ),
@@ -229,7 +224,6 @@ class ReconcileHandler:
                 reconciliation_id=reconciliation_id,
             )
             closed_observations = self._catalog.close_observations(
-                deployment_id=deployment_id,
                 observation_ids=tuple(
                     fact for fact in zero_observations if fact in source_observations
                 ),
@@ -239,7 +233,6 @@ class ReconcileHandler:
         # an intra-cycle move must land as a support swap, never a retract
 
         flags = self._flag_transcription_only(
-            deployment_id=deployment_id,
             transcription=transcription,
             zero_relations=tuple(
                 fact for fact in zero_relations if fact not in source_relations
@@ -250,7 +243,6 @@ class ReconcileHandler:
         )
 
         self._catalog.emit_evidence_changed(
-            deployment_id=deployment_id,
             delta=ReconciliationDelta(
                 reconciliation_id=reconciliation_id,
                 transitions=applied,
@@ -261,12 +253,12 @@ class ReconcileHandler:
                 relations_closed=closed_relations,
                 observations_closed=closed_observations,
                 flags_raised=flags,
-            ),
+            )
         )
         try:
             with operator_provider_work():
                 self._profile_refresher.refresh_for_facts(
-                    deployment_id=deployment_id,
+                    deployment_id=self._deployment_id,
                     relation_ids=relation_ids,
                     observation_ids=observation_ids,
                     meter=meter,
@@ -290,7 +282,6 @@ class ReconcileHandler:
             follow_up=(
                 *_window_review(
                     catalog=self._catalog,
-                    deployment_id=deployment_id,
                     doc_id=doc_id,
                     reason="version_completed",
                     request_id=uuid5(
@@ -299,7 +290,6 @@ class ReconcileHandler:
                     lane=work.lane,
                 ),
                 EnqueueWork(
-                    deployment_id=work.deployment_id,
                     target_kind=work.target_kind,
                     target_id=work.target_id,
                     stage=PipelineStage.LABEL_RELATION,
@@ -334,7 +324,6 @@ class ReconcileHandler:
         still holds current, through the same §8 cascade, and ends the chain —
         nothing downstream is worth paying for on removed input.
         """
-        deployment_id = work.deployment_id
         reconciliation_id = work.processing_id
         doc_id = context["doc_id"]
         if not isinstance(doc_id, UUID):
@@ -346,35 +335,22 @@ class ReconcileHandler:
         # A lineage that is live again keeps the anchors its live versions
         # earned: rebuild them from live testimony instead of dropping all.
         if context.get("lineage_deleted_at") is not None:
-            self._catalog.clear_document_bindings(
-                deployment_id=deployment_id, doc_id=doc_id
-            )
+            self._catalog.clear_document_bindings(doc_id=doc_id)
         else:
-            self._catalog.rebuild_live_document_bindings(
-                deployment_id=deployment_id, doc_id=doc_id
-            )
+            self._catalog.rebuild_live_document_bindings(doc_id=doc_id)
         scope: tuple[UUID, ...] = ()
         if context.get("lineage_deleted_at") is not None:
-            late = self._catalog.stale_for_lineage_removal(
-                deployment_id=deployment_id, doc_id=doc_id
-            )
-            scope = self._catalog.lineage_claim_ids(
-                deployment_id=deployment_id, doc_id=doc_id
-            )
+            late = self._catalog.stale_for_lineage_removal(doc_id=doc_id)
+            scope = self._catalog.lineage_claim_ids(doc_id=doc_id)
         else:
-            late = self._catalog.stale_for_version_deletion(
-                deployment_id=deployment_id, version_id=version_id
-            )
+            late = self._catalog.stale_for_version_deletion(version_id=version_id)
             # Fact work for this deleted version may have attached claims
             # that a finalization already retired; with the lineage live
             # again there is no currency transition left to find them, so
             # the version's own claims are the recount/closure scope.
-            scope = self._catalog.version_claim_ids(
-                deployment_id=deployment_id, version_id=version_id
-            )
+            scope = self._catalog.version_claim_ids(version_id=version_id)
         delta = _cascade_run(
             catalog=self._catalog,
-            deployment_id=deployment_id,
             transitions=_with_recorded(
                 catalog=self._catalog,
                 transitions=late,
@@ -388,7 +364,7 @@ class ReconcileHandler:
         try:
             with operator_provider_work():
                 self._profile_refresher.refresh_for_facts(
-                    deployment_id=deployment_id,
+                    deployment_id=self._deployment_id,
                     relation_ids=delta.recounted_relations,
                     observation_ids=delta.recounted_observations,
                     meter=meter,
@@ -408,7 +384,6 @@ class ReconcileHandler:
         return HandlerOutcome(
             follow_up=_window_review(
                 catalog=self._catalog,
-                deployment_id=deployment_id,
                 doc_id=doc_id,
                 reason="deleted_testimony_retired",
                 request_id=uuid5(
@@ -419,12 +394,7 @@ class ReconcileHandler:
         )
 
     def _regain_after_archive(
-        self,
-        *,
-        context: dict[str, object],
-        deployment_id: UUID,
-        version_id: UUID,
-        reconciliation_id: UUID,
+        self, *, context: dict[str, object], version_id: UUID, reconciliation_id: UUID
     ) -> tuple[CurrencyTransition, ...]:
         """Make current the archived claims a returning version carries (§2.3).
 
@@ -447,13 +417,9 @@ class ReconcileHandler:
                 and locked["current_version_id"] != version_id
             ):
                 return ()
-            regained = catalog.regained_after_archive(
-                deployment_id=deployment_id, version_id=version_id
-            )
+            regained = catalog.regained_after_archive(version_id=version_id)
             catalog.apply_transitions(
-                deployment_id=deployment_id,
-                reconciliation_id=reconciliation_id,
-                transitions=regained,
+                reconciliation_id=reconciliation_id, transitions=regained
             )
         return regained
 
@@ -470,7 +436,6 @@ class ReconcileHandler:
         chain otherwise: nothing downstream is worth paying for while the
         document is archived, and unarchive repeats this reconcile.
         """
-        deployment_id = work.deployment_id
         doc_id = context["doc_id"]
         if not isinstance(doc_id, UUID):
             raise NonRetryableHandlerError(
@@ -482,7 +447,7 @@ class ReconcileHandler:
             if archived_at is None:
                 return None
             # Archived evidence never anchors identity (D102).
-            catalog.clear_document_bindings(deployment_id=deployment_id, doc_id=doc_id)
+            catalog.clear_document_bindings(doc_id=doc_id)
             if catalog.archive_waits_for_cycle(doc_id=doc_id):
                 # A source archive settles at its observing cycle's
                 # finalization (the retract-timing barrier); the finalizer
@@ -493,7 +458,6 @@ class ReconcileHandler:
             )
             delta = _archive_cascade(
                 catalog=catalog,
-                deployment_id=deployment_id,
                 doc_id=doc_id,
                 reconciliation_id=reconciliation_id,
                 settled=True,
@@ -501,7 +465,7 @@ class ReconcileHandler:
         try:
             with operator_provider_work():
                 self._profile_refresher.refresh_for_facts(
-                    deployment_id=deployment_id,
+                    deployment_id=self._deployment_id,
                     relation_ids=delta.recounted_relations,
                     observation_ids=delta.recounted_observations,
                     meter=meter,
@@ -518,7 +482,6 @@ class ReconcileHandler:
         return HandlerOutcome(
             follow_up=_window_review(
                 catalog=self._catalog,
-                deployment_id=deployment_id,
                 doc_id=doc_id,
                 reason="archived_testimony_retired",
                 request_id=uuid5(
@@ -531,7 +494,6 @@ class ReconcileHandler:
     def _flag_transcription_only(
         self,
         *,
-        deployment_id: UUID,
         transcription: tuple[CurrencyTransition, ...],
         zero_relations: tuple[UUID, ...],
         zero_observations: tuple[UUID, ...],
@@ -549,7 +511,7 @@ class ReconcileHandler:
         ):
             for fact_id in fact_ids:
                 if self._review_queue.has_open_support_withdrawn(
-                    deployment_id=deployment_id, fact_kind=fact_kind, fact_id=fact_id
+                    fact_kind=fact_kind, fact_id=fact_id
                 ):
                     continue
                 withdrawn = self._withdrawn_claim(
@@ -558,7 +520,6 @@ class ReconcileHandler:
                 if withdrawn is None:
                     continue
                 self._review_queue.flag_support_withdrawn(
-                    deployment_id=deployment_id,
                     fact_kind=fact_kind,
                     fact_id=fact_id,
                     claim_id=withdrawn.claim_id,
@@ -611,7 +572,7 @@ class CycleFinalizer:
         """Bind the finalizer to the lifecycle catalog."""
         self._catalog = catalog
 
-    def finalize_ready(self, *, deployment_id: UUID) -> tuple[UUID, ...]:
+    def finalize_ready(self) -> tuple[UUID, ...]:
         """Finalize every ready cycle; returns the cycles this call won.
 
         The claim is atomic and FIRST (two finalizer instances never both
@@ -623,27 +584,19 @@ class CycleFinalizer:
         healthy cycle of the same source covers it.
         """
         finalized: list[UUID] = []
-        for cycle_id, failed_items in self._catalog.cycles_ready_to_finalize(
-            deployment_id=deployment_id
-        ):
+        for cycle_id, failed_items in self._catalog.cycles_ready_to_finalize():
             # D143: layers can give a completed cycle new work, and setup can
             # write the first configuration at any moment, so a candidate is a
             # hint: it is re-checked, claimed and closed in one transaction
             # under the shared layer fence (identical results when no layer
             # was ever configured).
             with self._catalog.transaction() as catalog:
-                if not catalog.claim_ready_finalization(
-                    deployment_id=deployment_id, cycle_id=cycle_id
-                ):
+                if not catalog.claim_ready_finalization(cycle_id=cycle_id):
                     continue  # no longer ready, or another finalizer won it
                 if failed_items == 0:
-                    self._close_cycle(
-                        catalog=catalog, deployment_id=deployment_id, cycle_id=cycle_id
-                    )
+                    self._close_cycle(catalog=catalog, cycle_id=cycle_id)
             finalized.append(cycle_id)
-        for doc_id, archived_at in self._catalog.pending_archives(
-            deployment_id=deployment_id
-        ):
+        for doc_id, archived_at in self._catalog.pending_archives():
             # One transaction per archive, opened by locking the lineage row a
             # re-ingest or an unarchive also locks: the cascade writes only
             # while the lineage is still archived under this episode (D159).
@@ -655,12 +608,9 @@ class CycleFinalizer:
                 if catalog.lineage_archived_at(doc_id=doc_id) != archived_at:
                     continue
                 # D102: archived evidence never anchors identity.
-                catalog.clear_document_bindings(
-                    deployment_id=deployment_id, doc_id=doc_id
-                )
+                catalog.clear_document_bindings(doc_id=doc_id)
                 # D140 §8.2: queued in the cascade's transaction (crash-safe)
                 catalog.request_window_review(
-                    deployment_id=deployment_id,
                     doc_id=doc_id,
                     reason="source_archived",
                     # one request per archive episode, however many passes
@@ -671,16 +621,13 @@ class CycleFinalizer:
                 first = catalog.settle_archive_cycle(doc_id=doc_id)
                 _archive_cascade(
                     catalog=catalog,
-                    deployment_id=deployment_id,
                     doc_id=doc_id,
                     reconciliation_id=reconciliation_id,
                     settled=not first,
                 )
         return tuple(finalized)
 
-    def _close_cycle(
-        self, *, catalog: LifecycleCatalog, deployment_id: UUID, cycle_id: UUID
-    ) -> None:
+    def _close_cycle(self, *, catalog: LifecycleCatalog, cycle_id: UUID) -> None:
         """Source-acted closure for every lineage the cycle observed."""
         reopened_at = catalog.cycle_reopened_at(cycle_id=cycle_id)
         for doc_id in catalog.cycle_lineages(cycle_id=cycle_id):
@@ -689,7 +636,6 @@ class CycleFinalizer:
                 continue
             self._close_lineage_zero_support(
                 catalog=catalog,
-                deployment_id=deployment_id,
                 cycle_id=cycle_id,
                 doc_id=doc_id,
                 reopened_at=reopened_at,
@@ -699,15 +645,12 @@ class CycleFinalizer:
         self,
         *,
         catalog: LifecycleCatalog,
-        deployment_id: UUID,
         cycle_id: UUID,
         doc_id: UUID,
         reopened_at: datetime | None,
     ) -> None:
         """§4 source-acted closure for one observed lineage, cycle-scoped."""
-        claim_ids = catalog.lineage_claim_ids(
-            deployment_id=deployment_id, doc_id=doc_id
-        )
+        claim_ids = catalog.lineage_claim_ids(doc_id=doc_id)
         relation_ids = catalog.affected_relation_ids(claim_ids=claim_ids)
         observation_ids = catalog.affected_observation_ids(claim_ids=claim_ids)
         reconciliation_id = (
@@ -723,27 +666,22 @@ class CycleFinalizer:
             )
         )
         closed_relations = catalog.close_relations(
-            deployment_id=deployment_id,
-            relation_ids=catalog.open_zero_support_relations(
-                deployment_id=deployment_id, relation_ids=relation_ids
-            ),
+            relation_ids=catalog.open_zero_support_relations(relation_ids=relation_ids),
             boundary=catalog.closure_boundary(doc_id=doc_id),
             reconciliation_id=reconciliation_id,
         )
         closed_observations = catalog.close_observations(
-            deployment_id=deployment_id,
             observation_ids=catalog.open_zero_support_observations(
-                deployment_id=deployment_id, observation_ids=observation_ids
+                observation_ids=observation_ids
             ),
             reconciliation_id=reconciliation_id,
         )
         catalog.emit_evidence_changed(
-            deployment_id=deployment_id,
             delta=ReconciliationDelta(
                 reconciliation_id=reconciliation_id,
                 relations_closed=closed_relations,
                 observations_closed=closed_observations,
-            ),
+            )
         )
 
 
@@ -763,9 +701,17 @@ class DeletionService:
         self._profile_refresher = profile_refresher
 
     def delete_version(
-        self, *, version_id: UUID, meter: CostMeterPort | None = None
+        self,
+        *,
+        deployment_id: UUID,
+        version_id: UUID,
+        meter: CostMeterPort | None = None,
     ) -> ReconciliationDelta:
-        """End one version's testimony; the lineage continues (§8)."""
+        """End one version's testimony; the lineage continues (§8).
+
+        ``deployment_id`` only feeds the profile refresh, which derives the
+        identity-check slots it queues from it.
+        """
         reconciliation_id = _derived_run_id(kind="delete-version", id_=version_id)
         regained: tuple[CurrencyTransition, ...] = ()
         # One transaction with the tombstone and repoint (which take the
@@ -775,7 +721,6 @@ class DeletionService:
         # (D159).
         with self._catalog.transaction() as catalog:
             info = catalog.delete_version(version_id=version_id)
-            deployment_id: UUID = info["deployment_id"]  # type: ignore[assignment]
             doc_id: UUID = info["doc_id"]  # type: ignore[assignment]
             context = catalog.reconciliation_context(version_id=version_id)
             if (
@@ -783,32 +728,23 @@ class DeletionService:
                 and context["lineage_archived_at"] is None
             ):
                 regained = catalog.regained_by_current_version(
-                    deployment_id=deployment_id,
                     doc_id=doc_id,
                     current_version_id=context["current_version_id"],  # type: ignore[arg-type]
                 )
                 catalog.apply_transitions(
-                    deployment_id=deployment_id,
-                    reconciliation_id=reconciliation_id,
-                    transitions=regained,
+                    reconciliation_id=reconciliation_id, transitions=regained
                 )
             # A claim already non-current (an archive retired it) is in no
             # transition below; its review is answered here once no retained
             # version carries it (D159).
             catalog.resolve_deleted_support_reviews(
-                deployment_id=deployment_id,
-                claim_ids=catalog.version_claim_ids(
-                    deployment_id=deployment_id, version_id=version_id
-                ),
+                claim_ids=catalog.version_claim_ids(version_id=version_id)
             )
         delta = _cascade_run(
             catalog=self._catalog,
-            deployment_id=deployment_id,
             # ONLY the deleted version's exclusive testimony ends — a snapshot
             # lineage's other versions keep their currency (Codex review)
-            transitions=self._catalog.stale_for_version_deletion(
-                deployment_id=deployment_id, version_id=version_id
-            ),
+            transitions=self._catalog.stale_for_version_deletion(version_id=version_id),
             reconciliation_id=reconciliation_id,
             boundary=self._catalog.closure_boundary(doc_id=doc_id),
             # the regain is written above, once; here it only scopes the
@@ -827,24 +763,22 @@ class DeletionService:
         meter: CostMeterPort | None = None,
         refresh_profiles: bool = True,
     ) -> ReconciliationDelta:
-        """Remove a lineage's whole contribution (the operator forget's hide)."""
+        """Remove a lineage's whole contribution (the operator forget's hide).
+
+        ``deployment_id`` only feeds the profile refresh.
+        """
         self._catalog.delete_lineage(doc_id=doc_id)
         reconciliation_id = _derived_run_id(kind="delete-lineage", id_=doc_id)
         delta = _cascade_run(
             catalog=self._catalog,
-            deployment_id=deployment_id,
             transitions=_with_recorded(
                 catalog=self._catalog,
-                transitions=self._catalog.stale_for_lineage_removal(
-                    deployment_id=deployment_id, doc_id=doc_id
-                ),
+                transitions=self._catalog.stale_for_lineage_removal(doc_id=doc_id),
                 reconciliation_id=reconciliation_id,
             ),
             reconciliation_id=reconciliation_id,
             boundary=None,
-            scope_claim_ids=self._catalog.lineage_claim_ids(
-                deployment_id=deployment_id, doc_id=doc_id
-            ),
+            scope_claim_ids=self._catalog.lineage_claim_ids(doc_id=doc_id),
             archive=False,
         )
         if refresh_profiles:
@@ -895,14 +829,13 @@ class DocumentArchiver:
 
         A repeat answers the same ``archived_at`` with zero counts; an archive
         another path started (a source archive awaiting finalization) is
-        finished, and the answer reports what this call did.
+        finished, and the answer reports what this call did. ``deployment_id``
+        only feeds the profile refresh, which derives the identity-check slots
+        it queues from it.
         """
         with self._engine.begin() as connection:
             delta, archived_at = archive_lineage_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                archived_by="caller",
+                connection=connection, doc_id=doc_id, archived_by="caller"
             )
         self._refresh_profiles(
             deployment_id=deployment_id,
@@ -931,14 +864,12 @@ class DocumentArchiver:
         """Undo the archive exactly (D159 §2.3); a live document answers zeros.
 
         ``only_source`` undoes only a source archive: a connector seeing the
-        file again never undoes a caller's archive.
+        file again never undoes a caller's archive. ``deployment_id`` only
+        feeds the profile refresh.
         """
         with self._engine.begin() as connection:
             restored, relation_ids, observation_ids, reopened, run_id = _unarchive_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                only_source=only_source,
+                connection=connection, doc_id=doc_id, only_source=only_source
             )
         if run_id is not None:
             self._refresh_profiles(
@@ -984,7 +915,7 @@ class DocumentArchiver:
 
 
 def archive_lineage_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID, archived_by: str
+    *, connection: Connection, doc_id: UUID, archived_by: str
 ) -> tuple[ReconciliationDelta, datetime]:
     """Archive a lineage inside the caller's transaction (D159 §2.1).
 
@@ -993,10 +924,10 @@ def archive_lineage_on(
     Returns the delta and the archive instant.
     """
     # D143 §3.3 lock order: the layer fence before the lineage lock.
-    take_layer_fence_on(connection=connection, deployment_id=deployment_id)
+    take_layer_fence_on(connection=connection)
     catalog = LifecycleCatalog.on_connection(connection=connection)
     catalog.lock_lineage(doc_id=doc_id)
-    state = catalog.lineage_state(deployment_id=deployment_id, doc_id=doc_id)
+    state = catalog.lineage_state(doc_id=doc_id)
     if state is None or state["deleted_at"] is not None:
         raise DocumentNotFoundError(str(doc_id))
     # The episode's first full cascade: a new archive, or a caller taking
@@ -1005,7 +936,6 @@ def archive_lineage_on(
     archived_at = catalog.set_archived(doc_id=doc_id, archived_by=archived_by)
     delta = _archive_cascade(
         catalog=catalog,
-        deployment_id=deployment_id,
         doc_id=doc_id,
         reconciliation_id=archive_reconciliation_id(
             doc_id=doc_id, archived_at=archived_at
@@ -1016,7 +946,7 @@ def archive_lineage_on(
 
 
 def _unarchive_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID, only_source: bool
+    *, connection: Connection, doc_id: UUID, only_source: bool
 ) -> tuple[int, tuple[UUID, ...], tuple[UUID, ...], int, UUID | None]:
     """The unarchive transaction; returns counts, touched facts and its run id.
 
@@ -1025,9 +955,9 @@ def _unarchive_on(
     recounts, reopens the facts the rule allows, and repeats every reconcile the archive may
     have cut short (completed work is reused, D56).
     """
-    take_layer_fence_on(connection=connection, deployment_id=deployment_id)
+    take_layer_fence_on(connection=connection)
     catalog = LifecycleCatalog.on_connection(connection=connection)
-    seen = catalog.lineage_state(deployment_id=deployment_id, doc_id=doc_id)
+    seen = catalog.lineage_state(doc_id=doc_id)
     if (
         seen is not None
         and seen["deleted_at"] is None
@@ -1039,7 +969,7 @@ def _unarchive_on(
         # repeats work that changes nothing.
         catalog.reopen_cut_short_work(doc_id=doc_id, archived_at=seen["archived_at"])
     catalog.lock_lineage(doc_id=doc_id)
-    state = catalog.lineage_state(deployment_id=deployment_id, doc_id=doc_id)
+    state = catalog.lineage_state(doc_id=doc_id)
     if state is None or state["deleted_at"] is not None:
         raise DocumentNotFoundError(str(doc_id))
     archived_at = state["archived_at"]
@@ -1050,12 +980,10 @@ def _unarchive_on(
     run_id = _derived_run_id(
         kind="unarchive", doc_id=doc_id, at=archived_at.astimezone(UTC).isoformat()
     )
-    catalog.clear_archived(deployment_id=deployment_id, doc_id=doc_id)
+    catalog.clear_archived(doc_id=doc_id)
     restored = catalog.apply_transitions(
-        deployment_id=deployment_id,
         reconciliation_id=run_id,
         transitions=catalog.archived_testimony(
-            deployment_id=deployment_id,
             doc_id=doc_id,
             archive_reconciliation_id=archive_reconciliation_id(
                 doc_id=doc_id, archived_at=archived_at
@@ -1069,33 +997,29 @@ def _unarchive_on(
     )
     if current_version_id is not None:
         restored += catalog.apply_transitions(
-            deployment_id=deployment_id,
             reconciliation_id=run_id,
             transitions=catalog.regained_by_current_version(
-                deployment_id=deployment_id,
                 doc_id=doc_id,
                 current_version_id=current_version_id,
                 superseded_only=True,
             ),
         )
-    claim_ids = catalog.lineage_claim_ids(deployment_id=deployment_id, doc_id=doc_id)
+    claim_ids = catalog.lineage_claim_ids(doc_id=doc_id)
     relation_ids = catalog.affected_relation_ids(claim_ids=claim_ids)
     observation_ids = catalog.affected_observation_ids(claim_ids=claim_ids)
     catalog.recount(relation_ids=relation_ids, observation_ids=observation_ids)
     reopened_relations, reopened_observations = catalog.reopen_archive_closures(
-        deployment_id=deployment_id,
         relation_ids=relation_ids,
         observation_ids=observation_ids,
         reconciliation_id=run_id,
     )
     catalog.emit_evidence_changed(
-        deployment_id=deployment_id,
         delta=ReconciliationDelta(
             reconciliation_id=run_id,
             transitions=restored,
             recounted_relations=relation_ids,
             recounted_observations=observation_ids,
-        ),
+        )
     )
     return (
         restored,
@@ -1116,9 +1040,7 @@ class LineageRemoval:
     changed: bool
 
 
-def remove_lineage_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID
-) -> LineageRemoval | None:
+def remove_lineage_on(*, connection: Connection, doc_id: UUID) -> LineageRemoval | None:
     """Tombstone a lineage and run or finish its cascade in the caller's transaction.
 
     Takes the lineage row lock (the lock ingest takes) before reading its
@@ -1127,12 +1049,12 @@ def remove_lineage_on(
     finish-or-refuse rerun); ``changed`` says whether anything was left.
     """
     # D143 §3.3 lock order: the layer fence before the lineage lock.
-    take_layer_fence_on(connection=connection, deployment_id=deployment_id)
+    take_layer_fence_on(connection=connection)
     catalog = LifecycleCatalog.on_connection(connection=connection)
     # Lock the lineage BEFORE reading its state: a concurrent removal of the
     # same document waits here, then reads the committed tombstone.
     catalog.lock_lineage(doc_id=doc_id)
-    state = catalog.lineage_state(deployment_id=deployment_id, doc_id=doc_id)
+    state = catalog.lineage_state(doc_id=doc_id)
     if state is None:
         return None
     already_deleted = state["deleted_at"] is not None
@@ -1146,19 +1068,14 @@ def remove_lineage_on(
     )
     delta = _cascade_run(
         catalog=catalog,
-        deployment_id=deployment_id,
         transitions=_with_recorded(
             catalog=catalog,
-            transitions=catalog.stale_for_lineage_removal(
-                deployment_id=deployment_id, doc_id=doc_id
-            ),
+            transitions=catalog.stale_for_lineage_removal(doc_id=doc_id),
             reconciliation_id=reconciliation_id,
         ),
         reconciliation_id=reconciliation_id,
         boundary=None,
-        scope_claim_ids=catalog.lineage_claim_ids(
-            deployment_id=deployment_id, doc_id=doc_id
-        ),
+        scope_claim_ids=catalog.lineage_claim_ids(doc_id=doc_id),
         archive=False,
     )
     changed = bool(
@@ -1167,9 +1084,7 @@ def remove_lineage_on(
     # D140 §8.2: catalog.delete_lineage queued the window review in this
     # transaction (only for a lineage that ever had periods)
     # D143: the deleted lineage's gaps go in the same transaction.
-    lineage_changed_on(
-        connection=connection, deployment_id=deployment_id, doc_id=doc_id
-    )
+    lineage_changed_on(connection=connection, doc_id=doc_id)
     return LineageRemoval(
         delta=delta,
         deleted_at=deleted_at,
@@ -1179,12 +1094,7 @@ def remove_lineage_on(
 
 
 def _archive_cascade(
-    *,
-    catalog: LifecycleCatalog,
-    deployment_id: UUID,
-    doc_id: UUID,
-    reconciliation_id: UUID,
-    settled: bool,
+    *, catalog: LifecycleCatalog, doc_id: UUID, reconciliation_id: UUID, settled: bool
 ) -> ReconciliationDelta:
     """The archive cascade (§8): currency → recount → close, archive-marked.
 
@@ -1197,20 +1107,15 @@ def _archive_cascade(
     run drops its other support. Idempotent under the archive id; it runs
     in one transaction, so its own retirements are never replayed.
     """
-    fresh = catalog.stale_for_lineage_removal(
-        deployment_id=deployment_id, doc_id=doc_id
-    )
+    fresh = catalog.stale_for_lineage_removal(doc_id=doc_id)
     return _cascade_run(
         catalog=catalog,
-        deployment_id=deployment_id,
         transitions=_with_recorded(
             catalog=catalog, transitions=fresh, reconciliation_id=reconciliation_id
         ),
         reconciliation_id=reconciliation_id,
         boundary=None,
-        scope_claim_ids=catalog.lineage_claim_ids(
-            deployment_id=deployment_id, doc_id=doc_id
-        ),
+        scope_claim_ids=catalog.lineage_claim_ids(doc_id=doc_id),
         archive=True,
         late_work=(doc_id, tuple(item.claim_id for item in fresh)) if settled else None,
     )
@@ -1244,7 +1149,6 @@ def _with_recorded(
 def _cascade_run(
     *,
     catalog: LifecycleCatalog,
-    deployment_id: UUID,
     transitions: tuple[CurrencyTransition, ...],
     reconciliation_id: UUID,
     boundary: object,
@@ -1262,9 +1166,7 @@ def _cascade_run(
     reopen. A rerun of a completed cascade changes nothing.
     """
     applied = catalog.apply_transitions(
-        deployment_id=deployment_id,
-        reconciliation_id=reconciliation_id,
-        transitions=transitions,
+        reconciliation_id=reconciliation_id, transitions=transitions
     )
     claim_ids = tuple(
         {transition.claim_id for transition in transitions} | set(scope_claim_ids)
@@ -1275,14 +1177,10 @@ def _cascade_run(
     if not archive:
         # A removal answers a support_withdrawn review on a claim no live
         # version carries; an archive leaves it, moot while archived (D159).
-        catalog.resolve_deleted_support_reviews(
-            deployment_id=deployment_id, claim_ids=claim_ids
-        )
-    closable_relations = catalog.open_zero_support_relations(
-        deployment_id=deployment_id, relation_ids=relation_ids
-    )
+        catalog.resolve_deleted_support_reviews(claim_ids=claim_ids)
+    closable_relations = catalog.open_zero_support_relations(relation_ids=relation_ids)
     closable_observations = catalog.open_zero_support_observations(
-        deployment_id=deployment_id, observation_ids=observation_ids
+        observation_ids=observation_ids
     )
     if late_work is not None:
         closable_relations, closable_observations = catalog.late_archive_facts(
@@ -1292,14 +1190,12 @@ def _cascade_run(
             observation_ids=closable_observations,
         )
     closed_relations = catalog.close_relations(
-        deployment_id=deployment_id,
         relation_ids=closable_relations,
         boundary=boundary,
         reconciliation_id=reconciliation_id,
         archive=archive,
     )
     closed_observations = catalog.close_observations(
-        deployment_id=deployment_id,
         observation_ids=closable_observations,
         reconciliation_id=reconciliation_id,
         archive=archive,
@@ -1312,7 +1208,7 @@ def _cascade_run(
         relations_closed=closed_relations,
         observations_closed=closed_observations,
     )
-    catalog.emit_evidence_changed(deployment_id=deployment_id, delta=delta)
+    catalog.emit_evidence_changed(delta=delta)
     return delta
 
 
@@ -1335,7 +1231,6 @@ def _payload_uuid(*, work: ClaimedWork, field: str) -> UUID:
 def _window_review(
     *,
     catalog: LifecycleCatalog,
-    deployment_id: UUID,
     doc_id: UUID,
     reason: str,
     request_id: UUID,
@@ -1347,14 +1242,8 @@ def _window_review(
     """
     from rememberstack.spine.period_adjudication import review_request
 
-    if not catalog.lineage_ever_periodised(deployment_id=deployment_id, doc_id=doc_id):
+    if not catalog.lineage_ever_periodised(doc_id=doc_id):
         return ()
     return (
-        review_request(
-            deployment_id=deployment_id,
-            doc_id=doc_id,
-            reason=reason,
-            request_id=request_id,
-            lane=lane,
-        ),
+        review_request(doc_id=doc_id, reason=reason, request_id=request_id, lane=lane),
     )

@@ -11,6 +11,7 @@ from rememberstack.model import ProviderCallError
 from rememberstack.spine.fact_adjudication import FactAdjudicator
 from tests.fact_application_support import WriterCase
 from tests.spine.test_fact_application_writer import database_engine as database_engine
+from tests.spine.test_fact_application_writer import migrated_engine as migrated_engine
 from tests.workers.e3_test_doubles import fact_choices
 from tests.workers.e3_test_doubles import RecordingCostMeter
 

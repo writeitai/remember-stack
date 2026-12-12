@@ -375,6 +375,9 @@ def selfhost_api() -> Iterator[tuple[FastAPI, Engine]]:
             model_provider=Mock(),
             model_provider_settings=OpenRouterSettings(api_key="unused-test-key"),
         )
+        # D182: composing the API first reads the one ``deployments`` row; this
+        # offline proof stands in for that check so any other read still fails.
+        patch.setattr(profile, "check_deployment", lambda: None)
         try:
             yield profile.api(), database
         finally:

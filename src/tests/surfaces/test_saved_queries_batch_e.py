@@ -89,11 +89,10 @@ def _registry(
     actor: str,
     can_activate: Any = _is_operator,
     manifest_hash: str = _HASH,
-    deployment_id: UUID = _DEPLOYMENT,
 ) -> SavedQueryRegistry:
     return SavedQueryRegistry(
         connection=connection,
-        deployment_id=deployment_id,
+        deployment_id=_DEPLOYMENT,
         manifest_hash=manifest_hash,
         actor=actor,
         can_activate=can_activate,
@@ -113,6 +112,20 @@ def registry_url() -> Iterator[str]:
 
     engine = create_engine(url)
     try:
+        # The database serves one deployment (D182): start from empty data so a
+        # deployment another module left behind cannot refuse this bootstrap.
+        with engine.begin() as connection:
+            tables = connection.execute(
+                text(
+                    "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class AS c"
+                    " JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                    " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                    " AND NOT c.relispartition"
+                    " AND c.relname NOT IN ('alembic_version', 'part_config',"
+                    " 'part_config_sub')"
+                )
+            ).scalars()
+            connection.execute(text(f"TRUNCATE TABLE {', '.join(tables)} CASCADE"))
         DeploymentBootstrapper(engine=engine).bootstrap_deployment(
             deployment_input=DeploymentBootstrapInput(
                 deployment_id=_DEPLOYMENT,
@@ -153,7 +166,6 @@ def _sandbox_executor(
     registry_url: str,
     *,
     claim_manifest: str | None = None,
-    deployment_id: UUID = _DEPLOYMENT,
     search: object | None = None,
 ) -> QuerySandboxExecutor:
     def connect() -> psycopg.Connection:
@@ -162,7 +174,7 @@ def _sandbox_executor(
         return psycopg.connect(_psycopg_url(registry_url), options="-c jit=off")
 
     executor = QuerySandboxExecutor(
-        deployment_id=deployment_id,
+        deployment_id=_DEPLOYMENT,
         connect=connect,
         search=search,
         embed=(lambda **_: (0.1,) * 8) if search is not None else None,
@@ -488,10 +500,7 @@ def test_resolve_refuses_pending_revalidation(registry_url: str) -> None:
         name = _unique()
         _draft_validate_activate(connection, registry_url, name=name)
         publish_surface_hash(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            manifest_hash=_OTHER_HASH,
-            actor="operator-1",
+            connection=connection, manifest_hash=_OTHER_HASH, actor="operator-1"
         )
         with pytest.raises(SandboxRejection) as rejection:
             _registry(connection, actor="agent-1", manifest_hash=_OTHER_HASH).resolve(
@@ -519,9 +528,9 @@ def test_audit_survives_purge(registry_url: str) -> None:
         op.purge(query_id=saved.query_id)
         audit = connection.execute(
             b"SELECT action, actor FROM saved_query_audit"
-            b" WHERE deployment_id = %s AND query_id = %s"
+            b" WHERE query_id = %s"
             b" ORDER BY audit_id",
-            (str(_DEPLOYMENT), str(saved.query_id)),
+            (str(saved.query_id),),
         ).fetchall()
         actions = {row[0] for row in audit}
         assert "activate" in actions
@@ -616,8 +625,8 @@ def test_validation_report_write_respects_draft_byte_ceiling(
         # Report must not have been persisted.
         row = connection.execute(
             b"SELECT validation_report FROM saved_query_versions"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(saved.query_id), saved.version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(saved.query_id), saved.version),
         ).fetchone()
         assert row is not None
         report = row[0] if isinstance(row[0], dict) else {}
@@ -710,8 +719,8 @@ def test_validate_version_report_replacement_uses_postgres_jsonb_bytes(
         # Reset report to empty so we re-apply under a measured ceiling.
         connection.execute(
             b"UPDATE saved_query_versions SET validation_report = '{}'::jsonb"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(saved.query_id), saved.version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(saved.query_id), saved.version),
         )
         measured = connection.execute(
             b"SELECT"
@@ -724,22 +733,19 @@ def test_validate_version_report_replacement_uses_postgres_jsonb_bytes(
             b"     + octet_length(coalesce(v.declared_interpretation, ''))"
             b"   ), 0)"
             b"   FROM saved_query_versions AS v"
-            b"   WHERE v.deployment_id = %(d)s AND v.status = 'draft'"
+            b"   WHERE v.status = 'draft'"
             b"     AND v.author_principal = %(p)s)"
             b"  + (SELECT coalesce(sum(octet_length(coalesce(q.description, ''))), 0)"
             b"   FROM saved_queries AS q"
-            b"   WHERE q.deployment_id = %(d)s"
-            b"     AND EXISTS ("
+            b"   WHERE EXISTS ("
             b"       SELECT 1 FROM saved_query_versions AS v"
-            b"       WHERE v.deployment_id = q.deployment_id"
-            b"         AND v.query_id = q.query_id"
+            b"       WHERE v.query_id = q.query_id"
             b"         AND v.status = 'draft'"
             b"         AND v.author_principal = %(p)s"
             b"     ))"
             b"  + octet_length((%(report)s::jsonb)::text)"
             b"  - octet_length(('{}'::jsonb)::text)",
             {
-                "d": str(_DEPLOYMENT),
                 "p": author,
                 "report": __import__("json").dumps(report_json, sort_keys=True),
             },
@@ -758,8 +764,8 @@ def test_validate_version_report_replacement_uses_postgres_jsonb_bytes(
         )
         connection.execute(
             b"UPDATE saved_query_versions SET validation_report = '{}'::jsonb"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(saved.query_id), saved.version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(saved.query_id), saved.version),
         )
         # +1 rejected.
         monkeypatch.setattr(
@@ -812,19 +818,17 @@ def test_draft_byte_ceiling_counts_identity_description_once(
             b"     + octet_length(coalesce(v.declared_interpretation, ''))"
             b"   ), 0)"
             b"   FROM saved_query_versions AS v"
-            b"   WHERE v.deployment_id = %(d)s AND v.status = 'draft'"
+            b"   WHERE v.status = 'draft'"
             b"     AND v.author_principal = %(p)s)"
             b"  + (SELECT coalesce(sum(octet_length(coalesce(q.description, ''))), 0)"
             b"   FROM saved_queries AS q"
-            b"   WHERE q.deployment_id = %(d)s"
-            b"     AND EXISTS ("
+            b"   WHERE EXISTS ("
             b"       SELECT 1 FROM saved_query_versions AS v"
-            b"       WHERE v.deployment_id = q.deployment_id"
-            b"         AND v.query_id = q.query_id"
+            b"       WHERE v.query_id = q.query_id"
             b"         AND v.status = 'draft'"
             b"         AND v.author_principal = %(p)s"
             b"     ))",
-            {"d": str(_DEPLOYMENT), "p": principal},
+            {"p": principal},
         ).fetchone()
         assert exact is not None
         stored_total = int(exact[0])
@@ -912,13 +916,12 @@ def test_draft_byte_ceiling_counts_stored_description_on_first_redraft(
             b"  + octet_length(('{}'::jsonb)::text)"
             b"  + (SELECT octet_length(coalesce(q.description, ''))"
             b"     FROM saved_queries AS q"
-            b"     WHERE q.deployment_id = %(d)s AND q.query_id = %(qid)s)",
+            b"     WHERE q.query_id = %(qid)s)",
             {
                 "sql": sql_new,
                 "description": None,
                 "interpretation": None,
                 "params": json.dumps({}, sort_keys=True),
-                "d": str(_DEPLOYMENT),
                 "qid": str(saved.query_id),
             },
         ).fetchone()
@@ -938,8 +941,8 @@ def test_draft_byte_ceiling_counts_stored_description_on_first_redraft(
         # projection can be refused one byte under the ceiling.
         connection.execute(
             b"UPDATE saved_query_versions SET status = 'deprecated'"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(saved.query_id), saved.version + 1),
+            b" WHERE query_id = %s AND version = %s",
+            (str(saved.query_id), saved.version + 1),
         )
         monkeypatch.setattr(
             "rememberstack.surfaces.query_sandbox.saved_queries.DRAFT_BYTES_MAX",
@@ -966,10 +969,7 @@ def _suspended(
     name = _unique()
     saved = _draft_validate_activate(connection, registry_url, name=name)
     publish_surface_hash(
-        connection=connection,
-        deployment_id=_DEPLOYMENT,
-        manifest_hash=_OTHER_HASH,
-        actor="operator-1",
+        connection=connection, manifest_hash=_OTHER_HASH, actor="operator-1"
     )
     return saved.query_id, saved.version, name
 
@@ -979,7 +979,6 @@ def test_a_clean_revalidation_restores_a_suspended_version(registry_url: str) ->
         query_id, version, name = _suspended(connection, registry_url)
         outcome = revalidate(
             connection=connection,
-            deployment_id=_DEPLOYMENT,
             query_id=query_id,
             version=version,
             started_against=_OTHER_HASH,
@@ -1004,7 +1003,6 @@ def test_revalidate_cannot_restore_active_without_activation_authority(
         with pytest.raises(SandboxRejection) as rejection:
             revalidate(
                 connection=connection,
-                deployment_id=_DEPLOYMENT,
                 query_id=query_id,
                 version=version,
                 started_against=_OTHER_HASH,
@@ -1017,8 +1015,8 @@ def test_revalidate_cannot_restore_active_without_activation_authority(
         assert "activation authority" in rejection.value.message
         status = connection.execute(
             b"SELECT status FROM saved_query_versions"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(query_id), version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(query_id), version),
         ).fetchone()
         assert status is not None and status[0] == "pending_revalidation"
         # Bound registry method uses the same policy as first activation.
@@ -1045,15 +1043,11 @@ def test_a_validation_of_a_surface_that_moved_again_cannot_activate(
         query_id, version, name = _suspended(connection, registry_url)
         third = "c" * 64
         publish_surface_hash(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            manifest_hash=third,
-            actor="operator-1",
+            connection=connection, manifest_hash=third, actor="operator-1"
         )
         with pytest.raises(SurfaceMoved):
             revalidate(
                 connection=connection,
-                deployment_id=_DEPLOYMENT,
                 query_id=query_id,
                 version=version,
                 started_against=_OTHER_HASH,
@@ -1107,7 +1101,6 @@ def test_publish_during_unlocked_revalidation_cannot_activate(
                 try:
                     result = revalidate(
                         connection=connection,
-                        deployment_id=_DEPLOYMENT,
                         query_id=query_id,
                         version=version,
                         started_against=_OTHER_HASH,
@@ -1131,10 +1124,7 @@ def test_publish_during_unlocked_revalidation_cannot_activate(
             with psycopg.connect(_psycopg_url(registry_url)) as connection:
                 # Must not block behind the validator's fixture lock (there is none).
                 publish_surface_hash(
-                    connection=connection,
-                    deployment_id=_DEPLOYMENT,
-                    manifest_hash=third,
-                    actor="operator-1",
+                    connection=connection, manifest_hash=third, actor="operator-1"
                 )
                 connection.commit()
             published.wait()
@@ -1155,15 +1145,13 @@ def test_publish_during_unlocked_revalidation_cannot_activate(
     with psycopg.connect(_psycopg_url(registry_url)) as connection:
         status = connection.execute(
             b"SELECT status FROM saved_query_versions"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(query_id), version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(query_id), version),
         ).fetchone()
         assert status is not None
         assert status[0] == "pending_revalidation"
         pin = connection.execute(
             b"SELECT surface_manifest_hash FROM saved_query_registry_state"
-            b" WHERE deployment_id = %s",
-            (str(_DEPLOYMENT),),
         ).fetchone()
         assert pin is not None and pin[0] == third
         still = _registry(connection, actor="operator-1", manifest_hash=third)
@@ -1174,17 +1162,11 @@ def test_publish_during_unlocked_revalidation_cannot_activate(
         # tests on the shared deployment are not stuck behind a synthetic hash.
         connection.execute(
             b"UPDATE saved_query_registry_state"
-            b" SET surface_manifest_hash = %s, updated_at = now()"
-            b" WHERE deployment_id = %s",
-            (_HASH, str(_DEPLOYMENT)),
+            b" SET surface_manifest_hash = %s, updated_at = now()",
+            (_HASH,),
         )
-        connection.execute(
-            b"DELETE FROM saved_query_versions WHERE deployment_id = %s",
-            (str(_DEPLOYMENT),),
-        )
-        connection.execute(
-            b"DELETE FROM saved_queries WHERE deployment_id = %s", (str(_DEPLOYMENT),)
-        )
+        connection.execute(b"DELETE FROM saved_query_versions")
+        connection.execute(b"DELETE FROM saved_queries")
         connection.commit()
 
 
@@ -1207,7 +1189,6 @@ def test_a_failed_revalidation_marks_the_version_broken(
             }
         outcome = revalidate(
             connection=connection,
-            deployment_id=_DEPLOYMENT,
             query_id=query_id,
             version=version,
             started_against=_OTHER_HASH,
@@ -1255,17 +1236,14 @@ def test_validate_version_is_draft_only_for_pending_and_active(
         assert "only draft" in rejection.value.message
         status = connection.execute(
             b"SELECT status, validation_report FROM saved_query_versions"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(query_id), version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(query_id), version),
         ).fetchone()
         assert status is not None and status[0] == "pending_revalidation"
 
         # Active shipped-origin row: report must not be overwritten.
         publish_surface_hash(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            manifest_hash=_HASH,
-            actor="operator-1",
+            connection=connection, manifest_hash=_HASH, actor="operator-1"
         )
         author = _registry(connection, actor="operator-author")
         saved = author.draft(
@@ -1285,8 +1263,8 @@ def test_validate_version_is_draft_only_for_pending_and_active(
         )
         before = connection.execute(
             b"SELECT status, validation_report FROM saved_query_versions"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(saved.query_id), saved.version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(saved.query_id), saved.version),
         ).fetchone()
         assert before is not None and before[0] == "active"
         original_report = before[1]
@@ -1302,8 +1280,8 @@ def test_validate_version_is_draft_only_for_pending_and_active(
         assert "only draft" in rejection.value.message
         after = connection.execute(
             b"SELECT status, validation_report FROM saved_query_versions"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(saved.query_id), saved.version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(saved.query_id), saved.version),
         ).fetchone()
         assert after is not None and after[0] == "active"
         assert after[1] == original_report
@@ -1333,17 +1311,13 @@ def test_customer_cannot_revalidate_platform_owned_shipped_examples(
             query_id=saved.query_id, version=saved.version
         )
         publish_surface_hash(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            manifest_hash=_OTHER_HASH,
-            actor="operator-1",
+            connection=connection, manifest_hash=_OTHER_HASH, actor="operator-1"
         )
         query_id, version = saved.query_id, saved.version
         # Free function: default-deny refuses even the broken outcome.
         with pytest.raises(SandboxRejection) as rejection:
             revalidate(
                 connection=connection,
-                deployment_id=_DEPLOYMENT,
                 query_id=query_id,
                 version=version,
                 started_against=_OTHER_HASH,
@@ -1371,8 +1345,8 @@ def test_customer_cannot_revalidate_platform_owned_shipped_examples(
         assert "platform-owned" in rejection.value.message
         status = connection.execute(
             b"SELECT status FROM saved_query_versions"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(query_id), version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(query_id), version),
         ).fetchone()
         assert status is not None and status[0] == "pending_revalidation"
 
@@ -1391,8 +1365,8 @@ def test_customer_cannot_revalidate_platform_owned_shipped_examples(
         assert broken == "broken"
         connection.execute(
             b"UPDATE saved_query_versions SET status = 'pending_revalidation'"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(query_id), version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(query_id), version),
         )
         restored = platform.revalidate(
             query_id=query_id,
@@ -1415,14 +1389,10 @@ def test_customer_failed_revalidation_still_breaks_ordinary_queries(
         first = _draft_validate_activate(connection, registry_url, name=_unique())
         second = _draft_validate_activate(connection, registry_url, name=_unique())
         publish_surface_hash(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            manifest_hash=_OTHER_HASH,
-            actor="operator-1",
+            connection=connection, manifest_hash=_OTHER_HASH, actor="operator-1"
         )
         outcome = revalidate(
             connection=connection,
-            deployment_id=_DEPLOYMENT,
             query_id=first.query_id,
             version=first.version,
             started_against=_OTHER_HASH,
@@ -1434,8 +1404,8 @@ def test_customer_failed_revalidation_still_breaks_ordinary_queries(
         assert outcome == "broken"
         status = connection.execute(
             b"SELECT status FROM saved_query_versions"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(first.query_id), first.version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(first.query_id), first.version),
         ).fetchone()
         assert status is not None and status[0] == "broken"
         # Bound method path as well.
@@ -1511,10 +1481,7 @@ def test_validate_version_does_not_block_publish_surface_hash(
             with psycopg.connect(_psycopg_url(registry_url)) as connection:
                 connection.execute(b"SET lock_timeout = '2s'")
                 publish_surface_hash(
-                    connection=connection,
-                    deployment_id=_DEPLOYMENT,
-                    manifest_hash=third,
-                    actor="operator-1",
+                    connection=connection, manifest_hash=third, actor="operator-1"
                 )
                 connection.commit()
             published.wait()
@@ -1541,24 +1508,16 @@ def test_validate_version_does_not_block_publish_surface_hash(
     with psycopg.connect(_psycopg_url(registry_url)) as connection:
         pin = connection.execute(
             b"SELECT surface_manifest_hash FROM saved_query_registry_state"
-            b" WHERE deployment_id = %s",
-            (str(_DEPLOYMENT),),
         ).fetchone()
         assert pin is not None and pin[0] == third
         # Restore live pin for later module tests.
         connection.execute(
             b"UPDATE saved_query_registry_state"
-            b" SET surface_manifest_hash = %s, updated_at = now()"
-            b" WHERE deployment_id = %s",
-            (_HASH, str(_DEPLOYMENT)),
+            b" SET surface_manifest_hash = %s, updated_at = now()",
+            (_HASH,),
         )
-        connection.execute(
-            b"DELETE FROM saved_query_versions WHERE deployment_id = %s",
-            (str(_DEPLOYMENT),),
-        )
-        connection.execute(
-            b"DELETE FROM saved_queries WHERE deployment_id = %s", (str(_DEPLOYMENT),)
-        )
+        connection.execute(b"DELETE FROM saved_query_versions")
+        connection.execute(b"DELETE FROM saved_queries")
         connection.commit()
 
 
@@ -1676,18 +1635,16 @@ def test_seed_installs_exactly_nineteen_examples_idempotently(
         assert second == 0
         rows = connection.execute(
             b"SELECT count(*) FROM saved_queries"
-            b" WHERE deployment_id = %s AND namespace = 'examples'"
-            b"   AND origin = 'shipped_example'",
-            (str(_DEPLOYMENT),),
+            b" WHERE namespace = 'examples'"
+            b"   AND origin = 'shipped_example'"
         ).fetchone()
         assert rows is not None and rows[0] == 19
         active = connection.execute(
             b"SELECT count(*) FROM saved_queries AS q"
             b" JOIN saved_query_versions AS v"
-            b"   ON v.deployment_id = q.deployment_id AND v.query_id = q.query_id"
-            b" WHERE q.deployment_id = %s AND q.namespace = 'examples'"
-            b"   AND v.status = 'active' AND v.assurance = 'shipped_example'",
-            (str(_DEPLOYMENT),),
+            b"   ON v.query_id = q.query_id"
+            b" WHERE q.namespace = 'examples'"
+            b"   AND v.status = 'active' AND v.assurance = 'shipped_example'"
         ).fetchone()
         assert active is not None and active[0] == 19
         reg = _registry(connection, actor="reader")
@@ -1718,10 +1675,7 @@ def test_surface_upgrade_reseeds_shipped_examples_and_suspends_customer_queries(
         )
 
         suspended = publish_surface_hash(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            manifest_hash=_OTHER_HASH,
-            actor="selfhost-setup",
+            connection=connection, manifest_hash=_OTHER_HASH, actor="selfhost-setup"
         )
         assert suspended == 20
         assert (
@@ -1738,41 +1692,31 @@ def test_surface_upgrade_reseeds_shipped_examples_and_suspends_customer_queries(
                 b"SELECT v.status::text, count(*)"
                 b" FROM saved_queries AS q"
                 b" JOIN saved_query_versions AS v"
-                b"   ON v.deployment_id = q.deployment_id"
-                b"  AND v.query_id = q.query_id"
-                b" WHERE q.deployment_id = %s"
-                b"   AND q.namespace = 'examples'"
-                b" GROUP BY v.status",
-                (str(_DEPLOYMENT),),
+                b"   ON v.query_id = q.query_id"
+                b" WHERE q.namespace = 'examples'"
+                b" GROUP BY v.status"
             ).fetchall()
         )
         assert shipped_statuses == {"active": 19, "deprecated": 19}
         customer_status = connection.execute(
             b"SELECT status::text FROM saved_query_versions"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(customer.query_id), customer.version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(customer.query_id), customer.version),
         ).fetchone()
         assert customer_status == ("pending_revalidation",)
 
         audit_count = connection.execute(
-            b"SELECT count(*) FROM saved_query_audit"
-            b" WHERE deployment_id = %s AND action = 'publish'",
-            (str(_DEPLOYMENT),),
+            b"SELECT count(*) FROM saved_query_audit WHERE action = 'publish'"
         ).fetchone()
         assert audit_count is not None
         assert (
             publish_surface_hash(
-                connection=connection,
-                deployment_id=_DEPLOYMENT,
-                manifest_hash=_OTHER_HASH,
-                actor="selfhost-setup",
+                connection=connection, manifest_hash=_OTHER_HASH, actor="selfhost-setup"
             )
             == 0
         )
         unchanged_audit_count = connection.execute(
-            b"SELECT count(*) FROM saved_query_audit"
-            b" WHERE deployment_id = %s AND action = 'publish'",
-            (str(_DEPLOYMENT),),
+            b"SELECT count(*) FROM saved_query_audit WHERE action = 'publish'"
         ).fetchone()
         assert unchanged_audit_count == audit_count
         connection.rollback()
@@ -1793,18 +1737,17 @@ def test_seed_fails_closed_on_non_shipped_examples_collision(registry_url: str) 
     with psycopg.connect(_psycopg_url(registry_url)) as connection:
         # Pre-create a customer identity that collides with a shipped name.
         connection.execute(
-            b"INSERT INTO saved_queries (deployment_id, query_id, namespace,"
+            b"INSERT INTO saved_queries (query_id, namespace,"
             b" name, description, owner_principal, origin)"
-            b" VALUES (%s, %s, 'examples', 'claims_about', 'hijack',"
+            b" VALUES (%s, 'examples', 'claims_about', 'hijack',"
             b" 'agent-1', 'agent')",
-            (str(_DEPLOYMENT), str(uuid4())),
+            (str(uuid4()),),
         )
         connection.execute(
-            b"INSERT INTO saved_query_registry_state"
-            b" (deployment_id, surface_manifest_hash)"
-            b" VALUES (%s, %s)"
-            b" ON CONFLICT (deployment_id) DO NOTHING",
-            (str(_DEPLOYMENT), _HASH),
+            b"INSERT INTO saved_query_registry_state (surface_manifest_hash)"
+            b" VALUES (%s)"
+            b" ON CONFLICT (singleton) DO NOTHING",
+            (_HASH,),
         )
         with pytest.raises(SandboxRejection) as rejection:
             seed_shipped_examples(
@@ -1815,9 +1758,8 @@ def test_seed_fails_closed_on_non_shipped_examples_collision(registry_url: str) 
         # Origin must remain customer-owned (no hijack/relabel).
         row = connection.execute(
             b"SELECT origin FROM saved_queries"
-            b" WHERE deployment_id = %s AND namespace = 'examples'"
-            b"   AND name = 'claims_about'",
-            (str(_DEPLOYMENT),),
+            b" WHERE namespace = 'examples'"
+            b"   AND name = 'claims_about'"
         ).fetchone()
         assert row is not None and row[0] == "agent"
         connection.rollback()
@@ -1831,9 +1773,8 @@ def test_customer_cannot_disable_or_purge_shipped_examples(registry_url: str) ->
         assert installed == 19
         query_id = connection.execute(
             b"SELECT query_id FROM saved_queries"
-            b" WHERE deployment_id = %s AND namespace = 'examples'"
-            b"   AND name = 'claims_about'",
-            (str(_DEPLOYMENT),),
+            b" WHERE namespace = 'examples'"
+            b"   AND name = 'claims_about'"
         ).fetchone()
         assert query_id is not None
         op = _registry(connection, actor="operator-1")
@@ -1860,9 +1801,8 @@ def test_seed_fails_closed_on_disabled_shipped_example(registry_url: str) -> Non
         # Force-disable at SQL (customer path refuses) to prove seed does not re-enable.
         connection.execute(
             b"UPDATE saved_queries SET disabled_at = now()"
-            b" WHERE deployment_id = %s AND namespace = 'examples'"
-            b"   AND name = 'relation_current'",
-            (str(_DEPLOYMENT),),
+            b" WHERE namespace = 'examples'"
+            b"   AND name = 'relation_current'"
         )
         with pytest.raises(SandboxRejection) as rejection:
             seed_shipped_examples(
@@ -1883,18 +1823,12 @@ def test_describe_query_space_includes_shipped_examples_when_asked() -> None:
 # --- corpus-backed example fixtures ------------------------------------------
 
 
-# Dedicated deployment for corpus-backed example proofs (not Batch A's fixed id,
-# which may already exist from other suites with different bootstrap values).
-_EXAMPLE_CORPUS_DEPLOYMENT = UUID("e1000000-0000-4000-8000-0000000000e1")
-
-
 @pytest.fixture(scope="module")
 def example_corpus(
     registry_url: str,
 ) -> Iterator[
     tuple[
         str,
-        UUID,
         ExampleFixtureHandles,
         tuple[UUID, ...],
         tuple[UUID, ...],
@@ -1903,137 +1837,84 @@ def example_corpus(
         tuple[UUID, ...],
     ]
 ]:
-    """Batch A corpus builder on a dedicated deployment for four-class proofs."""
+    """Batch A corpus builder in the module's deployment for four-class proofs."""
     from src.tests.spine import test_query_space_batch_a as batch_a  # noqa: PLC0415
 
-    # Point the Batch A seeder at our dedicated deployment for this module.
-    original = batch_a._DEPLOYMENT_ID
-    batch_a._DEPLOYMENT_ID = _EXAMPLE_CORPUS_DEPLOYMENT
     engine = create_engine(registry_url)
     try:
-        DeploymentBootstrapper(engine=engine).bootstrap_deployment(
-            deployment_input=DeploymentBootstrapInput(
-                deployment_id=_EXAMPLE_CORPUS_DEPLOYMENT,
-                slug="query-space-batch-e-examples",
-                name="Query space Batch E examples",
-                default_language="en",
-                raw_bucket="mem://raw",
-                artifacts_bucket="mem://artifacts",
-                corpusfs_bucket="mem://corpusfs",
-            )
-        )
-        with engine.connect() as connection:
-            existing = connection.execute(
-                text(
-                    "SELECT count(*) FROM memory_v1.claims_live"
-                    " WHERE deployment_id = :d"
-                ),
-                {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
-            ).scalar()
-        if not existing:
-            batch_a._Corpus(engine=engine)
+        batch_a._Corpus(engine=engine)
 
         with engine.connect() as connection:
             alice = connection.execute(
                 text(
                     "SELECT entity_id FROM entities"
-                    " WHERE deployment_id = :d AND canonical_name = 'Alice Example'"
-                ),
-                {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                    " WHERE canonical_name = 'Alice Example'"
+                )
             ).scalar()
             acme = connection.execute(
                 text(
-                    "SELECT entity_id FROM entities"
-                    " WHERE deployment_id = :d AND canonical_name = 'Acme Corp'"
-                ),
-                {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                    "SELECT entity_id FROM entities WHERE canonical_name = 'Acme Corp'"
+                )
             ).scalar()
             alice_dup = connection.execute(
-                text(
-                    "SELECT entity_id FROM entities"
-                    " WHERE deployment_id = :d AND status = 'merged' LIMIT 1"
-                ),
-                {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                text("SELECT entity_id FROM entities WHERE status = 'merged' LIMIT 1")
             ).scalar()
             live_chunk = connection.execute(
-                text(
-                    "SELECT chunk_id FROM memory_v1.chunks_live"
-                    " WHERE deployment_id = :d LIMIT 1"
-                ),
-                {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                text("SELECT chunk_id FROM memory_v1.chunks_live LIMIT 1")
             ).scalar()
             live_fact = connection.execute(
                 text(
                     "SELECT fact_id FROM memory_v1.facts_current"
-                    " WHERE deployment_id = :d AND fact_kind = 'relation' LIMIT 1"
-                ),
-                {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                    " WHERE fact_kind = 'relation' LIMIT 1"
+                )
             ).scalar()
             citation = connection.execute(
                 text(
                     "SELECT from_doc_id, to_doc_id"
                     " FROM memory_v1.document_crossrefs_live"
-                    " WHERE deployment_id = :d ORDER BY crossref_id LIMIT 1"
-                ),
-                {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                    " ORDER BY crossref_id LIMIT 1"
+                )
             ).one_or_none()
             tombstone_doc = connection.execute(
                 text(
-                    "SELECT doc_id FROM documents"
-                    " WHERE deployment_id = :d AND deleted_at IS NOT NULL LIMIT 1"
-                ),
-                {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                    "SELECT doc_id FROM documents WHERE deleted_at IS NOT NULL LIMIT 1"
+                )
             ).scalar()
             claims = tuple(
                 row[0]
                 for row in connection.execute(
-                    text(
-                        "SELECT claim_id FROM memory_v1.claims_live"
-                        " WHERE deployment_id = :d"
-                    ),
-                    {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                    text("SELECT claim_id FROM memory_v1.claims_live")
                 )
             )
             chunks = tuple(
                 row[0]
                 for row in connection.execute(
-                    text(
-                        "SELECT chunk_id FROM memory_v1.chunks_live"
-                        " WHERE deployment_id = :d"
-                    ),
-                    {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                    text("SELECT chunk_id FROM memory_v1.chunks_live")
                 )
             )
             deleted_chunk = connection.execute(
                 text(
                     "SELECT chunk_id FROM chunks"
-                    " WHERE deployment_id = :d"
-                    "   AND chunk_id NOT IN ("
+                    " WHERE chunk_id NOT IN ("
                     "     SELECT chunk_id FROM memory_v1.chunks_live"
-                    "     WHERE deployment_id = :d"
                     "   )"
                     " LIMIT 1"
-                ),
-                {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                )
             ).scalar()
             # Real base-table fact excluded from the live surface (not never-present).
             tombstone_fact = connection.execute(
                 text(
                     "SELECT r.relation_id FROM relations AS r"
-                    " WHERE r.deployment_id = :d"
-                    "   AND NOT EXISTS ("
+                    " WHERE NOT EXISTS ("
                     "     SELECT 1 FROM memory_v1.facts_current AS f"
-                    "     WHERE f.deployment_id = r.deployment_id"
-                    "       AND f.fact_id = r.relation_id"
+                    "     WHERE f.fact_id = r.relation_id"
                     "   )"
                     "   AND NOT EXISTS ("
                     "     SELECT 1 FROM memory_v1.facts_visible_history AS h"
-                    "     WHERE h.deployment_id = r.deployment_id"
-                    "       AND h.fact_id = r.relation_id"
+                    "     WHERE h.fact_id = r.relation_id"
                     "   )"
                     " LIMIT 1"
-                ),
-                {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                )
             ).scalar()
             if tombstone_fact is None:
                 # Fall back to any non-current relation (ended/invalidated) only if
@@ -2042,15 +1923,12 @@ def example_corpus(
                 tombstone_fact = connection.execute(
                     text(
                         "SELECT r.relation_id FROM relations AS r"
-                        " WHERE r.deployment_id = :d"
-                        "   AND NOT EXISTS ("
+                        " WHERE NOT EXISTS ("
                         "     SELECT 1 FROM memory_v1.facts_current AS f"
-                        "     WHERE f.deployment_id = r.deployment_id"
-                        "       AND f.fact_id = r.relation_id"
+                        "     WHERE f.fact_id = r.relation_id"
                         "   )"
                         " LIMIT 1"
-                    ),
-                    {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                    )
                 ).scalar()
             # Claims that exist in base tables but are excluded from claims_live.
             tombstone_claims = tuple(
@@ -2058,15 +1936,12 @@ def example_corpus(
                 for row in connection.execute(
                     text(
                         "SELECT c.claim_id FROM claims AS c"
-                        " WHERE c.deployment_id = :d"
-                        "   AND NOT EXISTS ("
+                        " WHERE NOT EXISTS ("
                         "     SELECT 1 FROM memory_v1.claims_live AS l"
-                        "     WHERE l.deployment_id = c.deployment_id"
-                        "       AND l.claim_id = c.claim_id"
+                        "     WHERE l.claim_id = c.claim_id"
                         "   )"
                         " LIMIT 5"
-                    ),
-                    {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                    )
                 )
             )
             tombstone_chunks = tuple(
@@ -2074,15 +1949,12 @@ def example_corpus(
                 for row in connection.execute(
                     text(
                         "SELECT ch.chunk_id FROM chunks AS ch"
-                        " WHERE ch.deployment_id = :d"
-                        "   AND NOT EXISTS ("
+                        " WHERE NOT EXISTS ("
                         "     SELECT 1 FROM memory_v1.chunks_live AS l"
-                        "     WHERE l.deployment_id = ch.deployment_id"
-                        "       AND l.chunk_id = ch.chunk_id"
+                        "     WHERE l.chunk_id = ch.chunk_id"
                         "   )"
                         " LIMIT 5"
-                    ),
-                    {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                    )
                 )
             )
         assert alice is not None and acme is not None
@@ -2100,10 +1972,8 @@ def example_corpus(
         with engine.begin() as connection:
             for row in connection.execute(
                 text(
-                    "SELECT chunk_id::text, location_header"
-                    " FROM memory_v1.chunks_live WHERE deployment_id = :d"
-                ),
-                {"d": _EXAMPLE_CORPUS_DEPLOYMENT},
+                    "SELECT chunk_id::text, location_header FROM memory_v1.chunks_live"
+                )
             ):
                 chunk_id, header = row[0], row[1] or ""
                 body = _FIXTURE_CHUNK_BODY
@@ -2130,7 +2000,6 @@ def example_corpus(
         tombstone_to = datetime(2010, 6, 1, tzinfo=timezone.utc)
         tombstone_since = datetime(2099, 12, 1, tzinfo=timezone.utc)
         handles = ExampleFixtureHandles(
-            deployment_id=_EXAMPLE_CORPUS_DEPLOYMENT,
             live_entity=alice,
             other_entity=acme,
             empty_entity=empty_entity,
@@ -2160,7 +2029,6 @@ def example_corpus(
         )
         yield (
             registry_url,
-            _EXAMPLE_CORPUS_DEPLOYMENT,
             handles,
             claims,
             chunks,
@@ -2169,7 +2037,6 @@ def example_corpus(
             tombstone_chunks,
         )
     finally:
-        batch_a._DEPLOYMENT_ID = original
         engine.dispose()
 
 
@@ -2223,7 +2090,7 @@ class _FixtureSearch:
     search_chunks_lexical_scored = search_chunks_scored
 
     def chunk_texts(
-        self, *, deployment_id: str, chunk_ids: tuple[str, ...], **_: object
+        self, *, chunk_ids: tuple[str, ...], **_: object
     ) -> dict[str, P1ChunkText]:
         return {
             chunk_id: P1ChunkText(
@@ -2277,7 +2144,6 @@ class _ModeAwareExecutor:
 def test_every_example_runs_four_validation_classes_on_corpus(
     example_corpus: tuple[
         str,
-        UUID,
         ExampleFixtureHandles,
         tuple[UUID, ...],
         tuple[UUID, ...],
@@ -2287,16 +2153,9 @@ def test_every_example_runs_four_validation_classes_on_corpus(
     ],
 ) -> None:
     """Positive mapping, empty, tombstone absence, and real cap on all 18 bodies."""
-    (
-        url,
-        deployment_id,
-        handles,
-        claims,
-        chunks,
-        chunk_bodies,
-        tomb_claims,
-        tomb_chunks,
-    ) = example_corpus
+    (url, handles, claims, chunks, chunk_bodies, tomb_claims, tomb_chunks) = (
+        example_corpus
+    )
     search = _FixtureSearch(
         live_claims=claims,
         live_chunks=chunks,
@@ -2304,7 +2163,7 @@ def test_every_example_runs_four_validation_classes_on_corpus(
         tombstone_chunks=tomb_chunks,
         chunk_bodies=chunk_bodies,
     )
-    inner = _sandbox_executor(url, deployment_id=deployment_id, search=search)
+    inner = _sandbox_executor(url, search=search)
     executor = _ModeAwareExecutor(inner, search)
     for name in EXAMPLE_QUERIES:
         meta = example_operator_fixtures(name, handles=handles)
@@ -2346,7 +2205,6 @@ def test_every_example_runs_four_validation_classes_on_corpus(
 def test_examples_execute_within_caps_on_corpus(
     example_corpus: tuple[
         str,
-        UUID,
         ExampleFixtureHandles,
         tuple[UUID, ...],
         tuple[UUID, ...],
@@ -2355,16 +2213,9 @@ def test_examples_execute_within_caps_on_corpus(
         tuple[UUID, ...],
     ],
 ) -> None:
-    (
-        url,
-        deployment_id,
-        handles,
-        claims,
-        chunks,
-        chunk_bodies,
-        tomb_claims,
-        tomb_chunks,
-    ) = example_corpus
+    (url, handles, claims, chunks, chunk_bodies, tomb_claims, tomb_chunks) = (
+        example_corpus
+    )
     search = _FixtureSearch(
         live_claims=claims,
         live_chunks=chunks,
@@ -2372,7 +2223,7 @@ def test_examples_execute_within_caps_on_corpus(
         tombstone_chunks=tomb_chunks,
         chunk_bodies=chunk_bodies,
     )
-    inner = _sandbox_executor(url, deployment_id=deployment_id, search=search)
+    inner = _sandbox_executor(url, search=search)
     executor = _ModeAwareExecutor(inner, search)
     for name, (_, sql) in EXAMPLE_QUERIES.items():
         params = example_operator_fixtures(name, handles=handles)["positive"][
@@ -2397,7 +2248,6 @@ def test_examples_execute_within_caps_on_corpus(
 def test_documents_about_leaves_out_an_archived_document(
     example_corpus: tuple[
         str,
-        UUID,
         ExampleFixtureHandles,
         tuple[UUID, ...],
         tuple[UUID, ...],
@@ -2408,9 +2258,7 @@ def test_documents_about_leaves_out_an_archived_document(
 ) -> None:
     """D159: mentions survive an archive as history; the shipped example
     still lists live documents only."""
-    url, deployment_id, handles, claims, chunks, bodies, tomb_claims, tomb_chunks = (
-        example_corpus
-    )
+    url, handles, claims, chunks, bodies, tomb_claims, tomb_chunks = example_corpus
     search = _FixtureSearch(
         live_claims=claims,
         live_chunks=chunks,
@@ -2418,9 +2266,7 @@ def test_documents_about_leaves_out_an_archived_document(
         tombstone_chunks=tomb_chunks,
         chunk_bodies=bodies,
     )
-    executor = _ModeAwareExecutor(
-        _sandbox_executor(url, deployment_id=deployment_id, search=search), search
-    )
+    executor = _ModeAwareExecutor(_sandbox_executor(url, search=search), search)
     _, sql = EXAMPLE_QUERIES["documents_about"]
     params = example_operator_fixtures("documents_about", handles=handles)["positive"][
         "parameters"
@@ -2442,20 +2288,16 @@ def test_documents_about_leaves_out_an_archived_document(
     engine = create_engine(url)
     archive = (
         "UPDATE documents SET archived_at = now(), archived_by = 'caller'"
-        " WHERE deployment_id = :d AND archived_at IS NULL"
+        " WHERE archived_at IS NULL"
     )
     try:
         with engine.begin() as connection:
-            connection.execute(text(archive), {"d": deployment_id})
+            connection.execute(text(archive))
         assert run() == 0
     finally:
         with engine.begin() as connection:
             connection.execute(
-                text(
-                    "UPDATE documents SET archived_at = NULL, archived_by = NULL"
-                    " WHERE deployment_id = :d"
-                ),
-                {"d": deployment_id},
+                text("UPDATE documents SET archived_at = NULL, archived_by = NULL")
             )
         engine.dispose()
 
@@ -2530,10 +2372,7 @@ def test_stale_registry_instance_fails_closed_against_db_hash(
         current = _registry(connection, actor="agent-1")
         current.draft(namespace="team", name=_unique(), sql=_PARAM_SQL)
         publish_surface_hash(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            manifest_hash=_OTHER_HASH,
-            actor="operator-1",
+            connection=connection, manifest_hash=_OTHER_HASH, actor="operator-1"
         )
         stale = _registry(connection, actor="agent-1", manifest_hash=_HASH)
         with pytest.raises(SandboxRejection) as rejection:
@@ -2550,19 +2389,19 @@ def test_version_content_is_immutable_in_postgresql(
     with pytest.raises(psycopg.errors.IntegrityConstraintViolation):
         agent_registry._connection.execute(
             b"UPDATE saved_query_versions SET sql = 'SELECT 1'"
-            b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-            (str(_DEPLOYMENT), str(saved.query_id), saved.version),
+            b" WHERE query_id = %s AND version = %s",
+            (str(saved.query_id), saved.version),
         )
     agent_registry._connection.execute(b"ROLLBACK TO SAVEPOINT content_mutation")
     agent_registry._connection.execute(
         b"UPDATE saved_query_versions SET status = 'broken'"
-        b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-        (str(_DEPLOYMENT), str(saved.query_id), saved.version),
+        b" WHERE query_id = %s AND version = %s",
+        (str(saved.query_id), saved.version),
     )
     row = agent_registry._connection.execute(
         b"SELECT status, sql FROM saved_query_versions"
-        b" WHERE deployment_id = %s AND query_id = %s AND version = %s",
-        (str(_DEPLOYMENT), str(saved.query_id), saved.version),
+        b" WHERE query_id = %s AND version = %s",
+        (str(saved.query_id), saved.version),
     ).fetchone()
     assert row is not None
     assert row[0] == "broken"
@@ -2608,9 +2447,9 @@ def test_activate_and_publish_write_audit_rows(registry_url: str) -> None:
         saved = _draft_validate_activate(connection, registry_url, name=name)
         rows = connection.execute(
             b"SELECT action FROM saved_query_audit"
-            b" WHERE deployment_id = %s AND query_id = %s"
+            b" WHERE query_id = %s"
             b" ORDER BY audit_id",
-            (str(_DEPLOYMENT), str(saved.query_id)),
+            (str(saved.query_id),),
         ).fetchall()
         actions = {row[0] for row in rows}
         assert "validate" in actions

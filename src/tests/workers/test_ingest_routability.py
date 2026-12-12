@@ -254,9 +254,9 @@ class _RecordingCatalog:
         self.recorded_mime: str | None = None
         self.metered: bool | None = None
 
-    def raw_object_key(self, *, deployment_id: object, content_hash: str) -> None:
+    def raw_object_key(self, *, content_hash: str) -> None:
         """No content is kept here, so every ingest writes its original."""
-        _ = deployment_id, content_hash
+        _ = content_hash
 
     def check_registration(self, *, record: UploadRecord) -> None:
         """Nothing here is refused before the write."""
@@ -270,6 +270,7 @@ class _RecordingCatalog:
     def record_upload(
         self,
         *,
+        deployment_id: UUID,
         record: UploadRecord,
         convert_component_version: str,
         lane: ProcessingLane = ProcessingLane.STEADY,
@@ -288,7 +289,7 @@ class _RecordingCatalog:
             else DeferReason.NO_ROUTE
         )
         return IngestedVersion(
-            deployment_id=record.deployment_id,
+            deployment_id=deployment_id,
             doc_id=uuid4(),
             version_id=uuid4(),
             content_hash=record.content_hash,

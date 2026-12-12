@@ -73,16 +73,13 @@ class Publication:
     bucket: _Bucket
     catalog: CorpusPublicationCatalog
     publisher: CorpusPublisher
+    deployment_id: UUID
 
     def publish(self, doc_id: UUID | None = None) -> bool:
-        return self.publisher.publish_corpus(
-            deployment_id=self.source.deployment_id, doc_id=doc_id or self.source.doc_id
-        )
+        return self.publisher.publish_corpus(doc_id=doc_id or self.source.doc_id)
 
     def selected(self) -> list[CorpusDocument]:
-        with CorpusReaderCatalog(engine=self.engine).documents(
-            deployment_id=self.source.deployment_id
-        ) as rows:
+        with CorpusReaderCatalog(engine=self.engine).documents() as rows:
             return list(rows)
 
     def marker(self) -> str | None:
@@ -142,9 +139,7 @@ class Publication:
                     {"id": self.source.doc_id},
                 )
             return corpus_changed_on(
-                connection=connection,
-                deployment_id=self.source.deployment_id,
-                doc_id=self.source.doc_id,
+                connection=connection, doc_id=self.source.doc_id
             ).processing_id
 
     def expected(self) -> dict[str, bytes]:
@@ -204,7 +199,13 @@ def publication(engine: Engine, corpus, bucket: _Bucket) -> Iterator[Publication
         for name, content in authority.objects.items():
             store.write_bytes(key=ObjectKey(name), content=content, storage_class="hot")
     catalog = CorpusPublicationCatalog(engine=engine)
+    with engine.connect() as connection:
+        # The deployment the corpus fixture bootstrapped: it names the lock.
+        deployment_id = connection.execute(
+            text("SELECT deployment_id FROM deployments")
+        ).scalar_one()
     publisher = CorpusPublisher(
+        deployment_id=deployment_id,
         catalog=catalog,
         readers=CorpusReaderCatalog(engine=engine),
         raw_store=stores[0],
@@ -213,7 +214,14 @@ def publication(engine: Engine, corpus, bucket: _Bucket) -> Iterator[Publication
     )
     try:
         yield Publication(
-            engine, source, stores[0], stores[1], bucket, catalog, publisher
+            engine,
+            source,
+            stores[0],
+            stores[1],
+            bucket,
+            catalog,
+            publisher,
+            deployment_id,
         )
     finally:
         for name, store in zip(names, stores, strict=True):
@@ -357,7 +365,7 @@ def test_ordinary_publish_lists_only_recorded_folders_and_ancestor_pages(
                 source_kind=kind,
             ),
         )
-    state.publisher.reconcile(deployment_id=state.source.deployment_id)
+    state.publisher.reconcile()
     old_path = state.source.path
     if change != "replay":
         state.change(
@@ -456,10 +464,7 @@ def test_verify_repairs_bytes_behind_a_matching_marker(
             Metadata={"sha256": digest(b"stale")} if damage == "mismatch" else {},
         )
     assert state.marker() == marker
-    assert (
-        state.publisher.reconcile(deployment_id=state.source.deployment_id, verify=True)
-        == 1
-    )
+    assert state.publisher.reconcile(verify=True) == 1
     state.assert_tree()
     assert state.marker() == marker
 
@@ -542,7 +547,7 @@ def test_incremental_and_empty_store_reconcile_converge_and_clean_orphans(
             key=ObjectKey(key), chunks=(b"orphan",), storage_class="hot"
         )
     state.bucket.client.create_multipart_upload(Bucket=state.bucket.name, Key=orphan)
-    state.publisher.reconcile(deployment_id=state.source.deployment_id, verify=True)
+    state.publisher.reconcile(verify=True)
     assert state.assert_tree() == incremental
 
     assert not state.bucket.client.list_multipart_uploads(Bucket=state.bucket.name).get(
@@ -550,7 +555,7 @@ def test_incremental_and_empty_store_reconcile_converge_and_clean_orphans(
     )
     for key in state.bucket.store.iter_keys(prefix=""):
         state.bucket.store.delete(key=key)
-    state.publisher.reconcile(deployment_id=state.source.deployment_id, verify=True)
+    state.publisher.reconcile(verify=True)
     assert state.assert_tree() == incremental
 
 
@@ -585,9 +590,7 @@ def test_corpus_io_leaves_tables_available_for_ddl(
     monkeypatch.setattr(state.bucket.store, "replace_stream", replace_stream)
     try:
         if reconcile:
-            assert (
-                state.publisher.reconcile(deployment_id=state.source.deployment_id) == 1
-            )
+            assert state.publisher.reconcile() == 1
         else:
             assert state.publish()
     finally:
@@ -635,7 +638,7 @@ def test_folder_markers_never_stick_publication_or_reconcile(
 
     mark("unknown/", "unknown/empty/", "pdf/lost--" + corpus_suffix(uuid4()) + "/")
     expected = state.assert_tree()
-    state.publisher.reconcile(deployment_id=state.source.deployment_id, verify=True)
+    state.publisher.reconcile(verify=True)
     assert _folder_markers(state) == set()
     assert state.assert_tree() == expected
 
@@ -667,7 +670,7 @@ def test_reconcile_repairs_path_state_missed_by_database(
             ),
             {"doc": other.doc_id, "paths": [other.path, "pdf/empty/former"]},
         )
-    state.publisher.reconcile(deployment_id=state.source.deployment_id)
+    state.publisher.reconcile()
     assert state.paths() == {state.source.path}
     with state.engine.connect() as connection:
         assert (
@@ -693,7 +696,7 @@ def test_shared_indexes_are_regenerated_without_recopying_unrelated_files(
         title="Control",
     )
     _seed(state.engine, other)
-    state.publisher.reconcile(deployment_id=state.source.deployment_id)
+    state.publisher.reconcile()
     state.bucket.client.put_object(
         Bucket=state.bucket.name, Key="pdf/_index.md", Body=b"stale navigation"
     )
@@ -776,9 +779,7 @@ def test_same_sources_export_for_every_layer_profile(
 
     state = publication
     ProcessingLayerCatalog(engine=state.engine).reconcile_settings(
-        deployment_id=state.source.deployment_id,
-        claims_enabled=claims,
-        facts_enabled=facts,
+        claims_enabled=claims, facts_enabled=facts
     )
     state.publish()
     state.assert_tree()
@@ -797,25 +798,15 @@ def test_parked_new_upload_keeps_served_original(
     with state.engine.begin() as connection:
         version = uuid4()
         connection.execute(
-            text("""INSERT INTO document_versions (deployment_id, doc_id, version_id, version_no,
-            content_hash, status) VALUES (:d, :doc, :v, 2, :h, 'ingesting')"""),
-            {
-                "d": state.source.deployment_id,
-                "doc": state.source.doc_id,
-                "v": version,
-                "h": state.source.content_hash,
-            },
+            text("""INSERT INTO document_versions (doc_id, version_id, version_no,
+            content_hash, status) VALUES (:doc, :v, 2, :h, 'ingesting')"""),
+            {"doc": state.source.doc_id, "v": version, "h": state.source.content_hash},
         )
         connection.execute(
-            text("""INSERT INTO processing_state (processing_id, deployment_id, target_kind, target_id,
-            stage, component_version, content_hash, status, defer_reason) VALUES (:p, :d, 'document_version', :v,
+            text("""INSERT INTO processing_state (processing_id, target_kind, target_id,
+            stage, component_version, content_hash, status, defer_reason) VALUES (:p, 'document_version', :v,
             'convert', 'test', :h, 'pending', 'no_route')"""),
-            {
-                "p": uuid4(),
-                "d": state.source.deployment_id,
-                "v": version,
-                "h": state.source.content_hash,
-            },
+            {"p": uuid4(), "v": version, "h": state.source.content_hash},
         )
     state.publish()
     assert state.assert_tree() == before
@@ -845,7 +836,7 @@ def runner(
     """Use the activated production routes with this fixture's custom policy."""
     state = publication
     handler = PublishCorpusHandler(publisher=state.publisher)
-    settings = SelfHostSettings(deployment_id=state.source.deployment_id)
+    settings = SelfHostSettings(deployment_id=state.deployment_id)
     context = SelfHostProfile(
         settings=settings,
         engine=state.engine,
@@ -868,11 +859,7 @@ def test_transactional_enqueue_rollback_and_fresh_events_after_success(
     marker = state.marker()
     with pytest.raises(RuntimeError, match="rollback"), collect_new_work():
         with state.engine.begin() as connection:
-            corpus_changed_on(
-                connection=connection,
-                deployment_id=state.source.deployment_id,
-                doc_id=state.source.doc_id,
-            )
+            corpus_changed_on(connection=connection, doc_id=state.source.doc_id)
             raise RuntimeError("rollback")
     assert state.marker() == marker
     with state.engine.connect() as connection:
@@ -891,10 +878,9 @@ def test_transactional_enqueue_rollback_and_fresh_events_after_success(
         assert queue.rows == [event]
         # Lost announcements do not remove due rows; janitor can reannounce them.
         ledger = WorkLedger(engine=state.engine, settings=WorkLedgerSettings())
-        assert ledger.due_routes(
-            deployment_id=state.source.deployment_id,
-            routes=((PipelineStage.PUBLISH_CORPUS, None),),
-        ) == ((PipelineStage.PUBLISH_CORPUS, None),)
+        assert ledger.due_routes(routes=((PipelineStage.PUBLISH_CORPUS, None),)) == (
+            (PipelineStage.PUBLISH_CORPUS, None),
+        )
         ledger.wake(processing_id=event)
         assert (
             run_task(context=runner, processing_id=event).outcome
@@ -935,10 +921,7 @@ def test_inactive_policy_cannot_write_and_seeding_uses_current_events(
     old = CorpusPolicy(builder_version="old")
     with state.engine.begin() as connection:
         event = corpus_changed_on(
-            connection=connection,
-            deployment_id=state.source.deployment_id,
-            doc_id=state.source.doc_id,
-            policy=old,
+            connection=connection, doc_id=state.source.doc_id, policy=old
         ).processing_id
     assert (
         run_task(context=runner, processing_id=event).outcome
@@ -964,12 +947,7 @@ def test_inactive_policy_cannot_write_and_seeding_uses_current_events(
         and current["lane"] is None
     )
     assert current["target_id"] != rows[0]["target_id"]
-    assert (
-        state.catalog.seed_current_policy(
-            deployment_id=state.source.deployment_id, batch_size=1
-        )
-        == 0
-    )
+    assert state.catalog.seed_current_policy(batch_size=1) == 0
     assert (
         run_task(context=runner, processing_id=current["processing_id"]).outcome
         == RunResultOutcome.SUCCEEDED
@@ -985,15 +963,10 @@ def test_lost_owner_refuses_further_publication_requests(
     event = state.change()
     ledger = WorkLedger(engine=state.engine, settings=WorkLedgerSettings())
     claimed = ledger.claim_one(
-        deployment_id=state.source.deployment_id,
-        stage=PipelineStage.PUBLISH_CORPUS,
-        lane=None,
-        processing_id=event,
+        stage=PipelineStage.PUBLISH_CORPUS, lane=None, processing_id=event
     )
     assert isinstance(claimed, ClaimedWork)
-    with state.catalog.locked(
-        deployment_id=state.source.deployment_id, work=claimed
-    ) as lock:
+    with state.catalog.locked(deployment_id=state.deployment_id, work=claimed) as lock:
         if loss == "lease":
             with state.engine.begin() as connection:
                 connection.execute(
@@ -1006,11 +979,7 @@ def test_lost_owner_refuses_further_publication_requests(
             with lock.transaction() as connection:
                 connection.exec_driver_sql("SELECT pg_advisory_unlock_all()")
         with pytest.raises(CorpusLockLostError):
-            state.publisher.publish_corpus(
-                deployment_id=state.source.deployment_id,
-                doc_id=state.source.doc_id,
-                lock=lock,
-            )
+            state.publisher.publish_corpus(doc_id=state.source.doc_id, lock=lock)
     assert list(state.bucket.store.iter_keys(prefix="")) == []
 
 
@@ -1031,7 +1000,6 @@ def test_canonical_title_transaction_enqueues_and_rolls_back(
     with state.engine.begin() as connection, collect_new_work() as events:
         merge_converter_metadata_on(
             connection=connection,
-            deployment_id=state.source.deployment_id,
             version_id=state.source.version_id,
             metadata=DocumentMetadata(title="Canonical title"),
             mapping_version="test",
@@ -1060,22 +1028,14 @@ def test_navigation_split_merge_preserves_survivor_files(
     for document in extras:
         _seed(state.engine, document)
     assert (
-        state.catalog.seed_current_policy(
-            deployment_id=state.source.deployment_id,
-            policy=state.publisher.policy,
-            batch_size=7,
-        )
+        state.catalog.seed_current_policy(policy=state.publisher.policy, batch_size=7)
         == 34
     )
     assert (
-        state.catalog.seed_current_policy(
-            deployment_id=state.source.deployment_id,
-            policy=state.publisher.policy,
-            batch_size=7,
-        )
+        state.catalog.seed_current_policy(policy=state.publisher.policy, batch_size=7)
         == 0
     )
-    state.publisher.reconcile(deployment_id=state.source.deployment_id, verify=True)
+    state.publisher.reconcile(verify=True)
     before = state.assert_tree()
     shard_keys = {key for key in before if "/~" in key}
     assert shard_keys
@@ -1088,7 +1048,6 @@ def test_navigation_split_merge_preserves_survivor_files(
             )
             corpus_changed_on(
                 connection=connection,
-                deployment_id=document.deployment_id,
                 doc_id=document.doc_id,
                 policy=state.publisher.policy,
             )
@@ -1144,15 +1103,12 @@ def test_multipart_publication_stops_and_cleans_on_owner_or_source_loss(
     event = state.change()
     ledger = WorkLedger(engine=state.engine, settings=WorkLedgerSettings())
     work = ledger.claim_one(
-        deployment_id=current.deployment_id,
-        stage=PipelineStage.PUBLISH_CORPUS,
-        lane=None,
-        processing_id=event,
+        stage=PipelineStage.PUBLISH_CORPUS, lane=None, processing_id=event
     )
     assert isinstance(work, ClaimedWork)
     parts = []
     upload = state.bucket.client.upload_part
-    with state.catalog.locked(deployment_id=current.deployment_id, work=work) as lock:
+    with state.catalog.locked(deployment_id=state.deployment_id, work=work) as lock:
 
         def part(**kwargs: Any) -> Any:
             result = upload(**kwargs)
@@ -1178,11 +1134,7 @@ def test_multipart_publication_stops_and_cleans_on_owner_or_source_loss(
             with pytest.raises(
                 ValueError if failure == "hash" else CorpusLockLostError
             ):
-                state.publisher.publish_corpus(
-                    deployment_id=current.deployment_id,
-                    doc_id=current.doc_id,
-                    lock=lock,
-                )
+                state.publisher.publish_corpus(doc_id=current.doc_id, lock=lock)
     assert parts == ([1, 2] if failure == "hash" else [1])
     assert (
         state.bucket.store.read_bytes(key=ObjectKey(current.path + "/original.pdf"))
@@ -1196,7 +1148,7 @@ def test_multipart_publication_stops_and_cleans_on_owner_or_source_loss(
         state.raw.replace_stream(
             key=ObjectKey(current.raw_uri), chunks=(content,), storage_class="cold"
         )
-    state.publisher.reconcile(deployment_id=current.deployment_id, verify=True)
+    state.publisher.reconcile(verify=True)
     state.assert_tree()
 
 
@@ -1237,9 +1189,7 @@ def test_ordinary_retry_and_dlq_preserve_attempts_and_replay(
         )
     assert state.marker() is None
     ledger = WorkLedger(engine=state.engine, settings=WorkLedgerSettings())
-    replayed = ledger.replay_dead_letter(
-        deployment_id=state.source.deployment_id, processing_id=event
-    )
+    replayed = ledger.replay_dead_letter(processing_id=event)
     assert replayed.attempts == 2 and replayed.max_attempts == 3
     assert (
         run_task(context=runner, processing_id=event).outcome
@@ -1267,7 +1217,6 @@ def test_real_metadata_change_rolls_back_its_event_and_marker(
         with state.engine.begin() as connection:
             merge_converter_metadata_on(
                 connection=connection,
-                deployment_id=state.source.deployment_id,
                 version_id=state.source.version_id,
                 metadata=DocumentMetadata(title="Rolled back"),
                 mapping_version="test",
@@ -1298,7 +1247,6 @@ def test_mime_repair_in_same_family_enqueues_served_lineages(
         connection.execute(text("UPDATE content_objects SET mime = 'video/mp4'"))
         refresh_family_on(
             connection=connection,
-            deployment_id=state.source.deployment_id,
             content_hash=state.source.content_hash,
             mime="video/mp4",
         )
@@ -1317,17 +1265,12 @@ def test_owner_loss_between_deletes_refuses_the_next_request(
     event = state.change(title="Moved")
     ledger = WorkLedger(engine=state.engine, settings=WorkLedgerSettings())
     work = ledger.claim_one(
-        deployment_id=state.source.deployment_id,
-        stage=PipelineStage.PUBLISH_CORPUS,
-        lane=None,
-        processing_id=event,
+        stage=PipelineStage.PUBLISH_CORPUS, lane=None, processing_id=event
     )
     assert isinstance(work, ClaimedWork)
     deleted = []
     original = state.bucket.store.delete
-    with state.catalog.locked(
-        deployment_id=state.source.deployment_id, work=work
-    ) as lock:
+    with state.catalog.locked(deployment_id=state.deployment_id, work=work) as lock:
 
         def delete(**kwargs: Any) -> None:
             original(**kwargs)
@@ -1347,11 +1290,7 @@ def test_owner_loss_between_deletes_refuses_the_next_request(
         with monkeypatch.context() as patch:
             patch.setattr(state.bucket.store, "delete", delete)
             with pytest.raises(CorpusLockLostError):
-                state.publisher.publish_corpus(
-                    deployment_id=state.source.deployment_id,
-                    doc_id=state.source.doc_id,
-                    lock=lock,
-                )
+                state.publisher.publish_corpus(doc_id=state.source.doc_id, lock=lock)
     assert len(deleted) == 1
     assert list(state.bucket.store.iter_keys(prefix=old_path))
     assert state.marker() is None
@@ -1383,7 +1322,6 @@ def test_structure_change_is_transactional_and_retry_does_not_enqueue_again(
         | {"stats_version": "test", "section_count": 0}
     )
     record = SectionTreeRecord(
-        deployment_id=source.deployment_id,
         doc_id=source.doc_id,
         version_id=source.version_id,
         representation_id=source.representation_id,

@@ -57,7 +57,7 @@ class SectionIndexBackfill:
         self._engine = engine
         self._artifact_store = artifact_store
 
-    def run(self, *, deployment_id: UUID) -> SectionIndexBackfillResult:
+    def run(self) -> SectionIndexBackfillResult:
         """Index every structure generation that still has unindexed sections.
 
         Generations are walked in id order in bounded pages. A generation whose
@@ -74,11 +74,7 @@ class SectionIndexBackfill:
                 generations = (
                     connection.execute(
                         _SELECT_PENDING_GENERATIONS,
-                        {
-                            "deployment_id": deployment_id,
-                            "after": after,
-                            "limit": SECTION_INDEX_BACKFILL_PAGE_SIZE,
-                        },
+                        {"after": after, "limit": SECTION_INDEX_BACKFILL_PAGE_SIZE},
                     )
                     .mappings()
                     .all()
@@ -184,8 +180,7 @@ _SELECT_PENDING_GENERATIONS = text(
            r.blocks_uri, r.markdown_uri
     FROM document_structure_generations g
     JOIN document_representations r ON r.representation_id = g.representation_id
-    WHERE g.deployment_id = :deployment_id
-      AND (CAST(:after AS uuid) IS NULL
+    WHERE (CAST(:after AS uuid) IS NULL
            OR g.structure_generation_id > CAST(:after AS uuid))
       AND EXISTS (
           SELECT 1 FROM document_sections s

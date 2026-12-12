@@ -8,7 +8,6 @@ from typing import Annotated
 from typing import Any
 from typing import Self
 from typing import TypeAlias
-from uuid import UUID
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
@@ -55,7 +54,6 @@ class RegisterComponentVersionInput(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     component: PipelineComponent
     version: NonEmptyStrictString
     model_name: str | None = None
@@ -90,7 +88,6 @@ class RegisterComponentVersionResult(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     component: PipelineComponent
     version: str
     created: bool
@@ -101,7 +98,6 @@ class ComponentVersionRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     component: PipelineComponent
     version: str
     model_name: str | None
@@ -121,4 +117,4 @@ class ComponentVersionConflictError(ComponentVersionError):
 
 
 class ComponentVersionNotFoundError(ComponentVersionError):
-    """No component version exists for the requested primary-key triple."""
+    """No component version exists for the requested component and version."""

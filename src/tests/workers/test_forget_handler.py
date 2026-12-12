@@ -39,7 +39,6 @@ _OWN_HASH = "d" * 64
 _FORGOTTEN_FILENAME_CANARY = "forgotten-customer-agreement.pdf"
 _FORGET = Forget(
     forget_id=_FORGET_ID,
-    deployment_id=_DEPLOYMENT_ID,
     doc_id=_DOC_ID,
     version_ids=(),
     content_hashes=(_OWN_HASH, _SHARED_HASH),
@@ -64,7 +63,7 @@ class _Catalog:
     finished: list[tuple[str, ...]] = field(default_factory=list)
     scheduled: list[EnqueueWork] = field(default_factory=list)
 
-    def record(self, *, deployment_id: UUID, forget_id: UUID) -> Forget:
+    def record(self, *, forget_id: UUID) -> Forget:
         return self.record_value
 
     stale: list[tuple[UUID, ...]] = field(default_factory=list)
@@ -84,9 +83,7 @@ class _Catalog:
     def live_originals(self, *, forget: Forget) -> frozenset[str]:
         return self.live
 
-    def hashes_in_use(
-        self, *, forget: Forget, hashes: tuple[str, ...]
-    ) -> frozenset[str]:
+    def hashes_in_use(self, *, hashes: tuple[str, ...]) -> frozenset[str]:
         return frozenset(hashes) & self.in_use
 
     def current_series(self, *, forget: Forget) -> str:
@@ -95,9 +92,7 @@ class _Catalog:
     def collected_artifact_ids(self, *, forget: Forget) -> tuple[UUID, ...]:
         return (_COMPILED_ID,)
 
-    def mark_stale(
-        self, *, forget: Forget, artifact_ids: tuple[UUID, ...]
-    ) -> tuple[UUID, ...]:
+    def mark_stale(self, *, artifact_ids: tuple[UUID, ...]) -> tuple[UUID, ...]:
         self.stale.append(artifact_ids)
         return artifact_ids
 
@@ -162,7 +157,7 @@ class _Objects:
 class _Corpus:
     removed: list[bool] = field(default_factory=list)
 
-    def erase_document(self, *, deployment_id: UUID, doc_id: UUID) -> bool:
+    def erase_document(self, *, doc_id: UUID) -> bool:
         return self.removed.pop(0) if self.removed else False
 
 
@@ -208,6 +203,7 @@ class _Rig:
             object_purgers=(self.objects,),  # type: ignore[arg-type]
             projection_purger=self.corpus,
             knowledge=self.knowledge,
+            deployment_id=_DEPLOYMENT_ID,
             quiet_period_s=900,
         )
 
@@ -215,7 +211,6 @@ class _Rig:
 def _work(payload: dict[str, object]) -> ClaimedWork:
     return ClaimedWork(
         processing_id=UUID(int=int(str(payload["sweep"]))),
-        deployment_id=_DEPLOYMENT_ID,
         target_kind=ProcessingTarget.FORGET,
         target_id=_FORGET_ID,
         stage=PipelineStage.FORGET,
@@ -388,10 +383,13 @@ def test_redaction_bookkeeping_failure_keeps_the_record_pending(
     control_plane = Mock()
     control_plane.artifact_path_states.return_value = ()
     eraser = ForgetKnowledgeEraser(
-        catalog=catalog, control_plane=control_plane, repository=repository
+        catalog=catalog,
+        control_plane=control_plane,
+        repository=repository,
+        deployment_id=_DEPLOYMENT_ID,
     )
     try:
-        eraser.sync_redactions(deployment_id=_DEPLOYMENT_ID, worktree=tmp_path)
+        eraser.sync_redactions(worktree=tmp_path)
     except Exception as error:
         captured = traceback.TracebackException.from_exception(
             error, capture_locals=True
@@ -418,7 +416,7 @@ def test_redaction_bookkeeping_failure_keeps_the_record_pending(
     repository.erase.side_effect = None
     repository.erase.return_value = KnowledgeErasure(removed=True)
     catalog.redaction_progress.return_value = ForgetStatus.COMPLETE
-    eraser.sync_redactions(deployment_id=_DEPLOYMENT_ID, worktree=tmp_path)
+    eraser.sync_redactions(worktree=tmp_path)
     catalog.redaction_progress.assert_called_once_with(
         forget=forget, blocking_k_paths=()
     )

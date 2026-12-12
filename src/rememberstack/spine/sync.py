@@ -20,17 +20,12 @@ class SyncCatalog:
         """Bind the catalog to the spine database."""
         self._engine = engine
 
-    def open_cycle(self, *, deployment_id: UUID, source_kind: str) -> UUID:
+    def open_cycle(self, *, source_kind: str) -> UUID:
         """Record the start of one poll pass."""
         cycle_id = uuid4()
         with self._engine.begin() as connection:
             connection.execute(
-                _OPEN_CYCLE,
-                {
-                    "cycle_id": cycle_id,
-                    "deployment_id": deployment_id,
-                    "source_kind": source_kind,
-                },
+                _OPEN_CYCLE, {"cycle_id": cycle_id, "source_kind": source_kind}
             )
         return cycle_id
 
@@ -47,9 +42,7 @@ class SyncCatalog:
                 {"cycle_id": cycle_id, "observed": observed, "failed": failed},
             )
 
-    def known_revisions(
-        self, *, deployment_id: UUID, source_kind: str
-    ) -> dict[str, str]:
+    def known_revisions(self, *, source_kind: str) -> dict[str, str]:
         """Each live lineage's last ingested revision (the no-fetch key).
 
         The cursor is the LATEST version's source revision, not the current
@@ -59,13 +52,12 @@ class SyncCatalog:
         """
         with self._engine.connect() as connection:
             rows = connection.execute(
-                _KNOWN_REVISIONS,
-                {"deployment_id": deployment_id, "source_kind": source_kind},
+                _KNOWN_REVISIONS, {"source_kind": source_kind}
             ).all()
         return {source_ref: revision or "" for source_ref, revision in rows}
 
     def observe_deletion(
-        self, *, deployment_id: UUID, source_kind: str, source_ref: str, cycle_id: UUID
+        self, *, source_kind: str, source_ref: str, cycle_id: UUID
     ) -> UUID | None:
         """Archive a source-deleted lineage (``archived_by = source``, D159).
 
@@ -82,14 +74,10 @@ class SyncCatalog:
 
         with self._engine.begin() as connection:
             # D143 §3.3 lock order: the layer fence before the lineage lock.
-            take_layer_fence_on(connection=connection, deployment_id=deployment_id)
+            take_layer_fence_on(connection=connection)
             doc_id = connection.execute(
                 _LOCK_LIVE_LINEAGE,
-                {
-                    "deployment_id": deployment_id,
-                    "source_kind": source_kind,
-                    "source_ref": source_ref,
-                },
+                {"source_kind": source_kind, "source_ref": source_ref},
             ).scalar_one_or_none()
             if doc_id is not None:
                 LifecycleCatalog.on_connection(connection=connection).set_archived(
@@ -100,8 +88,8 @@ class SyncCatalog:
 
 _OPEN_CYCLE = text(
     """
-    INSERT INTO connector_sync_cycles (cycle_id, deployment_id, source_kind)
-    VALUES (:cycle_id, :deployment_id, :source_kind)
+    INSERT INTO connector_sync_cycles (cycle_id, source_kind)
+    VALUES (:cycle_id, :source_kind)
     """
 )
 
@@ -119,8 +107,7 @@ _KNOWN_REVISIONS = text(
     SELECT DISTINCT ON (d.doc_id) d.source_ref, v.source_version_ref
     FROM documents d
     LEFT JOIN document_versions v ON v.doc_id = d.doc_id
-    WHERE d.deployment_id = :deployment_id
-      AND d.source_kind = :source_kind
+    WHERE d.source_kind = :source_kind
       AND d.deleted_at IS NULL
       -- a source archive is re-fetched, so the file reappearing undoes it;
       -- a caller archive keeps its revision and is undone only by a change
@@ -133,8 +120,7 @@ _KNOWN_REVISIONS = text(
 _LOCK_LIVE_LINEAGE = text(
     """
     SELECT doc_id FROM documents
-    WHERE deployment_id = :deployment_id
-      AND source_kind = :source_kind
+    WHERE source_kind = :source_kind
       AND source_ref = :source_ref
       AND deleted_at IS NULL
       AND archived_at IS NULL

@@ -77,7 +77,7 @@ class _Forget:
 
     def request(self) -> None:
         self.profile.forget().request(
-            deployment_id=self.state.source.deployment_id,
+            deployment_id=self.state.deployment_id,
             doc_id=self.state.source.doc_id,
             forget_id=self.forget_id,
         )
@@ -85,9 +85,7 @@ class _Forget:
     def status(self) -> ForgetStatus:
         return (
             ForgetCatalog(engine=self.state.engine)
-            .record(
-                deployment_id=self.state.source.deployment_id, forget_id=self.forget_id
-            )
+            .record(forget_id=self.forget_id)
             .status
         )
 
@@ -147,7 +145,7 @@ class _Forget:
         assert provider.embedded_texts == [] and provider.generated_requests == []
         with pytest.raises(DocumentForgottenError):
             ForgetCatalog(engine=self.state.engine).guard_ingest(
-                deployment_id=self.state.source.deployment_id,
+                deployment_id=self.state.deployment_id,
                 source_kind=self.state.source.source_kind,
                 source_ref=str(self.state.source.doc_id),
                 content_hash=self.state.source.content_hash,
@@ -231,7 +229,7 @@ def _seed_control(state: Publication) -> CorpusDocument:
 def forget(publication: Publication) -> _Forget:
     state = publication
     control = _seed_control(state)
-    state.publisher.reconcile(deployment_id=state.source.deployment_id)
+    state.publisher.reconcile()
     old = state.source.path
     state.change(title=_TOKEN.decode(), topic=_TOKEN.decode())
     with state.engine.begin() as connection:
@@ -278,7 +276,7 @@ def forget(publication: Publication) -> _Forget:
     sessions = _Sessions()
     profile = SelfHostProfile(
         settings=SelfHostSettings(
-            deployment_id=current.deployment_id, forget_quiet_period_s=0
+            deployment_id=state.deployment_id, forget_quiet_period_s=0
         ),
         engine=state.engine,
         raw_store=state.raw,
@@ -303,9 +301,7 @@ def test_forget_erases_all_suffix_copies_without_touching_control(
     assert forget.status() is ForgetStatus.ERASING
     with forget.untouched_control(monkeypatch):
         # No barrier: ordinary publication runs while the forget erases.
-        forget.state.publisher.reconcile(
-            deployment_id=forget.state.source.deployment_id
-        )
+        forget.state.publisher.reconcile()
         assert forget.sweep_until_clean() >= 1
         forget.assert_clean()
     assert forget.sessions.forgotten is None
@@ -357,9 +353,7 @@ def test_a_late_corpus_write_is_removed_by_the_next_sweep(
     """§5 test 6: a publisher that wrote after the first sweep is swept again."""
     forget.request()
     catalog = ForgetCatalog(engine=forget.state.engine)
-    record = catalog.record(
-        deployment_id=forget.state.source.deployment_id, forget_id=forget.forget_id
-    )
+    record = catalog.record(forget_id=forget.forget_id)
     handler = forget.profile.forget().handler
     late = ObjectKey(
         "pdf/late--" + corpus_suffix(forget.state.source.doc_id) + "/original.pdf"
@@ -410,7 +404,6 @@ def test_an_interrupted_sweep_is_retried_until_clean(
             outcome = forget.profile.forget().handler.handle(
                 work=ClaimedWork(
                     processing_id=uuid4(),
-                    deployment_id=state.source.deployment_id,
                     target_kind=ProcessingTarget.FORGET,
                     target_id=forget.forget_id,
                     stage=PipelineStage.FORGET,
@@ -497,7 +490,7 @@ def test_forget_reapply_erases_a_restored_bucket(
         )
     reapplied = ForgetService(
         engine=state.engine, catalog=ForgetCatalog(engine=state.engine)
-    ).reapply(deployment_id=state.source.deployment_id)
+    ).reapply()
     assert reapplied == (forget.forget_id,)
     assert forget.status() is ForgetStatus.ERASING
     with forget.untouched_control(monkeypatch):

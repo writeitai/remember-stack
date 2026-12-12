@@ -59,46 +59,43 @@ def _seed_facts(engine: Engine) -> int:
                 " md5('obj' || claim.claim_id::text)::uuid AS object_id"
                 " FROM claims AS claim JOIN chunks AS chunk"
                 "   ON chunk.chunk_id = claim.chunk_id AND chunk.ordinal = 0"
-                " WHERE claim.deployment_id = :d"
-            ),
-            {"d": d140.DEPLOYMENT},
+            )
         )
         for statement in (
-            "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-            " normalized_name) SELECT entity_id, :d, 'Bench ' || entity_id,"
+            "INSERT INTO entities (entity_id, canonical_name,"
+            " normalized_name) SELECT entity_id, 'Bench ' || entity_id,"
             " 'bench ' || entity_id FROM (SELECT subject_id AS entity_id FROM"
             " bench_facts UNION ALL SELECT object_id FROM bench_facts) AS e",
-            "INSERT INTO mentions (mention_id, deployment_id, surface_form,"
+            "INSERT INTO mentions (mention_id, surface_form,"
             " normalized_lemma, chunk_id, claim_id, doc_id, created_at)"
-            " SELECT md5('m' || entity_id::text)::uuid, :d, 'bench', 'bench',"
+            " SELECT md5('m' || entity_id::text)::uuid, 'bench', 'bench',"
             " chunk_id, claim_id, doc_id, now() FROM (SELECT subject_id AS"
             " entity_id, chunk_id, claim_id, doc_id FROM bench_facts UNION ALL"
             " SELECT object_id, chunk_id, claim_id, doc_id FROM bench_facts) AS e",
-            "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+            "INSERT INTO resolution_decisions (decision_id,"
             " mention_id, entity_id, method, confidence, resolver_version,"
-            " decided_at) SELECT md5('r' || entity_id::text)::uuid, :d,"
+            " decided_at) SELECT md5('r' || entity_id::text)::uuid,"
             " md5('m' || entity_id::text)::uuid, entity_id, 'T0', 1.0, 'bench',"
             " now() FROM (SELECT subject_id AS entity_id FROM bench_facts UNION"
             " ALL SELECT object_id FROM bench_facts) AS e",
-            "INSERT INTO relations (relation_id, deployment_id, subject_entity_id,"
+            "INSERT INTO relations (relation_id, subject_entity_id,"
             " predicate, object_entity_id, normalizer_version, fact_label,"
             " ingested_at, valid_from, valid_precision, window_claim_ids,"
             " embedding_model, embedding_input_policy_version, embedding_text_hash,"
             " embedding)"
-            " SELECT relation_id, :d, subject_id, 'works_for', object_id, 'bench',"
+            " SELECT relation_id, subject_id, 'works_for', object_id, 'bench',"
             " 'bench fact ' || relation_id, '2001-01-01', '2001-01-01', 'open',"
             " ARRAY[claim_id], :model, :policy, 'bench',"
             " (SELECT CAST(array_agg(random() - 0.5) AS vector)"
             "  FROM generate_series(1, :dimensions) WHERE relation_id IS NOT NULL)"
             " FROM bench_facts",
-            "INSERT INTO relation_evidence (deployment_id, relation_id, claim_id,"
-            " doc_id, stance, normalizer_version) SELECT :d, relation_id,"
+            "INSERT INTO relation_evidence (relation_id, claim_id,"
+            " doc_id, stance, normalizer_version) SELECT relation_id,"
             " claim_id, doc_id, 'supports', 'bench' FROM bench_facts",
         ):
             connection.execute(
                 text(statement),
                 {
-                    "d": d140.DEPLOYMENT,
                     "model": d140.MODEL,
                     "policy": FACT_INPUT_POLICY,
                     "dimensions": P1_VECTOR_DIMENSIONS,
@@ -127,9 +124,9 @@ def _eligible_facts(engine: Engine, tag: str) -> int:
                     " FROM relation_evidence AS evidence"
                     " JOIN document_tags AS assigned ON assigned.doc_id = evidence.doc_id"
                     " JOIN tags ON tags.tag_id = assigned.tag_id"
-                    " WHERE evidence.deployment_id = :d AND tags.name = :tag"
+                    " WHERE tags.name = :tag"
                 ),
-                {"d": d140.DEPLOYMENT, "tag": tag},
+                {"tag": tag},
             ).scalar_one()
         )
 
@@ -140,7 +137,7 @@ def measure(engine: Engine, *, queries: int) -> dict[str, Any]:
         engine=engine, max_concurrency=2, pool_wait_seconds=30.0
     )
     index = PostgresP1Index(engine=engine, embedding_model=d140.MODEL, read_pool=pool)
-    index.configure_channels(deployment_id=d140.DEPLOYMENT)
+    index.configure_channels()
     rng = random.Random(156)
     vectors = [
         tuple(rng.random() - 0.5 for _ in range(P1_VECTOR_DIMENSIONS))
@@ -157,7 +154,6 @@ def measure(engine: Engine, *, queries: int) -> dict[str, Any]:
             with engine.connect() as connection:
                 documents = resolve_filter_tags_on(
                     connection=connection,
-                    deployment_id=d140.DEPLOYMENT,
                     filters=DocumentSearchFilters(tags=DocumentTagFilter(all=(tag,))),
                 )
         latencies: list[float] = []
@@ -166,11 +162,7 @@ def measure(engine: Engine, *, queries: int) -> dict[str, Any]:
         for vector in vectors:
             started = time.perf_counter()
             result = index.search_facts_scored(
-                deployment_id=str(d140.DEPLOYMENT),
-                vector=vector,
-                k=K,
-                kind="relation",
-                documents=documents,
+                vector=vector, k=K, kind="relation", documents=documents
             )
             latencies.append(time.perf_counter() - started)
             termination = search_account(result).termination.value

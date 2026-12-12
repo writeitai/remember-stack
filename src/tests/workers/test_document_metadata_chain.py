@@ -51,6 +51,7 @@ from rememberstack.workers import ConvertHandler
 from rememberstack.workers import E0_CONVERT_VERSION
 from rememberstack.workers import UploadIngestor
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("60000000-0000-0000-0000-0000000d0134")
@@ -118,7 +119,7 @@ def database_engine() -> Iterator[Engine]:
 def bootstrapped_deployment(database_engine: Engine) -> None:
     """Give every proof a fresh deployment."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -155,6 +156,7 @@ class _Rig:
             raw_store=raw_store,
             artifact_store=LocalFSObjectStore(root=root / "artifacts"),
             router=ConversionRouter(routes=routes),
+            deployment_id=_DEPLOYMENT_ID,
         )
 
     def convert(self, *, ingested: IngestedVersion) -> None:
@@ -162,7 +164,6 @@ class _Rig:
         self.converter.handle(
             work=ClaimedWork(
                 processing_id=ingested.version_id,
-                deployment_id=_DEPLOYMENT_ID,
                 target_kind=ProcessingTarget.DOCUMENT_VERSION,
                 target_id=ingested.version_id,
                 stage=PipelineStage.CONVERT,
@@ -399,7 +400,6 @@ def test_convert_merges_converter_metadata_idempotently(rig: _Rig) -> None:
     with rig.engine.begin() as connection:
         merge_converter_metadata_on(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             version_id=ingested.version_id,
             metadata=_MAIL_METADATA,
             mapping_version="fake-mail@fake-mail-1",
@@ -532,7 +532,6 @@ def test_name_writers_serialize_on_the_metadata_row(rig: _Rig) -> None:
         transaction = connection.begin()
         merge_converter_metadata_on(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             version_id=ingested.version_id,
             metadata=_MAIL_METADATA,
             mapping_version="fake-mail@fake-mail-1",
@@ -607,7 +606,6 @@ def test_observation_and_conversion_share_one_lock_order(rig: _Rig) -> None:
         # conversion's second lock: the metadata row
         merge_converter_metadata_on(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             version_id=ingested.version_id,
             metadata=_MAIL_METADATA,
             mapping_version="fake-mail@fake-mail-1",

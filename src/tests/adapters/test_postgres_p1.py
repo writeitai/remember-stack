@@ -48,7 +48,6 @@ from tests.surfaces.lineage_seed import seed_live_document_lineage
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("5f000000-0000-0000-0000-000000000094")
-_OTHER_DEPLOYMENT_ID = UUID("5f000000-0000-0000-0000-000000000095")
 _MODEL = "qwen/qwen3-embedding-8b"
 _NOW = datetime(2026, 8, 15, 10, 0, tzinfo=UTC)
 
@@ -71,12 +70,7 @@ def test_deadlined_p1_read_fails_closed_without_bounded_admission() -> None:
     index = PostgresP1Index(engine=engine, embedding_model=_MODEL)
 
     with pytest.raises(SQLAlchemyTimeoutError, match="admission is not configured"):
-        index.search_entities_scored(
-            deployment_id=str(_DEPLOYMENT_ID),
-            vector=_vector(axis=0),
-            k=1,
-            deadline=10**12,
-        )
+        index.search_entities_scored(vector=_vector(axis=0), k=1, deadline=10**12)
 
     engine.connect.assert_not_called()
 
@@ -99,7 +93,6 @@ def test_fact_upserts_commit_each_authority_row_independently() -> None:
         rows=tuple(
             P1FactRow(
                 fact_id=uuid4(),
-                deployment_id=_DEPLOYMENT_ID,
                 kind="observation",
                 label=f"independent fact {axis}",
                 status="active",
@@ -175,7 +168,6 @@ def test_unscoped_fact_search_nominates_from_the_index_alone() -> None:
     index._require_channel = MagicMock()  # noqa: SLF001
 
     result = index.search_facts_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
         vector=_vector(axis=0),
         k=5,
         kind="relation",
@@ -203,7 +195,6 @@ def test_entity_scoped_fact_search_keeps_coverage_before_similarity() -> None:
 
     assert (
         index.search_facts_scored(
-            deployment_id=str(_DEPLOYMENT_ID),
             vector=_vector(axis=0),
             k=5,
             kind="relation",
@@ -234,7 +225,6 @@ def test_unscoped_fact_nomination_defers_authority_to_its_caller() -> None:
     index._require_channel = MagicMock()  # noqa: SLF001
 
     result = index.nominate_facts_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
         vector=_vector(axis=0),
         k=5,
         kind="observation",
@@ -265,7 +255,6 @@ def test_scoped_fact_nomination_uses_indexed_reverse_survivor_expansion() -> Non
 
     assert (
         index.nominate_facts_scored(
-            deployment_id=str(_DEPLOYMENT_ID),
             vector=_vector(axis=0),
             k=5,
             kind="relation",
@@ -308,7 +297,6 @@ def test_scoped_testimony_nomination_uses_canonical_current_coverage(
 
     if channel == "semantic":
         nominations = index.nominate_testimony_scored(
-            deployment_id=str(_DEPLOYMENT_ID),
             grain=grain,
             channel=channel,
             k=5,
@@ -317,7 +305,6 @@ def test_scoped_testimony_nomination_uses_canonical_current_coverage(
         )
     else:
         nominations = index.nominate_testimony_scored(
-            deployment_id=str(_DEPLOYMENT_ID),
             grain=grain,
             channel=channel,
             k=5,
@@ -355,7 +342,10 @@ def database_engine() -> Iterator[Engine]:
     config.set_main_option("sqlalchemy.url", database_url)
     reset_database(config=config)
     command.upgrade(config=config, revision="head")
-    engine = create_engine(database_url)
+    # The seed is never analyzed, so default estimates over the nested
+    # authority views reach PostgreSQL's JIT thresholds; compiling those
+    # plans takes minutes. JIT never changes a plan or its result.
+    engine = create_engine(database_url, connect_args={"options": "-c jit=off"})
     try:
         yield engine
     finally:
@@ -387,41 +377,34 @@ def seeded(database_engine: Engine) -> dict[str, object]:
         ):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name) VALUES (:entity,"
-                    " :deployment, :name, lower(:name))"
+                    " :name, lower(:name))"
                 ),
-                {"entity": entity_id, "deployment": _DEPLOYMENT_ID, "name": name},
+                {"entity": entity_id, "name": name},
             )
         both = seed_live_document_lineage(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            label="postgres-p1-both",
-            at=_NOW,
+            connection=connection, label="postgres-p1-both", at=_NOW
         )
         one = seed_live_document_lineage(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            label="postgres-p1-one",
-            at=_NOW,
+            connection=connection, label="postgres-p1-one", at=_NOW
         )
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, is_current_testimony, extractor_version,"
                 " ingested_at, asserted_at) VALUES"
-                " (:both_claim, :deployment, :both_doc, :both_chunk,"
+                " (:both_claim, :both_doc, :both_chunk,"
                 " 'Aster and Beacon share a launch plan', 'shared launch plan',"
                 " 0, 18, true, true, true, 'd94-test', :at, :at),"
-                " (:one_claim, :deployment, :one_doc, :one_chunk,"
+                " (:one_claim, :one_doc, :one_chunk,"
                 " 'Aster keeps a detailed checklist', 'detailed checklist',"
                 " 0, 18, true, true, true, 'd94-test', :at, :at)"
             ),
             {
                 "both_claim": both_claim,
                 "one_claim": one_claim,
-                "deployment": _DEPLOYMENT_ID,
                 "both_doc": both.doc_id,
                 "both_chunk": both.chunk_id,
                 "one_doc": one.doc_id,
@@ -432,8 +415,8 @@ def seeded(database_engine: Engine) -> dict[str, object]:
         # the origin occurrence claim_catalog writes with every claim
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                " evidence_spans) SELECT deployment_id, chunk_id, claim_id,"
+                "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                " evidence_spans) SELECT chunk_id, claim_id,"
                 " jsonb_build_array(jsonb_build_object('char_start', char_start,"
                 " 'char_end', char_end)) FROM claims"
                 " WHERE claim_id IN (:both_claim, :one_claim)"
@@ -443,7 +426,6 @@ def seeded(database_engine: Engine) -> dict[str, object]:
         for entity_id in (entity_a, entity_b):
             seed_entity_mention(
                 connection=connection,
-                deployment_id=_DEPLOYMENT_ID,
                 entity_id=entity_id,
                 doc_id=both.doc_id,
                 chunk_id=both.chunk_id,
@@ -454,7 +436,6 @@ def seeded(database_engine: Engine) -> dict[str, object]:
             )
         seed_entity_mention(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             entity_id=entity_a,
             doc_id=one.doc_id,
             chunk_id=one.chunk_id,
@@ -465,7 +446,6 @@ def seeded(database_engine: Engine) -> dict[str, object]:
         )
         seed_entity_mention(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             entity_id=entity_c,
             doc_id=one.doc_id,
             chunk_id=one.chunk_id,
@@ -491,16 +471,15 @@ def seeded(database_engine: Engine) -> dict[str, object]:
         ):
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id,"
                     " normalizer_version, fact_label, valid_from, valid_until,"
-                    " ingested_at) VALUES (:fact, :deployment, :subject,"
+                    " ingested_at) VALUES (:fact, :subject,"
                     " 'works_for', :object, 'd94-test', :label, :valid_from,"
                     " :valid_until, :ingested_at)"
                 ),
                 {
                     "fact": fact_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "subject": entity_a,
                     "object": object_id,
                     "label": label,
@@ -513,26 +492,27 @@ def seeded(database_engine: Engine) -> dict[str, object]:
             doc_id = both.doc_id if fact_id == two_anchor_fact else one.doc_id
             connection.execute(
                 text(
-                    "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                    "INSERT INTO relation_evidence (relation_id,"
                     " claim_id, doc_id, stance, normalizer_version) VALUES"
-                    " (:deployment, :fact, :claim, :doc, 'supports', 'd94-test')"
+                    " (:fact, :claim, :doc, 'supports', 'd94-test')"
                 ),
-                {
-                    "deployment": _DEPLOYMENT_ID,
-                    "fact": fact_id,
-                    "claim": claim_id,
-                    "doc": doc_id,
-                },
+                {"fact": fact_id, "claim": claim_id, "doc": doc_id},
             )
 
     index = PostgresP1Index(engine=database_engine, embedding_model=_MODEL)
-    index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+    index.configure_channels()
+    # No vector is stored yet, so the deployment may still switch models.
+    switched = PostgresP1Index(engine=database_engine, embedding_model="other/model")
+    try:
+        switched.require_stored_embedding_model()
+        switch_allowed_before_vectors = True
+    except EmbeddingModelChangedError:
+        switch_allowed_before_vectors = False
     near, far = _vector(axis=0), _vector(axis=1)
     index.upsert_chunks(
         rows=(
             P1ChunkRow(
                 chunk_id=both.chunk_id,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=both.doc_id,
                 version_id=both.version_id,
                 section_role="body",
@@ -548,7 +528,6 @@ def seeded(database_engine: Engine) -> dict[str, object]:
             ),
             P1ChunkRow(
                 chunk_id=one.chunk_id,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=one.doc_id,
                 version_id=one.version_id,
                 section_role="body",
@@ -568,7 +547,6 @@ def seeded(database_engine: Engine) -> dict[str, object]:
         rows=(
             P1ClaimRow(
                 claim_id=both_claim,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=both.doc_id,
                 chunk_id=both.chunk_id,
                 text="Aster and Beacon share a launch plan",
@@ -578,7 +556,6 @@ def seeded(database_engine: Engine) -> dict[str, object]:
             ),
             P1ClaimRow(
                 claim_id=one_claim,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=one.doc_id,
                 chunk_id=one.chunk_id,
                 text="Aster keeps a detailed checklist",
@@ -592,7 +569,6 @@ def seeded(database_engine: Engine) -> dict[str, object]:
         rows=tuple(
             P1FactRow(
                 fact_id=fact_id,
-                deployment_id=_DEPLOYMENT_ID,
                 kind="relation",
                 label=label,
                 status="active",
@@ -617,6 +593,7 @@ def seeded(database_engine: Engine) -> dict[str, object]:
         "two_anchor_fact": two_anchor_fact,
         "one_anchor_fact": one_anchor_fact,
         "near": near,
+        "switch_allowed_before_vectors": switch_allowed_before_vectors,
     }
 
 
@@ -631,17 +608,10 @@ def test_multi_anchor_coverage_precedes_similarity_and_candidate_cut(
     assert isinstance(query, tuple)
 
     claims = index.search_claims_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
-        vector=query,
-        k=1,
-        current_only=True,
-        entity_ids=entity_ids,
+        vector=query, k=1, current_only=True, entity_ids=entity_ids
     )
-    chunks = index.search_chunks_scored(
-        deployment_id=str(_DEPLOYMENT_ID), vector=query, k=1, entity_ids=entity_ids
-    )
+    chunks = index.search_chunks_scored(vector=query, k=1, entity_ids=entity_ids)
     facts = index.search_facts_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
         vector=query,
         k=1,
         kind="relation",
@@ -650,7 +620,6 @@ def test_multi_anchor_coverage_precedes_similarity_and_candidate_cut(
         entity_ids=entity_ids,
     )
     nominated_facts = index.nominate_facts_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
         vector=query,
         k=1,
         kind="relation",
@@ -659,7 +628,6 @@ def test_multi_anchor_coverage_precedes_similarity_and_candidate_cut(
         entity_ids=entity_ids,
     )
     anchor_ranked_facts = index.search_facts_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
         vector=query,
         k=1,
         kind="relation",
@@ -669,7 +637,6 @@ def test_multi_anchor_coverage_precedes_similarity_and_candidate_cut(
         ranking_entity_ids=(str(seeded["entity_a"]),),
     )
     anchor_ranked_nominations = index.nominate_facts_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
         vector=query,
         k=1,
         kind="relation",
@@ -679,20 +646,10 @@ def test_multi_anchor_coverage_precedes_similarity_and_candidate_cut(
         ranking_entity_ids=(str(seeded["entity_a"]),),
     )
     nominated_claims = index.nominate_testimony_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
-        grain="claim",
-        channel="semantic",
-        vector=query,
-        k=1,
-        entity_ids=entity_ids,
+        grain="claim", channel="semantic", vector=query, k=1, entity_ids=entity_ids
     )
     nominated_chunks = index.nominate_testimony_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
-        grain="chunk",
-        channel="semantic",
-        vector=query,
-        k=1,
-        entity_ids=entity_ids,
+        grain="chunk", channel="semantic", vector=query, k=1, entity_ids=entity_ids
     )
 
     assert tuple(item.item_id for item in claims) == (str(seeded["both_claim"]),)
@@ -725,10 +682,7 @@ def test_chunk_source_shape_and_fact_time_filter_before_limit(
     assert isinstance(query, tuple)
 
     chunks = index.search_chunks_lexical_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
-        query="launch plan",
-        k=1,
-        equality_filters={"source_shape": "transcript"},
+        query="launch plan", k=1, equality_filters={"source_shape": "transcript"}
     )
     assert tuple(item.item_id for item in chunks) == (str(seeded["both_chunk"]),)
     with database_engine.begin() as connection:
@@ -747,7 +701,6 @@ def test_chunk_source_shape_and_fact_time_filter_before_limit(
         )
     try:
         current = index.search_facts_scored(
-            deployment_id=str(_DEPLOYMENT_ID),
             vector=query,
             k=1,
             kind="relation",
@@ -756,7 +709,6 @@ def test_chunk_source_shape_and_fact_time_filter_before_limit(
             evaluated_at=_NOW,
         )
         past = index.search_facts_scored(
-            deployment_id=str(_DEPLOYMENT_ID),
             vector=query,
             k=1,
             kind="relation",
@@ -788,21 +740,14 @@ def test_channel_readiness_fails_closed(
         connection.execute(
             text(
                 "UPDATE p1_search_channels SET ready = false"
-                " WHERE deployment_id = :deployment AND target = 'claims'"
-                " AND channel = 'semantic'"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+                " WHERE target = 'claims' AND channel = 'semantic'"
+            )
         )
     try:
         with pytest.raises(P1SearchUnavailableError, match="not ready"):
-            index.search_claims_scored(
-                deployment_id=str(_DEPLOYMENT_ID),
-                vector=_vector(axis=0),
-                k=1,
-                current_only=True,
-            )
+            index.search_claims_scored(vector=_vector(axis=0), k=1, current_only=True)
     finally:
-        index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+        index.configure_channels()
 
 
 def test_setup_backfill_gate_tracks_the_exact_entity_channel(
@@ -811,136 +756,53 @@ def test_setup_backfill_gate_tracks_the_exact_entity_channel(
     """Idempotent setup skips scans only after the profile channel is exact-ready."""
     index = seeded["index"]
     assert isinstance(index, PostgresP1Index)
-    assert not index.entity_profile_backfill_required(deployment_id=_DEPLOYMENT_ID)
+    assert not index.entity_profile_backfill_required()
     with database_engine.begin() as connection:
         connection.execute(
             text(
                 "UPDATE p1_search_channels SET ready = false"
-                " WHERE deployment_id = :deployment AND target = 'entities'"
-                " AND channel = 'semantic'"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+                " WHERE target = 'entities' AND channel = 'semantic'"
+            )
         )
     try:
-        assert index.entity_profile_backfill_required(deployment_id=_DEPLOYMENT_ID)
-        index.configure_channels(deployment_id=_DEPLOYMENT_ID, include_entity=False)
+        assert index.entity_profile_backfill_required()
+        index.configure_channels(include_entity=False)
         with database_engine.connect() as connection:
             readiness = {
                 str(target): bool(ready)
                 for target, ready in connection.execute(
                     text(
                         "SELECT target::text, ready FROM p1_search_channels"
-                        " WHERE deployment_id = :deployment AND channel = 'semantic'"
-                    ),
-                    {"deployment": _DEPLOYMENT_ID},
+                        " WHERE channel = 'semantic'"
+                    )
                 )
             }
         assert readiness["entities"] is False
         assert all(ready for target, ready in readiness.items() if target != "entities")
     finally:
-        index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+        index.configure_channels()
 
 
 def test_setup_refuses_a_new_embedding_model_once_vectors_exist(
     database_engine: Engine, seeded: dict[str, object]
 ) -> None:
-    """Stored vectors pin the model; an empty deployment may still switch."""
+    """Stored vectors pin the model; before any vector the deployment may switch."""
     index = seeded["index"]
     assert isinstance(index, PostgresP1Index)
-    index.require_stored_embedding_model(deployment_id=_DEPLOYMENT_ID)
+    index.require_stored_embedding_model()
     switched = PostgresP1Index(engine=database_engine, embedding_model="other/model")
     with pytest.raises(EmbeddingModelChangedError, match=_MODEL):
-        switched.require_stored_embedding_model(deployment_id=_DEPLOYMENT_ID)
+        switched.require_stored_embedding_model()
     # The stamps decide, not the channel: channels already published under
     # the new model do not make the old vectors acceptable.
-    switched.configure_channels(deployment_id=_DEPLOYMENT_ID)
+    switched.configure_channels()
     try:
         with pytest.raises(EmbeddingModelChangedError, match=_MODEL):
-            switched.require_stored_embedding_model(deployment_id=_DEPLOYMENT_ID)
+            switched.require_stored_embedding_model()
     finally:
-        index.configure_channels(deployment_id=_DEPLOYMENT_ID)
-
-    empty_deployment = UUID("5f000000-0000-0000-0000-000000000096")
-    DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
-        deployment_input=DeploymentBootstrapInput(
-            deployment_id=empty_deployment,
-            slug="postgres-p1-empty",
-            name="PostgreSQL P1 empty deployment",
-            default_language="en",
-            raw_bucket="mem://raw",
-            artifacts_bucket="mem://artifacts",
-            corpusfs_bucket="mem://corpusfs",
-        )
-    )
-    PostgresP1Index(engine=database_engine, embedding_model=_MODEL).configure_channels(
-        deployment_id=empty_deployment
-    )
-    switched.require_stored_embedding_model(deployment_id=empty_deployment)
-
-
-def test_ranked_search_never_crosses_deployments(
-    database_engine: Engine, seeded: dict[str, object]
-) -> None:
-    """A closer vector in another deployment cannot enter the result set."""
-    DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
-        deployment_input=DeploymentBootstrapInput(
-            deployment_id=_OTHER_DEPLOYMENT_ID,
-            slug="postgres-p1-other",
-            name="PostgreSQL P1 other deployment",
-            default_language="en",
-            raw_bucket="mem://raw",
-            artifacts_bucket="mem://artifacts",
-            corpusfs_bucket="mem://corpusfs",
-        )
-    )
-    first_entity = seeded["entity_a"]
-    assert isinstance(first_entity, UUID)
-    other_entity = uuid4()
-    with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                "INSERT INTO entities (entity_id, deployment_id,"
-                " canonical_name, normalized_name) VALUES"
-                " (:entity, :deployment, 'Nearest foreign row',"
-                " 'nearest foreign row')"
-            ),
-            {"entity": other_entity, "deployment": _OTHER_DEPLOYMENT_ID},
-        )
-    index = seeded["index"]
-    assert isinstance(index, PostgresP1Index)
-    with database_engine.begin() as connection:
-        for entity_id, deployment_id, summary, vector in (
-            (first_entity, _DEPLOYMENT_ID, "Aster is a bank", _vector(axis=1)),
-            (
-                other_entity,
-                _OTHER_DEPLOYMENT_ID,
-                "Nearest foreign row is a control entity",
-                _vector(axis=0),
-            ),
-        ):
-            connection.execute(
-                text(
-                    "UPDATE entities SET profile_summary = :summary,"
-                    " embedding = CAST(:embedding AS vector),"
-                    " embedding_model = :model,"
-                    " embedding_input_policy_version = 'entity-profile-v3:dated-history',"
-                    " embedding_text_hash = 'search-scope-proof'"
-                    " WHERE deployment_id = :deployment AND entity_id = :entity"
-                ),
-                {
-                    "summary": summary,
-                    "embedding": "[" + ",".join(map(str, vector)) + "]",
-                    "model": _MODEL,
-                    "deployment": deployment_id,
-                    "entity": entity_id,
-                },
-            )
-
-    results = index.search_entities_scored(
-        deployment_id=str(_DEPLOYMENT_ID), vector=_vector(axis=0), k=1
-    )
-
-    assert tuple(item.item_id for item in results) == (str(first_entity),)
+        index.configure_channels()
+    # The seed checked the switch before it stored its first vector.
+    assert seeded["switch_allowed_before_vectors"] is True
 
 
 def test_observation_statement_is_the_embedding_fallback(
@@ -951,30 +813,25 @@ def test_observation_statement_is_the_embedding_fallback(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, obs_label, normalizer_version)"
-                " VALUES (:observation, :deployment, :entity, :statement, NULL,"
+                " VALUES (:observation, :entity, :statement, NULL,"
                 " 'd94-test')"
             ),
             {
                 "observation": observation_id,
-                "deployment": _DEPLOYMENT_ID,
                 "entity": seeded["entity_a"],
                 "statement": "Aster uses a documented release checklist.",
             },
         )
         connection.execute(
             text(
-                "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                "INSERT INTO observation_evidence (observation_id,"
                 " claim_id, doc_id, stance, normalizer_version)"
-                " SELECT :deployment, :observation, claim_id, doc_id, 'supports',"
+                " SELECT :observation, claim_id, doc_id, 'supports',"
                 " 'd94-test' FROM claims WHERE claim_id = :claim"
             ),
-            {
-                "deployment": _DEPLOYMENT_ID,
-                "observation": observation_id,
-                "claim": seeded["both_claim"],
-            },
+            {"observation": observation_id, "claim": seeded["both_claim"]},
         )
 
     with database_engine.connect() as connection:
@@ -983,7 +840,7 @@ def test_observation_statement_is_the_embedding_fallback(
             {"claim": seeded["both_claim"]},
         ).scalar_one()
     observations = FactCatalog(engine=database_engine).observations_for_embedding(
-        deployment_id=_DEPLOYMENT_ID, doc_id=doc_id, embedding_model=_MODEL
+        doc_id=doc_id, embedding_model=_MODEL
     )
 
     assert tuple(item.observation_id for item in observations) == (observation_id,)
@@ -994,7 +851,6 @@ def test_observation_statement_is_the_embedding_fallback(
         rows=(
             P1FactRow(
                 fact_id=observation_id,
-                deployment_id=_DEPLOYMENT_ID,
                 kind="observation",
                 label=observations[0].obs_label,
                 status=observations[0].status,
@@ -1010,10 +866,9 @@ def test_observation_statement_is_the_embedding_fallback(
         assert connection.execute(
             text(
                 "SELECT embedding IS NOT NULL FROM observations"
-                " WHERE deployment_id = :deployment"
-                " AND observation_id = :observation"
+                " WHERE observation_id = :observation"
             ),
-            {"deployment": _DEPLOYMENT_ID, "observation": observation_id},
+            {"observation": observation_id},
         ).scalar_one()
 
 

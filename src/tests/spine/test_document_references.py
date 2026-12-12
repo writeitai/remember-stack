@@ -137,7 +137,17 @@ def database_engine() -> Iterator[Engine]:
 @pytest.fixture(autouse=True)
 def bootstrapped_deployment(database_engine: Engine) -> None:
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+                " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+                " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+                " WHERE d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables} CASCADE"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -195,6 +205,7 @@ class _Rig:
                 raw_store=raw_store,
                 artifact_store=self.artifact_store,
                 router=ConversionRouter(routes=routes),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -215,7 +226,9 @@ class _Rig:
             stage=PipelineStage.CROSSREF,
             handler=CrossrefHandler(references=self.references),
         )
-        self.worker = Worker(ledger=ledger, registry=registry)
+        self.worker = Worker(
+            ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+        )
         self.reader = DocumentReferences(engine=engine)
         self.periods = EffectiveTimeCatalog(engine=engine)
 
@@ -272,9 +285,7 @@ class _Rig:
             progressed = False
             for stage in stages:
                 outcome = self.worker.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=stage,
-                    lane=ProcessingLane.STEADY,
+                    stage=stage, lane=ProcessingLane.STEADY
                 ).outcome
                 if outcome is RunResultOutcome.NO_WORK:
                     continue
@@ -286,17 +297,12 @@ class _Rig:
 
     def put(self, *, version: IngestedVersion, body: bytes):
         return self.references.set_references(
-            deployment_id=_DEPLOYMENT_ID,
-            doc_id=version.doc_id,
-            version_id=version.version_id,
-            body=body,
+            doc_id=version.doc_id, version_id=version.version_id, body=body
         )
 
     def generations(self, *, version: IngestedVersion):
         return self.references.reference_generations(
-            deployment_id=_DEPLOYMENT_ID,
-            doc_id=version.doc_id,
-            version_id=version.version_id,
+            doc_id=version.doc_id, version_id=version.version_id
         ).generations
 
     def read(self, **arguments: object) -> DocumentReferencesPage:
@@ -470,7 +476,7 @@ def test_worker_does_not_activate_a_generation_superseded_while_it_ran(
         rig.put(version=travel, body=_ndjson(_ref(kind="implements")))
     )
     outcome = rig.references.materialize_supplied(
-        deployment_id=_DEPLOYMENT_ID, generation_id=stale.generation.generation_id
+        generation_id=stale.generation.generation_id
     )
 
     assert outcome == "discarded"
@@ -478,7 +484,7 @@ def test_worker_does_not_activate_a_generation_superseded_while_it_ran(
     assert rig.rows(version=travel) == []
     assert (
         rig.references.materialize_supplied(
-            deployment_id=_DEPLOYMENT_ID, generation_id=stale.generation.generation_id
+            generation_id=stale.generation.generation_id
         )
         == "skipped"
     )
@@ -522,14 +528,11 @@ def test_invalid_bodies_and_absent_versions_record_nothing(rig: _Rig) -> None:
     assert error.value.line == 2
     with pytest.raises(DocumentVersionNotFoundError):
         rig.references.set_references(
-            deployment_id=_DEPLOYMENT_ID,
-            doc_id=travel.doc_id,
-            version_id=uuid4(),
-            body=b"",
+            doc_id=travel.doc_id, version_id=uuid4(), body=b""
         )
     with pytest.raises(DocumentNotFoundError):
         rig.references.reference_generations(
-            deployment_id=_DEPLOYMENT_ID, doc_id=uuid4(), version_id=travel.version_id
+            doc_id=uuid4(), version_id=travel.version_id
         )
     assert rig.generations(version=travel) == ()
 
@@ -541,11 +544,10 @@ def test_composite_foreign_keys_refuse_cross_lineage_rows(rig: _Rig) -> None:
     with pytest.raises(IntegrityError):
         rig.execute(
             "INSERT INTO document_reference_generations (generation_id,"
-            " deployment_id, doc_id, version_id, origin, input_hash, request_seq,"
-            " artifact_uri, status) VALUES (:g, :d, :doc, :v, 'supplied', 'h', 9,"
+            " doc_id, version_id, origin, input_hash, request_seq,"
+            " artifact_uri, status) VALUES (:g, :doc, :v, 'supplied', 'h', 9,"
             " 'uri', 'pending')",
             g=uuid4(),
-            d=_DEPLOYMENT_ID,
             doc=travel.doc_id,
             v=expense.version_id,
         )
@@ -555,11 +557,10 @@ def test_composite_foreign_keys_refuse_cross_lineage_rows(rig: _Rig) -> None:
     ):
         with pytest.raises(IntegrityError):
             rig.execute(
-                "INSERT INTO document_crossrefs (crossref_id, deployment_id,"
+                "INSERT INTO document_crossrefs (crossref_id,"
                 " from_doc_id, from_version_id, generation_id, kind, origin)"
-                " VALUES (:id, :d, :doc, :v, :g, 'refers_to', 'supplied')",
+                " VALUES (:id, :doc, :v, :g, 'refers_to', 'supplied')",
                 id=uuid4(),
-                d=_DEPLOYMENT_ID,
                 doc=from_doc,
                 v=from_version,
                 g=put.generation.generation_id,
@@ -933,7 +934,6 @@ def test_extracted_generation_activates_on_the_current_representation(
 
     def extract(version: str, representation: UUID):
         return rig.references.record_extracted(
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=travel.doc_id,
             version_id=travel.version_id,
             representation_id=representation,
@@ -1077,9 +1077,9 @@ def test_a_chunk_handle_must_lie_in_a_ready_versions_current_reading(rig: _Rig) 
 
     replacement = uuid4()
     rig.execute(
-        "INSERT INTO document_representations (representation_id, deployment_id,"
+        "INSERT INTO document_representations (representation_id,"
         " version_id, route, markdown_uri, status)"
-        " SELECT :r, deployment_id, version_id, route, markdown_uri || '.next',"
+        " SELECT :r, version_id, route, markdown_uri || '.next',"
         " 'ready' FROM document_representations WHERE representation_id = :old",
         r=replacement,
         old=old_representation,
@@ -1186,11 +1186,11 @@ def test_d162_section_entry_ids_preserve_whole_and_match_split_characters(
                 connection.execute(
                     text("""
                     INSERT INTO chunks (
-                        chunk_id,deployment_id,doc_id,version_id,representation_id,section_id,
+                        chunk_id,doc_id,version_id,representation_id,section_id,
                         ordinal,block_start,block_end,chunk_content_hash,extraction_input_hash,
                         char_start,char_end,chunker_version,span_kind
                     )
-                    SELECT :id,deployment_id,doc_id,:v,:r,section_id,
+                    SELECT :id,doc_id,:v,:r,section_id,
                            900,block_start,block_end,chunk_content_hash,extraction_input_hash,
                            :start,:end,'test-split','split'
                     FROM chunks WHERE chunk_id=:seed

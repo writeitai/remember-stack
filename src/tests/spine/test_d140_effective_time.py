@@ -72,9 +72,21 @@ def engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def deployment(engine: Engine) -> None:
-    """Each proof starts from one empty deployment."""
+    """Each proof starts from one empty deployment.
+
+    Since D182 nothing references ``deployments`` to cascade from, so every
+    table is emptied.
+    """
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')"
+                " FROM pg_tables WHERE schemaname = 'public'"
+                " AND tablename NOT IN ('alembic_version',"
+                " 'part_config', 'part_config_sub')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables}"))
         connection.execute(
             text(
                 "INSERT INTO deployments (deployment_id, slug, name, raw_bucket,"
@@ -100,8 +112,8 @@ def _ingest(
     content_hash = hashlib.sha256(content).hexdigest()
     doc_id = uuid5(NAMESPACE_URL, f"d140:{_DEPLOYMENT_ID}:{ref}")
     return DocumentCatalog(engine=engine).record_upload(
+        deployment_id=_DEPLOYMENT_ID,
         record=UploadRecord(
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=doc_id,
             source_kind="intranet",
             source_ref=ref,
@@ -127,10 +139,10 @@ def _ready(engine: Engine, *, version: IngestedVersion, serve: bool = True) -> U
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, status)"
-                " VALUES (:r, :d, :v, 'passthrough', 'ready')"
+                " version_id, route, status)"
+                " VALUES (:r, :v, 'passthrough', 'ready')"
             ),
-            {"r": representation_id, "d": _DEPLOYMENT_ID, "v": version.version_id},
+            {"r": representation_id, "v": version.version_id},
         )
         connection.execute(
             text(
@@ -187,8 +199,7 @@ def _scope(engine: Engine, *, doc_id: UUID) -> dict[UUID, Any]:
         transaction = connection.begin()
         try:
             connection.execute(
-                text("SELECT refresh_document_version_scope(:d, :doc)"),
-                {"d": _DEPLOYMENT_ID, "doc": doc_id},
+                text("SELECT refresh_document_version_scope(:doc)"), {"doc": doc_id}
             )
             rebuilt = _scope_rows(connection, doc_id=doc_id)
         finally:
@@ -214,11 +225,10 @@ def _in_scope(
             for row in connection.execute(
                 text(
                     "SELECT version_id, effective_from, effective_until"
-                    " FROM memory_v1.versions_in_scope(:d, :mode, :at, :rs, :re,"
+                    " FROM memory_v1.versions_in_scope(:mode, :at, :rs, :re,"
                     " now(), :b, CAST(:docs AS uuid[]))"
                 ),
                 {
-                    "d": _DEPLOYMENT_ID,
                     "mode": mode,
                     "at": at,
                     "rs": range_start,
@@ -240,10 +250,10 @@ def _intervals(
             for row in connection.execute(
                 text(
                     "SELECT version_id, effective_from, effective_until,"
-                    " until_declared FROM memory_v1.effective_intervals(:d,"
+                    " until_declared FROM memory_v1.effective_intervals("
                     " ARRAY[CAST(:doc AS uuid)], coalesce(:b, now()))"
                 ),
-                {"d": _DEPLOYMENT_ID, "doc": doc_id, "b": believed_at},
+                {"doc": doc_id, "b": believed_at},
             )
         ]
 
@@ -641,17 +651,11 @@ def test_a_version_must_belong_to_the_lineage(engine: Engine) -> None:
     with pytest.raises(DBAPIError), engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO document_effective_periods (period_id, deployment_id,"
+                "INSERT INTO document_effective_periods (period_id,"
                 " doc_id, version_id, effective_from, declared_by)"
-                " VALUES (:p, :d, :doc, :v, :f, 'period_api')"
+                " VALUES (:p, :doc, :v, :f, 'period_api')"
             ),
-            {
-                "p": uuid4(),
-                "d": _DEPLOYMENT_ID,
-                "doc": travel.doc_id,
-                "v": expense.version_id,
-                "f": _Y2024,
-            },
+            {"p": uuid4(), "doc": travel.doc_id, "v": expense.version_id, "f": _Y2024},
         )
 
 
@@ -846,15 +850,14 @@ def _chunk_with_claim(
     chunk_id, claim_id = uuid4(), uuid4()
     connection.execute(
         text(
-            "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+            "INSERT INTO chunks (chunk_id, doc_id, version_id,"
             " representation_id, ordinal, block_start, block_end,"
             " chunk_content_hash, extraction_input_hash, char_start, char_end,"
-            " chunker_version) VALUES (:c, :d, :doc, :v, :r, 0, 0, 0, 'h', 'h',"
+            " chunker_version) VALUES (:c, :doc, :v, :r, 0, 0, 0, 'h', 'h',"
             " 0, 8, 'test')"
         ),
         {
             "c": chunk_id,
-            "d": _DEPLOYMENT_ID,
             "doc": version.doc_id,
             "v": version.version_id,
             "r": representation_id,
@@ -862,11 +865,11 @@ def _chunk_with_claim(
     )
     connection.execute(
         text(
-            "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-            " evidence_spans) VALUES (:d, :c, :claim,"
+            "INSERT INTO chunk_claims (chunk_id, claim_id,"
+            " evidence_spans) VALUES (:c, :claim,"
             ' CAST(\'[{"char_start": 0, "char_end": 4}]\' AS jsonb))'
         ),
-        {"d": _DEPLOYMENT_ID, "c": chunk_id, "claim": claim_id},
+        {"c": chunk_id, "claim": claim_id},
     )
     return claim_id
 
@@ -882,17 +885,11 @@ def _support(
     """Link one claim to one relation as evidence."""
     connection.execute(
         text(
-            "INSERT INTO relation_evidence (deployment_id, relation_id, claim_id,"
+            "INSERT INTO relation_evidence (relation_id, claim_id,"
             " doc_id, stance, normalizer_version)"
-            " VALUES (:d, :rel, :claim, :doc, CAST(:stance AS evidence_stance), 't')"
+            " VALUES (:rel, :claim, :doc, CAST(:stance AS evidence_stance), 't')"
         ),
-        {
-            "d": _DEPLOYMENT_ID,
-            "rel": relation_id,
-            "claim": claim_id,
-            "doc": doc_id,
-            "stance": stance,
-        },
+        {"rel": relation_id, "claim": claim_id, "doc": doc_id, "stance": stance},
     )
 
 
@@ -908,16 +905,10 @@ def _gate(
     with engine.connect() as connection:
         return connection.execute(
             text(
-                "SELECT memory_v1.fact_in_scope_support(:d, 'relation', :r, :mode,"
+                "SELECT memory_v1.fact_in_scope_support('relation', :r, :mode,"
                 " :at, NULL, NULL, now(), :b)"
             ),
-            {
-                "d": _DEPLOYMENT_ID,
-                "r": relation_id,
-                "mode": mode,
-                "at": at,
-                "b": believed_at,
-            },
+            {"r": relation_id, "mode": mode, "at": at, "b": believed_at},
         ).scalar_one()
 
 
@@ -1002,15 +993,14 @@ def test_chunks_of_every_ready_version_are_readable_for_scoped_reads(
             )
         connection.execute(
             text(
-                "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                 " representation_id, ordinal, block_start, block_end,"
                 " chunk_content_hash, extraction_input_hash, char_start, char_end,"
-                " chunker_version) VALUES (:c, :d, :doc, :v, :r, 0, 0, 0, 'h',"
+                " chunker_version) VALUES (:c, :doc, :v, :r, 0, 0, 0, 'h',"
                 " 'h', 0, 8, 'test')"
             ),
             {
                 "c": uuid4(),
-                "d": _DEPLOYMENT_ID,
                 "doc": pending.doc_id,
                 "v": pending.version_id,
                 "r": readings[one.version_id],
@@ -1060,30 +1050,26 @@ def test_the_query_role_reads_the_time_scope_surface(engine: Engine) -> None:
                 )
             )
             in_scope = connection.execute(
-                text(
-                    "SELECT version_id FROM memory_v1.versions_in_scope("
-                    " CAST(:d AS uuid), 'current')"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                text("SELECT version_id FROM memory_v1.versions_in_scope('current')")
             ).scalars()
             assert list(in_scope) == [one.version_id]
             assert (
                 connection.execute(
                     text(
                         "SELECT count(*) FROM memory_v1.effective_intervals("
-                        " CAST(:d AS uuid), ARRAY[CAST(:doc AS uuid)])"
+                        " ARRAY[CAST(:doc AS uuid)])"
                     ),
-                    {"d": _DEPLOYMENT_ID, "doc": one.doc_id},
+                    {"doc": one.doc_id},
                 ).scalar_one()
                 == 1
             )
             assert (
                 connection.execute(
                     text(
-                        "SELECT memory_v1.fact_in_scope_support(CAST(:d AS uuid),"
+                        "SELECT memory_v1.fact_in_scope_support("
                         " 'relation', CAST(:r AS uuid), 'current')"
                     ),
-                    {"d": _DEPLOYMENT_ID, "r": uuid4()},
+                    {"r": uuid4()},
                 ).scalar_one()
                 is False
             )

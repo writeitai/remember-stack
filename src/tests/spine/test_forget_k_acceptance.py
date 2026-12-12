@@ -57,6 +57,7 @@ from rememberstack.workers import Worker
 from tests.adapters.test_selfhost_git import _commit
 from tests.adapters.test_selfhost_git import _git
 from tests.adapters.test_selfhost_git import _output
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("15900000-0000-0000-0000-000000000001")
@@ -112,7 +113,7 @@ class _Rig:
         return LocalFSObjectStore(root=self.raw_root)
 
     def record(self) -> Forget:
-        (forget,) = self.catalog.records(deployment_id=_DEPLOYMENT_ID)
+        (forget,) = self.catalog.records()
         return forget
 
 
@@ -125,7 +126,7 @@ def rig(database_engine: Engine, tmp_path: Path) -> _Rig:
     """
     token = f"D159-K-CANARY-{uuid4().hex}"
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -161,33 +162,27 @@ def _seed_postgres(*, engine: Engine, token: str, forgotten_body: str) -> None:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO content_objects (deployment_id, content_hash, mime,"
-                " byte_size, raw_uri) VALUES (:d, :hash, 'text/plain', 64, :uri)"
+                "INSERT INTO content_objects (content_hash, mime,"
+                " byte_size, raw_uri) VALUES (:hash, 'text/plain', 64, :uri)"
             ),
-            {"d": _DEPLOYMENT_ID, "hash": _CONTENT_HASH, "uri": _UPLOAD_KEY.root},
+            {"hash": _CONTENT_HASH, "uri": _UPLOAD_KEY.root},
         )
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind,"
+                "INSERT INTO documents (doc_id, source_kind,"
                 " source_ref, source_uri, title) VALUES"
-                " (:doc, :d, 'upload', :ref, :ref, :title)"
+                " (:doc, 'upload', :ref, :ref, :title)"
             ),
-            {
-                "doc": _DOC_ID,
-                "d": _DEPLOYMENT_ID,
-                "ref": f"ref-{token}",
-                "title": f"Title {token}",
-            },
+            {"doc": _DOC_ID, "ref": f"ref-{token}", "title": f"Title {token}"},
         )
         connection.execute(
             text(
-                "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+                "INSERT INTO document_versions (version_id, doc_id,"
                 " content_hash, version_no, source_version_ref, status) VALUES"
-                " (:version, :d, :doc, :hash, 1, :ref, 'ready')"
+                " (:version, :doc, :hash, 1, :ref, 'ready')"
             ),
             {
                 "version": _VERSION_ID,
-                "d": _DEPLOYMENT_ID,
                 "doc": _DOC_ID,
                 "hash": _CONTENT_HASH,
                 "ref": f"version-{token}",
@@ -199,10 +194,10 @@ def _seed_postgres(*, engine: Engine, token: str, forgotten_body: str) -> None:
         )
         connection.execute(
             text(
-                "INSERT INTO scopes (scope_id, deployment_id, slug, name, git_path)"
-                " VALUES (:scope, :d, 'k', 'K', 'k')"
+                "INSERT INTO scopes (scope_id, slug, name, git_path)"
+                " VALUES (:scope, 'k', 'K', 'k')"
             ),
-            {"scope": _SCOPE_ID, "d": _DEPLOYMENT_ID},
+            {"scope": _SCOPE_ID},
         )
         for artifact_id, path, body in (
             (_FORGOTTEN_PAGE_ID, _FORGOTTEN_PATH, forgotten_body),
@@ -210,14 +205,13 @@ def _seed_postgres(*, engine: Engine, token: str, forgotten_body: str) -> None:
         ):
             connection.execute(
                 text(
-                    "INSERT INTO knowledge_artifacts (artifact_id, deployment_id,"
+                    "INSERT INTO knowledge_artifacts (artifact_id,"
                     " layer, page_kind, scope_id, git_path, writer_version,"
-                    " content_hash, status) VALUES (:a, :d, 'K2', 'compiled',"
+                    " content_hash, status) VALUES (:a, 'K2', 'compiled',"
                     " :scope, :path, 'writer-test', :hash, 'active')"
                 ),
                 {
                     "a": artifact_id,
-                    "d": _DEPLOYMENT_ID,
                     "scope": _SCOPE_ID,
                     "path": path,
                     "hash": knowledge_content_hash(markdown=body),
@@ -226,27 +220,21 @@ def _seed_postgres(*, engine: Engine, token: str, forgotten_body: str) -> None:
         connection.execute(
             text(
                 "INSERT INTO knowledge_artifact_evidence (evidence_link_id,"
-                " deployment_id, artifact_id, doc_id, role)"
-                " VALUES (:id, :d, :a, :doc, 'cites')"
+                " artifact_id, doc_id, role)"
+                " VALUES (:id, :a, :doc, 'cites')"
             ),
-            {
-                "id": uuid4(),
-                "d": _DEPLOYMENT_ID,
-                "a": _FORGOTTEN_PAGE_ID,
-                "doc": _DOC_ID,
-            },
+            {"id": uuid4(), "a": _FORGOTTEN_PAGE_ID, "doc": _DOC_ID},
         )
         connection.execute(
             text(
-                "INSERT INTO knowledge_compilations (compilation_id, deployment_id,"
+                "INSERT INTO knowledge_compilations (compilation_id,"
                 " artifact_id, inputs_hash, candidate_count, cited_count,"
                 " uncited_count, writer_version, git_commit, page_summary,"
-                " content_hash, citations) VALUES (:c, :d, :a, :h, 1, 1, 0,"
+                " content_hash, citations) VALUES (:c, :a, :h, 1, 1, 0,"
                 " 'writer-test', 'seed', :summary, :h, CAST(:citations AS jsonb))"
             ),
             {
                 "c": uuid4(),
-                "d": _DEPLOYMENT_ID,
                 "a": _FORGOTTEN_PAGE_ID,
                 "h": knowledge_content_hash(markdown=forgotten_body),
                 "summary": f"Summary {token}",
@@ -293,8 +281,8 @@ def _local(repository: Path) -> LocalGitRepository:
 class _NoCorpus:
     """No corpus filesystem in these proofs; its step is proven elsewhere."""
 
-    def erase_document(self, *, deployment_id: UUID, doc_id: UUID) -> bool:
-        del deployment_id, doc_id
+    def erase_document(self, *, doc_id: UUID) -> bool:
+        del doc_id
         return False
 
 
@@ -316,8 +304,10 @@ def _handler(
             catalog=rig.catalog,
             control_plane=rig.control,
             repository=_local(rig.repository),
+            deployment_id=_DEPLOYMENT_ID,
         ),
         quiet_period_s=0,
+        deployment_id=_DEPLOYMENT_ID,
     )
 
 
@@ -330,6 +320,7 @@ def _worker(rig: _Rig, handler: ForgetHandler) -> Worker:
             engine=rig.engine, settings=WorkLedgerSettings(lease_s=_LEASE_S)
         ),
         registry=registry,
+        deployment_id=_DEPLOYMENT_ID,
     )
 
 
@@ -346,9 +337,7 @@ def _run_until_complete(rig: _Rig, worker: Worker) -> None:
     deadline = time.monotonic() + _WAIT_S
     while rig.record().status is not ForgetStatus.COMPLETE:
         assert time.monotonic() < deadline, "the forget never completed"
-        result = worker.run_one(
-            deployment_id=_DEPLOYMENT_ID, stage=PipelineStage.FORGET, lane=None
-        )
+        result = worker.run_one(stage=PipelineStage.FORGET, lane=None)
         if result.outcome is RunResultOutcome.NO_WORK:
             time.sleep(0.05)
 
@@ -401,9 +390,7 @@ def _k_pending(rig: _Rig) -> list[str]:
             connection.execute(
                 text(
                     "SELECT COALESCE(collected->'k_pending', '[]'::jsonb) FROM forgets"
-                    " WHERE deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                )
             ).scalar_one()
         )
 
@@ -476,7 +463,6 @@ class _Rebuilder:
         return KnowledgePageCompileOutput(
             compilation=KnowledgeCompilationWrite(
                 compilation_id=uuid4(),
-                deployment_id=artifact.deployment_id,
                 artifact_id=artifact.artifact_id,
                 inputs_hash=knowledge_content_hash(
                     markdown=f"inputs:{artifact.artifact_id}"
@@ -519,6 +505,7 @@ def test_unrelated_k_publication_proceeds_while_a_forget_prepares(
                 repository=_HeldInHistoryPreparation(
                     repository=rig.repository, arrived=arrived, release=release
                 ),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         ),
     )
@@ -551,6 +538,7 @@ def test_unrelated_k_publication_proceeds_while_a_forget_prepares(
                 catalog=rig.catalog,
                 control_plane=rig.control,
                 repository=_local(rig.repository),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         ).run_cycle(deployment_id=_DEPLOYMENT_ID, exclusions_by_artifact={})
         publication_s = time.monotonic() - publication_started
@@ -583,10 +571,9 @@ def test_unrelated_k_publication_proceeds_while_a_forget_prepares(
     with rig.engine.connect() as connection:
         retried = connection.execute(
             text(
-                "SELECT count(*) FROM processing_state WHERE deployment_id = :d"
-                " AND stage = 'forget' AND (payload->>'failures')::int > 0"
-            ),
-            {"d": _DEPLOYMENT_ID},
+                "SELECT count(*) FROM processing_state WHERE stage = 'forget'"
+                " AND (payload->>'failures')::int > 0"
+            )
         ).scalar_one()
     assert retried >= 1
     _assert_canary_gone(rig, unrelated=f"# Rebuilt {_UNRELATED_PATH}\n")
@@ -669,14 +656,13 @@ def test_an_interrupted_sweep_is_retried_through_the_work_ledger(
             catalog=rig.catalog,
             control_plane=rig.control,
             repository=_local(rig.repository),
+            deployment_id=_DEPLOYMENT_ID,
         )
     worker = _worker(rig, _handler(rig, knowledge=knowledge, objects=objects))
     _hide(rig)
 
     try:
-        result = worker.run_one(
-            deployment_id=_DEPLOYMENT_ID, stage=PipelineStage.FORGET, lane=None
-        )
+        result = worker.run_one(stage=PipelineStage.FORGET, lane=None)
     except _Killed:
         killed = True
     else:
@@ -710,7 +696,7 @@ def test_an_interrupted_sweep_is_retried_through_the_work_ledger(
         # The dead attempt's row stays running until its lease expires; the
         # reaper then requeues it (the forget row has no practical attempt cap).
         deadline = time.monotonic() + _WAIT_S
-        while not (expired := worker.reap_expired_leases(deployment_id=_DEPLOYMENT_ID)):
+        while not (expired := worker.reap_expired_leases()):
             assert time.monotonic() < deadline, "the dead attempt's lease never expired"
             time.sleep(0.1)
         (lease,) = expired
@@ -754,9 +740,9 @@ def test_forget_reapply_erases_a_k_repository_restored_from_a_mirror(
     )
     assert not _stored(rig.raw_root, rig.token)
 
-    assert ForgetService(engine=rig.engine, catalog=rig.catalog).reapply(
-        deployment_id=_DEPLOYMENT_ID
-    ) == (forget.forget_id,)
+    assert ForgetService(engine=rig.engine, catalog=rig.catalog).reapply() == (
+        forget.forget_id,
+    )
     assert rig.record().status is ForgetStatus.ERASING
     _run_until_complete(rig, worker)
 

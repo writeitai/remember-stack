@@ -154,7 +154,7 @@ BEGIN
   ELSE
     IF (SELECT count(*) FROM public.deployments) <> 1
        OR (SELECT count(*) FROM public.alembic_version) <> 1
-       OR (SELECT version_num FROM public.alembic_version) <> 'p9_79_0100' THEN
+       OR (SELECT version_num FROM public.alembic_version) <> 'p9_80_0101' THEN
       RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='native_catalog_scope';
     END IF;
     SELECT deployment_id INTO STRICT native_scope FROM public.deployments;
@@ -192,13 +192,11 @@ BEGIN
         'object'::text AS locator_kind,o.byte_size::text AS recorded_bytes,
         NULL::text AS native_state,o.content_hash AS recorded_digest
         FROM public.content_objects o
-        WHERE o.deployment_id=native_scope
-          -- Use the same surviving-version test as _RETIRE_ORIGINALS.
-          AND (o.purged_at IS NULL OR EXISTS (
-            SELECT 1 FROM public.document_versions v
-            WHERE v.deployment_id=o.deployment_id AND v.content_hash=o.content_hash
-              AND NOT EXISTS (SELECT 1 FROM public.forgets f
-                              WHERE f.deployment_id=v.deployment_id AND f.doc_id=v.doc_id)))
+        -- Use the same surviving-version test as _RETIRE_ORIGINALS.
+        WHERE o.purged_at IS NULL OR EXISTS (
+          SELECT 1 FROM public.document_versions v
+          WHERE v.content_hash=o.content_hash
+            AND NOT EXISTS (SELECT 1 FROM public.forgets f WHERE f.doc_id=v.doc_id))
       UNION ALL
       SELECT 'document_representations.'||u.field,r.representation_id::text,
         'artifacts',u.locator,'object',NULL,r.status,
@@ -209,33 +207,33 @@ BEGIN
         CROSS JOIN LATERAL (VALUES ('markdown_uri',r.markdown_uri),
           ('pageindex_uri',r.pageindex_uri),('conversion_uri',r.conversion_uri),
           ('blocks_uri',r.blocks_uri),('meta_uri',r.meta_uri)) u(field,locator)
-        WHERE r.deployment_id=native_scope AND u.locator IS NOT NULL
+        WHERE u.locator IS NOT NULL
       UNION ALL
       SELECT 'document_structure_generations.pageindex_uri',
         structure_generation_id::text,'artifacts',pageindex_uri,'object',NULL,NULL,NULL
         FROM public.document_structure_generations
-        WHERE deployment_id=native_scope AND pageindex_uri IS NOT NULL
+        WHERE pageindex_uri IS NOT NULL
       UNION ALL
       SELECT 'document_reference_generations.artifact_uri',generation_id::text,
         'artifacts',artifact_uri,'object',NULL,status,NULL
         FROM public.document_reference_generations
-        WHERE deployment_id=native_scope AND artifact_uri IS NOT NULL
+        WHERE artifact_uri IS NOT NULL
       UNION ALL
       SELECT 'knowledge_artifacts.'||u.field,k.artifact_id::text,'knowledge',
         u.locator,'repository_path',NULL,k.status::text,NULL
         FROM public.knowledge_artifacts k
         CROSS JOIN LATERAL (VALUES ('git_path',k.git_path),
           ('curation_path',k.curation_path)) u(field,locator)
-        WHERE k.deployment_id=native_scope AND u.locator IS NOT NULL
+        WHERE u.locator IS NOT NULL
       UNION ALL
       SELECT 'knowledge_compilations.session_transcript_uri',compilation_id::text,
         'artifacts',session_transcript_uri,'object',NULL,NULL,NULL
         FROM public.knowledge_compilations
-        WHERE deployment_id=native_scope AND session_transcript_uri IS NOT NULL
+        WHERE session_transcript_uri IS NOT NULL
       UNION ALL
       SELECT 'knowledge_plan_runs.session_transcript_uri',run_id::text,
         'artifacts',session_transcript_uri,'object',NULL,status,NULL
-        FROM public.knowledge_plan_runs WHERE deployment_id=native_scope
+        FROM public.knowledge_plan_runs
     ), bounded AS (
       SELECT * FROM native_references WHERE
         (native_class COLLATE "C",native_id COLLATE "C") >
@@ -250,9 +248,8 @@ BEGIN
     END IF;
     WITH bounded_documents AS MATERIALIZED (
       SELECT doc_id, corpus_paths FROM public.documents
-      WHERE deployment_id=native_scope
-        -- Keep the seek on the native UUID index, including UUID zero on page one.
-        AND doc_id >= COALESCE(NULLIF(after_id,'')::uuid,
+      -- Keep the seek on the native UUID index, including UUID zero on page one.
+      WHERE doc_id >= COALESCE(NULLIF(after_id,'')::uuid,
           '00000000-0000-0000-0000-000000000000'::uuid)
         AND doc_id IS DISTINCT FROM NULLIF(after_id,'')::uuid
       ORDER BY doc_id LIMIT page_limit
@@ -279,8 +276,7 @@ BEGIN
           ) END AS receipt
         FROM public.managed_ingest_outcomes o
         JOIN public.managed_ingest_measurements m USING (measurement_id)
-        WHERE m.deployment_id=native_scope AND
-          o.measurement_id::text COLLATE "C" > after_id COLLATE "C"
+        WHERE o.measurement_id::text COLLATE "C" > after_id COLLATE "C"
         ORDER BY o.measurement_id LIMIT page_limit) bounded;
   ELSE
     RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='native_catalog_section';
@@ -315,9 +311,7 @@ def install_native_capture_catalog(
             raise NativeRelationGuardRefused("native_catalog_installer_boundary")
         body = _BODY.replace(
             "__COLLECTOR__", sql.Literal(collector_role).as_string(connection)
-        ).replace(
-            "__CORPUS_DOCUMENTS__", _DOCUMENTS.replace(":deployment_id", "native_scope")
-        )
+        ).replace("__CORPUS_DOCUMENTS__", _DOCUMENTS)
         function = sql.Identifier(
             "rememberstack_capture_internal", "read_capture_catalog"
         )

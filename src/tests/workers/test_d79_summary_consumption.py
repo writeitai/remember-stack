@@ -17,7 +17,6 @@ from rememberstack.workers.e2 import _location_grounding_pairs
 from rememberstack.workers.section_orientation import render_section_orientation
 from rememberstack.workers.section_orientation import SECTION_ORIENTATION_MAX_CHARS
 
-_DEPLOYMENT = UUID("82000000-0000-0000-0000-000000000001")
 _DOC = UUID("82000000-0000-0000-0000-000000000002")
 _VERSION = UUID("82000000-0000-0000-0000-000000000003")
 _REPRESENTATION = UUID("82000000-0000-0000-0000-000000000004")
@@ -44,7 +43,6 @@ def _section(
 
 def _source(*, sections: tuple[SectionSpan, ...]) -> ChunkSource:
     return ChunkSource(
-        deployment_id=_DEPLOYMENT,
         doc_id=_DOC,
         version_id=_VERSION,
         representation_id=_REPRESENTATION,

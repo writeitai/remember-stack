@@ -328,7 +328,6 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
         "integer",
     ]
     entity_graph_arguments: list[CanonicalValue] = [
-        {"name": "deployment_id", "type": "uuid", "required": True},
         {"name": "start_entity_id", "type": "uuid", "required": True},
         {"name": "max_depth", "type": "integer", "required": False},
         {"name": "predicates", "type": "text[]", "required": False},
@@ -345,8 +344,8 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                 "name": "graph_neighborhood",
                 "target": "graph",
                 "channel": "postgresql",
-                "arguments_min": 2,
-                "arguments_max": 10,
+                "arguments_min": 1,
+                "arguments_max": 9,
                 "arguments": entity_graph_arguments,
                 "volatility": "stable",
                 "security": "invoker",
@@ -355,13 +354,12 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                     "Return bounded deterministic live or bitemporal neighborhood"
                     " paths and one terminal status row. Data rows repeat final"
                     " truncation and work counters; the QueryResult envelope remains"
-                    " authoritative, including for empty results. The authenticated"
-                    " deployment parameter is mandatory and cannot be overridden."
+                    " authoritative, including for empty results."
                 ),
                 "example": (
                     "SELECT hops, relation_ids, node_ids, examined_edges,"
                     " returned_paths FROM memory_v1.graph_neighborhood("
-                    "$1, $2, 2, NULL, $3, $4, 100, 2000, 1000, 1000)"
+                    "$1, 2, NULL, $2, $3, 100, 2000, 1000, 1000)"
                     " ORDER BY hops, relation_ids"
                 ),
                 "columns": [
@@ -385,13 +383,14 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                 "name": "graph_path",
                 "target": "graph",
                 "channel": "postgresql",
-                "arguments_min": 3,
-                "arguments_max": 11,
+                "arguments_min": 2,
+                "arguments_max": 10,
                 "arguments": [
-                    {"name": "deployment_id", "type": "uuid", "required": True},
                     {"name": "from_entity_id", "type": "uuid", "required": True},
                     {"name": "to_entity_id", "type": "uuid", "required": True},
-                    *entity_graph_arguments[2:],
+                    *entity_graph_arguments[1:5],
+                    {"name": "max_paths", "type": "integer", "required": False},
+                    *entity_graph_arguments[6:],
                 ],
                 "volatility": "stable",
                 "security": "invoker",
@@ -405,7 +404,7 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                 "example": (
                     "SELECT hops, relation_ids, node_ids, examined_edges,"
                     " returned_paths FROM memory_v1.graph_path("
-                    "$1, $2, $3, 4, NULL, $4, $5, 3, 2000, 1000, 1000)"
+                    "$1, $2, 4, NULL, $3, $4, 3, 2000, 1000, 1000)"
                     " ORDER BY hops, relation_ids"
                 ),
                 "columns": [
@@ -429,10 +428,9 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                 "name": "graph_citation_path",
                 "target": "graph",
                 "channel": "postgresql",
-                "arguments_min": 3,
-                "arguments_max": 8,
+                "arguments_min": 2,
+                "arguments_max": 7,
                 "arguments": [
-                    {"name": "deployment_id", "type": "uuid", "required": True},
                     {"name": "from_doc_id", "type": "uuid", "required": True},
                     {"name": "to_doc_id", "type": "uuid", "required": True},
                     {"name": "max_depth", "type": "integer", "required": False},
@@ -453,7 +451,7 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                 "example": (
                     "SELECT hops, crossref_ids, document_ids, examined_edges,"
                     " returned_paths FROM memory_v1.graph_citation_path("
-                    "$1, $2, $3, 6, 3, 2000, 1000, 1000)"
+                    "$1, $2, 6, 3, 2000, 1000, 1000)"
                     " ORDER BY hops, crossref_ids"
                 ),
                 "columns": [
@@ -507,10 +505,9 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                 "name": "versions_in_scope",
                 "target": "documents",
                 "channel": "time_scope",
-                "arguments_min": 2,
-                "arguments_max": 8,
+                "arguments_min": 1,
+                "arguments_max": 7,
                 "arguments": [
-                    {"name": "deployment_id", "type": "uuid", "required": True},
                     *time_scope_arguments,
                     {
                         "name": "doc_ids",
@@ -534,7 +531,7 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                 ),
                 "example": (
                     "SELECT doc_id, version_id, effective_from, effective_until"
-                    " FROM versions_in_scope($1::uuid, 'at', $2::timestamptz)"
+                    " FROM versions_in_scope('at', $1::timestamptz)"
                     " ORDER BY doc_id, effective_from"
                 ),
                 "columns": [
@@ -550,10 +547,9 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                 "name": "effective_intervals",
                 "target": "documents",
                 "channel": "time_scope",
-                "arguments_min": 2,
-                "arguments_max": 3,
+                "arguments_min": 1,
+                "arguments_max": 2,
                 "arguments": [
-                    {"name": "deployment_id", "type": "uuid", "required": True},
                     {"name": "doc_ids", "type": "uuid[]", "required": True},
                     {
                         "name": "believed_at",
@@ -576,8 +572,8 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                 ),
                 "example": (
                     "SELECT version_id, effective_from, effective_until,"
-                    " until_declared FROM effective_intervals($1::uuid,"
-                    " $2::uuid[]) ORDER BY effective_from"
+                    " until_declared FROM effective_intervals($1::uuid[])"
+                    " ORDER BY effective_from"
                 ),
                 "columns": [
                     "doc_id",
@@ -601,10 +597,9 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                 "target": "facts",
                 "channel": "time_scope",
                 "kind": "scalar",
-                "arguments_min": 4,
-                "arguments_max": 9,
+                "arguments_min": 3,
+                "arguments_max": 8,
                 "arguments": [
-                    {"name": "deployment_id", "type": "uuid", "required": True},
                     {"name": "fact_kind", "type": "text", "required": True},
                     {"name": "fact_id", "type": "uuid", "required": True},
                     *time_scope_arguments,
@@ -623,8 +618,8 @@ def _bridge_function_signatures() -> dict[str, CanonicalValue]:
                 ),
                 "example": (
                     "SELECT fact_kind, fact_id, statement FROM facts_current AS f"
-                    " WHERE fact_in_scope_support(f.deployment_id, f.fact_kind,"
-                    " f.fact_id, 'current') LIMIT 50"
+                    " WHERE fact_in_scope_support(f.fact_kind, f.fact_id,"
+                    " 'current') LIMIT 50"
                 ),
                 "columns": ["fact_in_scope_support"],
                 "column_types": ["boolean"],

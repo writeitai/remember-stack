@@ -70,11 +70,15 @@ K = 20
 
 def _reset(engine: Engine) -> None:
     with engine.begin() as connection:
-        # isolated benchmark database only: empties every deployment
-        # chunks, claims and occurrences are not reached by the deployments
-        # cascade; a reseed would otherwise duplicate them
+        # isolated benchmark database only: empties the deployment and every
+        # table the seed writes. No data table references deployments (D182),
+        # so each root is named; the documents cascade reaches versions,
+        # representations, periods, scope, metadata and tag assignments
         connection.execute(
-            text("TRUNCATE TABLE deployments, chunks, chunk_claims, claims CASCADE")
+            text(
+                "TRUNCATE TABLE deployments, documents, chunks, chunk_search,"
+                " chunk_claims, claims, tags CASCADE"
+            )
         )
 
 
@@ -96,10 +100,8 @@ def _rewrite_text(engine: Engine, *, min_words: int, max_words: int) -> None:
                 "  FROM generate_series(1, :min_words"
                 "      + abs(hashtext(target.chunk_id::text || 'n'))"
                 "        % (:max_words - :min_words + 1)) AS i)"
-                " WHERE target.deployment_id = :d"
             ),
             {
-                "d": d140.DEPLOYMENT,
                 "vocabulary": d140.VOCABULARY,
                 "min_words": min_words,
                 "max_words": max_words,
@@ -116,13 +118,12 @@ def _add_metadata(engine: Engine) -> None:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO document_metadata (deployment_id, version_id, doc_id,"
+                "INSERT INTO document_metadata (version_id, doc_id,"
                 " family, metadata_mapping_version)"
-                " SELECT deployment_id, version_id, doc_id, 'markdown', 'bench'"
-                " FROM document_versions WHERE deployment_id = :d"
+                " SELECT version_id, doc_id, 'markdown', 'bench'"
+                " FROM document_versions"
                 " ON CONFLICT DO NOTHING"
-            ),
-            {"d": d140.DEPLOYMENT},
+            )
         )
 
 
@@ -137,7 +138,7 @@ def _duplicate_versions(engine: Engine, *, share: float, versions: int) -> int:
                 "UPDATE chunk_search AS target SET search_text = source.search_text"
                 " FROM chunks AS chunk, chunks AS first_chunk, chunk_search AS source,"
                 "      document_versions AS version, document_versions AS first_version"
-                " WHERE target.deployment_id = :d AND target.chunk_id = chunk.chunk_id"
+                " WHERE target.chunk_id = chunk.chunk_id"
                 "   AND version.version_id = chunk.version_id AND version.version_no > 1"
                 "   AND first_version.doc_id = version.doc_id"
                 "   AND first_version.version_no = 1"
@@ -147,7 +148,7 @@ def _duplicate_versions(engine: Engine, *, share: float, versions: int) -> int:
                 "   AND ('x' || substr(md5(version.doc_id::text), 1, 8))::bit(32)::int"
                 "       % :every = 0"
             ),
-            {"d": d140.DEPLOYMENT, "every": every},
+            {"every": every},
         )
         return int(result.rowcount or 0)
 
@@ -163,26 +164,23 @@ def _add_tags(engine: Engine, *, ordered: list[UUID]) -> None:
     the 1% tag and the 1% ``doc_ids`` filter select the same lineages.
     """
     with engine.begin() as connection:
-        connection.execute(
-            text("DELETE FROM tags WHERE deployment_id = :d"), {"d": d140.DEPLOYMENT}
-        )
+        connection.execute(text("DELETE FROM tags"))
         for name, share in TAG_SHARES.items():
             tag_id = connection.execute(
                 text(
-                    "INSERT INTO tags (deployment_id, tag_id, name, description)"
-                    " VALUES (:d, gen_random_uuid(), :name, 'qualification')"
+                    "INSERT INTO tags (tag_id, name, description)"
+                    " VALUES (gen_random_uuid(), :name, 'qualification')"
                     " RETURNING tag_id"
                 ),
-                {"d": d140.DEPLOYMENT, "name": name},
+                {"name": name},
             ).scalar_one()
             connection.execute(
                 text(
-                    "INSERT INTO document_tags (deployment_id, doc_id, tag_id)"
-                    " SELECT :d, doc_id, :tag FROM unnest(CAST(:docs AS uuid[]))"
+                    "INSERT INTO document_tags (doc_id, tag_id)"
+                    " SELECT doc_id, :tag FROM unnest(CAST(:docs AS uuid[]))"
                     " AS doc_id"
                 ),
                 {
-                    "d": d140.DEPLOYMENT,
                     "tag": tag_id,
                     "docs": [
                         str(doc_id)
@@ -205,33 +203,28 @@ def _seed_claims(engine: Engine) -> int:
         connection.execute(text("SET LOCAL session_replication_role = replica"))
         created = connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version)"
-                " SELECT md5('claim' || chunk.chunk_id::text)::uuid, chunk.deployment_id,"
+                " SELECT md5('claim' || chunk.chunk_id::text)::uuid,"
                 " chunk.doc_id, chunk.chunk_id, search.search_text, search.search_text,"
                 " 0, 10, true, true, 'bench'"
                 " FROM documents AS document"
-                " JOIN chunks AS chunk ON chunk.deployment_id = document.deployment_id"
-                "  AND chunk.version_id = document.current_version_id"
+                " JOIN chunks AS chunk"
+                "   ON chunk.version_id = document.current_version_id"
                 " JOIN chunk_search AS search ON search.chunk_id = chunk.chunk_id"
-                " WHERE document.deployment_id = :d"
-            ),
-            {"d": d140.DEPLOYMENT},
+            )
         ).rowcount
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                " evidence_spans)"
-                " SELECT chunk.deployment_id, chunk.chunk_id, claim.claim_id,"
+                "INSERT INTO chunk_claims (chunk_id, claim_id, evidence_spans)"
+                " SELECT chunk.chunk_id, claim.claim_id,"
                 ' \'[{"char_start": 0, "char_end": 10}]\'::jsonb'
                 " FROM claims AS claim"
                 " JOIN chunks AS origin ON origin.chunk_id = claim.chunk_id"
-                " JOIN chunks AS chunk ON chunk.deployment_id = origin.deployment_id"
-                "  AND chunk.doc_id = origin.doc_id AND chunk.ordinal = origin.ordinal"
-                " WHERE claim.deployment_id = :d"
-            ),
-            {"d": d140.DEPLOYMENT},
+                " JOIN chunks AS chunk"
+                "   ON chunk.doc_id = origin.doc_id AND chunk.ordinal = origin.ordinal"
+            )
         )
     with engine.begin() as connection:
         connection.execute(
@@ -307,8 +300,7 @@ def _eligible_current(
             connection.execute(
                 text(
                     "SELECT count(*) FROM memory_v1.chunks_live AS c"
-                    " WHERE c.deployment_id = :d"
-                    " AND (CAST(:docs AS uuid[]) IS NULL"
+                    " WHERE (CAST(:docs AS uuid[]) IS NULL"
                     "      OR c.doc_id = ANY(CAST(:docs AS uuid[])))"
                     " AND (CAST(:tag AS text) IS NULL OR EXISTS ("
                     "      SELECT 1 FROM document_tags AS assigned"
@@ -316,7 +308,6 @@ def _eligible_current(
                     "      WHERE assigned.doc_id = c.doc_id AND tags.name = :tag))"
                 ),
                 {
-                    "d": d140.DEPLOYMENT,
                     "docs": None
                     if doc_ids is None
                     else [str(item) for item in doc_ids],
@@ -372,12 +363,7 @@ def _stratum(
     for query in queries:
         started = time.perf_counter()
         envelope = search(
-            deployment_id=d140.DEPLOYMENT,
-            query=query,
-            k=K,
-            channel="bm25",
-            documents=documents,
-            time=time_scope,
+            query=query, k=K, channel="bm25", documents=documents, time=time_scope
         )
         latencies.append(time.perf_counter() - started)
         returned = len(envelope.evidence if grain == "claims" else envelope.chunks)
@@ -439,7 +425,6 @@ def _nomination_plan(engine: Engine, query: str) -> dict[str, Any]:
     nomination = index._testimony_query(  # noqa: SLF001 -- the real statement
         target="chunks",
         channel="bm25",
-        deployment_id=str(d140.DEPLOYMENT),
         current_only=False,
         equality_filters=None,
         entity_ids=(),
@@ -479,9 +464,8 @@ def _corpus_hash(engine: Engine) -> str:
             connection.execute(
                 text(
                     "SELECT md5(string_agg(chunk_id::text || md5(search_text), ','"
-                    " ORDER BY chunk_id)) FROM chunk_search WHERE deployment_id = :d"
-                ),
-                {"d": d140.DEPLOYMENT},
+                    " ORDER BY chunk_id)) FROM chunk_search"
+                )
             ).scalar_one()
         )
 
@@ -492,11 +476,7 @@ def _hashed_lineages(engine: Engine) -> list[UUID]:
         return [
             UUID(str(row[0]))
             for row in connection.execute(
-                text(
-                    "SELECT doc_id FROM documents WHERE deployment_id = :d"
-                    " ORDER BY md5(doc_id::text)"
-                ),
-                {"d": d140.DEPLOYMENT},
+                text("SELECT doc_id FROM documents ORDER BY md5(doc_id::text)")
             )
         ]
 
@@ -505,9 +485,7 @@ def measure(
     engine: Engine, *, queries: int, lineages: int, claims: bool = False
 ) -> dict[str, Any]:
     """Every stratum through the public operation, plus corpus/query identity."""
-    PostgresP1Index(engine=engine, embedding_model=d140.MODEL).configure_channels(
-        deployment_id=d140.DEPLOYMENT
-    )
+    PostgresP1Index(engine=engine, embedding_model=d140.MODEL).configure_channels()
     sample = _queries(queries)
     ordered = _hashed_lineages(engine)
     strata: dict[str, dict[str, Any]] = {
@@ -561,13 +539,11 @@ def _tag_eligibility_plan(engine: Engine, *, tag: str) -> dict[str, Any]:
     with engine.connect() as connection:
         documents = resolve_filter_tags_on(
             connection=connection,
-            deployment_id=d140.DEPLOYMENT,
             filters=DocumentSearchFilters(tags=DocumentTagFilter(all=(tag,))),
         )
         query = index._testimony_query(  # noqa: SLF001 -- the real statement
             target="chunks",
             channel="bm25",
-            deployment_id=str(d140.DEPLOYMENT),
             current_only=True,
             equality_filters=None,
             entity_ids=(),
@@ -638,10 +614,7 @@ def main() -> None:
     if args.measure_only:
         with engine.connect() as connection:
             lineages = int(
-                connection.execute(
-                    text("SELECT count(*) FROM documents WHERE deployment_id = :d"),
-                    {"d": d140.DEPLOYMENT},
-                ).scalar_one()
+                connection.execute(text("SELECT count(*) FROM documents")).scalar_one()
             )
         report["sizes"]["existing"] = {
             "lineages": lineages,

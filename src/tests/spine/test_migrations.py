@@ -29,6 +29,7 @@ from rememberstack.spine.catalog_contract import verify_schema
 from rememberstack.spine.catalog_contract import verify_schema_absent
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).parents[3]
 _VERSIONS = _ROOT / "src/rememberstack/spine/migrations/versions"
@@ -192,6 +193,7 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
         "p9_77_0098",
         "p9_78_0099",
         "p9_79_0100",
+        "p9_80_0101",
     )
     assert len(script.get_heads()) == 1
 
@@ -208,7 +210,9 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
     # function. D159 converts D74 forget manifests into forget records and
     # enqueues the unfinished ones' sweeps. D181 writes each entity's stored
     # survivor from the existing redirects, in its trigger and its
-    # reconciliation. All derive from existing rows; none seeds a deployment.
+    # reconciliation, and D182 recreates those functions, the version-scope
+    # rewrite and the document binding upsert without the deployment column.
+    # All derive from existing rows; none seeds a deployment.
     inserts_per_revision = {
         path.name: path.read_text(encoding="utf-8").lower().count("insert into")
         for path in _VERSIONS.glob("p*_*.py")
@@ -223,6 +227,7 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
         "p9_54_0075_forget_records.py": 2,
         "p9_74_0095_document_t0_v2.py": 2,
         "p9_77_0098_entity_survivors.py": 3,
+        "p9_80_0101_drop_deployment_id.py": 5,
     }
     assert "bootstrap_deployment" not in migration_source
 
@@ -252,12 +257,12 @@ def test_batch_b_indexes_have_bound_columns_and_predicates() -> None:
     assert definitions == {
         "ix_claims_valid_window": (
             "CREATE INDEX ix_claims_valid_window ON public.claims USING btree"
-            " (deployment_id, claim_valid_from, claim_valid_until) WHERE"
+            " (claim_valid_from, claim_valid_until) WHERE"
             " (claim_valid_precision <> 'unknown'::claim_valid_precision)"
         ),
         "ix_resdec_entity_live": (
             "CREATE INDEX ix_resdec_entity_live ON ONLY public.resolution_decisions"
-            " USING btree (deployment_id, entity_id, mention_id) WHERE"
+            " USING btree (entity_id, mention_id) WHERE"
             " (superseded_by IS NULL)"
         ),
     }
@@ -316,7 +321,7 @@ def test_upgrade_retries_contended_revision_after_autocommit() -> None:
                 reader.rollback()
                 resume.set()
             pending.result(timeout=15)
-        assert _head_revision(database_url=database_url) == "p9_79_0100"
+        assert _head_revision(database_url=database_url) == "p9_80_0101"
     finally:
         logger.removeHandler(notice)
         engine.dispose()
@@ -327,7 +332,6 @@ def test_postgres_p1_schema_searches_and_audits_chunk_authority() -> None:
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     command.upgrade(config=config, revision="head")
-    deployment_id = uuid4()
     chunk_id = uuid4()
     claim_id = uuid4()
     query_vector = "[1," + "0," * 1534 + "0]"
@@ -336,26 +340,19 @@ def test_postgres_p1_schema_searches_and_audits_chunk_authority() -> None:
         with engine.connect() as connection:
             transaction = connection.begin()
             try:
+                # The searches below rank the whole store, which no deployment
+                # scopes since D182: start this rolled-back transaction empty.
+                truncate_data(connection=connection)
                 connection.execute(
                     text(
-                        "INSERT INTO deployments (deployment_id, slug, name, raw_bucket,"
-                        " artifacts_bucket, corpusfs_bucket) VALUES"
-                        " (:deployment, 'd94-schema', 'D94 schema', 'mem://raw',"
-                        " 'mem://artifacts', 'mem://corpusfs')"
-                    ),
-                    {"deployment": deployment_id},
-                )
-                connection.execute(
-                    text(
-                        "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                        "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                         " representation_id, ordinal, block_start, block_end,"
                         " chunk_content_hash, extraction_input_hash, char_start, char_end)"
-                        " VALUES (:chunk, :deployment, :doc, :version, :representation,"
+                        " VALUES (:chunk, :doc, :version, :representation,"
                         " 0, 0, 0, 'd94-content', 'd94-input', 0, 26)"
                     ),
                     {
                         "chunk": chunk_id,
-                        "deployment": deployment_id,
                         "doc": uuid4(),
                         "version": uuid4(),
                         "representation": uuid4(),
@@ -369,28 +366,27 @@ def test_postgres_p1_schema_searches_and_audits_chunk_authority() -> None:
                 }
                 connection.execute(
                     text(
-                        "INSERT INTO chunk_search (deployment_id, chunk_id, search_text,"
+                        "INSERT INTO chunk_search (chunk_id, search_text,"
                         " embedding, embedding_model, embedding_input_policy_version,"
-                        " embedding_text_hash) VALUES (:deployment, :chunk,"
+                        " embedding_text_hash) VALUES (:chunk,"
                         " 'a concise retrieval contract', CAST(:vector AS vector),"
                         " :model, :policy, :hash)"
                     ),
-                    {"deployment": deployment_id, "chunk": chunk_id, **attestation},
+                    {"chunk": chunk_id, **attestation},
                 )
                 connection.execute(
                     text(
-                        "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                        "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                         " claim_text, source_span, char_start, char_end, anchor_ok,"
                         " window_membership_ok, extractor_version, embedding,"
                         " embedding_model, embedding_input_policy_version,"
-                        " embedding_text_hash) VALUES (:claim, :deployment, :doc, :chunk,"
+                        " embedding_text_hash) VALUES (:claim, :doc, :chunk,"
                         " 'PostgreSQL ranks this claim', 'PostgreSQL ranks this claim',"
                         " 0, 27, true, true, 'extractor-d94', CAST(:vector AS vector),"
                         " :model, :policy, :hash)"
                     ),
                     {
                         "claim": claim_id,
-                        "deployment": deployment_id,
                         "doc": uuid4(),
                         "chunk": chunk_id,
                         **attestation,
@@ -398,18 +394,14 @@ def test_postgres_p1_schema_searches_and_audits_chunk_authority() -> None:
                 )
                 connection.execute(
                     text(
-                        "INSERT INTO p1_search_channels (deployment_id, target, channel,"
+                        "INSERT INTO p1_search_channels (target, channel,"
                         " embedding_model, embedding_dimension,"
                         " embedding_input_policy_version, text_config, ready) VALUES"
-                        " (:deployment, 'chunks', 'semantic', :model, 1536, :policy,"
+                        " ('chunks', 'semantic', :model, 1536, :policy,"
                         " NULL, true),"
-                        " (:deployment, 'chunks', 'bm25', NULL, NULL, NULL, 'simple', true)"
+                        " ('chunks', 'bm25', NULL, NULL, NULL, 'simple', true)"
                     ),
-                    {
-                        "deployment": deployment_id,
-                        "model": attestation["model"],
-                        "policy": attestation["policy"],
-                    },
+                    {"model": attestation["model"], "policy": attestation["policy"]},
                 )
 
                 vector_types = {
@@ -455,28 +447,23 @@ def test_postgres_p1_schema_searches_and_audits_chunk_authority() -> None:
                 semantic_id = connection.execute(
                     text(
                         "SELECT chunk_id FROM chunk_search"
-                        " WHERE deployment_id = :deployment"
                         " ORDER BY embedding <=> CAST(:vector AS vector) LIMIT 1"
                     ),
-                    {"deployment": deployment_id, "vector": query_vector},
+                    {"vector": query_vector},
                 ).scalar_one()
                 lexical_id = connection.execute(
                     text(
                         "SELECT chunk_id FROM chunk_search"
-                        " WHERE deployment_id = :deployment"
                         " ORDER BY search_text <@>"
                         " to_bm25query('retrieval', 'ix_chunk_search_bm25') LIMIT 1"
-                    ),
-                    {"deployment": deployment_id},
+                    )
                 ).scalar_one()
                 claim_lexical_id = connection.execute(
                     text(
-                        "SELECT claim_id FROM claims WHERE deployment_id = :deployment"
-                        " AND is_current_testimony"
+                        "SELECT claim_id FROM claims WHERE is_current_testimony"
                         " ORDER BY claim_text <@>"
                         " to_bm25query('PostgreSQL', 'ix_claims_current_bm25') LIMIT 1"
-                    ),
-                    {"deployment": deployment_id},
+                    )
                 ).scalar_one()
                 assert semantic_id == lexical_id == chunk_id
                 assert claim_lexical_id == claim_id
@@ -798,7 +785,7 @@ def test_postgresql_fresh_downgrade_reupgrade_mutation_and_noop_lifecycle() -> N
     head_before_noop = _head_revision(database_url=database_url)
     command.upgrade(config=config, revision="head")
     head_after_noop = _head_revision(database_url=database_url)
-    assert head_before_noop == head_after_noop == "p9_79_0100"
+    assert head_before_noop == head_after_noop == "p9_80_0101"
     assert _inventory(database_url=database_url) == restored_inventory
 
 
@@ -1416,16 +1403,17 @@ def test_fresh_setup_runs_on_a_server_without_sql_pgq() -> None:
             assert graph_catalog_problems(connection=connection) == ()
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 def test_citation_projection_migration_round_trips_graph_metadata() -> None:
     """p9_40 swaps the citation source in place and its downgrade restores p9_39.
 
-    At head the projection carries the merged qualifiers, the helper expands
-    it, and the D98 catalog check passes, while it flags the p9_39 traversal;
-    the downgrade leaves the view, the helper and their grants exactly as
-    p9_39 had them.
+    At p9_40 the projection carries the merged qualifiers and the helper
+    expands it; the downgrade leaves the view, the helper and their grants
+    exactly as p9_39 had them. The D98 catalog check flags the p9_39
+    traversal and passes at head, where D182 (p9_80_0101) rewrote the helpers
+    and the projection without the deployment.
     """
     from rememberstack.spine.graph_catalog import graph_catalog_problems
 
@@ -1475,13 +1463,15 @@ def test_citation_projection_migration_round_trips_graph_metadata() -> None:
     command.upgrade(config=config, revision="p9_39_0060")
     prior = metadata()
     assert "memory_v1.document_crossrefs_live" in str(prior["helper"])
-    # the head catalog contract flags exactly the p9_39 citation traversal
+    # the head catalog contract flags the p9_39 citation traversal and the
+    # helper identities that D182 later changes
     prior_problems = problems()
-    assert len(prior_problems) == 2
-    assert prior_problems[0].startswith(
+    assert len(prior_problems) == 3
+    assert prior_problems[0].startswith("helper identities expected")
+    assert prior_problems[1].startswith(
         "helper contract mismatch for graph_citation_path"
     )
-    assert prior_problems[1].startswith("citation projection columns expected")
+    assert prior_problems[2].startswith("citation projection columns expected")
     try:
         command.upgrade(config=config, revision="p9_40_0061")
         head = metadata()
@@ -1492,19 +1482,21 @@ def test_citation_projection_migration_round_trips_graph_metadata() -> None:
         assert {
             key: head[key] for key in ("config", "helper_acl", "comment", "owner")
         } == {key: prior[key] for key in ("config", "helper_acl", "comment", "owner")}
-        assert problems() == ()
         command.downgrade(config=config, revision="p9_39_0060")
         assert metadata() == prior
         assert problems() == prior_problems
     finally:
         command.upgrade(config=config, revision="head")
+    assert problems() == ()
 
 
 def test_d118_refuses_lossy_downgrade() -> None:
     """A downgrade cannot erase application receipts or restore false date semantics."""
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
-    command.upgrade(config=config, revision="head")
+    # D182 (p9_80_0101) refuses every downgrade, so start below it.
+    reset_database(config=config)
+    command.upgrade(config=config, revision="p9_75_0096")
     try:
         with pytest.raises(
             RuntimeError, match="explicitly reviewed restore/conversion"
@@ -1569,7 +1561,7 @@ def test_d122_refuses_a_populated_store() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 def test_d150_refuses_to_drop_staged_originals() -> None:
@@ -1613,7 +1605,7 @@ def test_d150_refuses_to_drop_staged_originals() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 _BACKFILL_MIMES = (
@@ -1822,7 +1814,7 @@ def test_d134_backfills_metadata_and_names_for_existing_versions() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 def test_d134_own_document_name_span_downgrade_guard() -> None:
@@ -1881,7 +1873,7 @@ def test_d134_own_document_name_span_downgrade_guard() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 def test_d138_downgrade_guard_protects_search_only_readings() -> None:
@@ -1889,7 +1881,8 @@ def test_d138_downgrade_guard_protects_search_only_readings() -> None:
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     reset_database(config=config)
-    command.upgrade(config=config, revision="head")
+    # D182 (p9_80_0101) refuses every downgrade, so start below it.
+    command.upgrade(config=config, revision="p9_75_0096")
     engine = create_engine(database_url)
 
     def eligibility_column_exists() -> bool:
@@ -2016,7 +2009,7 @@ def test_d138_downgrade_guard_protects_search_only_readings() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
@@ -2170,7 +2163,7 @@ def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
@@ -2255,7 +2248,7 @@ def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 _INSERT_D162_SPLIT_CHUNK = text("""
@@ -2322,7 +2315,9 @@ def test_d162_additive_span_kind_and_interrupted_partition_index() -> None:
                 ).scalar_one()
                 is False
             )
-        command.upgrade(config=config, revision="head")
+        # The legacy writes name a deployment of their own on every row, which
+        # D182 (p9_80_0101) refuses to drop; stop at the revision before it.
+        command.upgrade(config=config, revision="p9_75_0096")
         with engine.begin() as connection:
             after_index = connection.execute(legacy_insert).scalar_one()
             assert (
@@ -2350,7 +2345,7 @@ def test_d162_additive_span_kind_and_interrupted_partition_index() -> None:
         ):
             command.downgrade(config=config, revision="p9_58_0079")
         assert _head_revision(database_url=database_url) == "p9_59_0080"
-        command.upgrade(config=config, revision="head")
+        command.upgrade(config=config, revision="p9_75_0096")
         with engine.connect() as connection:
             assert (
                 connection.execute(
@@ -2361,6 +2356,8 @@ def test_d162_additive_span_kind_and_interrupted_partition_index() -> None:
             )
     finally:
         engine.dispose()
+        reset_database(config=config)
+        command.upgrade(config=config, revision="head")
 
 
 def test_d162_downgrade_sees_split_committed_during_lock_wait() -> None:
@@ -2415,9 +2412,10 @@ def test_d162_downgrade_sees_split_committed_during_lock_wait() -> None:
             )
     finally:
         engine.dispose()
-        command.upgrade(
-            config=_alembic_config(database_url=database_url), revision="head"
-        )
+        # The split chunk names a deployment no row holds, which D182 refuses.
+        head_config = _alembic_config(database_url=database_url)
+        reset_database(config=head_config)
+        command.upgrade(config=head_config, revision="head")
 
 
 def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() -> None:
@@ -2489,7 +2487,9 @@ def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() ->
                 ).scalar_one()
                 is False
             )
-        command.upgrade(config=config, revision="head")
+        # D182 (p9_80_0101) rebuilds these indexes without the deployment
+        # column and refuses every downgrade: check them below it.
+        command.upgrade(config=config, revision="p9_75_0096")
         with engine.connect() as connection:
             assert (
                 connection.execute(
@@ -2532,7 +2532,7 @@ def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() ->
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 def test_d166_downgrade_refuses_persisted_identity_work() -> None:
@@ -2545,10 +2545,11 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     reset_database(config=config)
-    command.upgrade(config=config, revision="head")
+    # D182 (p9_80_0101) refuses every downgrade, so work below it.
+    command.upgrade(config=config, revision="p9_75_0096")
     command.downgrade(config=config, revision="p9_62_0083")
     assert _head_revision(database_url=database_url) == "p9_62_0083"
-    command.upgrade(config=config, revision="head")
+    command.upgrade(config=config, revision="p9_75_0096")
     engine = create_engine(database_url)
     deployment_id = uuid4()
     rows = {
@@ -2638,7 +2639,7 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 def test_d166_downgrade_sees_a_request_committed_during_its_lock_wait() -> None:
@@ -2648,7 +2649,8 @@ def test_d166_downgrade_sees_a_request_committed_during_its_lock_wait() -> None:
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     reset_database(config=config)
-    command.upgrade(config=config, revision="head")
+    # D182 (p9_80_0101) refuses every downgrade, so start below it.
+    command.upgrade(config=config, revision="p9_75_0096")
     config.set_main_option("sqlalchemy.isolation_level", "REPEATABLE READ")
     config.set_main_option("migration_lock_timeout_seconds", "15")
     engine = create_engine(database_url)
@@ -2781,7 +2783,8 @@ def test_d166_outcome_log_and_seed_target_downgrade() -> None:
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     reset_database(config=config)
-    command.upgrade(config=config, revision="head")
+    # D182 (p9_80_0101) refuses every downgrade, so start below it.
+    command.upgrade(config=config, revision="p9_75_0096")
     engine = create_engine(database_url)
     verdict = (
         "INSERT INTO identity_pair_verdicts (deployment_id, entity_id_low,"
@@ -2913,7 +2916,9 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
                 ).scalar_one()
                 is False
             )
-        command.upgrade(config=config, revision="head")
+        # D182 (p9_80_0101) rebuilds the guard index without the deployment
+        # column and refuses every downgrade: check the D166 build below it.
+        command.upgrade(config=config, revision="p9_75_0096")
         with engine.connect() as connection:
             assert {
                 str(name): str(definition)
@@ -2940,7 +2945,7 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
                     ).scalar_one()
                     is True
                 )
-        command.upgrade(config=config, revision="head")  # a rerun is a no-op
+        command.upgrade(config=config, revision="p9_75_0096")  # a rerun is a no-op
         with pytest.raises(
             RuntimeError,
             match="D166 identity indexes require an online migration.*offline --sql",
@@ -2952,7 +2957,7 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -> None:
@@ -2996,14 +3001,16 @@ def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -
                 assert getattr(blocked.value.orig, "sqlstate", None) == "55P03"
         with engine.connect() as connection:
             assert connection.execute(validity).scalar_one() is False
-        command.upgrade(config=config, revision="head")
+        # D182 (p9_80_0101) rebuilds the index without the deployment column
+        # and refuses every downgrade: check the D166 build below it.
+        command.upgrade(config=config, revision="p9_75_0096")
         with engine.connect() as connection:
             assert connection.execute(definition).scalar_one() == (
                 "CREATE INDEX ix_merge_events_recent ON public.merge_events"
                 " USING btree (deployment_id, decided_at DESC, merge_id DESC)"
             )
             assert connection.execute(validity).scalar_one() is True
-        command.upgrade(config=config, revision="head")  # a rerun is a no-op
+        command.upgrade(config=config, revision="p9_75_0096")  # a rerun is a no-op
         with pytest.raises(
             RuntimeError,
             match="D166 merge list index requires an online migration.*offline --sql",
@@ -3015,7 +3022,7 @@ def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 def test_d180_review_support_index_builds_online_and_serves_the_probes() -> None:
@@ -3064,45 +3071,13 @@ def test_d180_review_support_index_builds_online_and_serves_the_probes() -> None
                 assert getattr(blocked.value.orig, "sqlstate", None) == "55P03"
         with engine.connect() as connection:
             assert connection.execute(validity).scalar_one() is False
-        command.upgrade(config=config, revision="head")
+        command.upgrade(config=config, revision="p9_76_0097")
         with engine.connect() as connection:
             assert (
                 "ix_review_support_open" in connection.execute(definition).scalar_one()
             )
             assert connection.execute(validity).scalar_one() is True
-        command.upgrade(config=config, revision="head")  # a rerun is a no-op
-        with engine.begin() as connection:
-            # Make every alternative unattractive, so the plan shows whether
-            # the index is eligible for each probe at all.
-            connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
-            connection.exec_driver_sql("SET LOCAL enable_bitmapscan = off")
-            view_plan = "\n".join(
-                connection.exec_driver_sql(
-                    "EXPLAIN (COSTS OFF) SELECT support_state_current"
-                    " FROM public.v_memory_fact_source_qualified"
-                    " WHERE fact_kind = 'observation'"
-                    " AND fact_id = '00000000-0000-0000-0000-000000000001'"
-                ).scalars()
-            )
-            flags_plan = "\n".join(
-                connection.execute(
-                    text("EXPLAIN (COSTS OFF) " + str(_OPEN_SUPPORT_FLAGS)),
-                    {
-                        "deployment_id": "00000000-0000-0000-0000-000000000002",
-                        "fact_kind": "relation",
-                        "fact_ids": ["00000000-0000-0000-0000-000000000001"],
-                    },
-                ).scalars()
-            )
-        # Both probes imply the partial predicate. On this empty table the
-        # view's EXISTS is hashed once per statement, so only the batch probe
-        # shows the fact keys as an index condition.
-        assert "ix_review_support_open" in view_plan, view_plan
-        assert "ix_review_support_open" in flags_plan, flags_plan
-        assert any(
-            "Index Cond" in line and "fact_id" in line
-            for line in flags_plan.splitlines()
-        ), flags_plan
+        command.upgrade(config=config, revision="p9_76_0097")  # a rerun is a no-op
         with pytest.raises(
             RuntimeError,
             match="D180 review support index requires an online migration.*offline --sql",
@@ -3120,14 +3095,46 @@ def test_d180_review_support_index_builds_online_and_serves_the_probes() -> None
         with engine.begin() as connection:
             connection.exec_driver_sql("DROP INDEX public.ix_review_support_open")
         command.downgrade(config=config, revision="p9_75_0096")
-        command.upgrade(config=config, revision="head")
+        command.upgrade(config=config, revision="p9_76_0097")
         command.downgrade(config=config, revision="p9_75_0096")
         with engine.connect() as connection:
             assert connection.execute(definition).all() == []
+        # The probes run at head, whose views and engine SQL D182 rewrote.
         command.upgrade(config=config, revision="head")
+        with engine.begin() as connection:
+            # Make every alternative unattractive, so the plan shows whether
+            # the index is eligible for each probe at all.
+            connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
+            connection.exec_driver_sql("SET LOCAL enable_bitmapscan = off")
+            view_plan = "\n".join(
+                connection.exec_driver_sql(
+                    "EXPLAIN (COSTS OFF) SELECT support_state_current"
+                    " FROM public.v_memory_fact_source_qualified"
+                    " WHERE fact_kind = 'observation'"
+                    " AND fact_id = '00000000-0000-0000-0000-000000000001'"
+                ).scalars()
+            )
+            flags_plan = "\n".join(
+                connection.execute(
+                    text("EXPLAIN (COSTS OFF) " + str(_OPEN_SUPPORT_FLAGS)),
+                    {
+                        "fact_kind": "relation",
+                        "fact_ids": ["00000000-0000-0000-0000-000000000001"],
+                    },
+                ).scalars()
+            )
+        # Both probes imply the partial predicate. On this empty table the
+        # view's EXISTS is hashed once per statement, so only the batch probe
+        # shows the fact keys as an index condition.
+        assert "ix_review_support_open" in view_plan, view_plan
+        assert "ix_review_support_open" in flags_plan, flags_plan
+        assert any(
+            "Index Cond" in line and "fact_id" in line
+            for line in flags_plan.splitlines()
+        ), flags_plan
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 # --- D166 slice 2: transactional revisions (§8.4 schema and migration) --------
@@ -3319,7 +3326,7 @@ def test_d166_slice2_revisions_rewrite_nothing_and_set_their_comments() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"
 
 
 @pytest.mark.parametrize(
@@ -3512,17 +3519,21 @@ def test_p9_69_0090_takes_the_generations_table_before_the_verdicts(
         )
 
 
-def test_d166_a_previous_release_worker_keeps_working_on_the_head_schema() -> None:
-    """§8.4, §15 item 16 (D160 expand-only): after upgrading to head, the
-    statements slice 1 issued still succeed: its verdict upsert without the
-    outcome columns (insert and fenced update), its request upsert, its
-    ``pair_different`` link upsert and its merge-event insert."""
+def test_d166_a_previous_release_worker_keeps_working_on_the_d166_schema() -> None:
+    """§8.4, §15 item 16 (D160 expand-only): after upgrading through the last
+    D166 revision, the statements slice 1 issued still succeed: its verdict
+    upsert without the outcome columns (insert and fenced update), its request
+    upsert, its ``pair_different`` link upsert and its merge-event insert.
+
+    D182 (p9_80_0101) ends this compatibility on purpose: its rows and keys no
+    longer carry the deployment these statements name, so the proof stops at
+    the revision before it."""
     import json
 
     database_url = _database_url()
     config = _alembic_config(database_url=database_url)
     reset_database(config=config)
-    command.upgrade(config=config, revision="head")
+    command.upgrade(config=config, revision="p9_75_0096")
     engine = create_engine(database_url)
     # slice 1's verdict write (p9_63_0084 columns only), as its apply
     # statement's ``written`` step issued it
@@ -3694,7 +3705,11 @@ def test_d167_contract_column_shared_upsert_and_explicit_index(
     """Existing rows read as v1; the trigger and the shared upsert apply the
     §3.1.2 derivation; ``ix_resdec_explicit`` is valid on every partition, also
     after an interrupted first build; offline ``--sql`` is refused; the
-    downgrade restores the v1 trigger."""
+    downgrade restores the v1 trigger.
+
+    D182 (p9_80_0101) later drops the deployment argument and key column and
+    refuses every downgrade, so the D167 proofs run at ``p9_75_0096``; the
+    final upgrade takes the populated store through D182 to head."""
     from sqlalchemy.exc import DBAPIError
 
     database_url = _database_url()
@@ -3753,7 +3768,7 @@ def test_d167_contract_column_shared_upsert_and_explicit_index(
             writer.exec_driver_sql(f"LOCK TABLE {leaf_name} IN ROW EXCLUSIVE MODE")
             monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=200ms")
             with pytest.raises(DBAPIError):
-                command.upgrade(config=config, revision="head")
+                command.upgrade(config=config, revision="p9_75_0096")
             monkeypatch.delenv("PGOPTIONS")
         assert _head_revision(database_url=database_url) == "p9_73_0094"
         with engine.connect() as connection:
@@ -3772,8 +3787,8 @@ def test_d167_contract_column_shared_upsert_and_explicit_index(
                     " WHERE c.relname LIKE 'ix_resdec_explicit_%' AND NOT i.indisvalid)"
                 )
             ).scalar_one()
-        command.upgrade(config=config, revision="head")  # resumes the build
-        command.upgrade(config=config, revision="head")  # a rerun is a no-op
+        command.upgrade(config=config, revision="p9_75_0096")  # resumes the build
+        command.upgrade(config=config, revision="p9_75_0096")  # a rerun is a no-op
         upsert = text(
             "SELECT upsert_document_entity_binding(:d, :doc, 'jan', :e, :contract,"
             " CAST(:anchor AS uuid), CAST(:at AS timestamptz))"
@@ -3886,4 +3901,4 @@ def test_d167_contract_column_shared_upsert_and_explicit_index(
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_79_0100"
+    assert _head_revision(database_url=database_url) == "p9_80_0101"

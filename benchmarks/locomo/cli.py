@@ -10,7 +10,6 @@ from pathlib import Path
 import sys
 from typing import cast
 from typing import Literal
-from uuid import UUID
 
 from benchmarks.locomo.ablation import AblationProfile
 from benchmarks.locomo.ablation import review_retrieval_ablation
@@ -132,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
             print(settlement.model_dump_json())
             return 0
         if args.command == "identity-report-sql":
-            print(identity_report_sql(deployment_id=args.deployment), end="")
+            print(identity_report_sql(), end="")
             return 0
         if args.command == "attest":
             with MemoryClient(
@@ -477,11 +476,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     settle.add_argument("--execute", action="store_true")
 
-    identity_report = commands.add_parser(
+    commands.add_parser(
         "identity-report-sql",
         help="print the read-only identity snapshot SQL for psql (design §8.2)",
     )
-    identity_report.add_argument("--deployment", type=UUID, required=True)
 
     attest = commands.add_parser(
         "attest",

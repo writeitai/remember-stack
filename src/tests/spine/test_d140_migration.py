@@ -32,10 +32,12 @@ _DEPLOYMENT_ID = UUID("14000000-0000-0000-0000-0000000000a1")
 
 
 def _catalog_problems_before_p9_40(*, connection: Connection) -> tuple[str, ...]:
-    """Catalog problems, less the citation traversal that p9_40_0061 replaces.
+    """Catalog problems, less what p9_40_0061 and p9_80_0101 later replace.
 
     The check verifies the head contract; before p9_40_0061 the citation
-    helper and its projection are the per-reference ones, by design.
+    helper and its projection are the per-reference ones, and before
+    p9_80_0101 (D182) every graph helper still takes the deployment as its
+    first argument, by design.
     """
     return tuple(
         problem
@@ -44,6 +46,7 @@ def _catalog_problems_before_p9_40(*, connection: Connection) -> tuple[str, ...]
             (
                 "helper contract mismatch for graph_citation_path",
                 "citation projection columns expected",
+                "helper identities expected",
             )
         )
     )
@@ -274,7 +277,16 @@ def test_an_empty_store_downgrades_and_upgrades_again(
     # the binding contract is the head's; later revisions sit on top of D140
     command.upgrade(config=config, revision="head")
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        # Nothing references deployments since D182, so empty every table.
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')"
+                " FROM pg_tables WHERE schemaname = 'public'"
+                " AND tablename NOT IN ('alembic_version',"
+                " 'part_config', 'part_config_sub')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables}"))
     with engine.connect() as connection:
         verify_schema(connection=connection)
 

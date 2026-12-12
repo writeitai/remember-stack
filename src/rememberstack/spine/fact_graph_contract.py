@@ -1,4 +1,7 @@
-"""D118 graph cutover using the existing D98 catalog repair path."""
+"""D118 and D159 live-graph rebuild for the migrations before D182.
+
+At head the D98 catalog repair (``graph_catalog``) replays D182's DDL instead.
+"""
 
 from sqlalchemy.engine import Connection
 
@@ -8,8 +11,10 @@ from rememberstack.spine.postgres_graph_sql import _replace_exact
 def rebuild_fact_graphs(*, connection: Connection, archive: bool | None = None) -> None:
     """Recreate the live graph's views, helpers and grants with chosen-date predicates.
 
-    ``archive`` (D159) is read from the schema unless given: the D159
-    downgrade rebuilds the prior shape before it drops the archive columns.
+    The statements name ``deployment_id``, so only revisions before D182
+    (p9_30_0051, p9_55_0076) can run it. ``archive`` (D159) is read from the
+    schema unless given: the D159 downgrade rebuilds the prior shape before it
+    drops the archive columns.
     """
     from rememberstack.spine.migrations.versions import (
         p9_17_0038_postgres19_live_graph as graph,

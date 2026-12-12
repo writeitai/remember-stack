@@ -74,28 +74,12 @@ def _clean(database_engine: Engine) -> Iterator[None]:
     """Each test owns the corpus, so ordering assertions mean something."""
     yield
     with database_engine.begin() as connection:
-        # Scoped to this module's deployment. An unscoped DELETE would empty
-        # the corpus of every other test sharing this database, and the damage
-        # would show up as an unrelated module failing later in the run.
-        #
         # The lineage's current pointer is a foreign key into the versions
         # table, so it has to be dropped before the rows it points at.
-        scope = {"deployment": _DEPLOYMENT_ID}
-        connection.execute(
-            text(
-                "UPDATE documents SET current_version_id = NULL"
-                " WHERE deployment_id = :deployment"
-            ),
-            scope,
-        )
-        connection.execute(
-            text("DELETE FROM processing_state WHERE deployment_id = :deployment"),
-            scope,
-        )
+        connection.execute(text("UPDATE documents SET current_version_id = NULL"))
+        connection.execute(text("DELETE FROM processing_state"))
         for table in ("document_versions", "documents", "content_objects"):
-            connection.execute(
-                text(f"DELETE FROM {table} WHERE deployment_id = :deployment"), scope
-            )
+            connection.execute(text(f"DELETE FROM {table}"))
 
 
 def test_inventory_refuses_a_cursor_from_another_deployment(
@@ -133,14 +117,13 @@ def _document(
     doc_id = uuid4()
     connection.execute(
         text(
-            "INSERT INTO documents (doc_id, deployment_id, source_kind,"
+            "INSERT INTO documents (doc_id, source_kind,"
             " source_ref, source_uri, title, deleted_at, first_seen_at)"
-            " VALUES (:doc, :deployment, 'upload', :ref, :uri, :title,"
+            " VALUES (:doc, 'upload', :ref, :uri, :title,"
             " :deleted, coalesce(:seen, now()))"
         ),
         {
             "doc": doc_id,
-            "deployment": _DEPLOYMENT_ID,
             "ref": f"{title}-{doc_id}",
             "uri": source_uri,
             "title": title,
@@ -166,24 +149,19 @@ def _version(
     content_hash = f"hash-{version_id}"
     connection.execute(
         text(
-            "INSERT INTO content_objects (deployment_id, content_hash, mime,"
-            " raw_uri) VALUES (:deployment, :hash, 'text/markdown', :uri)"
+            "INSERT INTO content_objects (content_hash, mime,"
+            " raw_uri) VALUES (:hash, 'text/markdown', :uri)"
         ),
-        {
-            "deployment": _DEPLOYMENT_ID,
-            "hash": content_hash,
-            "uri": f"mem://raw/{content_hash}",
-        },
+        {"hash": content_hash, "uri": f"mem://raw/{content_hash}"},
     )
     connection.execute(
         text(
-            "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+            "INSERT INTO document_versions (version_id, doc_id,"
             " content_hash, version_no, status, ingested_at, error) VALUES"
-            " (:version, :deployment, :doc, :hash, :no, :status, :at, :error)"
+            " (:version, :doc, :hash, :no, :status, :at, :error)"
         ),
         {
             "version": version_id,
-            "deployment": _DEPLOYMENT_ID,
             "doc": doc_id,
             "hash": content_hash,
             "no": version_no,
@@ -299,11 +277,7 @@ def test_re_ingesting_mid_scroll_cannot_hide_an_unseen_document(
     # above the cursor and out of the listing entirely.
     with database_engine.begin() as connection:
         b_doc = connection.execute(
-            text(
-                "SELECT doc_id FROM documents WHERE title = 'b.md'"
-                " AND deployment_id = :deployment"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+            text("SELECT doc_id FROM documents WHERE title = 'b.md'")
         ).scalar_one()
         _version(
             connection=connection,
@@ -526,11 +500,8 @@ def test_tombstoning_a_version_mid_scroll_cannot_repeat_a_document(
     # The document just returned loses its newest version between pages.
     with database_engine.begin() as connection:
         connection.execute(
-            text(
-                "UPDATE document_versions SET deleted_at = :at"
-                " WHERE deployment_id = :deployment AND version_no = 2"
-            ),
-            {"at": _NOW, "deployment": _DEPLOYMENT_ID},
+            text("UPDATE document_versions SET deleted_at = :at WHERE version_no = 2"),
+            {"at": _NOW},
         )
 
     cursor = first.next_cursor
@@ -642,20 +613,6 @@ def test_the_status_filter_asks_about_the_newest_version(
     )
 
     assert [d.title for d in page.documents] == ["broken.md"]
-
-
-def test_another_deployments_documents_are_not_visible(database_engine: Engine) -> None:
-    """Tenancy is the floor. A listing must never cross a deployment."""
-    other = UUID("c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f")
-    with database_engine.begin() as connection:
-        mine = _document(connection=connection, title="mine.md")
-        _version(
-            connection=connection, doc_id=mine, version_no=1, status="ready", at=_NOW
-        )
-
-    page = DocumentInventory(engine=database_engine).list_documents(deployment_id=other)
-
-    assert page.documents == ()
 
 
 def test_a_cursor_we_did_not_issue_is_refused(database_engine: Engine) -> None:

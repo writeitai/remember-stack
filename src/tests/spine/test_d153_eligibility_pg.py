@@ -32,6 +32,10 @@ from tests.spine.test_query_space_batch_a import _Corpus
 from tests.spine.test_query_space_batch_a import _DEPLOYMENT_ID
 
 _ROOT = Path(__file__).resolve().parents[3]
+#: The last D153 revision. D153's own migration and definition proofs stop
+#: there: D182 (head) cannot be downgraded and re-authors those objects
+#: without ``deployment_id``.
+_D153_REVISION: Final = "p9_48_0069"
 
 
 @dataclass(frozen=True)
@@ -50,8 +54,13 @@ def _config(*, url: str) -> Config:
     return result
 
 
-def _independent_pair() -> Iterator[_Pair]:
-    """Clone an actual p9_46_0067 database, then migrate only its clone to head."""
+def _independent_pair(*, target_revision: str = "head") -> Iterator[_Pair]:
+    """Clone an actual p9_46_0067 database, then migrate only its clone.
+
+    The old schema gives every data table a ``deployment_id``; a column default
+    supplies the one deployment, so the head-shaped corpus and the statements
+    run on both databases need not name it (D182).
+    """
     try:
         base = make_url(load_database_settings().sqlalchemy_url())
     except ValidationError:
@@ -71,6 +80,20 @@ def _independent_pair() -> Iterator[_Pair]:
             config=_config(url=reference_url.render_as_string(hide_password=False)),
             revision="p9_46_0067",
         )
+        with reference.begin() as connection:
+            for (table,) in connection.execute(
+                text(
+                    "SELECT table_name FROM information_schema.columns"
+                    " WHERE table_schema = 'public' AND column_name = 'deployment_id'"
+                    " AND table_name <> 'deployments'"
+                    " AND table_name IN (SELECT tablename FROM pg_tables"
+                    " WHERE schemaname = 'public')"
+                )
+            ):
+                connection.exec_driver_sql(
+                    f'ALTER TABLE "{table}" ALTER COLUMN deployment_id'
+                    f" SET DEFAULT '{_DEPLOYMENT_ID}'"
+                )
         DeploymentBootstrapper(engine=reference).bootstrap_deployment(
             deployment_input=DeploymentBootstrapInput(
                 deployment_id=_DEPLOYMENT_ID,
@@ -97,7 +120,7 @@ def _independent_pair() -> Iterator[_Pair]:
             )
         command.upgrade(
             config=_config(url=target_url.render_as_string(hide_password=False)),
-            revision="head",
+            revision=target_revision,
         )
         yield _Pair(reference=reference, target=target, corpus=corpus)
     finally:
@@ -130,6 +153,18 @@ def bridge_pair() -> Iterator[_Pair]:
     yield from _independent_pair()
 
 
+@pytest.fixture(scope="module")
+def d153_pair() -> Iterator[_Pair]:
+    """A clone stopped at the last D153 migration, for D153's own proofs."""
+    yield from _independent_pair(target_revision=_D153_REVISION)
+
+
+@pytest.fixture
+def pre_d153_pair() -> Iterator[_Pair]:
+    """A fresh clone still at p9_46_0067, for proofs that run the D153 upgrade."""
+    yield from _independent_pair(target_revision="p9_46_0067")
+
+
 #: Public relations added after this proof's old-head oracle. D156's tag views
 #: read only the tag tables, which no D153 eligibility helper touches, so the
 #: oracle has no counterpart to compare them with.
@@ -148,12 +183,13 @@ def _snapshot(*, connection: Connection) -> dict[str, list[str]]:
             connection.execute(
                 text(
                     # D159 appended documents_live.archived_at after the old
-                    # head; the oracle compares the columns both heads have.
-                    f"SELECT (to_jsonb(row)-'evaluated_at'-'archived_at')::text AS value,"
-                    " (NOT (to_jsonb(row) ? 'evaluated_at') OR"
+                    # head and D182 removed deployment_id; the oracle compares
+                    # the columns both heads have.
+                    "SELECT (to_jsonb(row)-'evaluated_at'-'archived_at'-'deployment_id')::text"
+                    " AS value, (NOT (to_jsonb(row) ? 'evaluated_at') OR"
                     " (to_jsonb(row)->>'evaluated_at')::timestamptz=statement_timestamp()) AS clock_matches"
                     f" FROM memory_v1.{contract.name} row"
-                    " ORDER BY (to_jsonb(row)-'evaluated_at'-'archived_at')::text"
+                    " ORDER BY (to_jsonb(row)-'evaluated_at'-'archived_at'-'deployment_id')::text"
                 )
             )
             .mappings()
@@ -166,10 +202,7 @@ def _snapshot(*, connection: Connection) -> dict[str, list[str]]:
 
 def _assert_coverage(*, old: Connection, new: Connection, entities: list[UUID]) -> None:
     """Both constrained scope directions equal the independent public filter."""
-    parameters: dict[str, Any] = {
-        "deployment_id": _DEPLOYMENT_ID,
-        "entity_ids": entities,
-    }
+    parameters: dict[str, Any] = {"entity_ids": entities}
     for grain, table in (("claim", "claims"), ("chunk", "chunks")):
         column = grain + "_id"
         parameter = grain + "_ids"
@@ -180,8 +213,8 @@ def _assert_coverage(*, old: Connection, new: Connection, entities: list[UUID]) 
             old.execute(
                 text(
                     f"SELECT {column}, count(DISTINCT resolved_entity_id)::integer"
-                    " FROM memory_v1.mentions_live WHERE deployment_id=:deployment_id"
-                    " AND resolved_entity_id=ANY(CAST(:entity_ids AS uuid[]))"
+                    " FROM memory_v1.mentions_live"
+                    " WHERE resolved_entity_id=ANY(CAST(:entity_ids AS uuid[]))"
                     f" AND {column} IS NOT NULL GROUP BY {column} ORDER BY {column}"
                 ),
                 parameters,
@@ -210,8 +243,7 @@ def _assert_facts(*, old: Connection, new: Connection) -> None:
     """Private bounded composition retains all public fields/counts and rejects orphans."""
     candidates = (
         "SELECT 'relation'::text AS fact_kind,relation_id AS fact_id FROM relations"
-        " WHERE deployment_id=:deployment_id UNION ALL"
-        " SELECT 'observation',observation_id FROM observations WHERE deployment_id=:deployment_id"
+        " UNION ALL SELECT 'observation',observation_id FROM observations"
     )
     actual = list(
         new.execute(
@@ -219,14 +251,14 @@ def _assert_facts(*, old: Connection, new: Connection) -> None:
                 "WITH "
                 + fact_eligibility_ctes(candidates_sql=candidates)
                 + " SELECT to_jsonb(f)::text FROM eligible_facts f ORDER BY to_jsonb(f)::text"
-            ),
-            {"deployment_id": _DEPLOYMENT_ID},
+            )
         ).scalars()
     )
     expected = list(
         old.execute(
             text(
-                "SELECT to_jsonb(f)::text FROM memory_v1.facts_visible_history f ORDER BY to_jsonb(f)::text"
+                "SELECT (to_jsonb(f)-'deployment_id')::text FROM memory_v1.facts_visible_history f"
+                " ORDER BY (to_jsonb(f)-'deployment_id')::text"
             )
         ).scalars()
     )
@@ -291,9 +323,10 @@ def test_complete_old_head_parity_across_visibility_mutations(pair: _Pair) -> No
 
 
 def test_private_current_definitions_match_actual_widened_old_source(
-    pair: _Pair,
+    d153_pair: _Pair,
 ) -> None:
     """The manifest hashes the helper actually installed after D140, not its ancestor."""
+    pair = d153_pair
     with pair.reference.connect() as old, pair.target.connect() as new:
         for helper in ("v_memory_fact_claim_live", "v_memory_claim_carried_periodised"):
             sql = text("SELECT pg_get_viewdef(CAST(:name AS regclass),true)")
@@ -322,7 +355,6 @@ def test_scoped_context_statements_execute_with_canonical_coverage(pair: _Pair) 
     from rememberstack.surfaces.query_engine import _confirm_claims_in_scope_statement
 
     parameters: dict[str, Any] = {
-        "deployment_id": _DEPLOYMENT_ID,
         "entity_ids": list(pair.corpus.entity.values()),
         "claim_ids": list(pair.corpus.claim.values()),
         "chunk_ids": list(pair.corpus.chunk.values()),
@@ -407,8 +439,7 @@ def test_fact_endpoint_work_is_shared_and_unrequested_counts_stay_prunable(
         _assert_facts(old=old, new=new)
         candidates = (
             "SELECT 'relation'::text AS fact_kind,relation_id AS fact_id FROM relations"
-            " WHERE deployment_id=:deployment_id UNION ALL SELECT 'observation',observation_id"
-            " FROM observations WHERE deployment_id=:deployment_id"
+            " UNION ALL SELECT 'observation',observation_id FROM observations"
         )
         sql = (
             "WITH "
@@ -420,8 +451,7 @@ def test_fact_endpoint_work_is_shared_and_unrequested_counts_stay_prunable(
         )
         new.exec_driver_sql("SET LOCAL jit=off")
         plan = new.execute(
-            text("EXPLAIN(ANALYZE,BUFFERS,FORMAT JSON) " + sql),
-            {"deployment_id": _DEPLOYMENT_ID},
+            text("EXPLAIN(ANALYZE,BUFFERS,FORMAT JSON) " + sql)
         ).scalar_one()[0]["Plan"]
         nodes = list(_plan_nodes(node=plan))
         # Alias e is the entities_current identity source, distinct from the
@@ -491,7 +521,6 @@ def test_chunk_coverage_keeps_index_probes_across_120_monthly_partitions(
         connection.exec_driver_sql("ANALYZE chunks")
         connection.exec_driver_sql("SET LOCAL jit=off")
         parameters = {
-            "deployment_id": _DEPLOYMENT_ID,
             "entity_ids": list(pair.corpus.entity.values()),
             "chunk_ids": [pair.corpus.chunk["primary.v2"]],
         }
@@ -525,7 +554,7 @@ def test_chunk_coverage_keeps_index_probes_across_120_monthly_partitions(
 
 
 def test_native_migration_serializes_autocommit_and_rebuilds_interrupted_own_leaf(
-    pair: _Pair, monkeypatch: pytest.MonkeyPatch
+    pre_d153_pair: _Pair, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cancel a real concurrent leaf build, then run two native migration processes."""
     from concurrent.futures import ThreadPoolExecutor
@@ -537,16 +566,16 @@ def test_native_migration_serializes_autocommit_and_rebuilds_interrupted_own_lea
 
     from sqlalchemy.exc import DBAPIError
 
+    pair = pre_d153_pair
     url = pair.target.url.render_as_string(hide_password=False)
     pair.target.dispose()
-    command.downgrade(config=_config(url=url), revision="p9_46_0067")
     for keys in ("chunk_id,deployment_id", "deployment_id,chunk_id DESC"):
         with pair.target.begin() as connection:
             connection.exec_driver_sql(
                 f"CREATE INDEX ix_mentions_deployment_chunk ON ONLY mentions({keys})"
             )
         with pytest.raises(RuntimeError, match="collides"):
-            command.upgrade(config=_config(url=url), revision="head")
+            command.upgrade(config=_config(url=url), revision=_D153_REVISION)
         with pair.target.begin() as connection:
             connection.exec_driver_sql("DROP INDEX ix_mentions_deployment_chunk")
     with pair.target.begin() as connection:
@@ -608,7 +637,7 @@ def test_native_migration_serializes_autocommit_and_rebuilds_interrupted_own_lea
             assert future.result(timeout=10) == "57014"
         finally:
             writer.rollback()
-    command.upgrade(config=_config(url=url), revision="head")
+    command.upgrade(config=_config(url=url), revision=_D153_REVISION)
     with pair.target.connect() as connection:
         assert connection.exec_driver_sql(
             "SELECT indisvalid FROM pg_index WHERE indexrelid='ix_mentions_deployment_chunk'::regclass"
@@ -630,7 +659,8 @@ def test_native_migration_serializes_autocommit_and_rebuilds_interrupted_own_lea
                         [
                             sys.executable,
                             "-c",
-                            "from alembic import command; from alembic.config import Config; command.upgrade(Config('alembic.ini'),'head')",
+                            "from alembic import command; from alembic.config import Config;"
+                            f" command.upgrade(Config('alembic.ini'),'{_D153_REVISION}')",
                         ],
                         cwd=_ROOT,
                         stdout=subprocess.PIPE,
@@ -669,14 +699,11 @@ def test_equality_entity_filter_is_candidate_bound_and_preserves_public_membersh
 
     with pair.reference.connect() as old, pair.target.connect() as new:
         for identifier in pair.corpus.entity.values():
-            parameters = {
-                "deployment_id": _DEPLOYMENT_ID,
-                "filter_entity_id": identifier,
-            }
+            parameters = {"filter_entity_id": identifier}
             actual = list(
                 new.execute(
                     text(
-                        "SELECT indexed.claim_id FROM claims indexed WHERE indexed.deployment_id=:deployment_id AND "
+                        "SELECT indexed.claim_id FROM claims indexed WHERE "
                         + claim_entity_filter()
                         + " ORDER BY indexed.claim_id"
                     ),
@@ -686,8 +713,8 @@ def test_equality_entity_filter_is_candidate_bound_and_preserves_public_membersh
             expected = list(
                 old.execute(
                     text(
-                        "SELECT DISTINCT claim_id FROM memory_v1.mentions_live WHERE deployment_id=:deployment_id"
-                        " AND resolved_entity_id=:filter_entity_id AND claim_id IS NOT NULL ORDER BY claim_id"
+                        "SELECT DISTINCT claim_id FROM memory_v1.mentions_live"
+                        " WHERE resolved_entity_id=:filter_entity_id AND claim_id IS NOT NULL ORDER BY claim_id"
                     ),
                     parameters,
                 ).scalars()
@@ -700,11 +727,7 @@ def test_equality_entity_filter_is_candidate_bound_and_preserves_public_membersh
                 "EXPLAIN(ANALYZE,FORMAT JSON) SELECT indexed.claim_id FROM claims indexed"
                 " WHERE indexed.claim_id=:claim_id AND " + predicate
             ),
-            {
-                "deployment_id": _DEPLOYMENT_ID,
-                "filter_entity_id": pair.corpus.entity["alice"],
-                "claim_id": claim,
-            },
+            {"filter_entity_id": pair.corpus.entity["alice"], "claim_id": claim},
         ).scalar_one()[0]["Plan"]
         nodes = list(_plan_nodes(node=plan))
         entity_work = [
@@ -721,7 +744,6 @@ def test_duplicate_fact_nomination_keeps_original_multiplicity(pair: _Pair) -> N
     from rememberstack.surfaces.query_engine import _CONFIRM_FACTS_CONTEXT_BY_KIND
 
     parameters: dict[str, Any] = {
-        "deployment_id": _DEPLOYMENT_ID,
         "entity_ids": [],
         "ranking_entity_ids": [],
         "fact_ids": [pair.corpus.fact["current"]] * 2,
@@ -744,7 +766,7 @@ def test_duplicate_fact_nomination_keeps_original_multiplicity(pair: _Pair) -> N
 
 
 @pytest.mark.parametrize(
-    "deployments,tombstones,distinct",
+    "owners,tombstones,distinct",
     [
         (1, False, False),
         (2, False, False),
@@ -756,7 +778,7 @@ def test_duplicate_fact_nomination_keeps_original_multiplicity(pair: _Pair) -> N
 def test_document_bridge_work_ignores_unrelated_lineages(
     bridge_pair: _Pair,
     record_property: Any,
-    deployments: int,
+    owners: int,
     tombstones: bool,
     distinct: bool,
 ) -> None:
@@ -779,44 +801,36 @@ def test_document_bridge_work_ignores_unrelated_lineages(
     pair = bridge_pair
     scale = Scale()
     count = min(scale.documents, 100000) if distinct else scale.documents
-    owners = [pair.corpus.entity["ghost"]] + [uuid4() for _ in range(deployments - 1)]
-    deployment_ids = [_DEPLOYMENT_ID] + [uuid4() for _ in range(deployments - 1)]
+    owner_ids = [pair.corpus.entity["ghost"]] + [uuid4() for _ in range(owners - 1)]
     with pair.target.connect() as connection:
-        for number in range(1, deployments):
+        for number in range(1, owners):
             connection.execute(
                 text(
-                    "INSERT INTO deployments(deployment_id,slug,name,raw_bucket,artifacts_bucket,corpusfs_bucket) VALUES(:id,:slug,'D153 synthetic','mem://r','mem://a','mem://c')"
+                    "INSERT INTO entities(entity_id,canonical_name,normalized_name) VALUES(:entity,'Bridge owner','bridge owner')"
                 ),
-                {"id": deployment_ids[number], "slug": "d153-bridge-" + str(number)},
-            )
-            connection.execute(
-                text(
-                    "INSERT INTO entities(entity_id,deployment_id,canonical_name,normalized_name) VALUES(:entity,:deployment,'Bridge owner','bridge owner')"
-                ),
-                {"entity": owners[number], "deployment": deployment_ids[number]},
+                {"entity": owner_ids[number]},
             )
         if distinct:
             connection.execute(
                 text(
-                    "INSERT INTO entities(entity_id,deployment_id,canonical_name,normalized_name) SELECT md5('d153-distinct-'||n)::uuid,:deployment,'Distinct bridge '||n,'distinct bridge '||n FROM generate_series(2,:count) series(n)"
+                    "INSERT INTO entities(entity_id,canonical_name,normalized_name) SELECT md5('d153-distinct-'||n)::uuid,'Distinct bridge '||n,'distinct bridge '||n FROM generate_series(2,:count) series(n)"
                 ),
-                {"deployment": _DEPLOYMENT_ID, "count": count},
+                {"count": count},
             )
         connection.execute(
             text(
                 "INSERT INTO documents SELECT copy.* FROM documents original CROSS JOIN generate_series(1,:count) series(n)"
                 " CROSS JOIN LATERAL jsonb_populate_record(NULL::documents,to_jsonb(original)||jsonb_build_object("
                 " 'doc_id',md5('d153-bridge-'||n)::uuid,'source_ref','d153-bridge-'||n,"
-                " 'current_version_id',NULL,'deployment_id',(CAST(:deployments AS uuid[]))[1+mod(n,:total)],"
+                " 'current_version_id',NULL,"
                 " 'document_entity_id',CASE WHEN CAST(:distinct AS boolean) AND n>1 THEN md5('d153-distinct-'||n)::uuid ELSE (CAST(:owners AS uuid[]))[1+mod(n,:total)] END,"
                 " 'deleted_at',CASE WHEN CAST(:tombstones AS boolean) AND mod(n,:total)=0 THEN '2025-01-01'::timestamptz ELSE NULL END)) copy"
                 " WHERE original.doc_id=:doc"
             ),
             {
                 "count": count,
-                "deployments": deployment_ids,
-                "owners": owners,
-                "total": deployments,
+                "owners": owner_ids,
+                "total": owners,
                 "distinct": distinct,
                 "tombstones": tombstones,
                 "doc": pair.corpus.doc["primary"],
@@ -831,11 +845,11 @@ def test_document_bridge_work_ignores_unrelated_lineages(
         # Explicit PREPARE exercises both server plan modes. Membership sees
         # outer variables in either mode; both must retain the same work bound.
         connection.exec_driver_sql(
-            "PREPARE d153_bridge(uuid,uuid[]) AS SELECT entity_id FROM memory_v1.entities_current WHERE deployment_id=$1 AND entity_id=ANY($2)"
+            "PREPARE d153_bridge(uuid[]) AS SELECT entity_id FROM memory_v1.entities_current WHERE entity_id=ANY($1)"
         )
         report: dict[str, Any] = {
             "documents": count,
-            "deployments": deployments,
+            "owners": owners,
             "tombstones": tombstones,
             "distinct": distinct,
             "source": "actual head migration, no injected DDL",
@@ -848,9 +862,7 @@ def test_document_bridge_work_ignores_unrelated_lineages(
         try:
             ids = [pair.corpus.entity["alice"], pair.corpus.entity["ghost"]]
             execute = (
-                "EXECUTE d153_bridge('"
-                + str(_DEPLOYMENT_ID)
-                + "'::uuid,ARRAY["
+                "EXECUTE d153_bridge(ARRAY["
                 + ",".join("'" + str(identifier) + "'::uuid" for identifier in ids)
                 + "] )"
             )
@@ -871,7 +883,7 @@ def test_document_bridge_work_ignores_unrelated_lineages(
                     * node.get("Actual Loops", 0)
                     for node in nodes
                 )
-                assert work <= (count // deployments + 10 if tombstones else 10)
+                assert work <= (count // owners + 10 if tombstones else 10)
                 report["plans"][mode] = {"tuple_work": work, "plan": plan}
                 record_property(mode + "_bridge_work", work)
                 record_property(mode + "_execution_ms", plan["Execution Time"])
@@ -881,17 +893,14 @@ def test_document_bridge_work_ignores_unrelated_lineages(
                 text(
                     "EXPLAIN(ANALYZE,BUFFERS,FORMAT JSON) SELECT doc_id FROM documents WHERE document_entity_id=:entity"
                 ),
-                {"entity": owners[0]},
+                {"entity": owner_ids[0]},
             ).scalar_one()[0]
             report["prefix_plan"] = prefix
-            assert prefix["Plan"]["Actual Rows"] == (
-                1 if distinct else count // deployments
-            )
+            assert prefix["Plan"]["Actual Rows"] == (1 if distinct else count // owners)
             if scale.evidence_dir is not None:
                 scale.evidence_dir.mkdir(parents=True, exist_ok=True)
                 (
-                    scale.evidence_dir
-                    / f"bridge-{deployments}-{tombstones}-{distinct}.json"
+                    scale.evidence_dir / f"bridge-{owners}-{tombstones}-{distinct}.json"
                 ).write_text(json.dumps(report, indent=2, default=str) + "\n")
             record_property("synthetic_bridge_documents", count)
             record_property("ordered_index_bytes", report["index_bytes"])
@@ -903,29 +912,30 @@ def test_statement_proofs_do_not_outlive_their_repeatable_read_snapshot(
     pair: _Pair,
 ) -> None:
     """A held reader keeps its source snapshot; a subsequent reader sees deletion."""
-    candidates = "SELECT 'relation'::text AS fact_kind,relation_id AS fact_id FROM relations WHERE deployment_id=:deployment_id"
+    candidates = (
+        "SELECT 'relation'::text AS fact_kind,relation_id AS fact_id FROM relations"
+    )
     sql = text(
         "WITH "
         + fact_eligibility_ctes(candidates_sql=candidates, presentation="keys")
         + " SELECT fact_id FROM eligible_facts ORDER BY fact_id"
     )
-    parameters = {"deployment_id": _DEPLOYMENT_ID}
     doc = pair.corpus.doc["forgotten"]
     try:
         with pair.target.connect().execution_options(
             isolation_level="REPEATABLE READ"
         ) as reader:
             reader.exec_driver_sql("SET TRANSACTION READ ONLY")
-            before = list(reader.execute(sql, parameters).scalars())
+            before = list(reader.execute(sql).scalars())
             assert pair.corpus.fact["lonely"] in before
             with pair.target.begin() as writer:
                 writer.execute(
                     text("UPDATE documents SET deleted_at=now() WHERE doc_id=:doc"),
                     {"doc": doc},
                 )
-            assert list(reader.execute(sql, parameters).scalars()) == before
+            assert list(reader.execute(sql).scalars()) == before
             with pair.target.connect() as fresh:
-                after = list(fresh.execute(sql, parameters).scalars())
+                after = list(fresh.execute(sql).scalars())
             assert pair.corpus.fact["lonely"] not in after
     finally:
         with pair.target.begin() as writer:
@@ -957,7 +967,7 @@ def test_cancelled_shared_fact_read_releases_connection_and_admission(
         )
         + " SELECT fact_id FROM eligible_facts"
     )
-    parameters = {"deployment_id": _DEPLOYMENT_ID, "fact": pair.corpus.fact["current"]}
+    parameters = {"fact": pair.corpus.fact["current"]}
     with pair.target.connect() as writer:
         writer.exec_driver_sql("LOCK TABLE relations IN ACCESS EXCLUSIVE MODE")
         try:
@@ -984,7 +994,6 @@ def test_latest_decision_ties_are_global_across_reverse_members(
 ) -> None:
     """A same-time higher-ID decision moving out of a member wins everywhere."""
     parameters = {
-        "deployment": _DEPLOYMENT_ID,
         "mention": pair.corpus.mention["alice"],
         "member": pair.corpus.entity["alice_dup"],
         "other": pair.corpus.entity["acme"],
@@ -996,9 +1005,9 @@ def test_latest_decision_ties_are_global_across_reverse_members(
         for connection in (old, new):
             connection.execute(
                 text(
-                    "INSERT INTO resolution_decisions(decision_id,deployment_id,mention_id,entity_id,method,confidence,is_new_entity,resolver_version,decided_at)"
-                    " VALUES (:older,:deployment,:mention,:member,'T0',0.9,false,'d153-tie',:at),"
-                    " (:newer,:deployment,:mention,:other,'T0',0.9,false,'d153-tie',:at)"
+                    "INSERT INTO resolution_decisions(decision_id,mention_id,entity_id,method,confidence,is_new_entity,resolver_version,decided_at)"
+                    " VALUES (:older,:mention,:member,'T0',0.9,false,'d153-tie',:at),"
+                    " (:newer,:mention,:other,'T0',0.9,false,'d153-tie',:at)"
                 ),
                 parameters,
             )
@@ -1044,64 +1053,15 @@ def test_scope_preserves_nullable_claim_and_own_document_rules(
         _assert_facts(old=old, new=new)
 
 
-@pytest.mark.parametrize("dangling", (False, True))
-def test_legacy_invalid_redirects_cannot_borrow_foreign_provenance(
-    pair: _Pair, dangling: bool
-) -> None:
-    """Privileged corrupt legacy rows still fail closed across deployment adapters."""
-    foreign_deployment, foreign_entity, foreign_doc = uuid4(), uuid4(), uuid4()
-    parameters = {
-        "deployment": foreign_deployment,
-        "entity": foreign_entity,
-        "doc": foreign_doc,
-        "at": datetime(2024, 1, 1, tzinfo=UTC),
-        "root": pair.corpus.entity["alice"],
-        "target": uuid4() if dangling else foreign_entity,
-    }
-    with pair.reference.connect() as old, pair.target.connect() as new:
-        for connection in (old, new):
-            connection.execute(
-                text(
-                    "INSERT INTO deployments(deployment_id,slug,name,raw_bucket,artifacts_bucket,corpusfs_bucket) VALUES(:deployment,'d153-foreign','Foreign','mem://r','mem://a','mem://c')"
-                ),
-                parameters,
-            )
-            connection.execute(
-                text(
-                    "INSERT INTO entities(entity_id,deployment_id,canonical_name,normalized_name,created_at,updated_at) VALUES(:entity,:deployment,'Foreign','foreign',:at,:at)"
-                ),
-                parameters,
-            )
-            connection.execute(
-                text(
-                    "INSERT INTO documents(doc_id,deployment_id,source_kind,source_ref,title,document_entity_id,first_seen_at,last_observed_at) VALUES(:doc,:deployment,'upload','d153-foreign','Foreign source',:entity,:at,:at)"
-                ),
-                parameters,
-            )
-            # Normal writes are constrained by the composite FK. Only this
-            # disposable legacy-corruption fixture bypasses it, restoring the
-            # normal trigger regime before exercising any authority query.
-            connection.exec_driver_sql("SET LOCAL session_replication_role=replica")
-            connection.execute(
-                text(
-                    "UPDATE entities SET status='merged',merged_into=:target WHERE entity_id=:root"
-                ),
-                parameters,
-            )
-            connection.exec_driver_sql("SET LOCAL session_replication_role=origin")
-        assert _snapshot(connection=old) == _snapshot(connection=new)
-        _assert_coverage(
-            old=old, new=new, entities=[*pair.corpus.entity.values(), foreign_entity]
-        )
-        _assert_facts(old=old, new=new)
-
-
 @pytest.mark.parametrize(
     "state",
     ["built", "dropped", "renamed", "wrong_staging", "wrong_serving", "leftover"],
 )
-def test_document_index_replacement_catalog_states(pair: _Pair, state: str) -> None:
+def test_document_index_replacement_catalog_states(
+    d153_pair: _Pair, state: str
+) -> None:
     """Complete only native own-name states and refuse colliding objects intact."""
+    pair = d153_pair
     from rememberstack.spine.migrations.versions.p9_47_0068_mention_chunk_lookup import (
         _replace_document_index,
     )
@@ -1164,8 +1124,11 @@ def test_document_index_replacement_catalog_states(pair: _Pair, state: str) -> N
             connection.exec_driver_sql("SELECT pg_advisory_unlock(1919251316,153)")
 
 
-def test_document_index_replacement_resumes_cancelled_native_ddl(pair: _Pair) -> None:
+def test_document_index_replacement_resumes_cancelled_native_ddl(
+    d153_pair: _Pair,
+) -> None:
     """Real cancelled CREATE and DROP phases complete without losing the serving path."""
+    pair = d153_pair
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from time import monotonic
@@ -1290,7 +1253,7 @@ def test_document_index_replacement_resumes_cancelled_native_ddl(pair: _Pair) ->
 
 
 def test_populated_document_index_upgrade_allows_writers(
-    bridge_pair: _Pair, record_property: Any
+    pre_d153_pair: _Pair, record_property: Any
 ) -> None:
     """Build the real concurrent replacement over committed rows while writers run."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1313,10 +1276,9 @@ def test_populated_document_index_upgrade_allows_writers(
     import json
 
     scale = Scale()
-    pair = bridge_pair
+    pair = pre_d153_pair
     url = pair.target.url.render_as_string(hide_password=False)
     pair.target.dispose()
-    command.downgrade(config=_config(url=url), revision="p9_46_0067")
     with pair.target.begin() as connection:
         connection.execute(
             text(
@@ -1346,7 +1308,7 @@ def test_populated_document_index_upgrade_allows_writers(
             {"doc": pair.corpus.doc["primary"]},
         )
         future = executor.submit(
-            command.upgrade, config=_config(url=url), revision="head"
+            command.upgrade, config=_config(url=url), revision=_D153_REVISION
         )
         try:
             end = monotonic() + 30

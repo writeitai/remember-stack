@@ -110,7 +110,9 @@ class SectionHistory:
         """Run one page; ``DocumentNotFoundError`` for an absent lineage.
 
         Raises ``ValueError`` for a malformed cursor or one minted for a
-        different call.
+        different call. ``deployment_id`` binds the cursor to this deployment
+        (D154) and names the D140 belief guard the first page pins its instant
+        under.
         """
         scope_hash = _scope_hash(request=request, deployment_id=deployment_id)
         cursor = _decode_cursor(cursor=request.cursor, scope_hash=scope_hash)
@@ -126,10 +128,7 @@ class SectionHistory:
             isolation_level="REPEATABLE READ"
         ) as connection:
             lineage = (
-                connection.execute(
-                    _SELECT_LINEAGE,
-                    {"deployment_id": deployment_id, "doc_id": request.doc_id},
-                )
+                connection.execute(_SELECT_LINEAGE, {"doc_id": request.doc_id})
                 .mappings()
                 .one_or_none()
             )
@@ -138,11 +137,7 @@ class SectionHistory:
             periodised = (
                 connection.execute(
                     _SELECT_LATEST_MODE_EVENT,
-                    {
-                        "deployment_id": deployment_id,
-                        "doc_id": request.doc_id,
-                        "believed_at": believed_at,
-                    },
+                    {"doc_id": request.doc_id, "believed_at": believed_at},
                 ).scalar_one_or_none()
                 == "declared"
             )
@@ -155,13 +150,11 @@ class SectionHistory:
                     structure_generation_id=row["structure_generation_id"],
                 )
                 for row in connection.execute(
-                    _SELECT_VERSIONS,
-                    {"deployment_id": deployment_id, "doc_id": request.doc_id},
+                    _SELECT_VERSIONS, {"doc_id": request.doc_id}
                 ).mappings()
             )
             selected = _selected_versions(
                 connection=connection,
-                deployment_id=deployment_id,
                 doc_id=request.doc_id,
                 time=request.time,
                 evaluated_at=evaluated_at,
@@ -170,7 +163,6 @@ class SectionHistory:
             intervals = (
                 _intervals(
                     connection=connection,
-                    deployment_id=deployment_id,
                     doc_id=request.doc_id,
                     believed_at=believed_at,
                 )
@@ -196,7 +188,6 @@ class SectionHistory:
             readable = tuple(candidate for candidate in through if candidate.selected)
             sections, unindexed = _keyed_sections(
                 connection=connection,
-                deployment_id=deployment_id,
                 section_key=request.section_key,
                 generation_ids=tuple(
                     candidate.version.structure_generation_id
@@ -209,7 +200,6 @@ class SectionHistory:
             )[start:]
             rows = _with_first_chunks(
                 connection=connection,
-                deployment_id=deployment_id,
                 rows=rows,
                 versions={
                     candidate.version.version_id: candidate.version
@@ -220,7 +210,6 @@ class SectionHistory:
             amendments = (
                 _amendments(
                     connection=connection,
-                    deployment_id=deployment_id,
                     doc_id=request.doc_id,
                     section_key=request.section_key,
                 )
@@ -432,7 +421,6 @@ def _page_start(
 def _selected_versions(
     *,
     connection: Connection,
-    deployment_id: UUID,
     doc_id: UUID,
     time: ReadTime,
     evaluated_at: datetime,
@@ -442,7 +430,6 @@ def _selected_versions(
     rows = connection.execute(
         _SELECT_VERSIONS_IN_SCOPE,
         {
-            "deployment_id": deployment_id,
             "mode": time.mode,
             "at": time.at if time.mode == "at" else None,
             "range_start": time.from_ if time.mode == "overlap" else None,
@@ -456,17 +443,12 @@ def _selected_versions(
 
 
 def _intervals(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID, believed_at: datetime
+    *, connection: Connection, doc_id: UUID, believed_at: datetime
 ) -> dict[UUID, tuple[EffectiveInterval, ...]]:
     """Each version's in-force intervals as believed at ``believed_at`` (§2.2)."""
     grouped: dict[UUID, list[EffectiveInterval]] = {}
     for row in connection.execute(
-        _SELECT_EFFECTIVE_INTERVALS,
-        {
-            "deployment_id": deployment_id,
-            "doc_ids": [doc_id],
-            "believed_at": believed_at,
-        },
+        _SELECT_EFFECTIVE_INTERVALS, {"doc_ids": [doc_id], "believed_at": believed_at}
     ).mappings():
         grouped.setdefault(row["version_id"], []).append(
             EffectiveInterval(
@@ -479,20 +461,12 @@ def _intervals(
 
 
 def _keyed_sections(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    section_key: str,
-    generation_ids: tuple[UUID, ...],
+    *, connection: Connection, section_key: str, generation_ids: tuple[UUID, ...]
 ) -> tuple[dict[UUID, KeyedSection], frozenset[UUID]]:
     """The keyed section per generation, and the generations not indexed yet."""
     if not generation_ids:
         return {}, frozenset()
-    parameters = {
-        "deployment_id": deployment_id,
-        "generation_ids": list(generation_ids),
-        "section_key": section_key,
-    }
+    parameters = {"generation_ids": list(generation_ids), "section_key": section_key}
     unindexed = frozenset(
         connection.execute(_SELECT_UNINDEXED_GENERATIONS, parameters).scalars()
     )
@@ -514,7 +488,6 @@ def _keyed_sections(
 def _with_first_chunks(
     *,
     connection: Connection,
-    deployment_id: UUID,
     rows: list[SectionHistoryRow],
     versions: dict[UUID, HistoryVersion],
     sections: dict[UUID, KeyedSection],
@@ -543,7 +516,6 @@ def _with_first_chunks(
     for row in connection.execute(
         _SELECT_FIRST_CHUNKS,
         {
-            "deployment_id": deployment_id,
             "version_ids": [probe[0] for probe in probes],
             "representation_ids": [probe[1] for probe in probes],
             "blocks": [probe[2] for probe in probes],
@@ -566,7 +538,7 @@ def _with_first_chunks(
 
 
 def _amendments(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID, section_key: str
+    *, connection: Connection, doc_id: UUID, section_key: str
 ) -> tuple[SectionAmendment, ...]:
     """Live ``amends`` references that name this section (active generations)."""
     return tuple(
@@ -583,12 +555,7 @@ def _amendments(
         )
         for row in connection.execute(
             _SELECT_AMENDMENTS,
-            {
-                "deployment_id": deployment_id,
-                "doc_id": doc_id,
-                "section_key": section_key,
-                "limit": AMENDMENTS_LIMIT,
-            },
+            {"doc_id": doc_id, "section_key": section_key, "limit": AMENDMENTS_LIMIT},
         ).mappings()
     )
 
@@ -652,8 +619,7 @@ _SELECT_LINEAGE = text(
     """
     SELECT doc_id, current_version_id
     FROM documents
-    WHERE deployment_id = :deployment_id
-      AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
       AND deleted_at IS NULL
     """
 )
@@ -662,8 +628,7 @@ _SELECT_LATEST_MODE_EVENT = text(
     """
     SELECT event::text
     FROM document_effective_time_events
-    WHERE deployment_id = :deployment_id
-      AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
       AND event_at <= :believed_at
     ORDER BY event_at DESC
     LIMIT 1
@@ -681,8 +646,7 @@ _SELECT_VERSIONS = text(
     FROM document_versions v
     LEFT JOIN document_representations r
       ON r.representation_id = v.current_representation_id
-    WHERE v.deployment_id = :deployment_id
-      AND v.doc_id = :doc_id
+    WHERE v.doc_id = :doc_id
       AND v.deleted_at IS NULL
       AND v.status::text <> 'deleted'
     ORDER BY v.version_no
@@ -693,7 +657,6 @@ _SELECT_VERSIONS_IN_SCOPE = text(
     """
     SELECT version_id
     FROM memory_v1.versions_in_scope(
-        CAST(:deployment_id AS uuid),
         CAST(:mode AS text),
         CAST(:at AS timestamptz),
         CAST(:range_start AS timestamptz),
@@ -709,7 +672,6 @@ _SELECT_EFFECTIVE_INTERVALS = text(
     """
     SELECT version_id, effective_from, effective_until, until_declared
     FROM memory_v1.effective_intervals(
-        CAST(:deployment_id AS uuid),
         CAST(:doc_ids AS uuid[]),
         CAST(:believed_at AS timestamptz)
     )
@@ -721,8 +683,7 @@ _SELECT_UNINDEXED_GENERATIONS = text(
     """
     SELECT DISTINCT structure_generation_id
     FROM document_sections
-    WHERE deployment_id = :deployment_id
-      AND structure_generation_id = ANY(CAST(:generation_ids AS uuid[]))
+    WHERE structure_generation_id = ANY(CAST(:generation_ids AS uuid[]))
       AND own_content_hash IS NULL
     """
 )
@@ -732,8 +693,7 @@ _SELECT_KEYED_SECTIONS = text(
     SELECT structure_generation_id, section_id, node_path, title, block_start, char_start,
            own_content_hash, subtree_content_hash
     FROM document_sections
-    WHERE deployment_id = :deployment_id
-      AND structure_generation_id = ANY(CAST(:generation_ids AS uuid[]))
+    WHERE structure_generation_id = ANY(CAST(:generation_ids AS uuid[]))
       AND section_key = :section_key
     """
 )
@@ -753,7 +713,6 @@ _SELECT_FIRST_CHUNKS = text(
         (c.span_kind = 'whole' AND c.block_start <= probe.block AND probe.block <= c.block_end)
         OR (c.span_kind = 'split' AND c.char_start <= probe.char_start AND probe.char_start < c.char_end)
      )
-    WHERE c.deployment_id = :deployment_id
     ORDER BY c.version_id, c.ordinal, c.chunk_id
     """
 )
@@ -765,20 +724,16 @@ _SELECT_AMENDMENTS = text(
            c.change_effective_from, c.change_date_known
     FROM document_crossrefs c
     JOIN document_reference_generations g
-      ON g.deployment_id = c.deployment_id
-     AND g.version_id = c.from_version_id
+      ON g.version_id = c.from_version_id
      AND g.generation_id = c.generation_id
      AND g.status = 'active'
     JOIN document_versions fv
-      ON fv.deployment_id = c.deployment_id
-     AND fv.version_id = c.from_version_id
+      ON fv.version_id = c.from_version_id
      AND fv.deleted_at IS NULL
     JOIN documents fd
-      ON fd.deployment_id = c.deployment_id
-     AND fd.doc_id = c.from_doc_id
+      ON fd.doc_id = c.from_doc_id
      AND fd.deleted_at IS NULL
-    WHERE c.deployment_id = :deployment_id
-      AND c.to_doc_id = :doc_id
+    WHERE c.to_doc_id = :doc_id
       AND c.to_section_key = :section_key
       AND c.kind = 'amends'
     ORDER BY c.change_effective_from NULLS LAST, c.from_doc_id,

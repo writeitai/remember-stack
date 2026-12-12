@@ -29,15 +29,13 @@ class SelfHostProjectionPurger:
         self._objects = object_purger
         self._caches = caches
 
-    def erase_document(self, *, deployment_id: UUID, doc_id: UUID) -> bool:
+    def erase_document(self, *, doc_id: UUID) -> bool:
         removed, rewritten = self._publisher.erase_document(
-            deployment_id=deployment_id, doc_id=doc_id, purger=self._objects
+            doc_id=doc_id, purger=self._objects
         )
         if self._caches is not None:
             try:
-                self._caches.invalidate(
-                    deployment_id=deployment_id, doc_id=doc_id, paths=rewritten
-                )
+                self._caches.invalidate(doc_id=doc_id, paths=rewritten)
             except Exception as error:  # error-contract: expected cache expiry
                 _logger.warning(
                     "Forget mount invalidation failed.",

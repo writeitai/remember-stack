@@ -173,7 +173,6 @@ class NominationOutcome:
 class BridgeSettings:
     """What the bridge is allowed to do for one request."""
 
-    deployment_id: UUID
     k_default: int = 20
     k_max: int = 100
     total_nominations_max: int = 200
@@ -327,7 +326,7 @@ _CONFIRM_SQL: Final[dict[str, str]] = {
         "SELECT claim_id::text AS id{extra}, claim_id, doc_id, claim_text, source_handle,"
         " source_kind, asserted_at, claim_valid_from, claim_valid_until"
         " FROM memory_v1.claims_live"
-        " WHERE deployment_id = %(deployment)s AND claim_id = ANY(%(ids)s::uuid[])"
+        " WHERE claim_id = ANY(%(ids)s::uuid[])"
     ),
     "chunks": (
         "SELECT c.chunk_id::text AS id{extra}, c.chunk_id, c.doc_id, c.version_id,"
@@ -336,12 +335,9 @@ _CONFIRM_SQL: Final[dict[str, str]] = {
         " c.embedding_input_policy_version, c.policy_generation,"
         " c.embedder_generation, c.created_at"
         " FROM memory_v1.chunks_live AS c"
-        " JOIN memory_v1.documents_live AS d"
-        "   ON d.deployment_id = c.deployment_id AND d.doc_id = c.doc_id"
-        " LEFT JOIN memory_v1.sections_live AS s"
-        "   ON s.deployment_id = c.deployment_id AND s.section_id = c.section_id"
-        " WHERE c.deployment_id = %(deployment)s"
-        "   AND c.chunk_id = ANY(%(ids)s::uuid[])"
+        " JOIN memory_v1.documents_live AS d ON d.doc_id = c.doc_id"
+        " LEFT JOIN memory_v1.sections_live AS s ON s.section_id = c.section_id"
+        " WHERE c.chunk_id = ANY(%(ids)s::uuid[])"
     ),
     # facts_current applies statement_timestamp(); the bridge confirms at the
     # request's one transaction instant instead (D142 §8.2, review r2 P1-1),
@@ -352,7 +348,7 @@ _CONFIRM_SQL: Final[dict[str, str]] = {
         "SELECT fact_id::text AS id{extra}, fact_id, fact_kind, fact_label, predicate,"
         " subject_entity_id, object_entity_id, evidence_count, contradict_count,"
         " support_state, evaluated_at"
-        " FROM (SELECT h.deployment_id, h.fact_id, h.fact_kind, h.fact_label,"
+        " FROM (SELECT h.fact_id, h.fact_kind, h.fact_label,"
         "   h.predicate, h.subject_entity_id, h.object_entity_id,"
         "   h.evidence_count_current AS evidence_count,"
         "   h.contradict_count_current AS contradict_count,"
@@ -363,13 +359,13 @@ _CONFIRM_SQL: Final[dict[str, str]] = {
         "     AND h.valid_from <= clock.at"
         "     AND (h.valid_precision = 'open' OR h.valid_until > clock.at)"
         " ) AS facts_at_request"
-        " WHERE deployment_id = %(deployment)s AND fact_id = ANY(%(ids)s::uuid[])"
+        " WHERE fact_id = ANY(%(ids)s::uuid[])"
     ),
     "entities": (
         "SELECT entity_id::text AS id{extra}, entity_id, entity_type, canonical_name,"
         " profile_summary, live_mention_count, live_document_count"
         " FROM memory_v1.entities_current"
-        " WHERE deployment_id = %(deployment)s AND entity_id = ANY(%(ids)s::uuid[])"
+        " WHERE entity_id = ANY(%(ids)s::uuid[])"
     ),
 }
 
@@ -397,7 +393,6 @@ def confirm(
     connection: psycopg.Connection,
     target: str,
     nominations: Sequence[P1Nomination],
-    deployment_id: UUID,
     filters: dict[str, Any],
     generations: tuple[str | None, str | None] = (None, None),
 ) -> Confirmation:
@@ -449,9 +444,7 @@ def confirm(
     extra = f", ({' AND '.join(predicates)}) AS filter_pass" if predicates else ""
     statement = statement.replace("{extra}", extra)
     confirmed_at = connection.execute("SELECT now()").fetchone()  # the pinned instant
-    cursor = connection.execute(
-        statement.encode(), {"deployment": str(deployment_id), "ids": ids, **parameters}
-    )
+    cursor = connection.execute(statement.encode(), {"ids": ids, **parameters})
     description = cursor.description or ()
     columns = tuple(column.name for column in description)
     type_oids = tuple(column.type_code for column in description)
@@ -564,8 +557,7 @@ def _filter_predicates(
         elif target == "claims" and key == "entity_id":
             predicates.append(
                 "EXISTS (SELECT 1 FROM memory_v1.mentions_live m"
-                " WHERE m.deployment_id = memory_v1.claims_live.deployment_id"
-                "   AND m.claim_id = memory_v1.claims_live.claim_id"
+                " WHERE m.claim_id = memory_v1.claims_live.claim_id"
                 f"   AND m.resolved_entity_id = %({parameter})s::uuid)"
             )
 
@@ -600,7 +592,7 @@ _BODY_SQL: Final = (
     " location_header, embedding_input_policy_version, policy_generation,"
     " embedder_generation, created_at"
     " FROM memory_v1.chunks_live"
-    " WHERE deployment_id = %(deployment)s AND chunk_id = ANY(%(ids)s::uuid[])"
+    " WHERE chunk_id = ANY(%(ids)s::uuid[])"
 )
 
 #: The shape a body fetch answers with, in the order §3.4 lists it. `source_text`
@@ -721,8 +713,7 @@ def chunk_id_list(value: object) -> tuple[tuple[int, str], ...]:
 _CURRENT_GENERATIONS_SQL: Final = (
     "SELECT embedding_input_policy_version, policy_generation, embedder_generation"
     " FROM memory_v1.chunks_live"
-    " WHERE deployment_id = %(deployment)s"
-    "   AND policy_generation IS NOT NULL"
+    " WHERE policy_generation IS NOT NULL"
     "   AND embedder_generation IS NOT NULL"
     " ORDER BY created_at DESC"
     " LIMIT 1"
@@ -730,7 +721,7 @@ _CURRENT_GENERATIONS_SQL: Final = (
 
 
 def current_chunk_generations(
-    *, connection: psycopg.Connection, deployment_id: UUID
+    *, connection: psycopg.Connection
 ) -> tuple[str | None, str | None, str | None]:
     """The policy version, policy generation, and embedder generation in force.
 
@@ -739,9 +730,7 @@ def current_chunk_generations(
     among whatever rows it still holds, including generations the spine has
     already moved past.
     """
-    row = connection.execute(
-        _CURRENT_GENERATIONS_SQL.encode(), {"deployment": str(deployment_id)}
-    ).fetchone()
+    row = connection.execute(_CURRENT_GENERATIONS_SQL.encode()).fetchone()
     if row is None:
         return None, None, None
     # The POLICY VERSION is what §3.4 publishes as a pin
@@ -753,7 +742,7 @@ def current_chunk_generations(
 
 
 def confirm_chunk_coordinates(
-    *, connection: psycopg.Connection, chunk_ids: Sequence[str], deployment_id: UUID
+    *, connection: psycopg.Connection, chunk_ids: Sequence[str]
 ) -> tuple[dict[str, tuple[Any, ...]], datetime | None]:
     """What PostgreSQL currently publishes for each requested chunk id, and when.
 
@@ -768,9 +757,7 @@ def confirm_chunk_coordinates(
         empty_at = connection.execute("SELECT now()").fetchone()  # the pinned instant
         return {}, (empty_at[0] if empty_at else None)
     confirmed_at = connection.execute("SELECT now()").fetchone()  # the pinned instant
-    cursor = connection.execute(
-        _BODY_SQL.encode(), {"deployment": str(deployment_id), "ids": list(chunk_ids)}
-    )
+    cursor = connection.execute(_BODY_SQL.encode(), {"ids": list(chunk_ids)})
     confirmed = {str(row[0]): row for row in cursor.fetchall()}
     generations = {(row[10], row[11]) for row in confirmed.values()}
     if len(generations) > 1:

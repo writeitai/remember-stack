@@ -200,8 +200,8 @@ curl -fsS "$REMEMBER_API_URL/query/sql" \
   paste values into the SQL text.
 - Cast a parameter when its type matters: `$1::uuid`, `$2::timestamptz`.
 - `~~*` is `ILIKE`; either spelling works.
-- Every view is already scoped to your deployment. You do not filter on
-  `deployment_id`.
+- Every view holds only your deployment's memory. There is no deployment
+  column to filter on.
 
 `open_query(sql, *, parameters=(), max_rows=None)` returns a
 `QueryResultDict`: a dict of the full result with `.rows`, `.columns` and
@@ -334,9 +334,9 @@ Functions go in `FROM`, like a table:
 | `fetch_chunk_bodies(chunk_ids)` | the text of up to 50 chunks |
 | `facts_as_of(valid_at, believed_at, max_rows)` | facts as held at one world time and one belief time |
 | `canonical_bounds(valid_from, valid_until, valid_precision)` | a claim's time window made comparable |
-| `graph_neighborhood(deployment_id, entity_id, …)` | relations within N hops |
-| `graph_path(deployment_id, from_entity_id, to_entity_id, …)` | shortest routes between two entities |
-| `graph_citation_path(deployment_id, from_doc_id, to_doc_id, …)` | citation routes between two documents |
+| `graph_neighborhood(entity_id, …)` | relations within N hops |
+| `graph_path(from_entity_id, to_entity_id, …)` | shortest routes between two entities |
+| `graph_citation_path(from_doc_id, to_doc_id, …)` | citation routes between two documents |
 
 A statement may call at most 3 functions of each category (search, graph,
 body fetch, time). Search functions nominate candidates from the index; the database
@@ -396,10 +396,9 @@ curl -fsS "$REMEMBER_API_URL/query/sql" \
 
 </ClientTabs>
 
-The graph functions take your deployment ID as their first argument. Every
-result carries it. In the CLI and curl examples, replace the two example
-UUIDs with the returned deployment ID and the entity ID for John. In
-the SDK examples, use the `john_id` or `johnId` from
+The graph functions start from an entity or document ID. In the CLI and
+curl examples, replace the example UUID with the entity ID for John. In the
+SDK examples, use the `john_id` or `johnId` from
 [Anchor on entities](/docs/guides/agent-context#anchor-on-entities).
 
 <ClientTabs>
@@ -407,10 +406,8 @@ the SDK examples, use the `john_id` or `johnId` from
 <ClientTab client="cli">
 
 ```bash
-remember query sql 'SELECT count(*) FROM documents_live'
-
-remember query sql 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops' \
-  --parameters '["12f27cf7-3145-454a-82fb-87ea64dd8912", "0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]'
+remember query sql 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, 2) ORDER BY hops' \
+  --parameters '["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]'
 ```
 
 </ClientTab>
@@ -418,11 +415,10 @@ remember query sql 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood(
 <ClientTab client="python">
 
 ```python
-deployment_id = client.open_query("SELECT count(*) FROM documents_live")["deployment_id"]
 neighbours = client.open_query(
-    "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2)"
+    "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, 2)"
     " ORDER BY hops",
-    parameters=[deployment_id, str(john_id)],
+    parameters=[str(john_id)],
 )
 ```
 
@@ -431,10 +427,9 @@ neighbours = client.open_query(
 <ClientTab client="typescript">
 
 ```typescript
-const { deployment_id } = await client.openQuery({ sql: 'SELECT count(*) FROM documents_live' });
 const neighbours = await client.openQuery({
-  sql: 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops',
-  parameters: [deployment_id, johnId],
+  sql: 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, 2) ORDER BY hops',
+  parameters: [johnId],
 });
 ```
 
@@ -446,12 +441,7 @@ const neighbours = await client.openQuery({
 curl -fsS "$REMEMBER_API_URL/query/sql" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"sql": "SELECT count(*) FROM documents_live"}'
-
-curl -fsS "$REMEMBER_API_URL/query/sql" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"sql": "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops", "parameters": ["12f27cf7-3145-454a-82fb-87ea64dd8912", "0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]}'
+  -d '{"sql": "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, 2) ORDER BY hops", "parameters": ["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]}'
 ```
 
 </ClientTab>

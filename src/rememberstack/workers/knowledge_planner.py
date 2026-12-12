@@ -129,6 +129,7 @@ class KnowledgePlannerWorker:
     def __init__(
         self,
         *,
+        deployment_id: UUID,
         control_plane: KnowledgeControlPlane,
         agent_session: KnowledgePlannerSession,
         transcript_store: ObjectStorePort,
@@ -136,7 +137,12 @@ class KnowledgePlannerWorker:
         settings: KnowledgePlannerSettings,
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
-        """Bind the harness, immutable ledger, mounts, and deterministic policy."""
+        """Bind the harness, immutable ledger, mounts, and deterministic policy.
+
+        ``deployment_id`` is this deployment's identity: it names the mounts to
+        publish and stays in the transcript object keys.
+        """
+        self._deployment_id = deployment_id
         self._control_plane = control_plane
         self._agent_session = agent_session
         self._transcript_store = transcript_store
@@ -171,8 +177,8 @@ class KnowledgePlannerWorker:
         transcript_uri: str | None = None
         result: KnowledgeAgentSessionResult | None = None
         try:
-            mounts = self._mount_publisher.publish(deployment_id=snapshot.deployment_id)
-            if mounts.deployment_id != snapshot.deployment_id:
+            mounts = self._mount_publisher.publish(deployment_id=self._deployment_id)
+            if mounts.deployment_id != self._deployment_id:
                 raise KnowledgePlannerError("mount publisher crossed deployments")
             result = self._agent_session.run_session(
                 request=KnowledgePlannerSessionRequest(
@@ -198,10 +204,7 @@ class KnowledgePlannerWorker:
             if result.session_id != session_id:
                 raise KnowledgePlannerError("planner returned a different session ID")
             transcript_uri = self._archive_transcript(
-                snapshot=snapshot,
-                run_kind=run_kind,
-                session_id=session_id,
-                transcript=result.transcript,
+                run_kind=run_kind, session_id=session_id, transcript=result.transcript
             )
             if result.timed_out:
                 raise KnowledgePlannerError("planner session timed out")
@@ -221,7 +224,6 @@ class KnowledgePlannerWorker:
             return self._control_plane.record_plan_proposals(
                 run=KnowledgePlanRunWrite(
                     run_id=run_id,
-                    deployment_id=snapshot.deployment_id,
                     scope_id=snapshot.scope_id,
                     run_kind=run_kind,
                     trigger=trigger,
@@ -242,7 +244,6 @@ class KnowledgePlannerWorker:
             if transcript_uri is None:
                 try:
                     transcript_uri = self._archive_transcript(
-                        snapshot=snapshot,
                         run_kind=run_kind,
                         session_id=session_id,
                         transcript=failure_trace,
@@ -256,7 +257,6 @@ class KnowledgePlannerWorker:
                 self._control_plane.record_plan_run_failure(
                     run=KnowledgePlanRunWrite(
                         run_id=run_id,
-                        deployment_id=snapshot.deployment_id,
                         scope_id=snapshot.scope_id,
                         run_kind=run_kind,
                         trigger=trigger,
@@ -285,16 +285,11 @@ class KnowledgePlannerWorker:
         return _PLANNER_PROMPT, self._settings.planner_model
 
     def _archive_transcript(
-        self,
-        *,
-        snapshot: KnowledgePlanningSnapshot,
-        run_kind: KnowledgePlanRunKind,
-        session_id: UUID,
-        transcript: str,
+        self, *, run_kind: KnowledgePlanRunKind, session_id: UUID, transcript: str
     ) -> str:
         """Persist the complete session before inspecting any declared output."""
         key = ObjectKey(
-            f"{self._settings.transcript_prefix}/{snapshot.deployment_id}/"
+            f"{self._settings.transcript_prefix}/{self._deployment_id}/"
             f"{run_kind.value}/{self._clock().date().isoformat()}/{session_id}.json"
         )
         self._transcript_store.write_bytes(

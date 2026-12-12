@@ -74,7 +74,6 @@ class FactWindowReviewHandler:
             )
         try:
             self._reviewer.review(
-                deployment_id=work.deployment_id,
                 kind=kind,  # type: ignore[arg-type]
                 fact_id=_payload_uuid(work=work, field="fact_id"),
                 meter=meter,
@@ -86,7 +85,6 @@ class FactWindowReviewHandler:
             return HandlerOutcome(
                 follow_up=(
                     EnqueueWork(
-                        deployment_id=work.deployment_id,
                         target_kind=work.target_kind,
                         target_id=uuid5(
                             NAMESPACE_URL,
@@ -122,19 +120,12 @@ class FactWindowReviewHandler:
         )
         with self._engine.begin() as connection:
             if after is None:
-                period_fence_barrier_on(
-                    connection=connection, deployment_id=work.deployment_id
-                )
+                period_fence_barrier_on(connection=connection)
             moved, next_after = facts_needing_review_on(
-                connection=connection,
-                deployment_id=work.deployment_id,
-                doc_id=doc_id,
-                after=after,
-                limit=self._page_size,
+                connection=connection, doc_id=doc_id, after=after, limit=self._page_size
             )
         reviews = tuple(
             EnqueueWork(
-                deployment_id=work.deployment_id,
                 target_kind=ProcessingTarget.RELATION
                 if kind == "relation"
                 else ProcessingTarget.OBSERVATION,
@@ -157,7 +148,6 @@ class FactWindowReviewHandler:
             if next_after is None
             else (
                 review_request(
-                    deployment_id=work.deployment_id,
                     doc_id=doc_id,
                     reason=str(payload.get("reason") or "continuation"),
                     request_id=uuid5(

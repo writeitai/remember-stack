@@ -80,11 +80,7 @@ def test_get_adjacent_chunks_forwards_arguments() -> None:
     response = client.get(f"/chunks/{_CHUNK_ID}/adjacent")
     assert response.status_code == 200
     assert len(engine.calls) == 1
-    assert engine.calls[0] == {
-        "deployment_id": _DEPLOYMENT_ID,
-        "chunk_id": _CHUNK_ID,
-        "window": 1,
-    }
+    assert engine.calls[0] == {"chunk_id": _CHUNK_ID, "window": 1}
 
 
 def test_get_adjacent_chunks_respects_window_parameter() -> None:
@@ -118,11 +114,7 @@ def test_post_adjacent_chunks_forwards_arguments() -> None:
     )
     assert response.status_code == 200
     assert len(engine.calls) == 1
-    assert engine.calls[0] == {
-        "deployment_id": _DEPLOYMENT_ID,
-        "chunk_id": _CHUNK_ID,
-        "window": 2,
-    }
+    assert engine.calls[0] == {"chunk_id": _CHUNK_ID, "window": 2}
 
 
 def test_post_adjacent_chunks_defaults_window_to_1() -> None:
@@ -270,13 +262,9 @@ def test_query_engine_adjacent_chunks_validates_window() -> None:
         embedding_model="toy",
     )
     with pytest.raises(ValueError, match="window must be between 1 and 2"):
-        engine.adjacent_chunks(
-            deployment_id=_DEPLOYMENT_ID, chunk_id=_CHUNK_ID, window=0
-        )
+        engine.adjacent_chunks(chunk_id=_CHUNK_ID, window=0)
     with pytest.raises(ValueError, match="window must be between 1 and 2"):
-        engine.adjacent_chunks(
-            deployment_id=_DEPLOYMENT_ID, chunk_id=_CHUNK_ID, window=3
-        )
+        engine.adjacent_chunks(chunk_id=_CHUNK_ID, window=3)
 
 
 def test_query_engine_adjacent_chunks_missing_target_returns_unknown_entity() -> None:
@@ -300,9 +288,7 @@ def test_query_engine_adjacent_chunks_missing_target_returns_unknown_entity() ->
         model_provider=None,  # type: ignore[arg-type]
         embedding_model="toy",
     )
-    result = engine.adjacent_chunks(
-        deployment_id=_DEPLOYMENT_ID, chunk_id=_CHUNK_ID, window=1
-    )
+    result = engine.adjacent_chunks(chunk_id=_CHUNK_ID, window=1)
     assert result.grain == "evidence"
     assert len(result.chunks) == 0
     assert result.negative is not None
@@ -321,6 +307,4 @@ def test_operation_surface_adjacent_chunks_delegates_to_query_engine() -> None:
     )
     result = surface.adjacent_chunks(chunk_id=_CHUNK_ID, window=2)
     assert result is mock_envelope
-    mock_engine.adjacent_chunks.assert_called_once_with(
-        deployment_id=_DEPLOYMENT_ID, chunk_id=_CHUNK_ID, window=2
-    )
+    mock_engine.adjacent_chunks.assert_called_once_with(chunk_id=_CHUNK_ID, window=2)

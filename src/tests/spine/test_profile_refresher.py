@@ -33,6 +33,7 @@ from rememberstack.spine.profile_refresher import _SELECT_ENTITIES_FOR_NO_KEY_UP
 from rememberstack.spine.profile_refresher import profile_refresh_targets
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("b1000000-0000-0000-0000-000000000001")
@@ -56,16 +57,12 @@ class _EvidenceMutatingProvider(FakeModelProvider):
             with self._engine.begin() as connection:
                 connection.execute(
                     text(
-                        "INSERT INTO observations (observation_id, deployment_id,"
+                        "INSERT INTO observations (observation_id,"
                         " subject_entity_id, statement, evidence_count,"
-                        " normalizer_version) VALUES (:observation, :deployment,"
+                        " normalizer_version) VALUES (:observation,"
                         " :entity, 'Jan now lives in Brno', 9, 'profile-test')"
                     ),
-                    {
-                        "observation": uuid4(),
-                        "deployment": _DEPLOYMENT_ID,
-                        "entity": _FIRST_ENTITY,
-                    },
+                    {"observation": uuid4(), "entity": _FIRST_ENTITY},
                 )
         return super().embed(request=request)
 
@@ -115,7 +112,7 @@ def database_engine() -> Iterator[Engine]:
 def bootstrapped_deployment(database_engine: Engine) -> None:
     """Create a fresh deployment and two same-name entity rows per proof."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -130,15 +127,11 @@ def bootstrapped_deployment(database_engine: Engine) -> None:
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:first, :deployment, 'Jan', 'jan'),"
-                " (:second, :deployment, 'Jan', 'jan')"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:first, 'Jan', 'jan'),"
+                " (:second, 'Jan', 'jan')"
             ),
-            {
-                "first": _FIRST_ENTITY,
-                "second": _SECOND_ENTITY,
-                "deployment": _DEPLOYMENT_ID,
-            },
+            {"first": _FIRST_ENTITY, "second": _SECOND_ENTITY},
         )
 
 
@@ -149,16 +142,15 @@ def test_profiles_debounce_and_separate_same_name_entities(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:first_obs, :deployment, :first, 'Jan lives in Prague', 2,"
-                " 'profile-test'), (:second_obs, :deployment, :second,"
+                " VALUES (:first_obs, :first, 'Jan lives in Prague', 2,"
+                " 'profile-test'), (:second_obs, :second,"
                 " 'Jan lives in Bristol', 1, 'profile-test')"
             ),
             {
                 "first_obs": uuid4(),
                 "second_obs": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
                 "first": _FIRST_ENTITY,
                 "second": _SECOND_ENTITY,
             },
@@ -189,10 +181,8 @@ def test_profiles_debounce_and_separate_same_name_entities(
                 text(
                     "SELECT entity_id, profile_summary, embedding::text AS vector,"
                     " embedding_input_policy_version, embedding_text_hash"
-                    " FROM entities WHERE deployment_id = :deployment"
-                    " ORDER BY entity_id"
-                ),
-                {"deployment": _DEPLOYMENT_ID},
+                    " FROM entities ORDER BY entity_id"
+                )
             )
             .mappings()
             .all()
@@ -217,16 +207,12 @@ def test_refresh_discards_a_vector_when_evidence_changes_during_provider_call(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:observation, :deployment, :entity,"
+                " VALUES (:observation, :entity,"
                 " 'Jan lives in Prague', 1, 'profile-test')"
             ),
-            {
-                "observation": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
-                "entity": _FIRST_ENTITY,
-            },
+            {"observation": uuid4(), "entity": _FIRST_ENTITY},
         )
     provider = _EvidenceMutatingProvider(engine=database_engine)
 
@@ -258,16 +244,12 @@ def test_provider_failure_leaves_changed_profile_cache_empty(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:observation, :deployment, :entity,"
+                " VALUES (:observation, :entity,"
                 " 'Jan lives in Prague', 1, 'profile-test')"
             ),
-            {
-                "observation": observation_id,
-                "deployment": _DEPLOYMENT_ID,
-                "entity": _FIRST_ENTITY,
-            },
+            {"observation": observation_id, "entity": _FIRST_ENTITY},
         )
     EntityProfileRefresher(
         identity_interval_s=60.0,
@@ -348,17 +330,12 @@ def test_relation_prose_is_salient_for_both_endpoints(database_engine: Engine) -
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                " normalizer_version) VALUES (:relation, :deployment, :first,"
+                " normalizer_version) VALUES (:relation, :first,"
                 " 'works_for', :second, 3, 'profile-test')"
             ),
-            {
-                "relation": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
-                "first": _FIRST_ENTITY,
-                "second": _SECOND_ENTITY,
-            },
+            {"relation": uuid4(), "first": _FIRST_ENTITY, "second": _SECOND_ENTITY},
         )
     provider = FakeModelProvider()
     results = EntityProfileRefresher(
@@ -401,24 +378,19 @@ def test_merged_rows_keep_no_profile_and_cost_no_provider_call(
         )
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:employer, :deployment, 'Acme', 'acme')"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:employer, 'Acme', 'acme')"
             ),
-            {"employer": employer, "deployment": _DEPLOYMENT_ID},
+            {"employer": employer},
         )
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id, evidence_count,"
-                " normalizer_version) VALUES (:relation, :deployment, :member,"
+                " normalizer_version) VALUES (:relation, :member,"
                 " 'works_for', :employer, 1, 'profile-test')"
             ),
-            {
-                "member": _SECOND_ENTITY,
-                "employer": employer,
-                "relation": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
-            },
+            {"member": _SECOND_ENTITY, "employer": employer, "relation": uuid4()},
         )
     provider = FakeModelProvider()
     refresher = EntityProfileRefresher(
@@ -494,10 +466,10 @@ def test_refresh_targets_include_nested_redirect_intermediates(
         )
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:root, :deployment, 'Root', 'root')"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:root, 'Root', 'root')"
             ),
-            {"root": root, "deployment": _DEPLOYMENT_ID},
+            {"root": root},
         )
         connection.execute(
             text(
@@ -507,9 +479,7 @@ def test_refresh_targets_include_nested_redirect_intermediates(
             {"middle": _SECOND_ENTITY, "root": root},
         )
         targets = profile_refresh_targets(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            entity_ids=(_FIRST_ENTITY,),
+            connection=connection, entity_ids=(_FIRST_ENTITY,)
         )
 
     assert set(targets) == {_FIRST_ENTITY, _SECOND_ENTITY, root}
@@ -521,7 +491,7 @@ def test_profile_keeps_dated_history_beside_an_open_fact(
     """A profile is a dated history summary, so a completed job remains visible."""
     from tests.fact_application_support import WriterCase
 
-    case = WriterCase(engine=database_engine)
+    case = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
     _, first = case.stage(day=10, kind="relation", predicate="works_for")
     case.decide(
         decision={
@@ -565,17 +535,16 @@ def test_backfill_batches_active_entities_and_debounces_on_retry(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:first_observation, :deployment, :first_entity,"
+                " VALUES (:first_observation, :first_entity,"
                 " 'Jan is a bank', 1, 'profile-test'),"
-                " (:second_observation, :deployment, :second_entity,"
+                " (:second_observation, :second_entity,"
                 " 'Jan is an engineer', 1, 'profile-test')"
             ),
             {
                 "first_observation": uuid4(),
                 "second_observation": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
                 "first_entity": _FIRST_ENTITY,
                 "second_entity": _SECOND_ENTITY,
             },
@@ -633,10 +602,7 @@ def test_backfill_keyset_pages_every_clusterable_entity(
     assert provider.embedded_texts == []
 
 
-@pytest.mark.parametrize(
-    "lock_key",
-    (f"{_DEPLOYMENT_ID}:identity-epoch", f"{_DEPLOYMENT_ID}:obs:{_FIRST_ENTITY}"),
-)
+@pytest.mark.parametrize("lock_key", ("identity-epoch", f"obs:{_FIRST_ENTITY}"))
 def test_busy_profile_lock_is_typed_contention(
     database_engine: Engine, lock_key: str
 ) -> None:
@@ -651,7 +617,6 @@ def test_busy_profile_lock_is_typed_contention(
                 contender.execute(text("SET LOCAL statement_timeout = '100ms'"))
                 _locked_profile_state(
                     connection=contender,
-                    deployment_id=_DEPLOYMENT_ID,
                     entity_id=_FIRST_ENTITY,
                     configure_timeouts=False,
                 )
@@ -674,9 +639,9 @@ def test_non_lock_statement_timeout_remains_database_failure(
 
 
 _INSERT_OBSERVATION = text(
-    "INSERT INTO observations (observation_id, deployment_id, subject_entity_id,"
+    "INSERT INTO observations (observation_id, subject_entity_id,"
     " statement, evidence_count, normalizer_version) VALUES (:observation,"
-    " :deployment, :entity, :statement, 1, 'profile-test')"
+    " :entity, :statement, 1, 'profile-test')"
 )
 
 
@@ -686,12 +651,7 @@ def _insert_observation(
     """Insert one fact row whose foreign key takes FOR KEY SHARE on the entity."""
     connection.execute(
         _INSERT_OBSERVATION,
-        {
-            "observation": uuid4(),
-            "deployment": _DEPLOYMENT_ID,
-            "entity": entity_id,
-            "statement": statement,
-        },
+        {"observation": uuid4(), "entity": entity_id, "statement": statement},
     )
 
 
@@ -711,10 +671,7 @@ def test_entity_row_lock_is_compatible_with_foreign_key_inserts(
             refresher.execute(text("SET LOCAL lock_timeout = '500ms'"))
             locked = refresher.execute(
                 _SELECT_ENTITIES_FOR_NO_KEY_UPDATE,
-                {
-                    "deployment_id": _DEPLOYMENT_ID,
-                    "entity_ids": [_FIRST_ENTITY, _SECOND_ENTITY],
-                },
+                {"entity_ids": [_FIRST_ENTITY, _SECOND_ENTITY]},
             ).all()
             assert len(locked) == 2
             with database_engine.begin() as second_writer:

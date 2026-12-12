@@ -36,7 +36,6 @@ from rememberstack.workers import StructurerSettings
 from rememberstack.workers.e0 import _render_check_prompt
 from rememberstack.workers.e0 import SKELETON_CHECK_PROMPT_CEILING
 
-_DEPLOYMENT = UUID("70000000-0000-0000-0000-000000000001")
 _DOC = UUID("70000000-0000-0000-0000-000000000002")
 _VERSION = UUID("70000000-0000-0000-0000-000000000003")
 _REPRESENTATION = UUID("70000000-0000-0000-0000-000000000004")
@@ -57,7 +56,6 @@ class _Catalog:
     def structure_source(self, *, representation_id: UUID) -> StructureSource:
         assert representation_id == _REPRESENTATION
         return StructureSource(
-            deployment_id=_DEPLOYMENT,
             doc_id=_DOC,
             version_id=_VERSION,
             representation_id=_REPRESENTATION,
@@ -109,7 +107,6 @@ class _Catalog:
 def _work() -> ClaimedWork:
     return ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=_DEPLOYMENT,
         target_kind=ProcessingTarget.DOCUMENT_VERSION,
         target_id=_VERSION,
         stage=PipelineStage.STRUCTURE,
@@ -374,7 +371,6 @@ def test_checker_prompt_is_hard_capped_and_samples_mid_document_anomalies() -> N
     )
     prompt = _render_check_prompt(
         source=StructureSource(
-            deployment_id=_DEPLOYMENT,
             doc_id=_DOC,
             version_id=_VERSION,
             representation_id=_REPRESENTATION,

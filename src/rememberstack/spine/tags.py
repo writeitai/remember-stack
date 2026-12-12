@@ -46,10 +46,8 @@ ARRAY(
   SELECT tag.name
   FROM document_tags AS assignment
   JOIN tags AS tag
-    ON tag.deployment_id = assignment.deployment_id
-   AND tag.tag_id = assignment.tag_id
-  WHERE assignment.deployment_id = d.deployment_id
-    AND assignment.doc_id = d.doc_id
+    ON tag.tag_id = assignment.tag_id
+  WHERE assignment.doc_id = d.doc_id
     AND d.deleted_at IS NULL
   ORDER BY lower(tag.name), tag.tag_id
 )
@@ -67,7 +65,7 @@ class TagCatalog:
         self._engine = engine
 
     def list_tags(
-        self, *, deployment_id: UUID, query: str | None = None, name: str | None = None
+        self, *, query: str | None = None, name: str | None = None
     ) -> TagList:
         """Every registered tag by name, optionally narrowed.
 
@@ -79,22 +77,15 @@ class TagCatalog:
         """
         with self._engine.connect() as connection:
             rows = connection.execute(
-                _LIST_TAGS,
-                {
-                    "deployment_id": deployment_id,
-                    "query": query or None,
-                    "name": name or None,
-                },
+                _LIST_TAGS, {"query": query or None, "name": name or None}
             ).mappings()
             return TagList(tags=tuple(_tag(row=row) for row in rows))
 
-    def create_tag(self, *, deployment_id: UUID, request: TagCreate) -> Tag:
+    def create_tag(self, *, request: TagCreate) -> Tag:
         """Register one tag; a name already registered in any case is ``conflict``."""
         with self._engine.begin() as connection:
-            _lock_registry(connection=connection, deployment_id=deployment_id)
-            registered = connection.execute(
-                _COUNT_TAGS, {"deployment_id": deployment_id}
-            ).scalar_one()
+            connection.execute(_LOCK_REGISTRY)
+            registered = connection.execute(_COUNT_TAGS).scalar_one()
             if registered >= TAGS_PER_DEPLOYMENT_MAX:
                 raise TagLimitError(
                     f"a deployment registers at most {TAGS_PER_DEPLOYMENT_MAX} tags"
@@ -104,7 +95,6 @@ class TagCatalog:
                     connection.execute(
                         _INSERT_TAG,
                         {
-                            "deployment_id": deployment_id,
                             "tag_id": uuid4(),
                             "name": request.name,
                             "description": request.description,
@@ -117,21 +107,18 @@ class TagCatalog:
                 raise TagConflictError(name=request.name) from error
             return _tag(row=row)
 
-    def update_tag(self, *, deployment_id: UUID, tag: str, request: TagUpdate) -> Tag:
+    def update_tag(self, *, tag: str, request: TagUpdate) -> Tag:
         """Rename or re-describe one tag; assignments are unaffected.
 
         The old name stops resolving at once: there are no aliases.
         """
         with self._engine.begin() as connection:
-            tag_id = _resolve_one(
-                connection=connection, deployment_id=deployment_id, tag=tag
-            )
+            tag_id = _resolve_one(connection=connection, tag=tag)
             try:
                 row = (
                     connection.execute(
                         _UPDATE_TAG,
                         {
-                            "deployment_id": deployment_id,
                             "tag_id": tag_id,
                             "name": request.name,
                             "description": request.description,
@@ -144,23 +131,15 @@ class TagCatalog:
                 raise TagConflictError(name=str(request.name)) from error
             return _tag(row=row)
 
-    def delete_tag(self, *, deployment_id: UUID, tag: str) -> Tag:
+    def delete_tag(self, *, tag: str) -> Tag:
         """Remove one tag and every assignment of it, in one write."""
         with self._engine.begin() as connection:
-            tag_id = _resolve_one(
-                connection=connection, deployment_id=deployment_id, tag=tag
-            )
-            row = (
-                connection.execute(
-                    _DELETE_TAG, {"deployment_id": deployment_id, "tag_id": tag_id}
-                )
-                .mappings()
-                .one()
-            )
+            tag_id = _resolve_one(connection=connection, tag=tag)
+            row = connection.execute(_DELETE_TAG, {"tag_id": tag_id}).mappings().one()
             return _tag(row=row)
 
     def update_document_tags(
-        self, *, deployment_id: UUID, doc_id: UUID, request: DocumentTagsUpdate
+        self, *, doc_id: UUID, request: DocumentTagsUpdate
     ) -> DocumentTags:
         """Add and remove, or replace, one live document's tags atomically.
 
@@ -170,21 +149,18 @@ class TagCatalog:
         """
         with self._engine.begin() as connection:
             locked = connection.execute(
-                _LOCK_LIVE_LINEAGE, {"deployment_id": deployment_id, "doc_id": doc_id}
+                _LOCK_LIVE_LINEAGE, {"doc_id": doc_id}
             ).one_or_none()
             if locked is None:
                 raise DocumentNotFoundError(f"document {doc_id} does not exist")
             wanted = request.set if request.set is not None else request.add
             resolved = resolve_tags_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                tags=(*wanted, *request.remove),
+                connection=connection, tags=(*wanted, *request.remove)
             )
             if request.set is not None:
                 connection.execute(
                     _REMOVE_ALL_EXCEPT,
                     {
-                        "deployment_id": deployment_id,
                         "doc_id": doc_id,
                         "tag_ids": [str(resolved[tag]) for tag in request.set],
                     },
@@ -193,14 +169,12 @@ class TagCatalog:
                 connection.execute(
                     _REMOVE,
                     {
-                        "deployment_id": deployment_id,
                         "doc_id": doc_id,
                         "tag_ids": [str(resolved[tag]) for tag in request.remove],
                     },
                 )
             add_document_tags_on(
                 connection=connection,
-                deployment_id=deployment_id,
                 doc_id=doc_id,
                 tag_ids=tuple(resolved[tag] for tag in wanted),
             )
@@ -208,16 +182,13 @@ class TagCatalog:
                 doc_id=doc_id,
                 tags=tuple(
                     connection.execute(
-                        _DOCUMENT_TAG_NAMES,
-                        {"deployment_id": deployment_id, "doc_id": doc_id},
+                        _DOCUMENT_TAG_NAMES, {"doc_id": doc_id}
                     ).scalars()
                 ),
             )
 
 
-def resolve_tags_on(
-    *, connection: Connection, deployment_id: UUID, tags: Sequence[str]
-) -> dict[str, UUID]:
+def resolve_tags_on(*, connection: Connection, tags: Sequence[str]) -> dict[str, UUID]:
     """Map each tag (name or ``tag_id``) to its ``tag_id``, or refuse them all.
 
     Raises ``UnknownTagError`` listing every tag that is not registered, in
@@ -225,17 +196,13 @@ def resolve_tags_on(
     """
     if not tags:
         return {}
-    found = _registered(connection=connection, deployment_id=deployment_id, tags=tags)
+    found = _registered(connection=connection, tags=tags)
     # Hold the resolved rows until the caller commits, so a concurrent
     # delete_tag either commits first (the tag is then unknown here) or waits
     # for this write (and then cascades over the assignment it made).
     locked = set(
         connection.execute(
-            _LOCK_TAGS,
-            {
-                "deployment_id": deployment_id,
-                "tag_ids": [str(tag_id) for tag_id in set(found.values())],
-            },
+            _LOCK_TAGS, {"tag_ids": [str(tag_id) for tag_id in set(found.values())]}
         ).scalars()
     )
     unknown = [
@@ -248,24 +215,18 @@ def resolve_tags_on(
     return found
 
 
-def _registered(
-    *, connection: Connection, deployment_id: UUID, tags: Sequence[str]
-) -> dict[str, UUID]:
+def _registered(*, connection: Connection, tags: Sequence[str]) -> dict[str, UUID]:
     """The registered tags among ``tags`` (names or ids), mapped to their ids."""
     return {
         row["ref"]: row["tag_id"]
         for row in connection.execute(
-            _RESOLVE_TAGS,
-            {"deployment_id": deployment_id, "refs": list(dict.fromkeys(tags))},
+            _RESOLVE_TAGS, {"refs": list(dict.fromkeys(tags))}
         ).mappings()
     }
 
 
 def resolve_filter_tags_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    filters: DocumentSearchFilters | None,
+    *, connection: Connection, filters: DocumentSearchFilters | None
 ) -> DocumentSearchFilters | None:
     """The filter with every tag replaced by its ``tag_id``, or refuse them all.
 
@@ -279,7 +240,7 @@ def resolve_filter_tags_on(
     # A read locks nothing (it may run in a read-only snapshot): a tag deleted
     # concurrently simply matches no document.
     wanted = (*tags.all, *tags.any, *tags.none)
-    found = _registered(connection=connection, deployment_id=deployment_id, tags=wanted)
+    found = _registered(connection=connection, tags=wanted)
     unknown = [tag for tag in dict.fromkeys(wanted) if tag not in found]
     if unknown:
         raise UnknownTagError(tags=unknown)
@@ -297,11 +258,7 @@ def resolve_filter_tags_on(
 
 
 def add_document_tags_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    doc_id: UUID,
-    tag_ids: Sequence[UUID],
+    *, connection: Connection, doc_id: UUID, tag_ids: Sequence[UUID]
 ) -> None:
     """Add registered tags to a lineage the caller has locked; never removes.
 
@@ -313,14 +270,11 @@ def add_document_tags_on(
     connection.execute(
         _ADD,
         {
-            "deployment_id": deployment_id,
             "doc_id": doc_id,
             "tag_ids": [str(tag_id) for tag_id in dict.fromkeys(tag_ids)],
         },
     )
-    carried = connection.execute(
-        _COUNT_DOCUMENT_TAGS, {"deployment_id": deployment_id, "doc_id": doc_id}
-    ).scalar_one()
+    carried = connection.execute(_COUNT_DOCUMENT_TAGS, {"doc_id": doc_id}).scalar_one()
     if carried > TAGS_PER_DOCUMENT_MAX:
         raise TagLimitError(
             f"a document carries at most {TAGS_PER_DOCUMENT_MAX} tags;"
@@ -329,11 +283,7 @@ def add_document_tags_on(
 
 
 def check_document_tags_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    doc_id: UUID,
-    tag_ids: Sequence[UUID],
+    *, connection: Connection, doc_id: UUID, tag_ids: Sequence[UUID]
 ) -> None:
     """Refuse adding ``tag_ids`` when the lineage would pass the per-document limit.
 
@@ -344,11 +294,7 @@ def check_document_tags_on(
         return
     carried = connection.execute(
         _COUNT_DOCUMENT_TAGS_AFTER_ADD,
-        {
-            "deployment_id": deployment_id,
-            "doc_id": doc_id,
-            "tag_ids": [str(tag_id) for tag_id in tag_ids],
-        },
+        {"doc_id": doc_id, "tag_ids": [str(tag_id) for tag_id in tag_ids]},
     ).scalar_one()
     if carried > TAGS_PER_DOCUMENT_MAX:
         raise TagLimitError(
@@ -357,7 +303,7 @@ def check_document_tags_on(
         )
 
 
-def _resolve_one(*, connection: Connection, deployment_id: UUID, tag: str) -> UUID:
+def _resolve_one(*, connection: Connection, tag: str) -> UUID:
     """The one addressed tag's id, locked; an unknown tag is a 404-shaped refusal.
 
     A reference that parses as a UUID addresses a ``tag_id`` only, never a
@@ -372,16 +318,11 @@ def _resolve_one(*, connection: Connection, deployment_id: UUID, tag: str) -> UU
     # first and upgrading would let two concurrent mutations deadlock.
     locked = connection.execute(
         _LOCK_TAG_BY_ID if tag_id is not None else _LOCK_TAG_BY_NAME,
-        {"deployment_id": deployment_id, "tag_id": tag_id, "name": tag},
+        {"tag_id": tag_id, "name": tag},
     ).scalar_one_or_none()
     if locked is None:
         raise UnknownTagError(tags=(tag,), status_code=404)
     return locked
-
-
-def _lock_registry(*, connection: Connection, deployment_id: UUID) -> None:
-    """Serialize registrations of one deployment so the tag limit holds."""
-    connection.execute(_LOCK_REGISTRY, {"key": f"rememberstack:tags:{deployment_id}"})
 
 
 def _tag(*, row: RowMapping) -> Tag:
@@ -400,8 +341,7 @@ _LIST_TAGS = text(
     f"""
     SELECT {_TAG_COLUMNS}
     FROM tags
-    WHERE deployment_id = :deployment_id
-      AND (
+    WHERE (
         CAST(:query AS text) IS NULL
         OR strpos(lower(name), lower(CAST(:query AS text))) > 0
         OR strpos(lower(description), lower(CAST(:query AS text))) > 0
@@ -414,14 +354,17 @@ _LIST_TAGS = text(
     """  # noqa: S608 -- interpolated fragment is a module constant
 )
 
-_LOCK_REGISTRY = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+# Serializes tag registrations so the tag limit holds.
+_LOCK_REGISTRY = text(
+    "SELECT pg_advisory_xact_lock(hashtextextended('rememberstack:tags', 0))"
+)
 
-_COUNT_TAGS = text("SELECT count(*) FROM tags WHERE deployment_id = :deployment_id")
+_COUNT_TAGS = text("SELECT count(*) FROM tags")
 
 _INSERT_TAG = text(
     f"""
-    INSERT INTO tags (deployment_id, tag_id, name, description)
-    VALUES (:deployment_id, :tag_id, :name, :description)
+    INSERT INTO tags (tag_id, name, description)
+    VALUES (:tag_id, :name, :description)
     RETURNING {_TAG_COLUMNS}
     """  # noqa: S608 -- interpolated fragment is a module constant
 )
@@ -432,7 +375,7 @@ _UPDATE_TAG = text(
     SET name = coalesce(CAST(:name AS text), name),
         description = coalesce(CAST(:description AS text), description),
         updated_at = now()
-    WHERE deployment_id = :deployment_id AND tag_id = :tag_id
+    WHERE tag_id = :tag_id
     RETURNING {_TAG_COLUMNS}
     """  # noqa: S608 -- interpolated fragment is a module constant
 )
@@ -440,7 +383,7 @@ _UPDATE_TAG = text(
 _DELETE_TAG = text(
     f"""
     DELETE FROM tags
-    WHERE deployment_id = :deployment_id AND tag_id = :tag_id
+    WHERE tag_id = :tag_id
     RETURNING {_TAG_COLUMNS}
     """  # noqa: S608 -- interpolated fragment is a module constant
 )
@@ -452,11 +395,8 @@ _RESOLVE_TAGS = text(
     SELECT DISTINCT ON (ref.value) ref.value AS ref, tag.tag_id
     FROM unnest(CAST(:refs AS text[])) AS ref(value)
     JOIN tags AS tag
-      ON tag.deployment_id = :deployment_id
-     AND (
-       tag.tag_id::text = lower(ref.value)
-       OR lower(tag.name) = lower(normalize(ref.value, NFC))
-     )
+      ON tag.tag_id::text = lower(ref.value)
+      OR lower(tag.name) = lower(normalize(ref.value, NFC))
     ORDER BY ref.value, (tag.tag_id::text = lower(ref.value)) DESC
     """
 )
@@ -464,8 +404,7 @@ _RESOLVE_TAGS = text(
 _LOCK_TAGS = text(
     """
     SELECT tag_id FROM tags
-    WHERE deployment_id = :deployment_id
-      AND tag_id = ANY(CAST(:tag_ids AS uuid[]))
+    WHERE tag_id = ANY(CAST(:tag_ids AS uuid[]))
     FOR SHARE
     """
 )
@@ -473,7 +412,7 @@ _LOCK_TAGS = text(
 _LOCK_TAG_BY_ID = text(
     """
     SELECT tag_id FROM tags
-    WHERE deployment_id = :deployment_id AND tag_id = :tag_id
+    WHERE tag_id = :tag_id
     FOR UPDATE
     """
 )
@@ -481,8 +420,7 @@ _LOCK_TAG_BY_ID = text(
 _LOCK_TAG_BY_NAME = text(
     """
     SELECT tag_id FROM tags
-    WHERE deployment_id = :deployment_id
-      AND lower(name) = lower(normalize(CAST(:name AS text), NFC))
+    WHERE lower(name) = lower(normalize(CAST(:name AS text), NFC))
     FOR UPDATE
     """
 )
@@ -490,25 +428,24 @@ _LOCK_TAG_BY_NAME = text(
 _LOCK_LIVE_LINEAGE = text(
     """
     SELECT doc_id FROM documents
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
-      AND deleted_at IS NULL
+    WHERE doc_id = :doc_id AND deleted_at IS NULL
     FOR UPDATE
     """
 )
 
 _ADD = text(
     """
-    INSERT INTO document_tags (deployment_id, doc_id, tag_id)
-    SELECT :deployment_id, :doc_id, tag_id
+    INSERT INTO document_tags (doc_id, tag_id)
+    SELECT :doc_id, tag_id
     FROM unnest(CAST(:tag_ids AS uuid[])) AS tag_id
-    ON CONFLICT (deployment_id, doc_id, tag_id) DO NOTHING
+    ON CONFLICT (doc_id, tag_id) DO NOTHING
     """
 )
 
 _REMOVE = text(
     """
     DELETE FROM document_tags
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
       AND tag_id = ANY(CAST(:tag_ids AS uuid[]))
     """
 )
@@ -516,7 +453,7 @@ _REMOVE = text(
 _REMOVE_ALL_EXCEPT = text(
     """
     DELETE FROM document_tags
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
       AND NOT (tag_id = ANY(CAST(:tag_ids AS uuid[])))
     """
 )
@@ -524,7 +461,7 @@ _REMOVE_ALL_EXCEPT = text(
 _COUNT_DOCUMENT_TAGS = text(
     """
     SELECT count(*) FROM document_tags
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
     """
 )
 
@@ -532,7 +469,7 @@ _COUNT_DOCUMENT_TAGS_AFTER_ADD = text(
     """
     SELECT count(*) FROM (
       SELECT tag_id FROM document_tags
-      WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+      WHERE doc_id = :doc_id
       UNION
       SELECT unnest(CAST(:tag_ids AS uuid[]))
     ) AS carried
@@ -544,10 +481,8 @@ _DOCUMENT_TAG_NAMES = text(
     SELECT tag.name
     FROM document_tags AS assignment
     JOIN tags AS tag
-      ON tag.deployment_id = assignment.deployment_id
-     AND tag.tag_id = assignment.tag_id
-    WHERE assignment.deployment_id = :deployment_id
-      AND assignment.doc_id = :doc_id
+      ON tag.tag_id = assignment.tag_id
+    WHERE assignment.doc_id = :doc_id
     ORDER BY lower(tag.name), tag.tag_id
     """
 )

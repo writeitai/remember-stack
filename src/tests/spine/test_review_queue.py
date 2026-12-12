@@ -88,18 +88,17 @@ def database_engine() -> Iterator[Engine]:
 def bootstrapped_deployment(database_engine: Engine) -> None:
     """A fresh deployment per proof."""
     with database_engine.begin() as connection:
-        for table in (
-            "review_queue",
-            "merge_events",
-            "testimony_currency_events",
-            "relation_adjudications",
-            "relation_evidence",
-            "relations",
-            "claims",
-            "aliases",
-        ):
-            connection.execute(statement=text(f"TRUNCATE TABLE {table} CASCADE"))
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+                " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+                " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+                " WHERE d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalar_one()
+        connection.execute(statement=text(f"TRUNCATE TABLE {tables} CASCADE"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -119,11 +118,11 @@ def _entity(*, engine: Engine, name: str) -> UUID:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
+                "INSERT INTO entities (entity_id,"
                 " canonical_name, normalized_name)"
-                " VALUES (:e, :d, :n, lower(:n))"
+                " VALUES (:e, :n, lower(:n))"
             ),
-            {"e": entity_id, "d": _DEPLOYMENT_ID, "n": name},
+            {"e": entity_id, "n": name},
         )
     return entity_id
 
@@ -136,26 +135,26 @@ def _withdrawn_fact(*, engine: Engine) -> tuple[UUID, UUID]:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version, is_current_testimony)"
-                " VALUES (:c, :d, :doc, :ch, 'Alice works at Acme', 'works at',"
+                " VALUES (:c, :doc, :ch, 'Alice works at Acme', 'works at',"
                 " 0, 8, true, true, 'old-gen', false)"
             ),
-            {"c": claim_id, "d": _DEPLOYMENT_ID, "doc": uuid4(), "ch": uuid4()},
+            {"c": claim_id, "doc": uuid4(), "ch": uuid4()},
         )
     relation = uuid4()
     with engine.begin() as connection:
         connection.execute(
-            text("""INSERT INTO relations(relation_id,deployment_id,subject_entity_id,
-            predicate,object_entity_id,normalizer_version) VALUES(:id,:dep,:subject,'works_for',:object,'test')"""),
-            {"id": relation, "dep": _DEPLOYMENT_ID, "subject": alice, "object": acme},
+            text("""INSERT INTO relations(relation_id,subject_entity_id,
+            predicate,object_entity_id,normalizer_version) VALUES(:id,:subject,'works_for',:object,'test')"""),
+            {"id": relation, "subject": alice, "object": acme},
         )
         connection.execute(
-            text("""INSERT INTO relation_evidence(deployment_id,relation_id,claim_id,doc_id,
-            stance,normalizer_version) SELECT :dep,:id,claim_id,doc_id,'supports','test'
+            text("""INSERT INTO relation_evidence(relation_id,claim_id,doc_id,
+            stance,normalizer_version) SELECT :id,claim_id,doc_id,'supports','test'
             FROM claims WHERE claim_id=:claim"""),
-            {"dep": _DEPLOYMENT_ID, "id": relation, "claim": claim_id},
+            {"id": relation, "claim": claim_id},
         )
     return relation, claim_id
 
@@ -163,52 +162,34 @@ def _withdrawn_fact(*, engine: Engine) -> tuple[UUID, UUID]:
 def test_open_withdrawn_guards_use_the_complete_fact_identity(
     database_engine: Engine,
 ) -> None:
-    """A relation flag cannot suppress a same-UUID observation or another tenant."""
+    """A relation flag cannot suppress a same-UUID observation."""
     relation_id, claim_id = _withdrawn_fact(engine=database_engine)
     subject_id = _entity(engine=database_engine, name="Observed subject")
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, obs_label, normalizer_version)"
-                " VALUES (:fact_id, :deployment_id, :subject_id,"
+                " VALUES (:fact_id, :subject_id,"
                 " 'Observed state', 'Observed state', 'test')"
             ),
-            {
-                "fact_id": relation_id,
-                "deployment_id": _DEPLOYMENT_ID,
-                "subject_id": subject_id,
-            },
+            {"fact_id": relation_id, "subject_id": subject_id},
         )
     queue = _queue(engine=database_engine)
     queue.flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
-        fact_kind="relation",
-        fact_id=relation_id,
-        claim_id=claim_id,
-        diff={},
+        fact_kind="relation", fact_id=relation_id, claim_id=claim_id, diff={}
     )
 
-    assert queue.has_open_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID, fact_kind="relation", fact_id=relation_id
-    )
+    assert queue.has_open_support_withdrawn(fact_kind="relation", fact_id=relation_id)
     assert not queue.has_open_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID, fact_kind="observation", fact_id=relation_id
-    )
-    assert not queue.has_open_support_withdrawn(
-        deployment_id=uuid4(), fact_kind="relation", fact_id=relation_id
+        fact_kind="observation", fact_id=relation_id
     )
 
     lifecycle = LifecycleCatalog(engine=database_engine)
-    assert (
-        lifecycle.open_zero_support_relations(
-            deployment_id=_DEPLOYMENT_ID, relation_ids=(relation_id,)
-        )
-        == ()
+    assert lifecycle.open_zero_support_relations(relation_ids=(relation_id,)) == ()
+    assert lifecycle.open_zero_support_observations(observation_ids=(relation_id,)) == (
+        relation_id,
     )
-    assert lifecycle.open_zero_support_observations(
-        deployment_id=_DEPLOYMENT_ID, observation_ids=(relation_id,)
-    ) == (relation_id,)
 
 
 def test_the_review_queue_has_no_identity_path() -> None:
@@ -226,7 +207,6 @@ def test_restore_support_writes_the_currency_event_and_recounts(
     profile_refresher = RecordingProfileRefresher()
     queue = ReviewQueue(engine=database_engine, profile_refresher=profile_refresher)
     review_id = queue.flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
         fact_kind="relation",
         fact_id=relation,
         claim_id=claim_id,
@@ -271,11 +251,7 @@ def test_committed_support_verdict_reports_failure_and_repairs_on_retry(
     """Support-triage retries repair projection without duplicating the verdict."""
     relation, claim_id = _withdrawn_fact(engine=database_engine)
     review_id = _queue(engine=database_engine).flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
-        fact_kind="relation",
-        fact_id=relation,
-        claim_id=claim_id,
-        diff={},
+        fact_kind="relation", fact_id=relation, claim_id=claim_id, diff={}
     )
     failing = ReviewQueue(
         engine=database_engine, profile_refresher=_FailingProfileRefresher()
@@ -318,11 +294,7 @@ def test_invalidate_fact_retires_it_with_a_recorded_adjudication(
     profile_refresher = RecordingProfileRefresher()
     queue = ReviewQueue(engine=database_engine, profile_refresher=profile_refresher)
     review_id = queue.flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
-        fact_kind="relation",
-        fact_id=relation,
-        claim_id=claim_id,
-        diff={},
+        fact_kind="relation", fact_id=relation, claim_id=claim_id, diff={}
     )
     queue.decide_support_withdrawn(
         deployment_id=_DEPLOYMENT_ID,
@@ -369,11 +341,7 @@ def test_terminal_review_verdicts_rebuild_then_clear_published_profiles(
     )
     queue = ReviewQueue(engine=database_engine, profile_refresher=refresher)
     restore_id = queue.flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
-        fact_kind="relation",
-        fact_id=relation,
-        claim_id=claim_id,
-        diff={},
+        fact_kind="relation", fact_id=relation, claim_id=claim_id, diff={}
     )
 
     queue.decide_support_withdrawn(
@@ -386,21 +354,13 @@ def test_terminal_review_verdicts_rebuild_then_clear_published_profiles(
     with database_engine.connect() as connection:
         restored = tuple(
             connection.execute(
-                text(
-                    "SELECT profile_summary FROM entities"
-                    " WHERE deployment_id = :deployment ORDER BY canonical_name"
-                ),
-                {"deployment": _DEPLOYMENT_ID},
+                text("SELECT profile_summary FROM entities ORDER BY canonical_name")
             ).scalars()
         )
     assert restored == ("Alice works for Acme",) * 2
 
     invalidate_id = queue.flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
-        fact_kind="relation",
-        fact_id=relation,
-        claim_id=claim_id,
-        diff={},
+        fact_kind="relation", fact_id=relation, claim_id=claim_id, diff={}
     )
     queue.decide_support_withdrawn(
         deployment_id=_DEPLOYMENT_ID,
@@ -412,11 +372,10 @@ def test_terminal_review_verdicts_rebuild_then_clear_published_profiles(
     with database_engine.connect() as connection:
         remaining = connection.execute(
             text(
-                "SELECT count(*) FROM entities WHERE deployment_id = :deployment"
-                " AND num_nonnulls(profile_summary, embedding, embedding_model,"
+                "SELECT count(*) FROM entities WHERE"
+                " num_nonnulls(profile_summary, embedding, embedding_model,"
                 " embedding_input_policy_version, embedding_text_hash) > 0"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+            )
         ).scalar_one()
     assert remaining == 0
 
@@ -426,11 +385,7 @@ def test_uncertain_leaves_the_marker_standing(database_engine: Engine) -> None:
     relation, claim_id = _withdrawn_fact(engine=database_engine)
     queue = _queue(engine=database_engine)
     review_id = queue.flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
-        fact_kind="relation",
-        fact_id=relation,
-        claim_id=claim_id,
-        diff={},
+        fact_kind="relation", fact_id=relation, claim_id=claim_id, diff={}
     )
     queue.decide_support_withdrawn(
         deployment_id=_DEPLOYMENT_ID,
@@ -438,7 +393,7 @@ def test_uncertain_leaves_the_marker_standing(database_engine: Engine) -> None:
         verdict="uncertain",
         reviewer="jiri",
     )
-    still_open = queue.pending(deployment_id=_DEPLOYMENT_ID)
+    still_open = queue.pending()
     assert [item.review_id for item in still_open] == [review_id]
     # and a later terminal verdict still lands:
     queue.decide_support_withdrawn(
@@ -447,7 +402,7 @@ def test_uncertain_leaves_the_marker_standing(database_engine: Engine) -> None:
         verdict="invalidate_fact",
         reviewer="ada",
     )
-    assert queue.pending(deployment_id=_DEPLOYMENT_ID) == ()
+    assert queue.pending() == ()
     # the deferral's provenance SURVIVES the terminal verdict (append-only):
     with database_engine.connect() as connection:
         history = connection.execute(
@@ -462,14 +417,13 @@ def test_uncertain_leaves_the_marker_standing(database_engine: Engine) -> None:
 
 
 def test_foreign_ids_are_refused_at_flag_and_decide(database_engine: Engine) -> None:
-    """Codex review / D50: a candidate carrying ids from another deployment
-    writes nothing — bound-checked at flag time."""
+    """Codex review / D50: a candidate carrying ids that are not this
+    database's rows writes nothing — bound-checked at flag time."""
     queue = _queue(engine=database_engine)
     with pytest.raises(ReviewDecisionError):
         queue.flag_support_withdrawn(
-            deployment_id=_DEPLOYMENT_ID,
             fact_kind="relation",
-            fact_id=uuid4(),  # not a relation of this deployment
+            fact_id=uuid4(),  # not a relation in this database
             claim_id=uuid4(),
             diff={},
         )
@@ -481,11 +435,7 @@ def test_restore_retry_emits_no_second_currency_event(database_engine: Engine) -
     relation, claim_id = _withdrawn_fact(engine=database_engine)
     queue = _queue(engine=database_engine)
     review_id = queue.flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
-        fact_kind="relation",
-        fact_id=relation,
-        claim_id=claim_id,
-        diff={},
+        fact_kind="relation", fact_id=relation, claim_id=claim_id, diff={}
     )
     for _ in range(2):  # the second call is the lost-response retry
         queue.decide_support_withdrawn(

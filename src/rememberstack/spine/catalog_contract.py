@@ -206,6 +206,7 @@ EXPECTED_TABLES: Final = (
     "testimony_currency_events",
 )
 EXPECTED_INDEXES: Final = (
+    "deployments_one_row",
     "ix_adjud_live",
     "ix_adjud_relation",
     "ix_aliases_entity",
@@ -411,12 +412,12 @@ EMPTY_AT_HEAD: Final = ("deployments", "entity_types", "predicates")
 # pg_constraint. The catalog contract pins them with the other structural
 # constraint kinds instead of pretending the database still exposes PG16's shape.
 EXPECTED_CONSTRAINT_COUNTS: Final = {
-    "c": 136,
-    "f": 163,
-    "n": 714,
+    "c": 141,
+    "f": 101,
+    "n": 628,
     "p": 97,
     "t": 7,
-    "u": 40,
+    "u": 26,
 }
 DECISION_OBJECTS: Final = {
     "D1": ("pipeline_component_versions",),
@@ -438,6 +439,7 @@ DECISION_OBJECTS: Final = {
     "D67": ("processing_state", "cost_ledger", "ix_procstate_due"),
     "D145": ("processing_state", "ix_procstate_running_lease"),
     "D68": ("deployments", "ix_entities_name_trgm"),
+    "D182": ("deployments", "deployments_one_row"),
     "D69": ("relations", "v_memory_entity_survivor"),
     "D159": ("forgets", "ix_forgets_content"),
     "D162": ("chunks", "ix_chunks_split_version"),
@@ -580,18 +582,18 @@ def verify_schema(connection: Connection) -> CatalogInventory:
         SELECT coalesce((SELECT idx.indisvalid AND idx.indisready AND idx.indislive
           AND idx.indrelid='public.documents'::regclass
           AND pg_get_indexdef(idx.indexrelid)=
-            'CREATE INDEX ix_documents_entity ON public.documents USING btree (document_entity_id, deployment_id, ((doc_id)::text) COLLATE "C") WHERE (document_entity_id IS NOT NULL)'
+            'CREATE INDEX ix_documents_entity ON public.documents USING btree (document_entity_id, ((doc_id)::text) COLLATE "C") WHERE (document_entity_id IS NOT NULL)'
           AND ARRAY(SELECT ns.nspname||'.'||opclass.opcname
               FROM unnest(idx.indclass::oid[]) WITH ORDINALITY key(class_oid,n)
               JOIN pg_opclass opclass ON opclass.oid=key.class_oid
               JOIN pg_namespace ns ON ns.oid=opclass.opcnamespace ORDER BY key.n)
-            = ARRAY['pg_catalog.uuid_ops','pg_catalog.uuid_ops','pg_catalog.text_ops']
+            = ARRAY['pg_catalog.uuid_ops','pg_catalog.text_ops']
           AND ARRAY(SELECT CASE WHEN key.collation_oid=0 THEN ''
               ELSE ns.nspname||'.'||coll.collname END
               FROM unnest(idx.indcollation::oid[]) WITH ORDINALITY key(collation_oid,n)
               LEFT JOIN pg_collation coll ON coll.oid=key.collation_oid
               LEFT JOIN pg_namespace ns ON ns.oid=coll.collnamespace ORDER BY key.n)
-            = ARRAY['','','pg_catalog.C']
+            = ARRAY['','pg_catalog.C']
           FROM pg_index idx WHERE idx.indexrelid=to_regclass('public.ix_documents_entity')),false)
           AND to_regclass('public.ix_documents_entity_d153') IS NULL
     """)
@@ -629,8 +631,7 @@ def verify_schema(connection: Connection) -> CatalogInventory:
                 "SELECT count(*) FROM chunk_search AS search "
                 "WHERE NOT EXISTS ("
                 "SELECT 1 FROM chunks AS authority "
-                "WHERE authority.deployment_id = search.deployment_id "
-                "AND authority.chunk_id = search.chunk_id)"
+                "WHERE authority.chunk_id = search.chunk_id)"
             )
         ).scalar_one()
     )
@@ -756,13 +757,13 @@ def verify_schema(connection: Connection) -> CatalogInventory:
         )
     )
     required_constraint_fragments = (
-        "unique (deployment_id, claim_id, normalizer_version, output_kind, output_ordinal, adjudicator_version)",
+        "unique (claim_id, normalizer_version, output_kind, output_ordinal, adjudicator_version)",
         "num_nonnulls(claim_lineage_id, relation_id, doc_id) = 1",
         "(claim_lineage_id is null) = (claim_chunk_content_hash is null)",
         "num_nonnulls(artifact_id, subscription_id) = 1",
         "anchor_ok and window_membership_ok",
-        "unique (deployment_id, processing_id, attempt, call_key)",
-        "unique (deployment_id, target_kind, target_id, stage, component_version)",
+        "unique (processing_id, attempt, call_key)",
+        "unique (target_kind, target_id, stage, component_version)",
     )
     for fragment in required_constraint_fragments:
         if fragment not in constraint_definitions:

@@ -11,6 +11,7 @@ from sqlalchemy.engine import Engine
 from rememberstack.model.fact_application import AssertionKind
 from tests.fact_application_support import WriterCase
 from tests.spine.test_fact_application_writer import database_engine as database_engine
+from tests.spine.test_fact_application_writer import migrated_engine as migrated_engine
 
 
 @pytest.mark.parametrize("kind", ["relation", "observation"])

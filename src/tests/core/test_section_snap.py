@@ -298,7 +298,6 @@ def test_the_catalog_refuses_a_disconnected_tree() -> None:
             max_sibling_fanout=None,
         )
         SectionTreeRecord(
-            deployment_id=uuid4(),
             doc_id=uuid4(),
             version_id=uuid4(),
             representation_id=uuid4(),

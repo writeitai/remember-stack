@@ -95,10 +95,7 @@ class BindingDecision:
 
 
 def binding_rows(
-    *,
-    deployment_id: UUID,
-    decisions: Iterable[BindingDecision],
-    aliases: Mapping[UUID, tuple[str, ...]],
+    *, decisions: Iterable[BindingDecision], aliases: Mapping[UUID, tuple[str, ...]]
 ) -> list[dict[str, object]]:
     """Derive each decision's rows (oldest first) by the §3.1.2 derivation table.
 
@@ -113,7 +110,6 @@ def binding_rows(
         contract, lemmas, anchored = _derive(decision=decision, aliases=aliases)
         rows.extend(
             {
-                "deployment_id": deployment_id,
                 "doc_id": decision.doc_id,
                 "canonical_lemma": lemma,
                 "entity_id": decision.entity_id,
@@ -180,7 +176,7 @@ def _document_coordinate(
 
 
 def canonical_alias_lemmas(
-    *, connection: Connection, deployment_id: UUID, decisions: Iterable[BindingDecision]
+    *, connection: Connection, decisions: Iterable[BindingDecision]
 ) -> dict[UUID, tuple[str, ...]]:
     """Canonical alias lemmas of the entities of coordinate-less decisions."""
     entity_ids = tuple(
@@ -194,16 +190,13 @@ def canonical_alias_lemmas(
         return {}
     lemmas: dict[UUID, list[str]] = {entity_id: [] for entity_id in entity_ids}
     for row in connection.execute(
-        _CANONICAL_ALIASES,
-        {"deployment_id": deployment_id, "entity_ids": list(entity_ids)},
+        _CANONICAL_ALIASES, {"entity_ids": list(entity_ids)}
     ).mappings():
         lemmas[row["entity_id"]].append(str(row["normalized_lemma"]))
     return {entity_id: tuple(values) for entity_id, values in lemmas.items()}
 
 
-def rebuild_document_bindings_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID
-) -> None:
+def rebuild_document_bindings_on(*, connection: Connection, doc_id: UUID) -> None:
     """Replace one document's rows from its live-carried decisions (§3.1.2).
 
     Takes the lineage lock (the ``documents`` row ``FOR UPDATE``; a caller
@@ -214,22 +207,16 @@ def rebuild_document_bindings_on(
     deleted lineage, or one whose testimony is all withdrawn, ends with none.
     """
     connection.execute(_LOCK_LINEAGE, {"doc_id": doc_id})
-    connection.execute(
-        _CLEAR_DOCUMENT_BINDINGS, {"deployment_id": deployment_id, "doc_id": doc_id}
-    )
+    connection.execute(_CLEAR_DOCUMENT_BINDINGS, {"doc_id": doc_id})
     decisions = tuple(
         BindingDecision.from_row(row)
         for row in connection.execute(
-            _SELECT_LIVE_DOCUMENT_DECISIONS,
-            {"deployment_id": deployment_id, "doc_id": doc_id},
+            _SELECT_LIVE_DOCUMENT_DECISIONS, {"doc_id": doc_id}
         ).mappings()
     )
     rows = binding_rows(
-        deployment_id=deployment_id,
         decisions=decisions,
-        aliases=canonical_alias_lemmas(
-            connection=connection, deployment_id=deployment_id, decisions=decisions
-        ),
+        aliases=canonical_alias_lemmas(connection=connection, decisions=decisions),
     )
     if rows:
         connection.execute(_UPSERT_BINDING, rows)
@@ -242,7 +229,7 @@ class DocumentBindingRebuilder:
         """Bind the idempotent setup repair to one deployment database."""
         self._engine = engine
 
-    def rebuild_if_needed(self, *, deployment_id: UUID) -> bool:
+    def rebuild_if_needed(self) -> bool:
         """Run the explicit pass (v1) or the full repair (NULL), then enable v2.
 
         Returns true only when work was necessary. New deployments already
@@ -252,21 +239,17 @@ class DocumentBindingRebuilder:
         crash the next setup simply runs them again.
         """
         with self._engine.begin() as connection:
-            generation = connection.execute(
-                _LOCK_GENERATION, {"deployment_id": deployment_id}
-            ).scalar_one()
+            generation = connection.execute(_LOCK_GENERATION).scalar_one()
             if generation == DOCUMENT_BINDING_GENERATION:
                 return False
             if generation != DOCUMENT_BINDING_V1:
-                connection.execute(
-                    _DISABLE_GENERATION, {"deployment_id": deployment_id}
-                )
+                connection.execute(_DISABLE_GENERATION)
         if generation == DOCUMENT_BINDING_V1:
-            self._explicit_pass(deployment_id=deployment_id)
-            verified = self._verify_explicit(deployment_id=deployment_id)
+            self._explicit_pass()
+            verified = self._verify_explicit()
         else:
-            self._full_repair(deployment_id=deployment_id)
-            verified = self._verify_complete(deployment_id=deployment_id)
+            self._full_repair()
+            verified = self._verify_complete()
         if not verified:
             raise DocumentBindingRebuildError(
                 "document binding rebuild could not represent every live document "
@@ -274,22 +257,18 @@ class DocumentBindingRebuilder:
             )
         with self._engine.begin() as connection:
             connection.execute(
-                _ENABLE_GENERATION,
-                {
-                    "deployment_id": deployment_id,
-                    "generation": DOCUMENT_BINDING_GENERATION,
-                },
+                _ENABLE_GENERATION, {"generation": DOCUMENT_BINDING_GENERATION}
             )
         return True
 
-    def _explicit_pass(self, *, deployment_id: UUID) -> None:
+    def _explicit_pass(self) -> None:
         """Raise every live explicit decision's rows to ``explicit`` (§3.1.2 step 2).
 
         Pages explicit decisions through ``ix_resdec_explicit``. Each
         document's rows are written under its lineage lock after re-checking
         live carriage, by the shared upsert, never a bare update.
         """
-        for page in self._explicit_pages(deployment_id=deployment_id):
+        for page in self._explicit_pages():
             by_doc: dict[UUID, list[BindingDecision]] = {}
             for decision in page:
                 by_doc.setdefault(decision.doc_id, []).append(decision)
@@ -301,7 +280,6 @@ class DocumentBindingRebuilder:
                         for row in connection.execute(
                             _RECHECK_EXPLICIT,
                             {
-                                "deployment_id": deployment_id,
                                 "doc_id": doc_id,
                                 "decision_ids": [d.decision_id for d in decisions],
                                 "decided_ats": [d.decided_at for d in decisions],
@@ -309,27 +287,19 @@ class DocumentBindingRebuilder:
                         ).mappings()
                     )
                     rows = binding_rows(
-                        deployment_id=deployment_id,
                         decisions=live,
                         aliases=canonical_alias_lemmas(
-                            connection=connection,
-                            deployment_id=deployment_id,
-                            decisions=live,
+                            connection=connection, decisions=live
                         ),
                     )
                     if rows:
                         connection.execute(_UPSERT_BINDING, rows)
 
-    def _verify_explicit(self, *, deployment_id: UUID) -> bool:
+    def _verify_explicit(self) -> bool:
         """Every live explicit decision has ``explicit`` rows with no v1 anchor."""
-        return all(
-            self._rows_cover(deployment_id=deployment_id, decisions=page)
-            for page in self._explicit_pages(deployment_id=deployment_id)
-        )
+        return all(self._rows_cover(decisions=page) for page in self._explicit_pages())
 
-    def _rows_cover(
-        self, *, deployment_id: UUID, decisions: Sequence[BindingDecision]
-    ) -> bool:
+    def _rows_cover(self, *, decisions: Sequence[BindingDecision]) -> bool:
         """Each row the decisions derive exists at its contract or above.
 
         Keys are the derived ones, alias-expanded for coordinate-less
@@ -341,12 +311,9 @@ class DocumentBindingRebuilder:
         """
         with self._engine.connect() as connection:
             expected = binding_rows(
-                deployment_id=deployment_id,
                 decisions=decisions,
                 aliases=canonical_alias_lemmas(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    decisions=decisions,
+                    connection=connection, decisions=decisions
                 ),
             )
             if not expected:
@@ -354,7 +321,6 @@ class DocumentBindingRebuilder:
             stored = connection.execute(
                 _EXPECTED_ROWS,
                 {
-                    "deployment_id": deployment_id,
                     "doc_ids": [row["doc_id"] for row in expected],
                     "lemmas": [row["canonical_lemma"] for row in expected],
                     "entity_ids": [row["entity_id"] for row in expected],
@@ -369,9 +335,7 @@ class DocumentBindingRebuilder:
                 for row, found in zip(expected, stored, strict=True)
             )
 
-    def _explicit_pages(
-        self, *, deployment_id: UUID
-    ) -> Iterable[list[BindingDecision]]:
+    def _explicit_pages(self) -> Iterable[list[BindingDecision]]:
         """Keyset pages of live-carried explicit decisions, oldest first."""
         cursor_decided_at: datetime | None = None
         cursor_decision_id: UUID | None = None
@@ -382,7 +346,6 @@ class DocumentBindingRebuilder:
                     for row in connection.execute(
                         _EXPLICIT_PAGE,
                         {
-                            "deployment_id": deployment_id,
                             "cursor_decided_at": cursor_decided_at,
                             "cursor_decision_id": cursor_decision_id,
                             "limit": DOCUMENT_BINDING_REBUILD_PAGE_SIZE,
@@ -395,7 +358,7 @@ class DocumentBindingRebuilder:
             cursor_decided_at = page[-1].decided_at
             cursor_decision_id = page[-1].decision_id
 
-    def _full_repair(self, *, deployment_id: UUID) -> None:
+    def _full_repair(self) -> None:
         """Replace every document's rows with the live-lineage rebuild (§3.1.2 step 3).
 
         Every document is visited, archived and deleted ones included, so a
@@ -408,25 +371,17 @@ class DocumentBindingRebuilder:
                 doc_ids = tuple(
                     connection.execute(
                         _DOCUMENT_PAGE,
-                        {
-                            "deployment_id": deployment_id,
-                            "after": cursor,
-                            "limit": DOCUMENT_BINDING_REBUILD_PAGE_SIZE,
-                        },
+                        {"after": cursor, "limit": DOCUMENT_BINDING_REBUILD_PAGE_SIZE},
                     ).scalars()
                 )
             if not doc_ids:
                 return
             for doc_id in doc_ids:
                 with self._engine.begin() as connection:
-                    rebuild_document_bindings_on(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        doc_id=doc_id,
-                    )
+                    rebuild_document_bindings_on(connection=connection, doc_id=doc_id)
             cursor = doc_ids[-1]
 
-    def _verify_complete(self, *, deployment_id: UUID) -> bool:
+    def _verify_complete(self) -> bool:
         """Every live-carried decision's derived rows exist (``_rows_cover``)."""
         cursor_decided_at: datetime | None = None
         cursor_decision_id: UUID | None = None
@@ -436,7 +391,6 @@ class DocumentBindingRebuilder:
                     connection.execute(
                         _VERIFICATION_PAGE,
                         {
-                            "deployment_id": deployment_id,
                             "cursor_decided_at": cursor_decided_at,
                             "cursor_decision_id": cursor_decision_id,
                             "limit": DOCUMENT_BINDING_REBUILD_PAGE_SIZE,
@@ -446,7 +400,7 @@ class DocumentBindingRebuilder:
             if not rows:
                 return True
             page = [BindingDecision.from_row(row) for row in rows]
-            if not self._rows_cover(deployment_id=deployment_id, decisions=page):
+            if not self._rows_cover(decisions=page):
                 return False
             cursor_decided_at = page[-1].decided_at
             cursor_decision_id = page[-1].decision_id
@@ -460,19 +414,14 @@ _DECISION_COLUMNS = """
 """
 
 _LIVE_DECISION_JOINS = """
-    JOIN mentions mention
-      ON mention.deployment_id = decision.deployment_id
-     AND mention.mention_id = decision.mention_id
-    JOIN claims cl
-      ON cl.deployment_id = mention.deployment_id
-     AND cl.claim_id = mention.claim_id
+    JOIN mentions mention ON mention.mention_id = decision.mention_id
+    JOIN claims cl ON cl.claim_id = mention.claim_id
 """
 
 _LOCK_GENERATION = text(
     """
     SELECT document_binding_generation
     FROM deployments
-    WHERE deployment_id = :deployment_id
     FOR UPDATE
     """
 )
@@ -480,7 +429,6 @@ _LOCK_GENERATION = text(
 _DISABLE_GENERATION = text(
     """
     UPDATE deployments SET document_binding_generation = NULL
-    WHERE deployment_id = :deployment_id
     """
 )
 
@@ -488,7 +436,6 @@ _ENABLE_GENERATION = text(
     """
     UPDATE deployments
     SET document_binding_generation = :generation
-    WHERE deployment_id = :deployment_id
     """
 )
 
@@ -498,7 +445,7 @@ _LOCK_LINEAGE = text("SELECT doc_id FROM documents WHERE doc_id = :doc_id FOR UP
 _CLEAR_DOCUMENT_BINDINGS = text(
     """
     DELETE FROM document_entity_bindings
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
     """
 )
 
@@ -507,8 +454,7 @@ _SELECT_LIVE_DOCUMENT_DECISIONS = text(
     SELECT {_DECISION_COLUMNS}
     FROM resolution_decisions decision
     {_LIVE_DECISION_JOINS}
-    WHERE decision.deployment_id = :deployment_id
-      AND mention.doc_id = :doc_id
+    WHERE mention.doc_id = :doc_id
       AND {LIVE_CARRIAGE_SQL}
     ORDER BY decision.decided_at, decision.decision_id
     """
@@ -518,8 +464,7 @@ _CANONICAL_ALIASES = text(
     """
     SELECT entity_id, normalized_lemma
     FROM aliases
-    WHERE deployment_id = :deployment_id
-      AND entity_id IN :entity_ids
+    WHERE entity_id IN :entity_ids
       AND provenance = 'llm_canonical'
     ORDER BY entity_id, normalized_lemma
     """
@@ -528,7 +473,7 @@ _CANONICAL_ALIASES = text(
 _UPSERT_BINDING = text(
     """
     SELECT upsert_document_entity_binding(
-        :deployment_id, :doc_id, :canonical_lemma, :entity_id, :recorded_contract,
+        :doc_id, :canonical_lemma, :entity_id, :recorded_contract,
         :anchor_decision_id, :anchor_decided_at
     )
     """
@@ -536,15 +481,15 @@ _UPSERT_BINDING = text(
     bindparam("anchor_decision_id", type_=Uuid()),
     bindparam("anchor_decided_at", type_=DateTime(timezone=True)),
 )
-"""The shared derivation upsert (migration p9_74_0095), also used by the trigger."""
+"""The shared derivation upsert (migrations p9_74_0095 and p9_80_0101), also used by
+the trigger."""
 
 _EXPLICIT_PAGE = text(
     f"""
     SELECT {_DECISION_COLUMNS}
     FROM resolution_decisions decision
     {_LIVE_DECISION_JOINS}
-    WHERE decision.deployment_id = :deployment_id
-      AND decision.decided_by = 'human'
+    WHERE decision.decided_by = 'human'
       AND (
         CAST(:cursor_decided_at AS timestamptz) IS NULL
         OR (decision.decided_at, decision.decision_id)
@@ -563,8 +508,7 @@ _RECHECK_EXPLICIT = text(
     FROM unnest(CAST(:decision_ids AS uuid[]), CAST(:decided_ats AS timestamptz[]))
          AS page(decision_id, decided_at)
     JOIN resolution_decisions decision
-      ON decision.deployment_id = :deployment_id
-     AND decision.decision_id = page.decision_id
+      ON decision.decision_id = page.decision_id
      AND decision.decided_at = page.decided_at
     {_LIVE_DECISION_JOINS}
     WHERE mention.doc_id = :doc_id
@@ -587,13 +531,11 @@ _EXPECTED_ROWS = text(
       CAST(:doc_ids AS uuid[]), CAST(:lemmas AS text[]), CAST(:entity_ids AS uuid[])
     ) WITH ORDINALITY AS expected(doc_id, canonical_lemma, entity_id, position)
     LEFT JOIN document_entity_bindings binding
-      ON binding.deployment_id = :deployment_id
-     AND binding.doc_id = expected.doc_id
+      ON binding.doc_id = expected.doc_id
      AND binding.canonical_lemma = expected.canonical_lemma
      AND binding.entity_id = expected.entity_id
     LEFT JOIN resolution_decisions anchor
-      ON anchor.deployment_id = binding.deployment_id
-     AND anchor.decision_id = binding.anchor_decision_id
+      ON anchor.decision_id = binding.anchor_decision_id
      AND anchor.decided_at = binding.anchor_decided_at
     ORDER BY expected.position
     """
@@ -605,8 +547,7 @@ _DOCUMENT_PAGE = text(
     """
     SELECT doc_id
     FROM documents
-    WHERE deployment_id = :deployment_id
-      AND (CAST(:after AS uuid) IS NULL OR doc_id > CAST(:after AS uuid))
+    WHERE CAST(:after AS uuid) IS NULL OR doc_id > CAST(:after AS uuid)
     ORDER BY doc_id
     LIMIT :limit
     """
@@ -617,8 +558,7 @@ _VERIFICATION_PAGE = text(
     SELECT {_DECISION_COLUMNS}
     FROM resolution_decisions decision
     {_LIVE_DECISION_JOINS}
-    WHERE decision.deployment_id = :deployment_id
-      AND (
+    WHERE (
         CAST(:cursor_decided_at AS timestamptz) IS NULL
         OR (decision.decided_at, decision.decision_id)
            > (:cursor_decided_at, :cursor_decision_id)

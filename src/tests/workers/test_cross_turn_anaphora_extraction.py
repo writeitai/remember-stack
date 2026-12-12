@@ -28,7 +28,6 @@ from rememberstack.workers.e2 import _grounded_claim
 from rememberstack.workers.e2 import GroundingGate
 from rememberstack.workers.e2 import GroundingRejection
 
-_DEPLOYMENT_ID = UUID("91000000-0000-0000-0000-000000000001")
 _DOC_ID = UUID("91000000-0000-0000-0000-000000000002")
 _CHUNK_ID = UUID("91000000-0000-0000-0000-000000000003")
 _VERSION_ID = UUID("91000000-0000-0000-0000-000000000004")
@@ -49,7 +48,6 @@ _KEEP_SPAN = (
 
 def _source(*, title: str = "Screenplay Discussion") -> ChunkSource:
     return ChunkSource(
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=_DOC_ID,
         version_id=_VERSION_ID,
         representation_id=_REPR_ID,

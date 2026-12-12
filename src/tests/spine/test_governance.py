@@ -25,6 +25,7 @@ from rememberstack.spine import PackAnchorError
 from rememberstack.spine import PackConflictError
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("d0000000-0000-0000-0000-000000000001")
@@ -54,7 +55,7 @@ def database_engine() -> Iterator[Engine]:
 def bootstrapped_deployment(database_engine: Engine) -> None:
     """A fresh deployment (with the universal core) per proof."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -73,18 +74,15 @@ def test_work_pack_installs_idempotently_with_anchored_rows(
 ) -> None:
     """Enabling the Work pack writes tier=extension rows anchored to core
     parents; enabling twice is a no-op."""
-    install_pack(engine=database_engine, deployment_id=_DEPLOYMENT_ID, pack=WORK_PACK)
-    install_pack(  # idempotent
-        engine=database_engine, deployment_id=_DEPLOYMENT_ID, pack=WORK_PACK
-    )
+    install_pack(engine=database_engine, pack=WORK_PACK)
+    install_pack(engine=database_engine, pack=WORK_PACK)  # idempotent
     with database_engine.connect() as connection:
         types = (
             connection.execute(
                 text(
                     "SELECT type, parent_type, tier, pack_id FROM entity_types"
-                    " WHERE deployment_id = :d AND pack_id = 'work' ORDER BY type"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                    " WHERE pack_id = 'work' ORDER BY type"
+                )
             )
             .mappings()
             .all()
@@ -92,17 +90,13 @@ def test_work_pack_installs_idempotently_with_anchored_rows(
         predicates = connection.execute(
             text(
                 "SELECT count(*) FROM predicates"
-                " WHERE deployment_id = :d AND pack_id = 'work'"
-                " AND tier = 'extension'"
-            ),
-            {"d": _DEPLOYMENT_ID},
+                " WHERE pack_id = 'work' AND tier = 'extension'"
+            )
         ).scalar_one()
         enabled = connection.execute(
             text(
-                "SELECT count(*) FROM deployment_extension_packs"
-                " WHERE deployment_id = :d AND pack_id = 'work'"
-            ),
-            {"d": _DEPLOYMENT_ID},
+                "SELECT count(*) FROM deployment_extension_packs WHERE pack_id = 'work'"
+            )
         ).scalar_one()
     assert [(row["type"], row["parent_type"]) for row in types] == [
         ("Decision", "Event"),
@@ -130,14 +124,10 @@ def test_forking_pack_is_refused_whole(database_engine: Engine) -> None:
         ),
     )
     with pytest.raises(PackAnchorError):
-        install_pack(engine=database_engine, deployment_id=_DEPLOYMENT_ID, pack=forking)
+        install_pack(engine=database_engine, pack=forking)
     with database_engine.connect() as connection:
         count = connection.execute(
-            text(
-                "SELECT count(*) FROM entity_types"
-                " WHERE deployment_id = :d AND type = 'Widget'"
-            ),
-            {"d": _DEPLOYMENT_ID},
+            text("SELECT count(*) FROM entity_types WHERE type = 'Widget'")
         ).scalar_one()
     assert count == 0
 
@@ -147,10 +137,10 @@ def test_other_funnel_registers_counts_and_ranks(database_engine: Engine) -> Non
     ranked for promotion; the grammar is enforced."""
     from tests.fact_application_support import WriterCase
 
-    case = WriterCase(engine=database_engine)
+    case = WriterCase(engine=database_engine, deployment_id=_DEPLOYMENT_ID)
     facts = FactCatalog(engine=database_engine)
     for predicate in ("other:sponsors", "other:sponsors", "other:licenses"):
-        facts.ensure_other_predicate(deployment_id=case.dep, predicate=predicate)
+        facts.ensure_other_predicate(predicate=predicate)
     _, app = case.stage(day=10, kind="relation", predicate="other:sponsors")
     case.decide(
         decision={
@@ -166,12 +156,12 @@ def test_other_funnel_registers_counts_and_ranks(database_engine: Engine) -> Non
     case.decide(decision={"target": {"fact_id": original["fact_id"]}})
     case.apply(app=more)
 
-    candidates = facts.promotion_candidates(deployment_id=case.dep)
+    candidates = facts.promotion_candidates()
     assert candidates[0] == ("other:sponsors", 1)
     assert ("other:licenses", 0) in candidates
 
     # the funnel never leaks into the governed prompt vocabulary:
-    prompt = facts.predicate_prompt_lines(deployment_id=case.dep)
+    prompt = facts.predicate_prompt_lines()
     assert "other:sponsors" not in prompt
     assert "works_for" in prompt
 
@@ -193,7 +183,7 @@ def test_pack_local_anchors_are_refused(database_engine: Engine) -> None:
         ),
     )
     with pytest.raises(PackAnchorError):
-        install_pack(engine=database_engine, deployment_id=_DEPLOYMENT_ID, pack=chained)
+        install_pack(engine=database_engine, pack=chained)
 
 
 def test_conflicting_existing_row_fails_the_whole_install(
@@ -204,30 +194,18 @@ def test_conflicting_existing_row_fails_the_whole_install(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entity_types (deployment_id, type, parent_type,"
-                " description, tier)"
-                " VALUES (:d, 'Task', 'Concept', 'a pre-existing Task', 'extension')"
-            ),
-            {"d": _DEPLOYMENT_ID},
+                "INSERT INTO entity_types (type, parent_type, description, tier)"
+                " VALUES ('Task', 'Concept', 'a pre-existing Task', 'extension')"
+            )
         )
     with pytest.raises(PackConflictError):
-        install_pack(
-            engine=database_engine, deployment_id=_DEPLOYMENT_ID, pack=WORK_PACK
-        )
+        install_pack(engine=database_engine, pack=WORK_PACK)
     with database_engine.connect() as connection:
         enabled = connection.execute(
-            text(
-                "SELECT count(*) FROM deployment_extension_packs"
-                " WHERE deployment_id = :d"
-            ),
-            {"d": _DEPLOYMENT_ID},
+            text("SELECT count(*) FROM deployment_extension_packs")
         ).scalar_one()
         goal = connection.execute(
-            text(
-                "SELECT count(*) FROM entity_types"
-                " WHERE deployment_id = :d AND type = 'Goal'"
-            ),
-            {"d": _DEPLOYMENT_ID},
+            text("SELECT count(*) FROM entity_types WHERE type = 'Goal'")
         ).scalar_one()
     assert enabled == 0  # nothing installed, not even the clean rows
     assert goal == 0
@@ -239,4 +217,4 @@ def test_other_grammar_is_enforced_at_the_spine(database_engine: Engine) -> None
     facts = FactCatalog(engine=database_engine)
     for bad in ("garbage", "other:Bad-Name", "other:", "other:UPPER"):
         with pytest.raises(OtherPredicateGrammarError):
-            facts.ensure_other_predicate(deployment_id=_DEPLOYMENT_ID, predicate=bad)
+            facts.ensure_other_predicate(predicate=bad)

@@ -77,7 +77,6 @@ class SweepFindings:
 
 def sweep_work(
     *,
-    deployment_id: UUID,
     forget_id: UUID,
     sweep: int,
     failures: int,
@@ -95,7 +94,6 @@ def sweep_work(
     older series does nothing. The row has no practical attempt cap.
     """
     return EnqueueWork(
-        deployment_id=deployment_id,
         target_kind=ProcessingTarget.FORGET,
         target_id=forget_id,
         stage=PipelineStage.FORGET,
@@ -126,13 +124,12 @@ class ForgetCatalog:
         """Bind the catalog to the authoritative spine database."""
         self._engine = engine
 
-    def record(self, *, deployment_id: UUID, forget_id: UUID) -> Forget:
+    def record(self, *, forget_id: UUID) -> Forget:
         """Return one record, or raise ``ForgetNotFoundError``."""
         with self._engine.connect() as connection:
             row = (
                 connection.execute(
-                    text(_SELECT + " WHERE deployment_id = :d AND forget_id = :f"),
-                    {"d": deployment_id, "f": forget_id},
+                    text(_SELECT + " WHERE forget_id = :f"), {"f": forget_id}
                 )
                 .mappings()
                 .one_or_none()
@@ -141,27 +138,20 @@ class ForgetCatalog:
             raise ForgetNotFoundError(str(forget_id))
         return _forget(row=row)
 
-    def records(self, *, deployment_id: UUID) -> tuple[Forget, ...]:
-        """Every record of a deployment, oldest first."""
+    def records(self) -> tuple[Forget, ...]:
+        """Every record, oldest first."""
         with self._engine.connect() as connection:
             rows = connection.execute(
-                text(
-                    _SELECT
-                    + " WHERE deployment_id = :d ORDER BY requested_at, forget_id"
-                ),
-                {"d": deployment_id},
+                text(_SELECT + " ORDER BY requested_at, forget_id")
             ).mappings()
             return tuple(_forget(row=row) for row in rows)
 
     def record_for_doc_on(
-        self, *, connection: Connection, deployment_id: UUID, doc_id: UUID
+        self, *, connection: Connection, doc_id: UUID
     ) -> Forget | None:
         """The lineage's record, read in the caller's transaction."""
         row = (
-            connection.execute(
-                text(_SELECT + " WHERE deployment_id = :d AND doc_id = :doc"),
-                {"d": deployment_id, "doc": doc_id},
-            )
+            connection.execute(text(_SELECT + " WHERE doc_id = :doc"), {"doc": doc_id})
             .mappings()
             .one_or_none()
         )
@@ -179,12 +169,13 @@ class ForgetCatalog:
 
         Returns the record and whether this call created it; a concurrent
         forget that committed first wins and its record is returned.
+        ``deployment_id`` only feeds the source-identity hash.
         """
         document = (
             connection.execute(
                 text("""SELECT source_kind, source_ref FROM documents
-                WHERE deployment_id = :d AND doc_id = :doc"""),
-                {"d": deployment_id, "doc": doc_id},
+                WHERE doc_id = :doc"""),
+                {"doc": doc_id},
             )
             .mappings()
             .one()
@@ -205,21 +196,14 @@ class ForgetCatalog:
         row = (
             connection.execute(
                 _INSERT_RECORD,
-                {
-                    "forget_id": forget_id,
-                    "d": deployment_id,
-                    "doc": doc_id,
-                    "identity": identity,
-                },
+                {"forget_id": forget_id, "doc": doc_id, "identity": identity},
             )
             .mappings()
             .one_or_none()
         )
         if row is not None:
             return _forget(row=row), True
-        existing = self.record_for_doc_on(
-            connection=connection, deployment_id=deployment_id, doc_id=doc_id
-        )
+        existing = self.record_for_doc_on(connection=connection, doc_id=doc_id)
         if existing is None:
             raise RuntimeError(f"forget record for {doc_id} vanished on conflict")
         return existing, False
@@ -235,8 +219,8 @@ class ForgetCatalog:
             text("""UPDATE forgets SET status = 'erasing', completed_at = NULL,
             collected = jsonb_set(COALESCE(collected, '{}'::jsonb), '{series}',
                                   to_jsonb(CAST(:series AS text)))
-            WHERE deployment_id = :d AND forget_id = :f"""),
-            {"d": forget.deployment_id, "f": forget.forget_id, "series": series},
+            WHERE forget_id = :f"""),
+            {"f": forget.forget_id, "series": series},
         )
         return series
 
@@ -246,8 +230,8 @@ class ForgetCatalog:
             return str(
                 connection.execute(
                     text("""SELECT COALESCE(collected->>'series', '') FROM forgets
-                    WHERE deployment_id = :d AND forget_id = :f"""),
-                    {"d": forget.deployment_id, "f": forget.forget_id},
+                    WHERE forget_id = :f"""),
+                    {"f": forget.forget_id},
                 ).scalar_one()
             )
 
@@ -296,7 +280,7 @@ class ForgetCatalog:
             return _Sweep(connection=connection, forget=forget).run()
 
     def accepted_hashes(
-        self, *, deployment_id: UUID, artifact_ids: frozenset[UUID]
+        self, *, artifact_ids: frozenset[UUID]
     ) -> dict[UUID, str | None]:
         """Each compiled page's accepted body hash (None while it awaits a rebuild)."""
         with self._engine.connect() as connection:
@@ -304,9 +288,8 @@ class ForgetCatalog:
                 row.artifact_id: row.content_hash
                 for row in connection.execute(
                     text("""SELECT artifact_id, content_hash FROM knowledge_artifacts
-                    WHERE deployment_id = :d
-                      AND artifact_id = ANY(CAST(:ids AS uuid[]))"""),
-                    {"d": deployment_id, "ids": sorted(artifact_ids, key=str)},
+                    WHERE artifact_id = ANY(CAST(:ids AS uuid[]))"""),
+                    {"ids": sorted(artifact_ids, key=str)},
                 )
             }
 
@@ -325,10 +308,9 @@ class ForgetCatalog:
                 blocking_k_paths = CAST(:paths AS text[]), last_error = NULL,
                 completed_at = CASE WHEN :status = 'complete'
                                     THEN COALESCE(completed_at, now()) END
-                WHERE deployment_id = :d AND forget_id = :f
+                WHERE forget_id = :f
                   AND COALESCE(collected->>'series', '') = :series"""),
                 {
-                    "d": forget.deployment_id,
                     "f": forget.forget_id,
                     "status": status.value,
                     "paths": sorted(blocking_k_paths),
@@ -349,15 +331,11 @@ class ForgetCatalog:
                 str(value)
                 for value in connection.execute(
                     text("""SELECT raw_uri FROM content_objects
-                    WHERE deployment_id = :d AND purged_at IS NULL
+                    WHERE purged_at IS NULL
                       AND (raw_uri LIKE CAST(:doc AS text) || '/%'
                            OR raw_uri LIKE 'uploads/%')
                       AND content_hash = ANY(CAST(:hashes AS text[]))"""),
-                    {
-                        "d": forget.deployment_id,
-                        "doc": forget.doc_id,
-                        "hashes": list(forget.content_hashes),
-                    },
+                    {"doc": forget.doc_id, "hashes": list(forget.content_hashes)},
                 ).scalars()
             )
 
@@ -368,19 +346,14 @@ class ForgetCatalog:
         done = {str(value) for value in artifact_ids}
         with self._engine.begin() as connection:
             collected = _collected(
-                connection=connection,
-                deployment_id=forget.deployment_id,
-                forget_id=forget.forget_id,
-                lock=True,
+                connection=connection, forget_id=forget.forget_id, lock=True
             )
             collected["k_pending"] = [
                 value for value in collected["k_pending"] if value not in done
             ]
             _store_collected(connection=connection, forget=forget, collected=collected)
 
-    def mark_stale(
-        self, *, forget: Forget, artifact_ids: tuple[UUID, ...]
-    ) -> tuple[UUID, ...]:
+    def mark_stale(self, *, artifact_ids: tuple[UUID, ...]) -> tuple[UUID, ...]:
         """Reapply: recorded pages that are still compiled are rebuilt.
 
         Returns the pages it marked; a retired page stays retired (its
@@ -396,22 +369,16 @@ class ForgetCatalog:
                             last_compiled_at=NULL,
                             status=CASE WHEN status='tombstoned' THEN status
                                         ELSE 'stale' END
-                        WHERE deployment_id=:deployment_id
-                          AND artifact_id=ANY(CAST(:ids AS uuid[]))
+                        WHERE artifact_id=ANY(CAST(:ids AS uuid[]))
                           AND page_kind='compiled'
                         RETURNING artifact_id"""),
-                        {
-                            "deployment_id": forget.deployment_id,
-                            "ids": list(artifact_ids),
-                        },
+                        {"ids": list(artifact_ids)},
                     ).scalars(),
                     key=str,
                 )
             )
 
-    def hashes_in_use(
-        self, *, forget: Forget, hashes: tuple[str, ...]
-    ) -> frozenset[str]:
+    def hashes_in_use(self, *, hashes: tuple[str, ...]) -> frozenset[str]:
         """Content hashes a surviving version of any lineage still uses.
 
         A version row of a lineage that has a forget record does not count;
@@ -424,23 +391,17 @@ class ForgetCatalog:
                 str(value)
                 for value in connection.execute(
                     text("""SELECT DISTINCT v.content_hash FROM document_versions v
-                    WHERE v.deployment_id = :d
-                      AND v.content_hash = ANY(CAST(:hashes AS text[]))
+                    WHERE v.content_hash = ANY(CAST(:hashes AS text[]))
                       AND NOT EXISTS (SELECT 1 FROM forgets f
-                                      WHERE f.deployment_id = v.deployment_id
-                                        AND f.doc_id = v.doc_id)"""),
-                    {"d": forget.deployment_id, "hashes": list(hashes)},
+                                      WHERE f.doc_id = v.doc_id)"""),
+                    {"hashes": list(hashes)},
                 ).scalars()
             )
 
     def collected_artifact_ids(self, *, forget: Forget) -> tuple[UUID, ...]:
         """The compiled K artifacts the record names, for a reapply."""
         with self._engine.connect() as connection:
-            collected = _collected(
-                connection=connection,
-                deployment_id=forget.deployment_id,
-                forget_id=forget.forget_id,
-            )
+            collected = _collected(connection=connection, forget_id=forget.forget_id)
         return tuple(UUID(value) for value in collected["k_artifact_ids"])
 
     def needles(self, *, forget: Forget) -> tuple[str, ...]:
@@ -451,11 +412,7 @@ class ForgetCatalog:
         both spellings a citation may use: hyphenated and 32 hex digits.
         """
         with self._engine.connect() as connection:
-            collected = _collected(
-                connection=connection,
-                deployment_id=forget.deployment_id,
-                forget_id=forget.forget_id,
-            )
+            collected = _collected(connection=connection, forget_id=forget.forget_id)
         ids = {
             forget.doc_id,
             *forget.version_ids,
@@ -468,20 +425,15 @@ class ForgetCatalog:
         and its exclusive facts. A compiled page naming one is forgotten text;
         a shared fact a rebuilt page renders is not."""
         with self._engine.connect() as connection:
-            collected = _collected(
-                connection=connection,
-                deployment_id=forget.deployment_id,
-                forget_id=forget.forget_id,
-            )
+            collected = _collected(connection=connection, forget_id=forget.forget_id)
             surviving = {
                 str(value)
                 for value in connection.execute(
                     text("""SELECT relation_id FROM relations
-                    WHERE deployment_id = :d AND relation_id = ANY(CAST(:ids AS uuid[]))
+                    WHERE relation_id = ANY(CAST(:ids AS uuid[]))
                     UNION ALL SELECT observation_id FROM observations
-                    WHERE deployment_id = :d
-                      AND observation_id = ANY(CAST(:ids AS uuid[]))"""),
-                    {"d": forget.deployment_id, "ids": collected["fact_ids"]},
+                    WHERE observation_id = ANY(CAST(:ids AS uuid[]))"""),
+                    {"ids": collected["fact_ids"]},
                 ).scalars()
             }
         ids = {
@@ -501,33 +453,25 @@ class ForgetCatalog:
         with self._engine.begin() as connection:
             connection.execute(
                 _COMPILED_ARTIFACT_STATEMENTS[1],
-                {
-                    "deployment_id": forget.deployment_id,
-                    "compiled_artifact_ids": sorted(artifact_ids, key=str),
-                },
+                {"compiled_artifact_ids": sorted(artifact_ids, key=str)},
             )
             collected = _collected(
-                connection=connection,
-                deployment_id=forget.deployment_id,
-                forget_id=forget.forget_id,
-                lock=True,
+                connection=connection, forget_id=forget.forget_id, lock=True
             )
             collected["k_dropped"] = sorted(
                 {*collected["k_dropped"], *map(str, artifact_ids)}
             )
             _store_collected(connection=connection, forget=forget, collected=collected)
 
-    def waiting(self, *, deployment_id: UUID) -> tuple[Forget, ...]:
+    def waiting(self) -> tuple[Forget, ...]:
         """Records waiting for an owner to redact authored pages or sidecars."""
         with self._engine.connect() as connection:
             rows = connection.execute(
                 text(
                     _SELECT
-                    + " WHERE deployment_id = :d"
-                    + " AND status = 'waiting_for_redaction'"
+                    + " WHERE status = 'waiting_for_redaction'"
                     + " ORDER BY requested_at, forget_id"
-                ),
-                {"d": deployment_id},
+                )
             ).mappings()
             return tuple(_forget(row=row) for row in rows)
 
@@ -548,10 +492,9 @@ class ForgetCatalog:
                 text("""UPDATE forgets SET status = CAST(:status AS forget_status),
                 blocking_k_paths = CAST(:paths AS text[]), last_error = NULL,
                 completed_at = CASE WHEN :status = 'complete' THEN now() END
-                WHERE deployment_id = :d AND forget_id = :f
+                WHERE forget_id = :f
                   AND status = 'waiting_for_redaction'"""),
                 {
-                    "d": forget.deployment_id,
                     "f": forget.forget_id,
                     "status": status.value,
                     "paths": sorted(blocking_k_paths),
@@ -569,8 +512,8 @@ class ForgetCatalog:
         with self._engine.begin() as connection:
             connection.execute(
                 text("""UPDATE forgets SET last_error = :code
-                WHERE deployment_id = :d AND forget_id = :f"""),
-                {"d": forget.deployment_id, "f": forget.forget_id, "code": code},
+                WHERE forget_id = :f"""),
+                {"f": forget.forget_id, "code": code},
             )
 
 
@@ -592,13 +535,13 @@ def guard_forgotten_on(
     Without ``allow_forgotten`` a match raises ``DocumentForgottenError``.
     With it, a match still ``erasing`` raises ``ForgetNotCompleteError``;
     otherwise the matching records' IDs are returned for
-    :func:`release_forgotten_on`.
+    :func:`release_forgotten_on`. ``deployment_id`` only feeds the
+    source-identity hash.
     """
     rows = (
         connection.execute(
             _FORGOTTEN_INGEST,
             {
-                "d": deployment_id,
                 "identity": _identity(
                     deployment_id=deployment_id,
                     source_kind=source_kind,
@@ -653,7 +596,6 @@ def release_forgotten_on(
         connection.execute(
             _RELEASE_FORGOTTEN,
             {
-                "d": deployment_id,
                 "ids": list(forget_ids),
                 "lineages": list(forgotten),
                 "identity": _identity(
@@ -677,7 +619,7 @@ def lineage_doc_id_on(
     so it never equals another identity's base ID. It therefore shares
     nothing keyed by the ID (rows, object prefix, corpus suffix, K
     citations) with a forgotten lineage. Records are never deleted, so the
-    count, and the ID, are stable.
+    count, and the ID, are stable. ``deployment_id`` only feeds the base ID.
     """
     return _lineage_ids(
         connection=connection,
@@ -701,8 +643,7 @@ def _lineage_ids(
     lineages = [base]
     while (
         connection.execute(
-            text("SELECT 1 FROM forgets WHERE deployment_id = :d AND doc_id = :doc"),
-            {"d": deployment_id, "doc": lineages[-1]},
+            text("SELECT 1 FROM forgets WHERE doc_id = :doc"), {"doc": lineages[-1]}
         ).first()
         is not None
     ):
@@ -764,9 +705,8 @@ class _Sweep:
     def run(self) -> SweepFindings:
         forget = self._forget
         self._c.execute(
-            text("""SELECT 1 FROM forgets WHERE deployment_id = :d AND forget_id = :f
-            FOR UPDATE"""),
-            {"d": forget.deployment_id, "f": forget.forget_id},
+            text("SELECT 1 FROM forgets WHERE forget_id = :f FOR UPDATE"),
+            {"f": forget.forget_id},
         )
         # After the lineage's record and before any entity or review row: the
         # identity epoch shared, which every merge takes exclusively, so a
@@ -775,13 +715,9 @@ class _Sweep:
         # exclusion rows).
         self._c.execute(
             text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"),
-            {"key": f"{forget.deployment_id}:identity-epoch"},
+            {"key": "identity-epoch"},
         )
-        collected = _collected(
-            connection=self._c,
-            deployment_id=forget.deployment_id,
-            forget_id=forget.forget_id,
-        )
+        collected = _collected(connection=self._c, forget_id=forget.forget_id)
         p = self._collect(collected=collected)
         # Every entity row the sweep can update, in one ascending pass before
         # the first update: the statements below update them in plan order,
@@ -791,12 +727,8 @@ class _Sweep:
         self._c.execute(_LOCK_ENTITIES, p)
         self._c.execute(
             text("""UPDATE forgets SET collected = CAST(:collected AS jsonb)
-            WHERE deployment_id = :d AND forget_id = :f"""),
-            {
-                "d": forget.deployment_id,
-                "f": forget.forget_id,
-                "collected": json.dumps(collected, sort_keys=True),
-            },
+            WHERE forget_id = :f"""),
+            {"f": forget.forget_id, "collected": json.dumps(collected, sort_keys=True)},
         )
         self._exec(_SKIP_DOCUMENT_WORK, p, residue=False)
         # Error text and payloads of every owned work row, finished ones too,
@@ -828,12 +760,8 @@ class _Sweep:
         self._stale_labels(p=p, collected=collected)
         self._c.execute(
             text("""UPDATE forgets SET collected = CAST(:collected AS jsonb)
-            WHERE deployment_id = :d AND forget_id = :f"""),
-            {
-                "d": forget.deployment_id,
-                "f": forget.forget_id,
-                "collected": json.dumps(collected, sort_keys=True),
-            },
+            WHERE forget_id = :f"""),
+            {"f": forget.forget_id, "collected": json.dumps(collected, sort_keys=True)},
         )
         return SweepFindings(
             removed=self._removed > 0,
@@ -847,7 +775,6 @@ class _Sweep:
                 (processing_id, ObjectKey(key))
                 for processing_id, key in pending_discards_on(
                     connection=self._c,
-                    deployment_id=forget.deployment_id,
                     content_hashes=forget.content_hashes,
                     doc_id=forget.doc_id,
                 )
@@ -875,7 +802,6 @@ class _Sweep:
         """Step 0: IDs only, gathered before the deletes remove their links."""
         forget = self._forget
         p: dict[str, Any] = {
-            "deployment_id": forget.deployment_id,
             "doc_id": forget.doc_id,
             "version_ids": list(forget.version_ids),
             "content_hashes": list(forget.content_hashes),
@@ -884,39 +810,26 @@ class _Sweep:
             set(p["version_ids"])
             | set(
                 self._ids(
-                    "SELECT version_id FROM document_versions"
-                    " WHERE deployment_id=:deployment_id AND doc_id=:doc_id",
-                    p,
+                    "SELECT version_id FROM document_versions WHERE doc_id=:doc_id", p
                 )
             ),
             key=str,
         )
         p["claim_ids"] = self._ids(
-            "SELECT claim_id FROM claims WHERE deployment_id=:deployment_id AND doc_id=:doc_id",
-            p,
+            "SELECT claim_id FROM claims WHERE doc_id=:doc_id", p
         )
         # Chunk IDs are kept on the record: a late P1 write keyed only by a
         # chunk ID is still found after the chunk rows are gone.
         p["chunk_ids"] = sorted(
-            set(
-                self._ids(
-                    "SELECT chunk_id FROM chunks"
-                    " WHERE deployment_id=:deployment_id AND doc_id=:doc_id",
-                    p,
-                )
-            )
+            set(self._ids("SELECT chunk_id FROM chunks WHERE doc_id=:doc_id", p))
             | {UUID(value) for value in collected["chunk_ids"]},
             key=str,
         )
         collected["chunk_ids"] = sorted(map(str, p["chunk_ids"]))
         p["mention_ids"] = self._ids(
-            "SELECT mention_id FROM mentions"
-            " WHERE deployment_id=:deployment_id AND doc_id=:doc_id",
-            p,
+            "SELECT mention_id FROM mentions WHERE doc_id=:doc_id", p
         )
-        p["forgotten_doc_ids"] = self._ids(
-            "SELECT doc_id FROM forgets WHERE deployment_id=:deployment_id", p
-        )
+        p["forgotten_doc_ids"] = self._ids("SELECT doc_id FROM forgets", p)
         linked_relations = self._ids(_LINKED_RELATIONS, p)
         linked_observations = self._ids(_LINKED_OBSERVATIONS, p)
         p["linked_fact_ids"] = sorted(
@@ -1016,30 +929,27 @@ class _Sweep:
                 text(f"""UPDATE {table} SET
                   valid_from=NULL,valid_until=NULL,valid_precision='unknown',
                   window_claim_ids='{{}}'
-                  WHERE deployment_id=:deployment_id
-                    AND window_claim_ids && CAST(:claim_ids AS uuid[])"""),
+                  WHERE window_claim_ids && CAST(:claim_ids AS uuid[])"""),
                 p,
             )
             self._exec(
                 text(f"""UPDATE {table} SET {label_clear}
                   embedding=NULL,embedding_model=NULL,embedding_input_policy_version=NULL,
                   embedding_text_hash=NULL,period_basis=NULL,updated_at=now()
-                  WHERE deployment_id=:deployment_id
-                    AND {kind}_id=ANY(CAST(:shared_fact_ids AS uuid[]))"""),
+                  WHERE {kind}_id=ANY(CAST(:shared_fact_ids AS uuid[]))"""),
                 p,
             )
             self._exec(
                 text("""DELETE FROM fact_window_review_attempts
-                  WHERE deployment_id=:deployment_id AND fact_kind=:kind
+                  WHERE fact_kind=:kind
                     AND fact_id=ANY(CAST(:shared_fact_ids AS uuid[]))"""),
                 {**p, "kind": kind},
             )
             self._exec(
                 text(f"""UPDATE {kind}_adjudications SET
                   triggering_claim_id=NULL, features=NULL, consumed_claim_ids='{{}}'
-                  WHERE deployment_id=:deployment_id AND
-                    (consumed_claim_ids && CAST(:claim_ids AS uuid[])
-                     OR triggering_claim_id=ANY(CAST(:claim_ids AS uuid[])))"""),
+                  WHERE consumed_claim_ids && CAST(:claim_ids AS uuid[])
+                     OR triggering_claim_id=ANY(CAST(:claim_ids AS uuid[]))"""),
                 p,
             )
         cleared = self._c.execute(_CLEAR_PROFILES, p).scalars().all()
@@ -1054,13 +964,11 @@ class _Sweep:
         p["exclusive_predicates"] = list(
             self._c.execute(
                 text("""SELECT predicate FROM relations
-                WHERE deployment_id=:deployment_id
-                  AND relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
+                WHERE relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
                 UNION
                 SELECT r->>'predicate' FROM normalization_outputs n,
                   jsonb_array_elements(COALESCE(n.output->'relations', '[]'::jsonb)) r
-                WHERE n.deployment_id=:deployment_id
-                  AND n.claim_id=ANY(CAST(:claim_ids AS uuid[]))
+                WHERE n.claim_id=ANY(CAST(:claim_ids AS uuid[]))
                   AND jsonb_typeof(n.output->'relations') = 'array'"""),
                 p,
             ).scalars()
@@ -1076,7 +984,7 @@ class _Sweep:
                 text("""SELECT DISTINCT lemma FROM mentions m
                 CROSS JOIN LATERAL (VALUES (m.normalized_lemma),
                   (lower(m.canonical_name_form))) v(lemma)
-                WHERE m.deployment_id=:deployment_id AND m.doc_id=:doc_id
+                WHERE m.doc_id=:doc_id
                   AND v.lemma IS NOT NULL"""),
                 p,
             ).scalars()
@@ -1086,7 +994,7 @@ class _Sweep:
                 text("""SELECT DISTINCT form FROM mentions m
                 CROSS JOIN LATERAL (VALUES (m.surface_form),
                   (m.canonical_name_form)) v(form)
-                WHERE m.deployment_id=:deployment_id AND m.doc_id=:doc_id
+                WHERE m.doc_id=:doc_id
                   AND v.form IS NOT NULL"""),
                 p,
             ).scalars()
@@ -1134,8 +1042,7 @@ class _Sweep:
         # version before (the hash stays in use) or sees the row retired.
         self._c.execute(
             text("""SELECT content_hash FROM content_objects
-            WHERE deployment_id=:deployment_id
-              AND content_hash=ANY(CAST(:hashes AS text[]))
+            WHERE content_hash=ANY(CAST(:hashes AS text[]))
             ORDER BY content_hash FOR UPDATE"""),
             {**p, "hashes": hashes},
         )
@@ -1173,15 +1080,11 @@ class _Sweep:
             FROM relations r
             JOIN entities s ON s.entity_id = r.subject_entity_id
             JOIN entities o ON o.entity_id = r.object_entity_id
-            WHERE r.deployment_id=:d AND r.fact_label IS NOT NULL
+            WHERE r.fact_label IS NOT NULL
               AND (r.relation_id=ANY(CAST(:ids AS uuid[]))
                    OR r.subject_entity_id=ANY(CAST(:entities AS uuid[]))
                    OR r.object_entity_id=ANY(CAST(:entities AS uuid[])))"""),
-            {
-                "d": self._forget.deployment_id,
-                "ids": collected["fact_ids"],
-                "entities": collected["entity_ids"],
-            },
+            {"ids": collected["fact_ids"], "entities": collected["entity_ids"]},
         ).mappings()
         stale = [
             row["relation_id"]
@@ -1199,9 +1102,8 @@ class _Sweep:
                   embedding=NULL, embedding_model=NULL,
                   embedding_input_policy_version=NULL, embedding_text_hash=NULL,
                   updated_at=now()
-                WHERE deployment_id=:deployment_id
-                  AND relation_id=ANY(CAST(:ids AS uuid[]))"""),
-                {"deployment_id": self._forget.deployment_id, "ids": stale},
+                WHERE relation_id=ANY(CAST(:ids AS uuid[]))"""),
+                {"ids": stale},
             )
             # Compiled pages that rendered the old wording are rebuilt too.
             pages = self._ids(
@@ -1217,15 +1119,15 @@ class _Sweep:
 
 
 def _collected(
-    *, connection: Connection, deployment_id: UUID, forget_id: UUID, lock: bool = False
+    *, connection: Connection, forget_id: UUID, lock: bool = False
 ) -> dict[str, Any]:
     """The record's collected IDs, with every key present."""
     value = connection.execute(
         text(
-            "SELECT collected FROM forgets WHERE deployment_id=:d AND forget_id=:f"
+            "SELECT collected FROM forgets WHERE forget_id=:f"
             + (" FOR UPDATE" if lock else "")
         ),
-        {"d": deployment_id, "f": forget_id},
+        {"f": forget_id},
     ).scalar_one()
     collected: dict[str, Any] = dict(value or {})
     for key in (
@@ -1247,12 +1149,8 @@ def _store_collected(
 ) -> None:
     connection.execute(
         text("""UPDATE forgets SET collected = CAST(:collected AS jsonb)
-        WHERE deployment_id = :d AND forget_id = :f"""),
-        {
-            "d": forget.deployment_id,
-            "f": forget.forget_id,
-            "collected": json.dumps(collected, sort_keys=True),
-        },
+        WHERE forget_id = :f"""),
+        {"f": forget.forget_id, "collected": json.dumps(collected, sort_keys=True)},
     )
 
 
@@ -1260,7 +1158,6 @@ def _forget(*, row: RowMapping) -> Forget:
     """Validate one database row as the typed record."""
     return Forget(
         forget_id=row["forget_id"],
-        deployment_id=row["deployment_id"],
         doc_id=row["doc_id"],
         version_ids=tuple(row["version_ids"]),
         content_hashes=tuple(row["content_hashes"]),
@@ -1274,7 +1171,7 @@ def _forget(*, row: RowMapping) -> Forget:
 
 
 _SELECT = """
-    SELECT forget_id, deployment_id, doc_id, version_ids, content_hashes,
+    SELECT forget_id, doc_id, version_ids, content_hashes,
            source_identity_hash, status::text AS status, blocking_k_paths,
            last_error, requested_at, completed_at
     FROM forgets
@@ -1283,17 +1180,16 @@ _SELECT = """
 _INSERT_RECORD = text(
     """
     INSERT INTO forgets (
-        forget_id, deployment_id, doc_id, version_ids, content_hashes,
-        source_identity_hash
+        forget_id, doc_id, version_ids, content_hashes, source_identity_hash
     )
-    SELECT :forget_id, :d, :doc,
+    SELECT :forget_id, :doc,
            ARRAY(SELECT version_id FROM document_versions
-                 WHERE deployment_id = :d AND doc_id = :doc ORDER BY version_id),
+                 WHERE doc_id = :doc ORDER BY version_id),
            ARRAY(SELECT DISTINCT content_hash FROM document_versions
-                 WHERE deployment_id = :d AND doc_id = :doc ORDER BY content_hash),
+                 WHERE doc_id = :doc ORDER BY content_hash),
            :identity
-    ON CONFLICT (deployment_id, doc_id) DO NOTHING
-    RETURNING forget_id, deployment_id, doc_id, version_ids, content_hashes,
+    ON CONFLICT (doc_id) DO NOTHING
+    RETURNING forget_id, doc_id, version_ids, content_hashes,
               source_identity_hash, status::text AS status, blocking_k_paths,
               last_error, requested_at, completed_at
     """
@@ -1303,8 +1199,7 @@ _FORGOTTEN_INGEST = text(
     """
     SELECT forget_id, requested_at, status::text AS status
     FROM forgets
-    WHERE deployment_id = :d
-      AND (
+    WHERE (
         (CAST(:identity AS text) IS NOT NULL
          AND source_identity_hash = :identity AND NOT identity_released)
         OR (:content_hash = ANY(content_hashes)
@@ -1325,7 +1220,7 @@ _RELEASE_FORGOTTEN = text(
         identity_released = identity_released
             OR (CAST(:identity AS text) IS NOT NULL
                 AND source_identity_hash IS NOT DISTINCT FROM :identity)
-    WHERE deployment_id = :d AND forget_id = ANY(CAST(:ids AS uuid[]))
+    WHERE forget_id = ANY(CAST(:ids AS uuid[]))
       AND doc_id = ANY(CAST(:lineages AS uuid[]))
     """
 )
@@ -1333,7 +1228,7 @@ _RELEASE_FORGOTTEN = text(
 _PENDING_CITING = """
     SELECT DISTINCT c.artifact_id FROM knowledge_compilations c
     CROSS JOIN LATERAL jsonb_array_elements(c.citations) citation
-    WHERE c.deployment_id=:deployment_id AND c.git_commit IS NULL
+    WHERE c.git_commit IS NULL
       AND c.failed_at IS NULL AND jsonb_typeof(c.citations) = 'array'
       AND (citation->>'doc_id' = CAST(:doc_id AS text)
            OR citation->>'claim_lineage_id' = CAST(:doc_id AS text)
@@ -1352,21 +1247,19 @@ _CITES_FORGOTTEN = """
 
 _HISTORICAL_CITING_TRANSCRIPTS = text(
     "SELECT c.session_transcript_uri FROM knowledge_compilations c"
-    " WHERE c.deployment_id=:deployment_id AND " + _CITES_FORGOTTEN
+    " WHERE " + _CITES_FORGOTTEN
 )
 
 _CLEAR_HISTORICAL_CITING = text(
     "UPDATE knowledge_compilations c SET page_summary=NULL,"
     " suggestions='[]'::jsonb"
-    " WHERE c.deployment_id=:deployment_id"
-    " AND (c.page_summary IS NOT NULL OR c.suggestions <> '[]'::jsonb)"
+    " WHERE (c.page_summary IS NOT NULL OR c.suggestions <> '[]'::jsonb)"
     " AND " + _CITES_FORGOTTEN
 )
 
 _FACT_SHEETS = """
     SELECT artifact_id FROM knowledge_artifacts
-    WHERE deployment_id=:deployment_id AND page_kind='compiled'
-      AND kind='fact_sheet' AND status <> 'tombstoned'
+    WHERE page_kind='compiled' AND kind='fact_sheet' AND status <> 'tombstoned'
 """
 
 # Transcript objects of the K runs the sweep deletes (compilations of the
@@ -1374,8 +1267,7 @@ _FACT_SHEETS = """
 _TRANSCRIPTS = text(
     """
     SELECT session_transcript_uri FROM knowledge_compilations
-    WHERE deployment_id=:deployment_id
-      AND artifact_id=ANY(CAST(:compiled_artifact_ids AS uuid[]))
+    WHERE artifact_id=ANY(CAST(:compiled_artifact_ids AS uuid[]))
     """
 )
 
@@ -1384,7 +1276,7 @@ _TRANSCRIPTS = text(
 _PLAN_TRANSCRIPTS = text(
     """
     SELECT session_transcript_uri FROM knowledge_plan_runs
-    WHERE deployment_id=:deployment_id AND session_transcript_uri IS NOT NULL
+    WHERE session_transcript_uri IS NOT NULL
     """
 )
 
@@ -1393,8 +1285,7 @@ _SKIP_DOCUMENT_WORK = text(
     UPDATE processing_state
     SET status = 'skipped', defer_reason = NULL, lease_until = NULL,
         finished_at = now(), payload = NULL, last_error = NULL
-    WHERE deployment_id = :deployment_id
-      AND stage <> 'forget'
+    WHERE stage <> 'forget'
       AND status IN ('pending', 'failed', 'running')
       AND """
     + FORGOTTEN_WORK.format(work="processing_state")
@@ -1403,8 +1294,7 @@ _SKIP_DOCUMENT_WORK = text(
 _SCRUB_DOCUMENT_WORK = text(
     """
     UPDATE processing_state SET payload = NULL, last_error = NULL
-    WHERE deployment_id = :deployment_id
-      AND stage <> 'forget'
+    WHERE stage <> 'forget'
       AND (payload IS NOT NULL OR last_error IS NOT NULL)
       AND """
     + FORGOTTEN_WORK.format(work="processing_state")
@@ -1413,20 +1303,18 @@ _SCRUB_DOCUMENT_WORK = text(
 # Facts the document's evidence or its claims' windows touch.
 _LINKED_RELATIONS = """
     SELECT relation_id FROM relation_evidence
-    WHERE deployment_id=:deployment_id
-      AND (doc_id=:doc_id OR claim_id=ANY(CAST(:claim_ids AS uuid[])))
+    WHERE (doc_id=:doc_id OR claim_id=ANY(CAST(:claim_ids AS uuid[])))
     UNION
     SELECT relation_id FROM relations
-    WHERE deployment_id=:deployment_id AND window_claim_ids && CAST(:claim_ids AS uuid[])
+    WHERE window_claim_ids && CAST(:claim_ids AS uuid[])
 """
 
 _LINKED_OBSERVATIONS = """
     SELECT observation_id FROM observation_evidence
-    WHERE deployment_id=:deployment_id
-      AND (doc_id=:doc_id OR claim_id=ANY(CAST(:claim_ids AS uuid[])))
+    WHERE (doc_id=:doc_id OR claim_id=ANY(CAST(:claim_ids AS uuid[])))
     UNION
     SELECT observation_id FROM observations
-    WHERE deployment_id=:deployment_id AND window_claim_ids && CAST(:claim_ids AS uuid[])
+    WHERE window_claim_ids && CAST(:claim_ids AS uuid[])
 """
 
 # A fact is exclusive when no other, not forgotten document supports it
@@ -1434,21 +1322,19 @@ _LINKED_OBSERVATIONS = """
 # the forgotten assertion's wording.
 _EXCLUSIVE_FACTS = """
     SELECT r.relation_id FROM relations r
-    WHERE r.deployment_id=:deployment_id
-      AND r.relation_id=ANY(CAST(:fact_ids AS uuid[]))
+    WHERE r.relation_id=ANY(CAST(:fact_ids AS uuid[]))
       AND NOT EXISTS (
         SELECT 1 FROM relation_evidence e
-        WHERE e.deployment_id=r.deployment_id AND e.relation_id=r.relation_id
+        WHERE e.relation_id=r.relation_id
           AND e.stance='supports' AND e.doc_id<>:doc_id
           AND NOT e.doc_id=ANY(CAST(:forgotten_doc_ids AS uuid[]))
           AND NOT e.claim_id=ANY(CAST(:claim_ids AS uuid[])))
     UNION
     SELECT o.observation_id FROM observations o
-    WHERE o.deployment_id=:deployment_id
-      AND o.observation_id=ANY(CAST(:fact_ids AS uuid[]))
+    WHERE o.observation_id=ANY(CAST(:fact_ids AS uuid[]))
       AND NOT EXISTS (
         SELECT 1 FROM observation_evidence e
-        WHERE e.deployment_id=o.deployment_id AND e.observation_id=o.observation_id
+        WHERE e.observation_id=o.observation_id
           AND e.stance='supports' AND e.doc_id<>:doc_id
           AND NOT e.doc_id=ANY(CAST(:forgotten_doc_ids AS uuid[]))
           AND NOT e.claim_id=ANY(CAST(:claim_ids AS uuid[])))
@@ -1456,20 +1342,18 @@ _EXCLUSIVE_FACTS = """
 
 _RESOLVED_ENTITIES = """
     SELECT DISTINCT d.entity_id FROM resolution_decisions d
-    WHERE d.deployment_id=:deployment_id
-      AND d.mention_id=ANY(CAST(:mention_ids AS uuid[]))
+    WHERE d.mention_id=ANY(CAST(:mention_ids AS uuid[]))
 """
 
 _FACT_ENDPOINTS = """
     SELECT subject_entity_id FROM relations
-    WHERE deployment_id=:deployment_id AND relation_id=ANY(CAST(:linked_fact_ids AS uuid[]))
+    WHERE relation_id=ANY(CAST(:linked_fact_ids AS uuid[]))
     UNION
     SELECT object_entity_id FROM relations
-    WHERE deployment_id=:deployment_id AND relation_id=ANY(CAST(:linked_fact_ids AS uuid[]))
+    WHERE relation_id=ANY(CAST(:linked_fact_ids AS uuid[]))
     UNION
     SELECT subject_entity_id FROM observations
-    WHERE deployment_id=:deployment_id
-      AND observation_id=ANY(CAST(:linked_fact_ids AS uuid[]))
+    WHERE observation_id=ANY(CAST(:linked_fact_ids AS uuid[]))
 """
 
 # An entity is exclusive when it was resolved from this document's mentions
@@ -1483,7 +1367,6 @@ _MERGE_COMPONENT = """
                   ELSE m.survivor_id END
       FROM merge_events m JOIN component c
         ON c.entity_id IN (m.survivor_id, m.absorbed_id)
-      WHERE m.deployment_id=:deployment_id
     )
     SELECT entity_id FROM component
 """
@@ -1492,13 +1375,12 @@ in either direction, transitively (merges and unmerges alike)."""
 
 _EXCLUSIVE_ENTITIES = """
     SELECT e.entity_id FROM entities e
-    WHERE e.deployment_id=:deployment_id
-      AND e.entity_id=ANY(CAST(:entity_ids AS uuid[]))
+    WHERE e.entity_id=ANY(CAST(:entity_ids AS uuid[]))
       AND e.status <> 'retired'
       AND EXISTS (
         SELECT 1 FROM resolution_decisions d JOIN mentions m
-          ON m.deployment_id=d.deployment_id AND m.mention_id=d.mention_id
-        WHERE d.deployment_id=e.deployment_id AND d.entity_id=e.entity_id
+          ON m.mention_id=d.mention_id
+        WHERE d.entity_id=e.entity_id
           AND m.doc_id=:doc_id)
       AND NOT EXISTS (
         -- surviving provenance anywhere in the merge closure that resolves
@@ -1507,22 +1389,19 @@ _EXCLUSIVE_ENTITIES = """
           SELECT e.entity_id
           UNION
           SELECT x.entity_id FROM entities x JOIN closure c ON x.merged_into=c.entity_id
-          WHERE x.deployment_id=e.deployment_id
         )
         SELECT 1 FROM resolution_decisions d JOIN mentions m
-          ON m.deployment_id=d.deployment_id AND m.mention_id=d.mention_id
-        WHERE d.deployment_id=e.deployment_id
-          AND d.entity_id IN (SELECT entity_id FROM closure)
+          ON m.mention_id=d.mention_id
+        WHERE d.entity_id IN (SELECT entity_id FROM closure)
           AND d.superseded_by IS NULL AND m.doc_id<>:doc_id
           AND NOT m.doc_id=ANY(CAST(:forgotten_doc_ids AS uuid[])))
       AND NOT EXISTS (
         SELECT 1 FROM relations r
-        WHERE r.deployment_id=e.deployment_id
-          AND (r.subject_entity_id=e.entity_id OR r.object_entity_id=e.entity_id)
+        WHERE (r.subject_entity_id=e.entity_id OR r.object_entity_id=e.entity_id)
           AND NOT r.relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[])))
       AND NOT EXISTS (
         SELECT 1 FROM observations o
-        WHERE o.deployment_id=e.deployment_id AND o.subject_entity_id=e.entity_id
+        WHERE o.subject_entity_id=e.entity_id
           AND NOT o.observation_id=ANY(CAST(:exclusive_fact_ids AS uuid[])))
 """
 
@@ -1532,9 +1411,8 @@ _EXCLUSIVE_ENTITIES = """
 _CITING_ARTIFACTS = """
     SELECT DISTINCT a.artifact_id FROM knowledge_artifacts a
     JOIN knowledge_artifact_evidence e
-      ON e.deployment_id=a.deployment_id AND e.artifact_id=a.artifact_id
-    WHERE a.deployment_id=:deployment_id
-      AND (e.doc_id=:doc_id OR e.claim_lineage_id=:doc_id
+      ON e.artifact_id=a.artifact_id
+    WHERE (e.doc_id=:doc_id OR e.claim_lineage_id=:doc_id
            OR e.relation_id=ANY(CAST(:{facts} AS uuid[])))
 """
 
@@ -1544,8 +1422,7 @@ _CITING_ARTIFACTS = """
 _OWNED_ORIGINALS = text(
     """
     SELECT raw_uri FROM content_objects
-    WHERE deployment_id=:deployment_id
-      AND content_hash=ANY(CAST(:content_hashes AS text[]))
+    WHERE content_hash=ANY(CAST(:content_hashes AS text[]))
       AND (raw_uri LIKE CAST(:doc_id AS text) || '/%' OR raw_uri LIKE 'uploads/%')
     """
 )
@@ -1556,8 +1433,7 @@ _CLEAR_APPLICATION_INPUTS = text(
       prepared=NULL, decision=NULL, attempt_id=NULL, input_hash=NULL,
       input_claim_ids=ARRAY(SELECT id FROM unnest(input_claim_ids) id
                             WHERE NOT id=ANY(CAST(:claim_ids AS uuid[])) ORDER BY id)
-    WHERE deployment_id=:deployment_id
-      AND input_claim_ids && CAST(:claim_ids AS uuid[])
+    WHERE input_claim_ids && CAST(:claim_ids AS uuid[])
     """
 )
 
@@ -1571,13 +1447,13 @@ _REPLACE_SHARED_STATEMENTS = text(
         SELECT coalesce(n.output->'observations'->a.output_ordinal->>'statement',
                         c.claim_text) AS statement
         FROM observation_evidence e
-        JOIN claims c ON c.deployment_id=e.deployment_id AND c.claim_id=e.claim_id
-        LEFT JOIN fact_applications a ON a.deployment_id=e.deployment_id
-          AND a.claim_id=e.claim_id AND a.support_observation_id=e.observation_id
+        JOIN claims c ON c.claim_id=e.claim_id
+        LEFT JOIN fact_applications a ON a.claim_id=e.claim_id
+          AND a.support_observation_id=e.observation_id
           AND a.applied_at IS NOT NULL AND a.support_stance='supports'
-        LEFT JOIN normalization_outputs n ON n.deployment_id=a.deployment_id
-          AND n.claim_id=a.claim_id AND n.normalizer_version=a.normalizer_version
-        WHERE e.deployment_id=f.deployment_id AND e.observation_id=f.observation_id
+        LEFT JOIN normalization_outputs n ON n.claim_id=a.claim_id
+          AND n.normalizer_version=a.normalizer_version
+        WHERE e.observation_id=f.observation_id
           AND e.stance='supports' AND e.doc_id<>:doc_id
           AND NOT e.doc_id=ANY(CAST(:forgotten_doc_ids AS uuid[]))
           AND NOT e.claim_id=ANY(CAST(:claim_ids AS uuid[]))
@@ -1585,14 +1461,13 @@ _REPLACE_SHARED_STATEMENTS = text(
                  c.asserted_at NULLS LAST, c.claim_id, a.application_id
         LIMIT 1
       ) replacement
-      WHERE f.deployment_id=:deployment_id
-        AND f.observation_id=ANY(CAST(:shared_fact_ids AS uuid[]))
+      WHERE f.observation_id=ANY(CAST(:shared_fact_ids AS uuid[]))
         AND f.statement IS DISTINCT FROM replacement.statement
     ) UPDATE observations f SET statement=replacements.statement, obs_label=NULL,
       embedding=NULL, embedding_model=NULL, embedding_input_policy_version=NULL,
       embedding_text_hash=NULL, updated_at=now()
     FROM replacements
-    WHERE f.deployment_id=:deployment_id AND f.observation_id=replacements.observation_id
+    WHERE f.observation_id=replacements.observation_id
     """
 )
 
@@ -1600,11 +1475,10 @@ _REPLACE_SHARED_STATEMENTS = text(
 _TOUCHED_ENTITIES = """
     WITH RECURSIVE touched(entity_id) AS (
       SELECT entity_id FROM entities
-      WHERE deployment_id=:deployment_id
-        AND entity_id=ANY(CAST(:resolved_entity_ids AS uuid[]))
+      WHERE entity_id=ANY(CAST(:resolved_entity_ids AS uuid[]))
       UNION
       SELECT e.merged_into FROM entities e JOIN touched t USING (entity_id)
-      WHERE e.deployment_id=:deployment_id AND e.merged_into IS NOT NULL
+      WHERE e.merged_into IS NOT NULL
     )
 """
 
@@ -1612,8 +1486,7 @@ _LOCK_ENTITIES = text(
     _TOUCHED_ENTITIES
     + """
     SELECT x.entity_id FROM entities x
-    WHERE x.deployment_id=:deployment_id
-      AND (x.entity_id IN (SELECT entity_id FROM touched)
+    WHERE (x.entity_id IN (SELECT entity_id FROM touched)
            OR x.entity_id=ANY(CAST(:exclusive_entity_ids AS uuid[])))
     ORDER BY x.entity_id
     FOR NO KEY UPDATE OF x
@@ -1634,8 +1507,7 @@ _CLEAR_PROFILES = text(
     + """
     UPDATE entities SET profile_summary=NULL, embedding=NULL, embedding_model=NULL,
       embedding_input_policy_version=NULL, embedding_text_hash=NULL, updated_at=now()
-    WHERE deployment_id=:deployment_id
-      AND entity_id IN (SELECT entity_id FROM touched)
+    WHERE entity_id IN (SELECT entity_id FROM touched)
       AND NOT entity_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
       AND (profile_summary IS NOT NULL OR embedding IS NOT NULL
            OR embedding_text_hash IS NOT NULL)
@@ -1647,73 +1519,64 @@ _EXCLUSIVE_FACT_DELETES = (
     text(
         """
         UPDATE relation_adjudications SET superseded_by = NULL
-        WHERE deployment_id=:deployment_id AND superseded_by IN (
+        WHERE superseded_by IN (
             SELECT adjudication_id FROM relation_adjudications
-            WHERE deployment_id=:deployment_id
-              AND (relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
+            WHERE (relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
                    OR related_relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))))
         """
     ),
     text(
         """
         DELETE FROM relation_adjudications
-        WHERE deployment_id=:deployment_id
-          AND (relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
+        WHERE (relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
                OR related_relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[])))
         """
     ),
     text(
         """
         UPDATE observation_adjudications SET superseded_by = NULL
-        WHERE deployment_id=:deployment_id AND superseded_by IN (
+        WHERE superseded_by IN (
             SELECT adjudication_id FROM observation_adjudications
-            WHERE deployment_id=:deployment_id
-              AND (observation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
+            WHERE (observation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
                    OR related_observation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))))
         """
     ),
     text(
         """
         DELETE FROM observation_adjudications
-        WHERE deployment_id=:deployment_id
-          AND (observation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
+        WHERE (observation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
                OR related_observation_id=ANY(CAST(:exclusive_fact_ids AS uuid[])))
         """
     ),
     text(
         """
         DELETE FROM fact_window_review_attempts
-        WHERE deployment_id=:deployment_id
-          AND fact_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
+        WHERE fact_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
         """
     ),
     text(
         """
         DELETE FROM relation_evidence
-        WHERE deployment_id=:deployment_id
-          AND (doc_id=:doc_id OR relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[])))
+        WHERE (doc_id=:doc_id OR relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[])))
         """
     ),
     text(
         """
         DELETE FROM observation_evidence
-        WHERE deployment_id=:deployment_id
-          AND (doc_id=:doc_id
+        WHERE (doc_id=:doc_id
                OR observation_id=ANY(CAST(:exclusive_fact_ids AS uuid[])))
         """
     ),
     text(
         """
         DELETE FROM relations
-        WHERE deployment_id=:deployment_id
-          AND relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
+        WHERE relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
         """
     ),
     text(
         """
         DELETE FROM observations
-        WHERE deployment_id=:deployment_id
-          AND observation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
+        WHERE observation_id=ANY(CAST(:exclusive_fact_ids AS uuid[]))
         """
     ),
 )
@@ -1722,13 +1585,11 @@ _EXCLUSIVE_FACT_DELETES = (
 _PRUNE_PREDICATES = text(
     """
     DELETE FROM predicates p
-    WHERE p.deployment_id=:deployment_id AND p.tier='other'
+    WHERE p.tier='other'
       AND p.predicate=ANY(CAST(:exclusive_predicates AS text[]))
-      AND NOT EXISTS (SELECT 1 FROM relations r
-                      WHERE r.deployment_id=p.deployment_id AND r.predicate=p.predicate)
+      AND NOT EXISTS (SELECT 1 FROM relations r WHERE r.predicate=p.predicate)
       AND NOT EXISTS (SELECT 1 FROM predicates c
-                      WHERE c.deployment_id=p.deployment_id
-                        AND c.parent_predicate=p.predicate)
+                      WHERE c.parent_predicate=p.predicate)
     """
 )
 
@@ -1737,15 +1598,13 @@ _PRUNE_PREDICATES = text(
 _SURVIVING_FORMS = """
     SELECT v.form, m.normalized_lemma AS lemma
     FROM resolution_decisions d JOIN mentions m
-      ON m.deployment_id=d.deployment_id AND m.mention_id=d.mention_id
+      ON m.mention_id=d.mention_id
     CROSS JOIN LATERAL (VALUES (m.surface_form), (m.canonical_name_form)) v(form)
-    WHERE d.deployment_id=:deployment_id
-      AND d.entity_id IN (
+    WHERE d.entity_id IN (
         WITH RECURSIVE closure(entity_id) AS (
           SELECT {entity}
           UNION
           SELECT x.entity_id FROM entities x JOIN closure c ON x.merged_into=c.entity_id
-          WHERE x.deployment_id=:deployment_id
         )
         SELECT entity_id FROM closure)
       AND d.superseded_by IS NULL AND m.doc_id<>:doc_id
@@ -1756,9 +1615,9 @@ _SURVIVING_FORMS = """
 _SCRUB_EXCLUSION_REASONS = text(
     """
     WITH locked AS (
-      SELECT x.deployment_id, x.entity_id_low, x.entity_id_high
+      SELECT x.entity_id_low, x.entity_id_high
       FROM resolution_exclusions x
-      WHERE x.deployment_id=:deployment_id AND x.reason IS NOT NULL
+      WHERE x.reason IS NOT NULL
         AND (x.entity_id_low=ANY(CAST(:resolved_entity_ids AS uuid[]))
              OR x.entity_id_high=ANY(CAST(:resolved_entity_ids AS uuid[])))
       ORDER BY x.entity_id_low, x.entity_id_high
@@ -1766,8 +1625,7 @@ _SCRUB_EXCLUSION_REASONS = text(
     )
     UPDATE resolution_exclusions x SET reason = NULL
     FROM locked
-    WHERE x.deployment_id = locked.deployment_id
-      AND x.entity_id_low = locked.entity_id_low
+    WHERE x.entity_id_low = locked.entity_id_low
       AND x.entity_id_high = locked.entity_id_high
       AND x.reason IS NOT NULL
     """
@@ -1784,16 +1642,14 @@ _DELETE_PAIR_VERDICTS = text(
     WITH locked AS (
       SELECT v.entity_id_low, v.entity_id_high
       FROM identity_pair_verdicts v
-      WHERE v.deployment_id=:deployment_id
-        AND (v.entity_id_low=ANY(CAST(:verdict_entity_ids AS uuid[]))
+      WHERE (v.entity_id_low=ANY(CAST(:verdict_entity_ids AS uuid[]))
              OR v.entity_id_high=ANY(CAST(:verdict_entity_ids AS uuid[])))
       ORDER BY v.entity_id_low, v.entity_id_high
       FOR UPDATE OF v
     )
     DELETE FROM identity_pair_verdicts v
     USING locked
-    WHERE v.deployment_id=:deployment_id
-      AND v.entity_id_low=locked.entity_id_low
+    WHERE v.entity_id_low=locked.entity_id_low
       AND v.entity_id_high=locked.entity_id_high
     """
 )
@@ -1804,8 +1660,7 @@ _SCRUB_MERGE_EVENTS = text(
     """
     WITH locked AS (
       SELECT m.merge_id FROM merge_events m
-      WHERE m.deployment_id=:deployment_id
-        AND (m.survivor_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
+      WHERE (m.survivor_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
              OR m.absorbed_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
              OR EXISTS (
                SELECT 1 FROM unnest(CAST(:mention_ids AS uuid[])) AS ids(value)
@@ -1836,8 +1691,7 @@ _ENTITY_STATEMENTS = (
     text(
         """
         DELETE FROM aliases
-        WHERE deployment_id=:deployment_id
-          AND entity_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
+        WHERE entity_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
         """
     ),
     text(
@@ -1847,8 +1701,7 @@ _ENTITY_STATEMENTS = (
             embedding_model=NULL, embedding_input_policy_version=NULL,
             embedding_text_hash=NULL, mention_count=0, graph_degree=0,
             updated_at=now()
-        WHERE deployment_id=:deployment_id
-          AND entity_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
+        WHERE entity_id=ANY(CAST(:exclusive_entity_ids AS uuid[]))
           AND (status <> 'retired' OR canonical_name <> '' OR normalized_name <> '')
         """
     ),
@@ -1862,8 +1715,7 @@ _ENTITY_STATEMENTS = (
           SELECT s.form FROM ({_SURVIVING_FORMS.format(entity="a.entity_id")}) s
           WHERE lower(s.form) = a.normalized_lemma OR s.lemma = a.normalized_lemma
           ORDER BY s.form LIMIT 1)
-        WHERE a.deployment_id=:deployment_id
-          AND a.entity_id=ANY(CAST(:resolved_entity_ids AS uuid[]))
+        WHERE a.entity_id=ANY(CAST(:resolved_entity_ids AS uuid[]))
           AND a.alias_text=ANY(CAST(:doc_forms AS text[]))
           AND NOT EXISTS (
             SELECT 1 FROM ({_SURVIVING_FORMS.format(entity="a.entity_id")}) s
@@ -1876,8 +1728,7 @@ _ENTITY_STATEMENTS = (
     text(
         f"""
         DELETE FROM aliases a
-        WHERE a.deployment_id=:deployment_id
-          AND a.entity_id=ANY(CAST(:resolved_entity_ids AS uuid[]))
+        WHERE a.entity_id=ANY(CAST(:resolved_entity_ids AS uuid[]))
           AND (a.alias_text=ANY(CAST(:doc_forms AS text[]))
                OR a.normalized_lemma=ANY(CAST(:doc_lemmas AS text[])))
           AND NOT EXISTS (
@@ -1893,7 +1744,7 @@ _ENTITY_STATEMENTS = (
                    (a.provenance='llm_canonical') AS llm, a.confidence AS confidence,
                    a.last_seen AS seen
             FROM aliases a
-            WHERE a.deployment_id=e.deployment_id AND a.entity_id=e.entity_id
+            WHERE a.entity_id=e.entity_id
             UNION ALL
             SELECT s.form, s.lemma, 1, false, NULL, NULL
             FROM ({_SURVIVING_FORMS.format(entity="e.entity_id")}) s
@@ -1901,8 +1752,7 @@ _ENTITY_STATEMENTS = (
           ORDER BY x.rank, x.llm DESC, x.confidence DESC NULLS LAST,
                    x.seen DESC NULLS LAST, x.name
           LIMIT 1)
-        WHERE e.deployment_id=:deployment_id
-          AND e.entity_id=ANY(CAST(:resolved_entity_ids AS uuid[]))
+        WHERE e.entity_id=ANY(CAST(:resolved_entity_ids AS uuid[]))
           AND e.status <> 'retired'
           AND e.canonical_name=ANY(CAST(:doc_forms AS text[]))
           AND NOT EXISTS (
@@ -1910,7 +1760,7 @@ _ENTITY_STATEMENTS = (
             WHERE s.form = e.canonical_name)
           AND (EXISTS (
                  SELECT 1 FROM aliases a
-                 WHERE a.deployment_id=e.deployment_id AND a.entity_id=e.entity_id)
+                 WHERE a.entity_id=e.entity_id)
                OR EXISTS (
                  SELECT 1 FROM ({_SURVIVING_FORMS.format(entity="e.entity_id")}) s))
         """
@@ -1929,8 +1779,7 @@ _SCRUB_RATIONALE = text(
     """
     UPDATE resolution_decisions d
     SET features = (d.features - 'rationale') #- '{t4_selection,rationale}'
-    WHERE d.deployment_id=:deployment_id
-      AND (d.features ? 'rationale' OR d.features->'t4_selection' ? 'rationale')
+    WHERE (d.features ? 'rationale' OR d.features->'t4_selection' ? 'rationale')
       AND (d.entity_id=ANY(CAST(:rationale_entity_ids AS uuid[]))
            OR EXISTS (
              SELECT 1 FROM unnest(CAST(:rationale_entity_ids AS uuid[])) ids(value)
@@ -1941,8 +1790,7 @@ _SCRUB_RATIONALE = text(
 _DELETE_COMPILED_CITATIONS = text(
     """
     DELETE FROM knowledge_artifact_evidence
-    WHERE deployment_id=:deployment_id
-      AND artifact_id=ANY(CAST(:compiled_artifact_ids AS uuid[]))
+    WHERE artifact_id=ANY(CAST(:compiled_artifact_ids AS uuid[]))
       AND (doc_id=:doc_id OR claim_lineage_id=:doc_id
            OR relation_id=ANY(CAST(:exclusive_fact_ids AS uuid[])))
     """
@@ -1952,8 +1800,7 @@ _COMPILED_ARTIFACT_STATEMENTS = (
     text(
         """
         DELETE FROM knowledge_compilations
-        WHERE deployment_id=:deployment_id
-          AND artifact_id=ANY(CAST(:compiled_artifact_ids AS uuid[]))
+        WHERE artifact_id=ANY(CAST(:compiled_artifact_ids AS uuid[]))
         """
     ),
     text(
@@ -1962,15 +1809,14 @@ _COMPILED_ARTIFACT_STATEMENTS = (
         SET page_summary=NULL, content_hash=NULL, inputs_hash=NULL,
             last_compiled_at=NULL,
             status=CASE WHEN status='tombstoned' THEN status ELSE 'stale' END
-        WHERE deployment_id=:deployment_id AND page_kind='compiled'
+        WHERE page_kind='compiled'
           AND artifact_id=ANY(CAST(:compiled_artifact_ids AS uuid[]))
         """
     ),
     text(
         """
         DELETE FROM knowledge_refresh_queue refresh
-        WHERE refresh.deployment_id=:deployment_id
-          AND (refresh.artifact_id=ANY(CAST(:compiled_artifact_ids AS uuid[]))
+        WHERE (refresh.artifact_id=ANY(CAST(:compiled_artifact_ids AS uuid[]))
                OR refresh.payload::text LIKE '%' || CAST(:doc_id AS text) || '%'
                OR EXISTS (
                  SELECT 1 FROM unnest(CAST(:claim_ids AS uuid[])
@@ -1981,8 +1827,7 @@ _COMPILED_ARTIFACT_STATEMENTS = (
     text(
         """
         DELETE FROM knowledge_dispatches dispatch
-        WHERE dispatch.deployment_id=:deployment_id
-          AND (dispatch.payload::text LIKE '%' || CAST(:doc_id AS text) || '%'
+        WHERE (dispatch.payload::text LIKE '%' || CAST(:doc_id AS text) || '%'
                OR EXISTS (
                  SELECT 1 FROM unnest(CAST(:claim_ids AS uuid[])
                    || CAST(:exclusive_fact_ids AS uuid[])) AS ids(value)
@@ -1999,8 +1844,7 @@ _DELETE_REVIEW_ITEMS = text(
     WITH locked AS (
       SELECT review.review_id
       FROM review_queue review
-      WHERE review.deployment_id=:deployment_id
-        AND (review.candidate::text LIKE '%' || CAST(:doc_id AS text) || '%'
+      WHERE (review.candidate::text LIKE '%' || CAST(:doc_id AS text) || '%'
              OR EXISTS (
                SELECT 1 FROM unnest(CAST(:claim_ids AS uuid[])
                  || CAST(:mention_ids AS uuid[])
@@ -2025,161 +1869,102 @@ one row while waiting for another.
 
 _SUBTREE = (
     text(
-        "DELETE FROM selection_results WHERE deployment_id=:deployment_id"
-        " AND chunk_id=ANY(CAST(:chunk_ids AS uuid[]))"
+        "DELETE FROM selection_results WHERE chunk_id=ANY(CAST(:chunk_ids AS uuid[]))"
     ),
     text(
         """
         DELETE FROM application_context_bindings
-        WHERE deployment_id=:deployment_id AND application_id IN (
+        WHERE application_id IN (
           SELECT application_id FROM fact_applications
-          WHERE deployment_id=:deployment_id
-            AND claim_id=ANY(CAST(:claim_ids AS uuid[])))
+          WHERE claim_id=ANY(CAST(:claim_ids AS uuid[])))
         """
     ),
     text(
-        "DELETE FROM fact_applications WHERE deployment_id=:deployment_id"
-        " AND claim_id=ANY(CAST(:claim_ids AS uuid[]))"
+        "DELETE FROM fact_applications WHERE claim_id=ANY(CAST(:claim_ids AS uuid[]))"
     ),
     text(
-        "DELETE FROM normalization_outputs WHERE deployment_id=:deployment_id"
-        " AND claim_id=ANY(CAST(:claim_ids AS uuid[]))"
+        "DELETE FROM normalization_outputs"
+        " WHERE claim_id=ANY(CAST(:claim_ids AS uuid[]))"
     ),
-    text(
-        "DELETE FROM normalize_observation_staging"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
+    text("DELETE FROM normalize_observation_staging WHERE doc_id=:doc_id"),
     text(
         """
         DELETE FROM obs_flush_entity_units
-        WHERE deployment_id=:deployment_id
-          AND (doc_id=:doc_id OR version_id=ANY(CAST(:version_ids AS uuid[])))
+        WHERE (doc_id=:doc_id OR version_id=ANY(CAST(:version_ids AS uuid[])))
         """
     ),
     text(
-        "DELETE FROM obs_flush_version_state WHERE deployment_id=:deployment_id"
-        " AND version_id=ANY(CAST(:version_ids AS uuid[]))"
+        "DELETE FROM obs_flush_version_state"
+        " WHERE version_id=ANY(CAST(:version_ids AS uuid[]))"
     ),
+    text("DELETE FROM processing_layer_gaps WHERE doc_id=:doc_id"),
+    text("DELETE FROM document_entity_bindings WHERE doc_id=:doc_id"),
     text(
-        "DELETE FROM processing_layer_gaps"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
+        "DELETE FROM resolution_decisions"
+        " WHERE mention_id=ANY(CAST(:mention_ids AS uuid[]))"
     ),
-    text(
-        "DELETE FROM document_entity_bindings"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
-    text(
-        "DELETE FROM resolution_decisions WHERE deployment_id=:deployment_id"
-        " AND mention_id=ANY(CAST(:mention_ids AS uuid[]))"
-    ),
-    text("DELETE FROM mentions WHERE deployment_id=:deployment_id AND doc_id=:doc_id"),
-    text(
-        "DELETE FROM grounding_audits WHERE deployment_id=:deployment_id"
-        " AND claim_id=ANY(CAST(:claim_ids AS uuid[]))"
-    ),
-    text(
-        "DELETE FROM claim_extraction_decisions"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
+    text("DELETE FROM mentions WHERE doc_id=:doc_id"),
+    text("DELETE FROM grounding_audits WHERE claim_id=ANY(CAST(:claim_ids AS uuid[]))"),
+    text("DELETE FROM claim_extraction_decisions WHERE doc_id=:doc_id"),
     text(
         """
         DELETE FROM chunk_claims
-        WHERE deployment_id=:deployment_id
-          AND (chunk_id=ANY(CAST(:chunk_ids AS uuid[]))
+        WHERE (chunk_id=ANY(CAST(:chunk_ids AS uuid[]))
                OR claim_id=ANY(CAST(:claim_ids AS uuid[])))
         """
     ),
-    text("DELETE FROM claims WHERE deployment_id=:deployment_id AND doc_id=:doc_id"),
-    text(
-        "DELETE FROM chunk_search WHERE deployment_id=:deployment_id"
-        " AND chunk_id=ANY(CAST(:chunk_ids AS uuid[]))"
-    ),
-    text("DELETE FROM chunks WHERE deployment_id=:deployment_id AND doc_id=:doc_id"),
+    text("DELETE FROM claims WHERE doc_id=:doc_id"),
+    text("DELETE FROM chunk_search WHERE chunk_id=ANY(CAST(:chunk_ids AS uuid[]))"),
+    text("DELETE FROM chunks WHERE doc_id=:doc_id"),
     text(
         """
         UPDATE document_representations r SET current_structure_generation_id = NULL
-        WHERE r.deployment_id=:deployment_id
-          AND r.version_id=ANY(CAST(:version_ids AS uuid[]))
+        WHERE r.version_id=ANY(CAST(:version_ids AS uuid[]))
           AND r.current_structure_generation_id IS NOT NULL
         """
     ),
-    text(
-        "DELETE FROM document_sections"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
-    text(
-        "DELETE FROM document_structure_generations"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
-    text(
-        "DELETE FROM document_skeleton_checks"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
-    text(
-        "DELETE FROM document_effective_periods"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
-    text(
-        "DELETE FROM document_effective_time_events"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
-    text(
-        "DELETE FROM document_version_scope"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
-    text(
-        "DELETE FROM document_crossrefs"
-        " WHERE deployment_id=:deployment_id AND from_doc_id=:doc_id"
-    ),
+    text("DELETE FROM document_sections WHERE doc_id=:doc_id"),
+    text("DELETE FROM document_structure_generations WHERE doc_id=:doc_id"),
+    text("DELETE FROM document_skeleton_checks WHERE doc_id=:doc_id"),
+    text("DELETE FROM document_effective_periods WHERE doc_id=:doc_id"),
+    text("DELETE FROM document_effective_time_events WHERE doc_id=:doc_id"),
+    text("DELETE FROM document_version_scope WHERE doc_id=:doc_id"),
+    text("DELETE FROM document_crossrefs WHERE from_doc_id=:doc_id"),
     # D140 §9: references other lineages made TO the forgotten one are their
     # sources' content; they are unbound, keeping the target as the source
     # names it.
     text(
         """
         UPDATE document_crossrefs SET to_doc_id = NULL, resolved = false
-        WHERE deployment_id=:deployment_id AND to_doc_id=:doc_id
+        WHERE to_doc_id=:doc_id
         """
     ),
-    text(
-        "DELETE FROM document_reference_generations"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
+    text("DELETE FROM document_reference_generations WHERE doc_id=:doc_id"),
     text(
         """
-        DELETE FROM document_names WHERE deployment_id=:deployment_id
-          AND version_id=ANY(CAST(:version_ids AS uuid[]))
+        DELETE FROM document_names WHERE version_id=ANY(CAST(:version_ids AS uuid[]))
         """
     ),
     text(
         """
-        DELETE FROM document_people WHERE deployment_id=:deployment_id
-          AND version_id=ANY(CAST(:version_ids AS uuid[]))
+        DELETE FROM document_people WHERE version_id=ANY(CAST(:version_ids AS uuid[]))
         """
     ),
-    text(
-        "DELETE FROM document_metadata"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
-    text(
-        "DELETE FROM document_tags WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
+    text("DELETE FROM document_metadata WHERE doc_id=:doc_id"),
+    text("DELETE FROM document_tags WHERE doc_id=:doc_id"),
     text(
         """
         UPDATE documents SET current_version_id = NULL
-        WHERE deployment_id=:deployment_id AND doc_id=:doc_id
-          AND current_version_id IS NOT NULL
+        WHERE doc_id=:doc_id AND current_version_id IS NOT NULL
         """
     ),
-    text(
-        "DELETE FROM document_versions"
-        " WHERE deployment_id=:deployment_id AND doc_id=:doc_id"
-    ),
-    text("DELETE FROM documents WHERE deployment_id=:deployment_id AND doc_id=:doc_id"),
+    text("DELETE FROM document_versions WHERE doc_id=:doc_id"),
+    text("DELETE FROM documents WHERE doc_id=:doc_id"),
     # Content-free work-ledger rows stay; their error text and payloads go.
     text(
         """
         UPDATE processing_state SET payload = NULL, last_error = NULL
-        WHERE deployment_id=:deployment_id AND stage <> 'forget'
+        WHERE stage <> 'forget'
           AND (payload IS NOT NULL OR last_error IS NOT NULL)
           AND (target_id=:doc_id
                OR target_id=ANY(CAST(:version_ids AS uuid[]))
@@ -2201,19 +1986,14 @@ _RETIRE_ORIGINALS = text(
         raw_uri = 'forgotten/' || object.content_hash,
         purged_at = COALESCE(object.purged_at, now())
     FROM (SELECT content_hash, raw_uri FROM content_objects
-          WHERE deployment_id=:deployment_id
-            AND content_hash=ANY(CAST(:hashes AS text[]))) original
-    WHERE object.deployment_id=:deployment_id
-      AND object.content_hash=original.content_hash
+          WHERE content_hash=ANY(CAST(:hashes AS text[]))) original
+    WHERE object.content_hash=original.content_hash
       AND object.purged_at IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM document_versions v
-        WHERE v.deployment_id=object.deployment_id
-          AND v.content_hash=object.content_hash
+        WHERE v.content_hash=object.content_hash
           -- a scrubbed version row an upgraded D74 forget left keeps nothing
-          AND NOT EXISTS (SELECT 1 FROM forgets f
-                          WHERE f.deployment_id=v.deployment_id
-                            AND f.doc_id=v.doc_id))
+          AND NOT EXISTS (SELECT 1 FROM forgets f WHERE f.doc_id=v.doc_id))
     RETURNING original.raw_uri
     """
 )
@@ -2222,10 +2002,10 @@ _RETIRE_ORIGINALS = text(
 # deployment's free-text eval fixtures and K plan transcripts rather than guess
 # which prose came from the document (as D74 did). Not counted as residue.
 _DEPLOYMENT_FIXTURES = (
-    text("DELETE FROM eval_runs WHERE deployment_id=:deployment_id"),
-    text("DELETE FROM canary_cases WHERE deployment_id=:deployment_id"),
-    text("DELETE FROM golden_claim_labels WHERE deployment_id=:deployment_id"),
-    text("DELETE FROM golden_pairs WHERE deployment_id=:deployment_id"),
+    text("DELETE FROM eval_runs"),
+    text("DELETE FROM canary_cases"),
+    text("DELETE FROM golden_claim_labels"),
+    text("DELETE FROM golden_pairs"),
     # A decision a page rule or quarantine still references stays, a valid
     # proposal with its prose rationale replaced.
     text(
@@ -2233,8 +2013,7 @@ _DEPLOYMENT_FIXTURES = (
         UPDATE knowledge_plan_decisions d
         SET payload=jsonb_set(d.payload, '{rationale}', to_jsonb(CAST(:cleared AS text))),
             plan_run_id=NULL
-        WHERE d.deployment_id=:deployment_id
-          AND (d.payload->>'rationale' IS DISTINCT FROM :cleared
+        WHERE (d.payload->>'rationale' IS DISTINCT FROM :cleared
                OR d.plan_run_id IS NOT NULL)
           AND (EXISTS (SELECT 1 FROM knowledge_page_rules r
                        WHERE r.plan_decision_id=d.decision_id)
@@ -2245,8 +2024,7 @@ _DEPLOYMENT_FIXTURES = (
     text(
         """
         DELETE FROM knowledge_plan_decisions d
-        WHERE d.deployment_id=:deployment_id
-          AND NOT EXISTS (SELECT 1 FROM knowledge_page_rules r
+        WHERE NOT EXISTS (SELECT 1 FROM knowledge_page_rules r
                           WHERE r.plan_decision_id=d.decision_id)
           AND NOT EXISTS (SELECT 1 FROM knowledge_quarantines q
                           WHERE q.decision_id=d.decision_id)
@@ -2255,8 +2033,7 @@ _DEPLOYMENT_FIXTURES = (
     text(
         """
         DELETE FROM knowledge_plan_runs r
-        WHERE r.deployment_id=:deployment_id
-          AND NOT EXISTS (SELECT 1 FROM knowledge_plan_decisions d
+        WHERE NOT EXISTS (SELECT 1 FROM knowledge_plan_decisions d
                           WHERE d.plan_run_id=r.run_id)
         """
     ),

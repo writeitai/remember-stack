@@ -32,6 +32,7 @@ from rememberstack.surfaces import QueryEngine
 from rememberstack.surfaces.query_sandbox.examples import EXAMPLE_QUERIES
 from rememberstack.surfaces.query_sandbox.executor import QuerySandboxExecutor
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("59000000-0000-0000-0000-000000000001")
@@ -77,7 +78,7 @@ class _Corpus:
         self.provider = FakeModelProvider(generate_payloads={})
         self.index = PostgresP1Index(engine=engine, embedding_model="batch-b")
         self._seed_p1()
-        self.index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+        self.index.configure_channels()
         self.provider.embedded_texts.clear()
 
     def _seed_entities(self, *, connection: Connection) -> None:
@@ -90,11 +91,11 @@ class _Corpus:
             self.entity_ids[key] = entity_id
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name)"
-                    " VALUES (:entity, :deployment, :name, lower(:name))"
+                    " VALUES (:entity, :name, lower(:name))"
                 ),
-                {"entity": entity_id, "deployment": _DEPLOYMENT_ID, "name": name},
+                {"entity": entity_id, "name": name},
             )
         for entity_id, alias, lemma in (
             (self.entity_ids["alice"], "Alice", "alice"),
@@ -103,14 +104,13 @@ class _Corpus:
         ):
             connection.execute(
                 text(
-                    "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                    "INSERT INTO aliases (alias_id, entity_id,"
                     " alias_text, normalized_lemma, provenance)"
-                    " VALUES (:alias_id, :deployment, :entity, :alias, :lemma,"
+                    " VALUES (:alias_id, :entity, :alias, :lemma,"
                     " 'llm_canonical')"
                 ),
                 {
                     "alias_id": uuid4(),
-                    "deployment": _DEPLOYMENT_ID,
                     "entity": entity_id,
                     "alias": alias,
                     "lemma": lemma,
@@ -121,32 +121,27 @@ class _Corpus:
         content_hash = "batch-b-live-content"
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                " source_ref, title) VALUES (:doc, :deployment, 'upload',"
+                "INSERT INTO documents (doc_id, source_kind,"
+                " source_ref, title) VALUES (:doc, 'upload',"
                 " 'batch-b-live', 'Batch B live document')"
             ),
-            {"doc": self.doc_id, "deployment": _DEPLOYMENT_ID},
+            {"doc": self.doc_id},
         )
         connection.execute(
             text(
-                "INSERT INTO content_objects (deployment_id, content_hash, mime,"
-                " raw_uri) VALUES (:deployment, :hash, 'text/markdown', :uri)"
+                "INSERT INTO content_objects (content_hash, mime,"
+                " raw_uri) VALUES (:hash, 'text/markdown', :uri)"
             ),
-            {
-                "deployment": _DEPLOYMENT_ID,
-                "hash": content_hash,
-                "uri": "mem://raw/batch-b",
-            },
+            {"hash": content_hash, "uri": "mem://raw/batch-b"},
         )
         connection.execute(
             text(
-                "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+                "INSERT INTO document_versions (version_id, doc_id,"
                 " content_hash, version_no, status, source_modified_at) VALUES"
-                " (:version, :deployment, :doc, :hash, 1, 'ready', :at)"
+                " (:version, :doc, :hash, 1, 'ready', :at)"
             ),
             {
                 "version": self.version_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": self.doc_id,
                 "hash": content_hash,
                 "at": _MENTIONED_AT,
@@ -155,31 +150,26 @@ class _Corpus:
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, markdown_uri, status) VALUES"
-                " (:representation, :deployment, :version, 'digital',"
+                " version_id, route, markdown_uri, status) VALUES"
+                " (:representation, :version, 'digital',"
                 " 'mem://artifacts/batch-b.md', 'ready')"
             ),
-            {
-                "representation": self.representation_id,
-                "deployment": _DEPLOYMENT_ID,
-                "version": self.version_id,
-            },
+            {"representation": self.representation_id, "version": self.version_id},
         )
         generation_id = uuid4()
         connection.execute(
             text(
                 "INSERT INTO document_structure_generations"
-                " (structure_generation_id, deployment_id, doc_id, version_id,"
+                " (structure_generation_id, doc_id, version_id,"
                 " representation_id, skeleton_version, skeleton_hash,"
                 " skeleton_producer_family, roles_version, route_tag,"
                 " candidate_skeleton_hash, stats_version, stats) VALUES"
-                " (:generation, :deployment, :doc, :version, :representation,"
+                " (:generation, :doc, :version, :representation,"
                 " 'batch-b', 'skeleton', 'deterministic', 'batch-b', 'parser',"
                 " 'candidate', 'batch-b', '{}'::jsonb)"
             ),
             {
                 "generation": generation_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": self.doc_id,
                 "version": self.version_id,
                 "representation": self.representation_id,
@@ -187,15 +177,14 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO document_sections (section_id, deployment_id, doc_id,"
+                "INSERT INTO document_sections (section_id, doc_id,"
                 " version_id, representation_id, node_path, block_start, block_end,"
                 " role, char_start, char_end, ordinal, structure_generation_id)"
-                " VALUES (:section, :deployment, :doc, :version, :representation,"
+                " VALUES (:section, :doc, :version, :representation,"
                 " '0', 0, 2, 'body', 0, 300, 0, :generation)"
             ),
             {
                 "section": self.section_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": self.doc_id,
                 "version": self.version_id,
                 "representation": self.representation_id,
@@ -226,17 +215,16 @@ class _Corpus:
         for ordinal, chunk_id in enumerate(self.chunk_ids):
             connection.execute(
                 text(
-                    "INSERT INTO chunks (chunk_id, deployment_id, doc_id,"
+                    "INSERT INTO chunks (chunk_id, doc_id,"
                     " version_id, representation_id, section_id, ordinal,"
                     " block_start, block_end, chunk_content_hash,"
                     " extraction_input_hash, char_start, char_end, context_prefix,"
-                    " created_at) VALUES (:chunk, :deployment, :doc, :version,"
+                    " created_at) VALUES (:chunk, :doc, :version,"
                     " :representation, :section, :ordinal, :ordinal, :ordinal,"
                     " :content_hash, :input_hash, :start, :end, :prefix, :at)"
                 ),
                 {
                     "chunk": chunk_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "doc": self.doc_id,
                     "version": self.version_id,
                     "representation": self.representation_id,
@@ -299,12 +287,12 @@ class _Corpus:
         ) in claim_rows:
             connection.execute(
                 text(
-                    "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                    "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                     " section_id, claim_text, source_span, char_start, char_end,"
                     " anchor_ok, window_membership_ok, is_current_testimony,"
                     " claim_valid_from, claim_valid_until, claim_valid_precision,"
                     " claim_valid_kind, extractor_version, ingested_at) VALUES"
-                    " (:claim, :deployment, :doc, :chunk, :section, :body, :body,"
+                    " (:claim, :doc, :chunk, :section, :body, :body,"
                     " 0, 80, true, true, :current, :valid_from, :valid_until,"
                     " CAST(:precision AS claim_valid_precision),"
                     " CASE WHEN :precision = 'unknown' THEN NULL"
@@ -312,7 +300,6 @@ class _Corpus:
                 ),
                 {
                     "claim": claim_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "doc": self.doc_id,
                     "chunk": chunk_id,
                     "section": self.section_id,
@@ -326,13 +313,12 @@ class _Corpus:
             )
             connection.execute(
                 text(
-                    "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
+                    "INSERT INTO chunk_claims (chunk_id, claim_id,"
                     " evidence_spans, created_at)"
-                    " VALUES (:deployment, :chunk, :claim,"
+                    " VALUES (:chunk, :claim,"
                     " CAST(:spans AS jsonb), :at)"
                 ),
                 {
-                    "deployment": _DEPLOYMENT_ID,
                     "chunk": chunk_id,
                     "claim": claim_id,
                     "spans": '[{"char_start": 0, "char_end": 1}]',
@@ -370,13 +356,12 @@ class _Corpus:
             doc_id = uuid4()
             connection.execute(
                 text(
-                    "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                    " source_ref, title) VALUES (:doc, :deployment, 'upload',"
+                    "INSERT INTO documents (doc_id, source_kind,"
+                    " source_ref, title) VALUES (:doc, 'upload',"
                     " :source_ref, :title)"
                 ),
                 {
                     "doc": doc_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "source_ref": f"hub-{index}",
                     "title": f"Hub document {index:02d}",
                 },
@@ -401,13 +386,12 @@ class _Corpus:
         mention_id = uuid4()
         connection.execute(
             text(
-                "INSERT INTO mentions (mention_id, deployment_id, surface_form,"
+                "INSERT INTO mentions (mention_id, surface_form,"
                 " normalized_lemma, chunk_id, doc_id, created_at) VALUES"
-                " (:mention, :deployment, :surface, :lemma, :chunk, :doc, :at)"
+                " (:mention, :surface, :lemma, :chunk, :doc, :at)"
             ),
             {
                 "mention": mention_id,
-                "deployment": _DEPLOYMENT_ID,
                 "surface": surface_form,
                 "lemma": normalized_lemma,
                 "chunk": chunk_id,
@@ -417,14 +401,13 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+                "INSERT INTO resolution_decisions (decision_id,"
                 " mention_id, entity_id, method, confidence, resolver_version,"
-                " decided_at) VALUES (:decision, :deployment, :mention, :entity,"
+                " decided_at) VALUES (:decision, :mention, :entity,"
                 " 'T0', 1.0, 'batch-b', :at)"
             ),
             {
                 "decision": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
                 "mention": mention_id,
                 "entity": entity_id,
                 "at": _MENTIONED_AT,
@@ -440,7 +423,6 @@ class _Corpus:
             rows=tuple(
                 P1ChunkRow(
                     chunk_id=chunk_id,
-                    deployment_id=_DEPLOYMENT_ID,
                     doc_id=self.doc_id,
                     version_id=self.version_id,
                     section_role="body",
@@ -469,7 +451,6 @@ class _Corpus:
             rows=tuple(
                 P1ClaimRow(
                     claim_id=claim_id,
-                    deployment_id=_DEPLOYMENT_ID,
                     doc_id=self.doc_id,
                     chunk_id=self.chunk_ids[min(index, 2)],
                     text=body,
@@ -496,7 +477,7 @@ class _Corpus:
 def corpus(database_engine: Engine) -> _Corpus:
     """Seed one deployment once; the behavior tests are read-only."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -512,9 +493,7 @@ def corpus(database_engine: Engine) -> _Corpus:
 
 
 def test_documents_about_orders_mentions_and_bounds_a_hub(corpus: _Corpus) -> None:
-    answer = corpus.query_engine().documents_about(
-        deployment_id=_DEPLOYMENT_ID, entity="Alice", k=20
-    )
+    answer = corpus.query_engine().documents_about(entity="Alice", k=20)
 
     assert len(answer.sources) == 20
     assert answer.sources[0].doc_id == corpus.doc_id
@@ -528,9 +507,7 @@ def test_documents_about_orders_mentions_and_bounds_a_hub(corpus: _Corpus) -> No
 
 def test_claims_about_uses_mentions_and_one_bounded_embedding(corpus: _Corpus) -> None:
     corpus.provider.embedded_texts.clear()
-    answer = corpus.query_engine().claims_about(
-        deployment_id=_DEPLOYMENT_ID, entity="Alice", query="June plan", k=2
-    )
+    answer = corpus.query_engine().claims_about(entity="Alice", query="June plan", k=2)
 
     assert corpus.provider.embedded_texts == ["June plan"]
     assert len(answer.evidence) == 2
@@ -543,9 +520,7 @@ def test_claims_about_uses_mentions_and_one_bounded_embedding(corpus: _Corpus) -
 def test_claims_as_of_intersects_open_windows_and_counts_unknown(
     corpus: _Corpus,
 ) -> None:
-    answer = corpus.query_engine().claims_as_of(
-        deployment_id=_DEPLOYMENT_ID, from_=_WINDOW_FROM, to=_WINDOW_TO, k=20
-    )
+    answer = corpus.query_engine().claims_as_of(from_=_WINDOW_FROM, to=_WINDOW_TO, k=20)
 
     returned = {claim.claim_id for claim in answer.evidence}
     assert returned == {corpus.claim_ids[0], corpus.claim_ids[1], corpus.claim_ids[3]}
@@ -566,9 +541,7 @@ def test_claims_canonical_unknown_count_and_overlap_match_engine_as_of(
     is live-lineage, so the claim-id sets match; a tombstoned version would
     diverge by design.
     """
-    answer = corpus.query_engine().claims_as_of(
-        deployment_id=_DEPLOYMENT_ID, from_=_WINDOW_FROM, to=_WINDOW_TO, k=50
-    )
+    answer = corpus.query_engine().claims_as_of(from_=_WINDOW_FROM, to=_WINDOW_TO, k=50)
     role = f"rememberstack_query_{corpus.engine.url.database}"
     quoted_role = corpus.engine.dialect.identifier_preparer.quote(role)
     with corpus.engine.begin() as connection:
@@ -621,9 +594,7 @@ def test_claims_canonical_unknown_count_and_overlap_match_engine_as_of(
         sql=EXAMPLE_QUERIES["claims_as_of"][1], parameters=(point, point), max_rows=50
     )
     assert point_result.error_code is None, point_result.error_message
-    point_answer = corpus.query_engine().claims_as_of(
-        deployment_id=_DEPLOYMENT_ID, from_=point, to=point, k=50
-    )
+    point_answer = corpus.query_engine().claims_as_of(from_=point, to=point, k=50)
     assert point_result.rows, "the point-query proof must not pass vacuously"
     assert {row[columns.index("claim_id")] for row in point_result.rows} == {
         claim.claim_id for claim in point_answer.evidence
@@ -653,12 +624,12 @@ def test_claims_canonical_uses_range_index_for_selective_window(
         try:
             connection.execute(
                 text(
-                    "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                    "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                     " section_id, claim_text, source_span, char_start, char_end,"
                     " anchor_ok, window_membership_ok, claim_valid_from,"
                     " claim_valid_until, claim_valid_precision, claim_valid_kind,"
                     " extractor_version, ingested_at)"
-                    " SELECT gen_random_uuid(), deployment_id, doc_id, chunk_id,"
+                    " SELECT gen_random_uuid(), doc_id, chunk_id,"
                     " section_id, claim_text, source_span, char_start, char_end,"
                     " anchor_ok, window_membership_ok,"
                     " TIMESTAMPTZ '2030-01-01 00:00:00+00' + n * INTERVAL '1 day',"
@@ -675,10 +646,10 @@ def test_claims_canonical_uses_range_index_for_selective_window(
                 text(
                     "EXPLAIN (FORMAT JSON) SELECT claim_id"
                     " FROM memory_v1.claims_canonical"
-                    " WHERE deployment_id = :deployment AND canon_start < :to"
+                    " WHERE canon_start < :to"
                     " AND (canon_end IS NULL OR canon_end > :from_)"
                 ),
-                {"deployment": _DEPLOYMENT_ID, "to": _WINDOW_TO, "from_": _WINDOW_FROM},
+                {"to": _WINDOW_TO, "from_": _WINDOW_FROM},
             ).scalar_one()
             nodes = [plan[0]["Plan"]]
             canonical_conditions: list[str] = []
@@ -703,29 +674,27 @@ def test_claims_as_of_excludes_tombstoned_lineages_before_candidate_bound(
     with corpus.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                " source_ref, title) VALUES (:doc, :deployment, 'upload',"
+                "INSERT INTO documents (doc_id, source_kind,"
+                " source_ref, title) VALUES (:doc, 'upload',"
                 " :source_ref, 'Tombstoned Batch B document')"
             ),
             {
                 "doc": tombstoned_doc_id,
-                "deployment": _DEPLOYMENT_ID,
                 "source_ref": f"batch-b-tombstone-{tombstoned_doc_id}",
             },
         )
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, claim_valid_from, claim_valid_until,"
                 " claim_valid_precision, claim_valid_kind, extractor_version,"
-                " ingested_at) VALUES (:claim, :deployment, :doc, :chunk, :body,"
+                " ingested_at) VALUES (:claim, :doc, :chunk, :body,"
                 " :body, 0, 30, true, true, :valid_at, :valid_at, 'day',"
                 " 'event_time', 'batch-b', :ingested_at)"
             ),
             {
                 "claim": tombstoned_claim_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": tombstoned_doc_id,
                 "chunk": uuid4(),
                 "body": "A removed source described a later June event.",
@@ -741,7 +710,7 @@ def test_claims_as_of_excludes_tombstoned_lineages_before_candidate_bound(
 
     try:
         answer = corpus.query_engine().claims_as_of(
-            deployment_id=_DEPLOYMENT_ID, from_=_WINDOW_FROM, to=_WINDOW_TO, k=1
+            from_=_WINDOW_FROM, to=_WINDOW_TO, k=1
         )
 
         assert tuple(claim.claim_id for claim in answer.evidence) == (
@@ -752,11 +721,8 @@ def test_claims_as_of_excludes_tombstoned_lineages_before_candidate_bound(
     finally:
         with corpus.engine.begin() as connection:
             connection.execute(
-                text(
-                    "DELETE FROM claims WHERE deployment_id = :deployment"
-                    " AND claim_id = :claim"
-                ),
-                {"deployment": _DEPLOYMENT_ID, "claim": tombstoned_claim_id},
+                text("DELETE FROM claims WHERE claim_id = :claim"),
+                {"claim": tombstoned_claim_id},
             )
             connection.execute(
                 text("DELETE FROM documents WHERE doc_id = :doc"),
@@ -767,11 +733,7 @@ def test_claims_as_of_excludes_tombstoned_lineages_before_candidate_bound(
 def test_claims_as_of_semantically_ranks_only_the_window_set(corpus: _Corpus) -> None:
     corpus.provider.embedded_texts.clear()
     answer = corpus.query_engine().claims_as_of(
-        deployment_id=_DEPLOYMENT_ID,
-        from_=_WINDOW_FROM,
-        to=_WINDOW_TO,
-        query="June plan",
-        k=2,
+        from_=_WINDOW_FROM, to=_WINDOW_TO, query="June plan", k=2
     )
 
     assert corpus.provider.embedded_texts == ["June plan"]
@@ -782,9 +744,7 @@ def test_claims_as_of_semantically_ranks_only_the_window_set(corpus: _Corpus) ->
 
 def test_claims_as_of_rejects_an_inverted_window(corpus: _Corpus) -> None:
     with pytest.raises(ValueError, match="greater than or equal"):
-        corpus.query_engine().claims_as_of(
-            deployment_id=_DEPLOYMENT_ID, from_=_WINDOW_TO, to=_WINDOW_FROM
-        )
+        corpus.query_engine().claims_as_of(from_=_WINDOW_TO, to=_WINDOW_FROM)
 
 
 @pytest.mark.parametrize(
@@ -795,7 +755,7 @@ def test_chunk_neighbors_preserve_order_and_disclose_document_edges(
     corpus: _Corpus, index: int, expected: tuple[int, ...], truncated: bool
 ) -> None:
     answer = corpus.query_engine().chunk_neighbors(
-        deployment_id=_DEPLOYMENT_ID, chunk_id=corpus.chunk_ids[index], radius=1
+        chunk_id=corpus.chunk_ids[index], radius=1
     )
 
     assert tuple(chunk.chunk_id for chunk in answer.chunks) == tuple(
@@ -807,9 +767,7 @@ def test_chunk_neighbors_preserve_order_and_disclose_document_edges(
 
 def test_chunk_neighbors_unknown_chunk_names_chunk_id(corpus: _Corpus) -> None:
     unknown_chunk_id = uuid4()
-    answer = corpus.query_engine().chunk_neighbors(
-        deployment_id=_DEPLOYMENT_ID, chunk_id=unknown_chunk_id
-    )
+    answer = corpus.query_engine().chunk_neighbors(chunk_id=unknown_chunk_id)
 
     assert answer.negative is not None
     assert answer.negative.kind is NegativeKind.UNKNOWN_ENTITY
@@ -831,9 +789,7 @@ def test_chunk_hydration_keeps_live_chunk_without_current_section(
             {"chunk": chunk_id},
         )
     try:
-        answer = corpus.query_engine().hydrate_chunks(
-            deployment_id=_DEPLOYMENT_ID, chunk_ids=(chunk_id,)
-        )
+        answer = corpus.query_engine().hydrate_chunks(chunk_ids=(chunk_id,))
 
         assert tuple(chunk.chunk_id for chunk in answer.chunks) == (chunk_id,)
         assert answer.chunks[0].section_role is None
@@ -852,9 +808,9 @@ def test_entity_ambiguity_returns_candidates_and_boundary(
 ) -> None:
     engine = corpus.query_engine()
     answer = (
-        engine.documents_about(deployment_id=_DEPLOYMENT_ID, entity="Sam")
+        engine.documents_about(entity="Sam")
         if recipe == "documents"
-        else engine.claims_about(deployment_id=_DEPLOYMENT_ID, entity="Sam")
+        else engine.claims_about(entity="Sam")
     )
 
     assert len(answer.entities) == 2
@@ -865,9 +821,7 @@ def test_entity_ambiguity_returns_candidates_and_boundary(
 
 
 def test_entity_resolution_failure_is_unknown_entity(corpus: _Corpus) -> None:
-    answer = corpus.query_engine().claims_about(
-        deployment_id=_DEPLOYMENT_ID, entity="Nobody Here"
-    )
+    answer = corpus.query_engine().claims_about(entity="Nobody Here")
 
     assert not answer.entities
     assert answer.negative is not None
@@ -884,17 +838,16 @@ def _insert_day_claim(
     with corpus.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, claim_valid_from, claim_valid_until,"
                 " claim_valid_precision, claim_valid_kind, extractor_version,"
-                " ingested_at) VALUES (:claim, :deployment, :doc, :chunk, :body,"
+                " ingested_at) VALUES (:claim, :doc, :chunk, :body,"
                 " :body, 0, 30, true, true, :day, :day, 'day', 'event_time',"
                 " 'batch-b', :ingested_at)"
             ),
             {
                 "claim": claim_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": corpus.doc_id,
                 "chunk": corpus.chunk_ids[0],
                 "body": body,
@@ -920,21 +873,18 @@ def test_claims_as_of_finds_a_day_precision_claim_from_an_intraday_window(
     try:
         engine = corpus.query_engine()
         intraday = engine.claims_as_of(
-            deployment_id=_DEPLOYMENT_ID,
             from_=datetime(2024, 6, 15, 9, tzinfo=UTC),
             to=datetime(2024, 6, 15, 23, tzinfo=UTC),
             k=20,
         )
         assert claim_id in {claim.claim_id for claim in intraday.evidence}
         point = engine.claims_as_of(
-            deployment_id=_DEPLOYMENT_ID,
             from_=datetime(2024, 6, 15, 12, tzinfo=UTC),
             to=datetime(2024, 6, 15, 12, tzinfo=UTC),
             k=20,
         )
         assert claim_id in {claim.claim_id for claim in point.evidence}
         next_day = engine.claims_as_of(
-            deployment_id=_DEPLOYMENT_ID,
             from_=datetime(2024, 6, 16, 0, tzinfo=UTC),
             to=datetime(2024, 6, 16, 23, tzinfo=UTC),
             k=20,

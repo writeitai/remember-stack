@@ -39,9 +39,9 @@ representation is already current.
 are written; rows still unresolved are bound when a lineage with that
 identity is first created (:func:`bind_pending_references_on`, one indexed
 update on the ingest path). The two sides serialize on one advisory lock per
-deployment and target source kind — shared on the ingest side, exclusive on
-the writer side — so a lineage created while a generation is being written
-can never miss that generation's rows.
+target source kind — shared on the ingest side, exclusive on the writer
+side — so a lineage created while a generation is being written can never
+miss that generation's rows.
 """
 
 from __future__ import annotations
@@ -168,7 +168,7 @@ class ReferenceCatalog:
         self._artifact_store = artifact_store
 
     def set_references(
-        self, *, deployment_id: UUID, doc_id: UUID, version_id: UUID, body: bytes
+        self, *, doc_id: UUID, version_id: UUID, body: bytes
     ) -> ReferencesSet:
         """Record an NDJSON ``body`` as the version's complete supplied set (§6.3).
 
@@ -182,11 +182,7 @@ class ReferenceCatalog:
         input_hash = hashlib.sha256(body).hexdigest()
         with self._engine.connect() as connection:
             located = _live_version(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                version_id=version_id,
-                lock=False,
+                connection=connection, doc_id=doc_id, version_id=version_id, lock=False
             )
         artifact_uri = (
             f"{doc_id}/{located['content_hash']}/references/{input_hash}.ndjson"
@@ -201,17 +197,12 @@ class ReferenceCatalog:
             pass  # the same set was stored before: content addressed
         with self._engine.begin() as connection:
             version = _live_version(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                version_id=version_id,
-                lock=True,
+                connection=connection, doc_id=doc_id, version_id=version_id, lock=True
             )
             live = [
                 _generation(row=row)
                 for row in connection.execute(
-                    _SELECT_SUPPLIED_INTENT,
-                    {"deployment_id": deployment_id, "version_id": version_id},
+                    _SELECT_SUPPLIED_INTENT, {"version_id": version_id}
                 ).mappings()
             ]
             intent = live[0] if live else None
@@ -225,8 +216,7 @@ class ReferenceCatalog:
                 )
             if active is not None and active.input_hash == input_hash:
                 connection.execute(
-                    _SUPERSEDE_PENDING_SUPPLIED,
-                    {"deployment_id": deployment_id, "version_id": version_id},
+                    _SUPERSEDE_PENDING_SUPPLIED, {"version_id": version_id}
                 )
                 return ReferencesSet(
                     doc_id=doc_id,
@@ -234,20 +224,15 @@ class ReferenceCatalog:
                     outcome="pending_cancelled",
                     generation=active,
                 )
-            connection.execute(
-                _SUPERSEDE_PENDING_SUPPLIED,
-                {"deployment_id": deployment_id, "version_id": version_id},
-            )
+            connection.execute(_SUPERSEDE_PENDING_SUPPLIED, {"version_id": version_id})
             request_seq = connection.execute(
-                _NEXT_REQUEST_SEQ,
-                {"deployment_id": deployment_id, "version_id": version_id},
+                _NEXT_REQUEST_SEQ, {"version_id": version_id}
             ).scalar_one()
             generation_id = uuid4()
             connection.execute(
                 _INSERT_SUPPLIED_GENERATION,
                 {
                     "generation_id": generation_id,
-                    "deployment_id": deployment_id,
                     "doc_id": doc_id,
                     "version_id": version_id,
                     "input_hash": input_hash,
@@ -260,7 +245,6 @@ class ReferenceCatalog:
             if structure_generation_id is not None:
                 errors = section_key_errors_on(
                     connection=connection,
-                    deployment_id=deployment_id,
                     structure_generation_id=structure_generation_id,
                     references=references,
                 )
@@ -273,7 +257,6 @@ class ReferenceCatalog:
                 else:
                     _enqueue_on(
                         connection=connection,
-                        deployment_id=deployment_id,
                         doc_id=doc_id,
                         version_id=version_id,
                         generation_id=generation_id,
@@ -294,7 +277,7 @@ class ReferenceCatalog:
             )
 
     def reference_generations(
-        self, *, deployment_id: UUID, doc_id: UUID, version_id: UUID
+        self, *, doc_id: UUID, version_id: UUID
     ) -> ReferenceGenerations:
         """The version's generations, newest first (at most 100, actives always).
 
@@ -303,15 +286,10 @@ class ReferenceCatalog:
         """
         with self._engine.connect() as connection:
             _live_version(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                version_id=version_id,
-                lock=False,
+                connection=connection, doc_id=doc_id, version_id=version_id, lock=False
             )
             rows = connection.execute(
-                _SELECT_VERSION_GENERATIONS,
-                {"deployment_id": deployment_id, "version_id": version_id},
+                _SELECT_VERSION_GENERATIONS, {"version_id": version_id}
             ).mappings()
             return ReferenceGenerations(
                 doc_id=doc_id,
@@ -319,9 +297,7 @@ class ReferenceCatalog:
                 generations=tuple(_generation(row=row) for row in rows),
             )
 
-    def materialize_supplied(
-        self, *, deployment_id: UUID, generation_id: UUID
-    ) -> MaterializeOutcome:
+    def materialize_supplied(self, *, generation_id: UUID) -> MaterializeOutcome:
         """Validate a pending supplied generation and activate it (the E0 worker).
 
         Idempotent on ``generation_id``: a generation that is no longer
@@ -336,12 +312,7 @@ class ReferenceCatalog:
                 .mappings()
                 .one_or_none()
             )
-        if (
-            row is None
-            or row["deployment_id"] != deployment_id
-            or row["origin"] != "supplied"
-            or row["status"] != "pending"
-        ):
+        if row is None or row["origin"] != "supplied" or row["status"] != "pending":
             return "skipped"
         references = parse_reference_body(
             body=self._artifact_store.read_bytes(key=ObjectKey(row["artifact_uri"]))
@@ -350,7 +321,6 @@ class ReferenceCatalog:
             try:
                 version = _live_version(
                     connection=connection,
-                    deployment_id=deployment_id,
                     doc_id=row["doc_id"],
                     version_id=row["version_id"],
                     lock=True,
@@ -368,7 +338,6 @@ class ReferenceCatalog:
                 return "skipped"
             errors = section_key_errors_on(
                 connection=connection,
-                deployment_id=deployment_id,
                 structure_generation_id=structure_generation_id,
                 references=references,
             )
@@ -379,7 +348,6 @@ class ReferenceCatalog:
                 return "rejected"
             _insert_rows_on(
                 connection=connection,
-                deployment_id=deployment_id,
                 doc_id=row["doc_id"],
                 version_id=row["version_id"],
                 generation_id=generation_id,
@@ -388,11 +356,7 @@ class ReferenceCatalog:
             )
             connection.execute(
                 _SUPERSEDE_ACTIVE,
-                {
-                    "deployment_id": deployment_id,
-                    "version_id": row["version_id"],
-                    "origin": "supplied",
-                },
+                {"version_id": row["version_id"], "origin": "supplied"},
             )
             connection.execute(
                 _ACTIVATE_GENERATION,
@@ -403,7 +367,6 @@ class ReferenceCatalog:
     def record_extracted(
         self,
         *,
-        deployment_id: UUID,
         doc_id: UUID,
         version_id: UUID,
         representation_id: UUID,
@@ -425,17 +388,12 @@ class ReferenceCatalog:
         )
         with self._engine.begin() as connection:
             _live_version(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                version_id=version_id,
-                lock=True,
+                connection=connection, doc_id=doc_id, version_id=version_id, lock=True
             )
             inserted = connection.execute(
                 _INSERT_EXTRACTED_GENERATION,
                 {
                     "generation_id": generation_id,
-                    "deployment_id": deployment_id,
                     "doc_id": doc_id,
                     "version_id": version_id,
                     "representation_id": representation_id,
@@ -449,7 +407,6 @@ class ReferenceCatalog:
             if inserted is not None:
                 _insert_rows_on(
                     connection=connection,
-                    deployment_id=deployment_id,
                     doc_id=doc_id,
                     version_id=version_id,
                     generation_id=generation_id,
@@ -463,7 +420,6 @@ class ReferenceCatalog:
                 )
                 activate_extracted_on(
                     connection=connection,
-                    deployment_id=deployment_id,
                     version_id=version_id,
                     representation_id=representation_id,
                 )
@@ -489,7 +445,6 @@ def extracted_generation_id(
 def section_key_errors_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     structure_generation_id: UUID,
     references: Sequence[ReferenceInput],
 ) -> tuple[ReferenceItemError, ...]:
@@ -504,11 +459,7 @@ def section_key_errors_on(
     )
     if not wanted:
         return ()
-    parameters = {
-        "deployment_id": deployment_id,
-        "structure_generation_id": structure_generation_id,
-        "keys": wanted,
-    }
+    parameters = {"structure_generation_id": structure_generation_id, "keys": wanted}
     unindexed = connection.execute(_GENERATION_UNINDEXED, parameters).scalar_one()
     known = (
         frozenset()
@@ -536,9 +487,7 @@ def section_key_errors_on(
     return tuple(errors)
 
 
-def enqueue_pending_supplied_on(
-    *, connection: Connection, deployment_id: UUID, version_id: UUID
-) -> int:
+def enqueue_pending_supplied_on(*, connection: Connection, version_id: UUID) -> int:
     """Enqueue the crossref worker for the version's pending supplied generation.
 
     Called in the transaction that makes the version ready (structure
@@ -547,14 +496,12 @@ def enqueue_pending_supplied_on(
     enqueues itself. Returns how many generations were enqueued.
     """
     rows = connection.execute(
-        _SELECT_PENDING_SUPPLIED,
-        {"deployment_id": deployment_id, "version_id": version_id},
+        _SELECT_PENDING_SUPPLIED, {"version_id": version_id}
     ).mappings()
     count = 0
     for row in rows:
         _enqueue_on(
             connection=connection,
-            deployment_id=deployment_id,
             doc_id=row["doc_id"],
             version_id=version_id,
             generation_id=row["generation_id"],
@@ -565,11 +512,7 @@ def enqueue_pending_supplied_on(
 
 
 def activate_extracted_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    version_id: UUID,
-    representation_id: UUID,
+    *, connection: Connection, version_id: UUID, representation_id: UUID
 ) -> bool:
     """Activate the newest pending extracted generation of a current representation.
 
@@ -581,26 +524,16 @@ def activate_extracted_on(
     """
     chosen = connection.execute(
         _SELECT_ACTIVATABLE_EXTRACTED,
-        {
-            "deployment_id": deployment_id,
-            "version_id": version_id,
-            "representation_id": representation_id,
-        },
+        {"version_id": version_id, "representation_id": representation_id},
     ).scalar_one_or_none()
     if chosen is None:
         return False
     connection.execute(
-        _SUPERSEDE_ACTIVE,
-        {
-            "deployment_id": deployment_id,
-            "version_id": version_id,
-            "origin": "extracted",
-        },
+        _SUPERSEDE_ACTIVE, {"version_id": version_id, "origin": "extracted"}
     )
     connection.execute(
         _SUPERSEDE_OLDER_EXTRACTED,
         {
-            "deployment_id": deployment_id,
             "version_id": version_id,
             "representation_id": representation_id,
             "generation_id": chosen,
@@ -613,12 +546,7 @@ def activate_extracted_on(
 
 
 def bind_pending_references_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    doc_id: UUID,
-    source_kind: str,
-    source_ref: str,
+    *, connection: Connection, doc_id: UUID, source_kind: str, source_ref: str
 ) -> int:
     """Late binding: point unresolved references naming this identity at ``doc_id``.
 
@@ -626,38 +554,21 @@ def bind_pending_references_on(
     shared advisory lock orders it against reference writers of the same
     target source kind (see the module docstring). Returns the rows bound.
     """
-    connection.execute(
-        _LOCK_BINDING_SHARED,
-        {"deployment_id": deployment_id, "source_kind": source_kind},
-    )
+    connection.execute(_LOCK_BINDING_SHARED, {"source_kind": source_kind})
     return connection.execute(
         _BIND_PENDING,
-        {
-            "deployment_id": deployment_id,
-            "doc_id": doc_id,
-            "source_kind": source_kind,
-            "source_ref": source_ref,
-        },
+        {"doc_id": doc_id, "source_kind": source_kind, "source_ref": source_ref},
     ).rowcount
 
 
 def _live_version(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    doc_id: UUID,
-    version_id: UUID,
-    lock: bool,
+    *, connection: Connection, doc_id: UUID, version_id: UUID, lock: bool
 ) -> RowMapping:
     """The live version of a live lineage, optionally locked; 404 errors otherwise."""
     row = (
         connection.execute(
             _LOCK_VERSION if lock else _SELECT_VERSION,
-            {
-                "deployment_id": deployment_id,
-                "doc_id": doc_id,
-                "version_id": version_id,
-            },
+            {"doc_id": doc_id, "version_id": version_id},
         )
         .mappings()
         .one_or_none()
@@ -665,9 +576,7 @@ def _live_version(
     if row is not None:
         return row
     if (
-        connection.execute(
-            _SELECT_LIVE_LINEAGE, {"deployment_id": deployment_id, "doc_id": doc_id}
-        ).one_or_none()
+        connection.execute(_SELECT_LIVE_LINEAGE, {"doc_id": doc_id}).one_or_none()
         is None
     ):
         raise DocumentNotFoundError(f"document {doc_id} does not exist")
@@ -679,7 +588,6 @@ def _live_version(
 def _enqueue_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     doc_id: UUID,
     version_id: UUID,
     generation_id: UUID,
@@ -695,7 +603,6 @@ def _enqueue_on(
     enqueue_on(
         connection=connection,
         work=EnqueueWork(
-            deployment_id=deployment_id,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=generation_id,
             stage=PipelineStage.CROSSREF,
@@ -726,7 +633,6 @@ def _reject_on(
 def _insert_rows_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     doc_id: UUID,
     version_id: UUID,
     generation_id: UUID,
@@ -744,14 +650,10 @@ def _insert_rows_on(
     for source_kind in sorted(
         {str(row["to_source_kind"]) for row in rows if row["to_source_kind"]}
     ):
-        connection.execute(
-            _LOCK_BINDING_EXCLUSIVE,
-            {"deployment_id": deployment_id, "source_kind": source_kind},
-        )
+        connection.execute(_LOCK_BINDING_EXCLUSIVE, {"source_kind": source_kind})
     connection.execute(
         _INSERT_CROSSREFS,
         {
-            "deployment_id": deployment_id,
             "doc_id": doc_id,
             "version_id": version_id,
             "generation_id": generation_id,
@@ -830,7 +732,7 @@ def _generation(*, row: RowMapping) -> ReferenceGeneration:
 
 
 _GENERATION_COLUMNS = """
-    generation_id, deployment_id, doc_id, version_id, origin::text AS origin,
+    generation_id, doc_id, version_id, origin::text AS origin,
     status, request_seq, input_hash, item_count, representation_id,
     crossref_version, artifact_uri, errors, created_at, activated_at
 """
@@ -842,13 +744,11 @@ _VERSION_COLUMNS = """
                AS structure_generation_id
     FROM document_versions v
     JOIN documents d
-      ON d.deployment_id = v.deployment_id
-     AND d.doc_id = v.doc_id
+      ON d.doc_id = v.doc_id
      AND d.deleted_at IS NULL
     LEFT JOIN document_representations r
       ON r.representation_id = v.current_representation_id
-    WHERE v.deployment_id = :deployment_id
-      AND v.doc_id = :doc_id
+    WHERE v.doc_id = :doc_id
       AND v.version_id = :version_id
       AND v.deleted_at IS NULL
 """
@@ -862,8 +762,7 @@ _LOCK_VERSION = text(_VERSION_COLUMNS + "    FOR UPDATE OF v\n")
 _SELECT_LIVE_LINEAGE = text(
     """
     SELECT 1 FROM documents
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
-      AND deleted_at IS NULL
+    WHERE doc_id = :doc_id AND deleted_at IS NULL
     """
 )
 
@@ -884,8 +783,7 @@ _SELECT_SUPPLIED_INTENT = text(
     f"""
     SELECT {_GENERATION_COLUMNS}
     FROM document_reference_generations
-    WHERE deployment_id = :deployment_id
-      AND version_id = :version_id
+    WHERE version_id = :version_id
       AND origin = 'supplied'
       AND status IN ('pending', 'active')
     ORDER BY request_seq DESC
@@ -898,13 +796,12 @@ _SELECT_VERSION_GENERATIONS = text(
     FROM document_reference_generations
     WHERE generation_id IN (
         (SELECT generation_id FROM document_reference_generations
-         WHERE deployment_id = :deployment_id AND version_id = :version_id
+         WHERE version_id = :version_id
          ORDER BY created_at DESC, generation_id DESC
          LIMIT 100)
         UNION
         SELECT generation_id FROM document_reference_generations
-        WHERE deployment_id = :deployment_id AND version_id = :version_id
-          AND status = 'active'
+        WHERE version_id = :version_id AND status = 'active'
     )
     ORDER BY created_at DESC, generation_id DESC
     """
@@ -914,10 +811,8 @@ _SELECT_PENDING_SUPPLIED = text(
     """
     SELECT g.generation_id, g.doc_id, v.content_hash
     FROM document_reference_generations g
-    JOIN document_versions v
-      ON v.deployment_id = g.deployment_id AND v.version_id = g.version_id
-    WHERE g.deployment_id = :deployment_id
-      AND g.version_id = :version_id
+    JOIN document_versions v ON v.version_id = g.version_id
+    WHERE g.version_id = :version_id
       AND g.origin = 'supplied'
       AND g.status = 'pending'
     ORDER BY g.request_seq
@@ -928,8 +823,7 @@ _NEXT_REQUEST_SEQ = text(
     """
     SELECT coalesce(max(request_seq), 0) + 1
     FROM document_reference_generations
-    WHERE deployment_id = :deployment_id
-      AND version_id = :version_id
+    WHERE version_id = :version_id
       AND origin = 'supplied'
     """
 )
@@ -938,8 +832,7 @@ _SUPERSEDE_PENDING_SUPPLIED = text(
     """
     UPDATE document_reference_generations
     SET status = 'superseded'
-    WHERE deployment_id = :deployment_id
-      AND version_id = :version_id
+    WHERE version_id = :version_id
       AND origin = 'supplied'
       AND status = 'pending'
     """
@@ -949,8 +842,7 @@ _SUPERSEDE_ACTIVE = text(
     """
     UPDATE document_reference_generations
     SET status = 'superseded'
-    WHERE deployment_id = :deployment_id
-      AND version_id = :version_id
+    WHERE version_id = :version_id
       AND origin = CAST(:origin AS crossref_origin)
       AND status = 'active'
     """
@@ -977,11 +869,11 @@ _REJECT_GENERATION = text(
 _INSERT_SUPPLIED_GENERATION = text(
     """
     INSERT INTO document_reference_generations (
-        generation_id, deployment_id, doc_id, version_id, origin, input_hash,
-        request_seq, artifact_uri, item_count, status
+        generation_id, doc_id, version_id, origin, input_hash, request_seq,
+        artifact_uri, item_count, status
     ) VALUES (
-        :generation_id, :deployment_id, :doc_id, :version_id, 'supplied',
-        :input_hash, :request_seq, :artifact_uri, :item_count, 'pending'
+        :generation_id, :doc_id, :version_id, 'supplied', :input_hash,
+        :request_seq, :artifact_uri, :item_count, 'pending'
     )
     """
 )
@@ -989,11 +881,11 @@ _INSERT_SUPPLIED_GENERATION = text(
 _INSERT_EXTRACTED_GENERATION = text(
     """
     INSERT INTO document_reference_generations (
-        generation_id, deployment_id, doc_id, version_id, origin,
-        representation_id, crossref_version, input_hash, item_count, status
+        generation_id, doc_id, version_id, origin, representation_id,
+        crossref_version, input_hash, item_count, status
     ) VALUES (
-        :generation_id, :deployment_id, :doc_id, :version_id, 'extracted',
-        :representation_id, :crossref_version, :input_hash, :item_count, 'pending'
+        :generation_id, :doc_id, :version_id, 'extracted', :representation_id,
+        :crossref_version, :input_hash, :item_count, 'pending'
     )
     ON CONFLICT (generation_id) DO NOTHING
     RETURNING generation_id
@@ -1005,11 +897,9 @@ _SELECT_ACTIVATABLE_EXTRACTED = text(
     SELECT g.generation_id
     FROM document_reference_generations g
     JOIN document_versions v
-      ON v.deployment_id = g.deployment_id
-     AND v.version_id = g.version_id
+      ON v.version_id = g.version_id
      AND v.current_representation_id = g.representation_id
-    WHERE g.deployment_id = :deployment_id
-      AND g.version_id = :version_id
+    WHERE g.version_id = :version_id
       AND g.representation_id = :representation_id
       AND g.origin = 'extracted'
       AND g.status = 'pending'
@@ -1022,8 +912,7 @@ _SUPERSEDE_OLDER_EXTRACTED = text(
     """
     UPDATE document_reference_generations
     SET status = 'superseded'
-    WHERE deployment_id = :deployment_id
-      AND version_id = :version_id
+    WHERE version_id = :version_id
       AND representation_id = :representation_id
       AND origin = 'extracted'
       AND status = 'pending'
@@ -1035,8 +924,7 @@ _GENERATION_UNINDEXED = text(
     """
     SELECT EXISTS (
         SELECT 1 FROM document_sections
-        WHERE deployment_id = :deployment_id
-          AND structure_generation_id = :structure_generation_id
+        WHERE structure_generation_id = :structure_generation_id
           AND own_content_hash IS NULL
     )
     """
@@ -1045,8 +933,7 @@ _GENERATION_UNINDEXED = text(
 _KNOWN_SECTION_KEYS = text(
     """
     SELECT section_key FROM document_sections
-    WHERE deployment_id = :deployment_id
-      AND structure_generation_id = :structure_generation_id
+    WHERE structure_generation_id = :structure_generation_id
       AND section_key = ANY(CAST(:keys AS text[]))
     """
 )
@@ -1054,7 +941,7 @@ _KNOWN_SECTION_KEYS = text(
 _LOCK_BINDING_SHARED = text(
     """
     SELECT pg_advisory_xact_lock_shared(hashtextextended(
-        'crossref-binding:' || CAST(:deployment_id AS text) || ':' || :source_kind, 0
+        'crossref-binding:' || :source_kind, 0
     ))
     """
 )
@@ -1062,7 +949,7 @@ _LOCK_BINDING_SHARED = text(
 _LOCK_BINDING_EXCLUSIVE = text(
     """
     SELECT pg_advisory_xact_lock(hashtextextended(
-        'crossref-binding:' || CAST(:deployment_id AS text) || ':' || :source_kind, 0
+        'crossref-binding:' || :source_kind, 0
     ))
     """
 )
@@ -1071,8 +958,7 @@ _BIND_PENDING = text(
     """
     UPDATE document_crossrefs
     SET to_doc_id = :doc_id, resolved = true
-    WHERE deployment_id = :deployment_id
-      AND to_source_kind = :source_kind
+    WHERE to_source_kind = :source_kind
       AND to_source_ref = :source_ref
       AND to_doc_id IS NULL
     """
@@ -1084,13 +970,13 @@ _BIND_PENDING = text(
 _INSERT_CROSSREFS = text(
     """
     INSERT INTO document_crossrefs (
-        crossref_id, deployment_id, from_doc_id, from_version_id, generation_id,
+        crossref_id, from_doc_id, from_version_id, generation_id,
         from_section_key, from_representation_id, from_char_start, from_char_end,
         kind, origin, source_label, to_source_kind, to_source_ref, to_version_key,
         to_section_key, binding, change_effective_from, change_date_known,
         to_doc_id, resolved, raw_citation, context
     )
-    SELECT r.crossref_id, :deployment_id, :doc_id, :version_id, :generation_id,
+    SELECT r.crossref_id, :doc_id, :version_id, :generation_id,
            r.from_section_key, r.from_representation_id, r.from_char_start,
            r.from_char_end, CAST(r.kind AS crossref_kind),
            CAST(:origin AS crossref_origin), r.source_label, r.to_source_kind,
@@ -1117,8 +1003,7 @@ _INSERT_CROSSREFS = text(
         context text
     )
     LEFT JOIN documents d
-      ON d.deployment_id = :deployment_id
-     AND d.source_kind = r.to_source_kind
+      ON d.source_kind = r.to_source_kind
      AND d.source_ref = r.to_source_ref
     """
 )

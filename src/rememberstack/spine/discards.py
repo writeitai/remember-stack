@@ -52,7 +52,8 @@ def discard_target_id(*, deployment_id: UUID, key: str) -> UUID:
     Derived without a byte-ingest key's ``original<suffix>`` segment, so the
     ID that outlives a forget cannot reveal the file extension; sibling keys
     that differ only in that segment share it, which only makes a registration
-    treat more keys as discarded.
+    treat more keys as discarded. The deployment ID, from the deployment's
+    settings, stays an input (D182) so a new target matches stored items.
     """
     return uuid5(_DISCARD_NAMESPACE, f"{deployment_id}:{_scope(key)}")
 
@@ -68,35 +69,31 @@ def _scope(key: str) -> str:
     return f"{owner}/" if original else key
 
 
-def lock_raw_key_on(*, connection: Connection, deployment_id: UUID, key: str) -> None:
+def lock_raw_key_on(*, connection: Connection, key: str) -> None:
     """Serialize recording a discard and keeping ``key``, until this transaction ends.
 
     The lock covers the same scope as the discard target, so keys that share
     a target (differing only in ``original<suffix>``) are serialized too.
     """
-    connection.execute(_LOCK_KEY, {"deployment_id": deployment_id, "key": _scope(key)})
+    connection.execute(_LOCK_KEY, {"key": _scope(key)})
 
 
 def key_discarded_on(*, connection: Connection, deployment_id: UUID, key: str) -> bool:
-    """Whether any discard item, in any status, names ``key``."""
+    """Whether any discard item, in any status, names ``key``.
+
+    ``deployment_id`` only derives the item's target (``discard_target_id``).
+    """
     return bool(
         connection.execute(
             _DISCARDED,
-            {
-                "deployment_id": deployment_id,
-                "target_id": discard_target_id(deployment_id=deployment_id, key=key),
-            },
+            {"target_id": discard_target_id(deployment_id=deployment_id, key=key)},
         ).scalar_one()
     )
 
 
-def raw_key_kept_on(*, connection: Connection, deployment_id: UUID, key: str) -> bool:
+def raw_key_kept_on(*, connection: Connection, key: str) -> bool:
     """Whether any content records ``key`` as its object (retired rows name none)."""
-    return bool(
-        connection.execute(
-            _KEPT, {"deployment_id": deployment_id, "key": key}
-        ).scalar_one()
-    )
+    return bool(connection.execute(_KEPT, {"key": key}).scalar_one())
 
 
 def record_discard_on(
@@ -111,17 +108,15 @@ def record_discard_on(
     read the old item and finishes it by ID cannot finish the new one. The new item keeps what the
     superseded one promised: an unknown hash when their hashes differ (every
     forget still finds the key), and its outage backoff. The caller's
-    transaction commits it; the item is woken when it is due.
+    transaction commits it; the item is woken when it is due. ``deployment_id``
+    only derives the item's target (``discard_target_id``).
     """
-    lock_raw_key_on(connection=connection, deployment_id=deployment_id, key=key)
-    if raw_key_kept_on(connection=connection, deployment_id=deployment_id, key=key):
+    lock_raw_key_on(connection=connection, key=key)
+    if raw_key_kept_on(connection=connection, key=key):
         return False
     target_id = discard_target_id(deployment_id=deployment_id, key=key)
     superseded = (
-        connection.execute(
-            _SUPERSEDE,
-            {"deployment_id": deployment_id, "target_id": target_id, "key": key},
-        )
+        connection.execute(_SUPERSEDE, {"target_id": target_id, "key": key})
         .mappings()
         .all()
     )
@@ -138,7 +133,6 @@ def record_discard_on(
     enqueue_on(
         connection=connection,
         work=EnqueueWork(
-            deployment_id=deployment_id,
             target_kind=ProcessingTarget.RAW_OBJECT,
             target_id=target_id,
             stage=PipelineStage.DISCARD_OBJECT,
@@ -156,11 +150,7 @@ def record_discard_on(
 
 
 def pending_discards_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    content_hashes: tuple[str, ...],
-    doc_id: UUID,
+    *, connection: Connection, content_hashes: tuple[str, ...], doc_id: UUID
 ) -> tuple[tuple[UUID, str], ...]:
     """Unfinished items a forget purges: ``(processing_id, key)`` pairs.
 
@@ -173,11 +163,7 @@ def pending_discards_on(
         (row["processing_id"], str(row["key"]))
         for row in connection.execute(
             _PENDING,
-            {
-                "deployment_id": deployment_id,
-                "hashes": [*content_hashes, UNKNOWN_CONTENT_HASH],
-                "prefix": f"{doc_id}/",
-            },
+            {"hashes": [*content_hashes, UNKNOWN_CONTENT_HASH], "prefix": f"{doc_id}/"},
         ).mappings()
         if row["key"]
     )
@@ -198,9 +184,7 @@ def clear_discard_key_on(*, connection: Connection, processing_id: UUID) -> None
 _LOCK_KEY = text(
     """
     SELECT pg_advisory_xact_lock(
-        hashtextextended(
-            'raw-key:' || CAST(:deployment_id AS text) || ':' || :key, 0
-        )
+        hashtextextended('raw-key:' || :key, 0)
     )
     """
 )
@@ -210,7 +194,7 @@ _DISCARDED = text(
     SELECT EXISTS (
         SELECT 1 FROM processing_state
         WHERE target_kind = 'raw_object' AND target_id = :target_id
-          AND deployment_id = :deployment_id AND stage = 'discard_object'
+          AND stage = 'discard_object'
     )
     """
 )
@@ -221,7 +205,7 @@ _SUPERSEDE = text(
     SET status = 'succeeded', finished_at = now(), payload = '{}'::jsonb,
         last_error = NULL, defer_reason = NULL, lease_until = NULL
     WHERE target_kind = 'raw_object' AND target_id = :target_id
-      AND deployment_id = :deployment_id AND stage = 'discard_object'
+      AND stage = 'discard_object'
       AND status IN ('pending', 'failed', 'dead_letter') AND payload->>'key' = :key
     RETURNING content_hash,
               CASE WHEN not_before > now() THEN not_before END AS not_before
@@ -231,8 +215,7 @@ _SUPERSEDE = text(
 _KEPT = text(
     """
     SELECT EXISTS (
-        SELECT 1 FROM content_objects
-        WHERE deployment_id = :deployment_id AND raw_uri = :key
+        SELECT 1 FROM content_objects WHERE raw_uri = :key
     )
     """
 )
@@ -240,7 +223,7 @@ _KEPT = text(
 _PENDING = text(
     """
     SELECT p.processing_id, p.payload->>'key' AS key FROM processing_state p
-    WHERE p.deployment_id = :deployment_id AND p.stage = 'discard_object'
+    WHERE p.stage = 'discard_object'
       AND p.status <> 'succeeded'
       AND (p.content_hash = ANY(CAST(:hashes AS text[]))
            OR starts_with(p.payload->>'key', :prefix))
@@ -248,8 +231,7 @@ _PENDING = text(
       -- discard items and could have kept the key since.
       AND NOT EXISTS (
           SELECT 1 FROM content_objects c
-          WHERE c.deployment_id = p.deployment_id
-            AND c.raw_uri = p.payload->>'key'
+          WHERE c.raw_uri = p.payload->>'key'
       )
     ORDER BY p.processing_id
     """

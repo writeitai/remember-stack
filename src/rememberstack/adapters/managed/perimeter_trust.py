@@ -200,19 +200,14 @@ def verify_revocation_document(
 
 
 class PerimeterStateStore(Protocol):
-    """The persisted last accepted revocation document (one row per deployment)."""
+    """The persisted last accepted revocation document (the deployment's one row)."""
 
-    def load(self, *, deployment_id: UUID) -> Mapping[str, Any] | None:
+    def load(self) -> Mapping[str, Any] | None:
         """The accepted document's claims, or ``None`` when none was ever accepted."""
         ...
 
     def save(
-        self,
-        *,
-        deployment_id: UUID,
-        expected_seq: int | None,
-        seq: int,
-        document: Mapping[str, Any],
+        self, *, expected_seq: int | None, seq: int, document: Mapping[str, Any]
     ) -> bool:
         """Replace the stored document only if its ``seq`` is still ``expected_seq``.
 
@@ -392,7 +387,6 @@ class PerimeterTrust:
                     )
                     return
             if self._store.save(
-                deployment_id=self._deployment_id,
                 expected_seq=None if stored is None else stored.seq,
                 seq=candidate.seq,
                 document=candidate.claims,
@@ -402,7 +396,7 @@ class PerimeterTrust:
         raise RevocationRejected("perimeter state kept changing; retrying next cycle")
 
     def _load_stored(self) -> RevocationDocument | None:
-        claims = self._store.load(deployment_id=self._deployment_id)
+        claims = self._store.load()
         if claims is None:
             return None
         return RevocationDocument.from_claims(claims)

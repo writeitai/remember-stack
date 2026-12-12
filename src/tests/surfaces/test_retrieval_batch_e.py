@@ -27,6 +27,7 @@ from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.surfaces import QueryEngine
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 
 _EXHAUSTED_ACCOUNT = P1SearchAccount(termination=P1Termination.EXHAUSTED)
@@ -65,7 +66,6 @@ class _CountingClaimIndex:
     def search_claims(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         current_only: bool,
@@ -78,7 +78,6 @@ class _CountingClaimIndex:
     def search_claims_lexical(
         self,
         *,
-        deployment_id: str,
         query: str,
         k: int,
         current_only: bool,
@@ -121,7 +120,6 @@ class _Corpus:
         self.docs[key] = doc_id
         lineage = seed_live_document_lineage(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=doc_id,
             label=f"batch-e-{key}",
             title=f"Batch E {key}",
@@ -139,15 +137,14 @@ class _Corpus:
         doc_id = self._document(connection, key=doc_key)
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, is_current_testimony, extractor_version,"
-                " ingested_at) VALUES (:claim, :deployment, :doc, :chunk, :body,"
+                " ingested_at) VALUES (:claim, :doc, :chunk, :body,"
                 " :body, 0, :end, true, true, true, 'batch-e', :at)"
             ),
             {
                 "claim": claim_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "chunk": self.doc_chunks[doc_id],
                 "body": claim_text,
@@ -200,11 +197,8 @@ class _Corpus:
         self._claim(connection, key="tail-a", claim_text="Tail alpha", doc_key="tail-a")
         self._claim(connection, key="tail-b", claim_text="Tail beta", doc_key="tail-b")
         connection.execute(
-            text(
-                "UPDATE documents SET deleted_at = :at"
-                " WHERE deployment_id = :deployment AND doc_id = :doc"
-            ),
-            {"at": _NOW, "deployment": _DEPLOYMENT_ID, "doc": self.docs["tombstoned"]},
+            text("UPDATE documents SET deleted_at = :at WHERE doc_id = :doc"),
+            {"at": _NOW, "doc": self.docs["tombstoned"]},
         )
 
     def execute_claim_hybrid(
@@ -218,11 +212,7 @@ class _Corpus:
             embedding_model="batch-e",
         )
         answer = engine.claims_and_sources_context(
-            deployment_id=_DEPLOYMENT_ID,
-            query="launch",
-            k=k,
-            candidate_k=len(claim_ids),
-            evaluated_at=_NOW,
+            query="launch", k=k, candidate_k=len(claim_ids), evaluated_at=_NOW
         )
         return answer, index
 
@@ -230,7 +220,7 @@ class _Corpus:
 @pytest.fixture(scope="module")
 def corpus(database_engine: Engine) -> _Corpus:
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -312,13 +302,9 @@ def test_exact_normalizer_groups_only_equal_confirmed_claims(corpus: _Corpus) ->
             connection.execute(
                 text(
                     "SELECT claim_id FROM memory_v1.claims_live"
-                    " WHERE deployment_id = :deployment"
-                    " AND claim_id = ANY(:claim_ids)"
+                    " WHERE claim_id = ANY(:claim_ids)"
                 ),
-                {
-                    "deployment": _DEPLOYMENT_ID,
-                    "claim_ids": list(representative.grouped_claim_ids),
-                },
+                {"claim_ids": list(representative.grouped_claim_ids)},
             ).scalars()
         )
     assert confirmed_ids == set(representative.grouped_claim_ids)

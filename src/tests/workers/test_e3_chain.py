@@ -69,6 +69,7 @@ from rememberstack.workers import StructureHandler
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.t4_test_doubles import matching_systemone
 from tests.t4_test_doubles import T4_WIRE_MODEL
 from tests.workers.e3_test_doubles import matching_fact_systemone
@@ -132,21 +133,6 @@ _NORMALIZATION_PAYLOAD: dict[str, object] = {
     ],
 }
 
-_E3_TABLES = (
-    "chunks",
-    "chunk_claims",
-    "claims",
-    "claim_extraction_decisions",
-    "mentions",
-    "resolution_decisions",
-    "relation_evidence",
-    "observation_evidence",
-    "observation_adjudications",
-    "observations",
-    "relations",
-    "aliases",
-)
-
 
 @pytest.fixture(scope="module")
 def database_engine() -> Iterator[Engine]:
@@ -172,9 +158,7 @@ def database_engine() -> Iterator[Engine]:
 def bootstrapped_deployment(database_engine: Engine) -> None:
     """Give every proof a fresh deployment and empty fact tables."""
     with database_engine.begin() as connection:
-        for table in _E3_TABLES:
-            connection.execute(statement=text(f"TRUNCATE TABLE {table} CASCADE"))
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -260,6 +244,7 @@ class _E3Rig:
             model_provider=self.provider,
             settings=E3Settings(),
             chunker_version=chunker_version(params=_PARAMS),
+            deployment_id=_DEPLOYMENT_ID,
         )
         registry = HandlerRegistry()
         registry.register(
@@ -271,6 +256,7 @@ class _E3Rig:
                 router=ConversionRouter(
                     routes={"text/markdown": MarkdownPassthroughConverter()}
                 ),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -326,6 +312,7 @@ class _E3Rig:
                 chunk_catalog=chunk_catalog,
                 claim_catalog=claim_catalog,
                 chunker_version=chunker_version(params=_PARAMS),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -339,6 +326,7 @@ class _E3Rig:
                     engine=engine, model_provider=self.provider
                 ),
                 profile_refresher=profile_refresher,
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -358,6 +346,7 @@ class _E3Rig:
             model_provider=self.provider,
             fact_index=self.p1,
             settings=P1Settings(),
+            deployment_id=_DEPLOYMENT_ID,
         )
         registry.register(
             stage=PipelineStage.LABEL_RELATION, handler=self.label_handler
@@ -371,9 +360,12 @@ class _E3Rig:
                 ),
                 profile_refresher=profile_refresher,
                 chunker_version=chunker_version(params=_PARAMS),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
-        self.worker = Worker(ledger=ledger, registry=registry)
+        self.worker = Worker(
+            ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+        )
 
     def run_chain(self, *, through: PipelineStage | None = None) -> None:
         """Drive one document through the D88 chain (drain multi-unit stages).
@@ -401,9 +393,7 @@ class _E3Rig:
             progressed = False
             for stage in stages:
                 outcome = self.worker.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=stage,
-                    lane=ProcessingLane.STEADY,
+                    stage=stage, lane=ProcessingLane.STEADY
                 ).outcome
                 if outcome is RunResultOutcome.NO_WORK:
                     continue
@@ -422,43 +412,27 @@ def _seed_profiled_entity(*, engine: Engine, name: str, statement: str) -> UUID:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:entity, :deployment, :name, :lemma)"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:entity, :name, :lemma)"
             ),
-            {
-                "entity": entity_id,
-                "deployment": _DEPLOYMENT_ID,
-                "name": name,
-                "lemma": lemma,
-            },
+            {"entity": entity_id, "name": name, "lemma": lemma},
         )
         connection.execute(
             text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id, alias_text,"
-                " normalized_lemma, provenance) VALUES (:alias, :deployment, :entity,"
+                "INSERT INTO aliases (alias_id, entity_id, alias_text,"
+                " normalized_lemma, provenance) VALUES (:alias, :entity,"
                 " :name, :lemma, 'llm_canonical')"
             ),
-            {
-                "alias": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
-                "entity": entity_id,
-                "name": name,
-                "lemma": lemma,
-            },
+            {"alias": uuid4(), "entity": entity_id, "name": name, "lemma": lemma},
         )
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:observation, :deployment, :entity, :statement, 1,"
+                " VALUES (:observation, :entity, :statement, 1,"
                 " 'e3-profile-seed')"
             ),
-            {
-                "observation": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
-                "entity": entity_id,
-                "statement": statement,
-            },
+            {"observation": uuid4(), "entity": entity_id, "statement": statement},
         )
     EntityProfileRefresher(
         identity_interval_s=60.0,
@@ -598,9 +572,7 @@ def test_empty_document_completes_the_same_terminal_pipeline_without_model_calls
         PipelineStage.RECONCILE,
         PipelineStage.LABEL_RELATION,
     ):
-        outcome = rig.worker.run_one(
-            deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
-        ).outcome
+        outcome = rig.worker.run_one(stage=stage, lane=ProcessingLane.STEADY).outcome
         if stage in (
             PipelineStage.EXTRACT_CLAIMS,
             PipelineStage.GROUND_CLAIMS,
@@ -618,10 +590,9 @@ def test_empty_document_completes_the_same_terminal_pipeline_without_model_calls
             text(
                 "SELECT stage::text AS stage, status::text AS status"
                 " FROM processing_state"
-                " WHERE deployment_id = :deployment_id"
-                " AND target_id = :version_id"
+                " WHERE target_id = :version_id"
             ),
-            {"deployment_id": _DEPLOYMENT_ID, "version_id": ingested.version_id},
+            {"version_id": ingested.version_id},
         ).all()
         chunk_count = connection.execute(
             text(
@@ -635,10 +606,9 @@ def test_empty_document_completes_the_same_terminal_pipeline_without_model_calls
         empty_complete = connection.execute(
             text(
                 "SELECT fanout_status FROM obs_flush_version_state"
-                " WHERE deployment_id = :deployment_id"
-                " AND version_id = :version_id"
+                " WHERE version_id = :version_id"
             ),
-            {"deployment_id": _DEPLOYMENT_ID, "version_id": ingested.version_id},
+            {"version_id": ingested.version_id},
         ).scalar_one()
 
     assert chunk_count == 0
@@ -680,7 +650,6 @@ def test_empty_document_completes_the_same_terminal_pipeline_without_model_calls
             ),
         },
     ).inspect(
-        deployment_id=_DEPLOYMENT_ID,
         version_ids=(ingested.version_id,),
         require=ReadinessRequirements(
             pipeline=True, p1=False, live_graph=False, p3=False
@@ -725,7 +694,6 @@ def test_rerunning_normalization_replays_without_model_calls(rig: _E3Rig) -> Non
     rig.normalize_handler.handle(
         work=ClaimedWork(
             processing_id=version,
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.CLAIM,
             target_id=claim_id,
             stage=PipelineStage.NORMALIZE_RELATIONS,
@@ -806,7 +774,6 @@ def test_resumed_normalization_keeps_its_committed_recognitions(
         ).one()
     work = ClaimedWork(
         processing_id=version,
-        deployment_id=_DEPLOYMENT_ID,
         target_kind=ProcessingTarget.CLAIM,
         target_id=claim_id,
         stage=PipelineStage.NORMALIZE_RELATIONS,
@@ -916,9 +883,7 @@ def test_an_unaccountable_recognition_failure_is_dead_lettered(
         )
         rig.run_chain(through=PipelineStage.GROUND_CLAIMS)
         outcome = rig.worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.NORMALIZE_RELATIONS,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.NORMALIZE_RELATIONS, lane=ProcessingLane.STEADY
         ).outcome
     finally:
         jev.close()
@@ -987,36 +952,34 @@ def test_t0_never_resolves_to_a_merged_entity(rig: _E3Rig) -> None:
         for entity_id, name, lemma in ((survivor, "Beta Corp", "beta corp"),):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name)"
-                    " VALUES (:e, :d, :n, :l)"
+                    " VALUES (:e, :n, :l)"
                 ),
-                {"e": entity_id, "d": _DEPLOYMENT_ID, "n": name, "l": lemma},
+                {"e": entity_id, "n": name, "l": lemma},
             )
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
+                "INSERT INTO entities (entity_id,"
                 " canonical_name, normalized_name, status, merged_into)"
-                " VALUES (:e, :d, 'Gamma Ltd', 'gamma ltd',"
+                " VALUES (:e, 'Gamma Ltd', 'gamma ltd',"
                 " 'merged', :m)"
             ),
-            {"e": merged, "d": _DEPLOYMENT_ID, "m": survivor},
+            {"e": merged, "m": survivor},
         )
         connection.execute(
             text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                "INSERT INTO aliases (alias_id, entity_id,"
                 " alias_text, normalized_lemma, provenance)"
-                " VALUES (:a, :d, :e, 'Gamma Ltd', 'gamma ltd', 'llm_canonical')"
+                " VALUES (:a, :e, 'Gamma Ltd', 'gamma ltd', 'llm_canonical')"
             ),
-            {"a": _uuid4(), "d": _DEPLOYMENT_ID, "e": merged},
+            {"a": _uuid4(), "e": merged},
         )
 
     resolved = _Registry(engine=rig.engine).resolve_t0(
-        deployment_id=_DEPLOYMENT_ID,
         reference=EntityRef(name="Gamma Ltd"),
         claim=ClaimForNormalization(
             claim_id=_uuid4(),
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=_uuid4(),
             chunk_id=_uuid4(),
             claim_text="Gamma Ltd exists.",
@@ -1106,7 +1069,6 @@ def test_p1_channels_carry_claims_and_labeled_facts(rig: _E3Rig) -> None:
     rig.label_handler.handle(
         work=ClaimedWork(
             processing_id=_uuid4(),
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT,
             target_id=_uuid4(),
             stage=PipelineStage.LABEL_RELATION,

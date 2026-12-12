@@ -14,17 +14,8 @@ import json
 import pytest
 
 from rememberstack.spine import CANONICAL_OPERATIONS
-from rememberstack.spine.migrations.versions.p9_48_0069_shared_eligibility import (
-    FACTS_PUBLIC_DDL,
-)
-from rememberstack.spine.migrations.versions.p9_65_0086_key_mention_survivor import (
-    MENTION_SURVIVOR_DDL,
-)
-from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
-    ENTITIES_STORED_MEMBERS_DDL,
-)
-from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
-    STORED_SURVIVOR_VIEW_DDL,
+from rememberstack.spine.migrations.versions.p9_80_0101_drop_deployment_id import (
+    D182_VIEW_DDL,
 )
 from rememberstack.spine.query_space import AUTHORED_AUTHORIZATION_HELPERS
 from rememberstack.spine.query_space import AUTHORED_VIEWS
@@ -47,6 +38,8 @@ from rememberstack.spine.query_space import surface_manifest_hash
 from rememberstack.spine.query_space import VIEW_CONTRACTS
 from rememberstack.spine.query_space.canonical import CanonicalizationError
 from rememberstack.spine.query_space.deletion_matrix import MATRIX_PATH
+from rememberstack.spine.query_space.source_definitions import _statements
+from rememberstack.spine.query_space.source_definitions import _view_name
 from rememberstack.surfaces.operation_surface import operation_descriptors
 from rememberstack.surfaces.query_sandbox.grammar import validate_sql
 
@@ -424,29 +417,39 @@ def test_the_matrix_covers_every_surface_and_names_its_deferrals() -> None:
         assert target.executed_in in {"C", "D"}
 
 
+def _d182_view(name: str) -> str:
+    """The `CREATE VIEW` statement D182, the latest migration to rewrite it, applies."""
+    (statement,) = (
+        statement
+        for statement in _statements(sql=D182_VIEW_DDL)
+        if _view_name(statement=statement) == name
+    )
+    return statement
+
+
 def test_latest_entity_view_definition_is_part_of_the_surface_identity() -> None:
     """A migration's actual view definition must match the published fingerprint."""
-    statement = ENTITIES_STORED_MEMBERS_DDL.split("COMMENT ON VIEW", maxsplit=1)[
-        0
-    ].strip()
     assert AUTHORED_VIEWS["entities_current"].definition_ast == serialize_definition(
-        authored_definition=statement
+        authored_definition=_d182_view("memory_v1.entities_current")
     )
 
 
 def test_stored_survivor_definition_is_part_of_the_surface_identity() -> None:
     """Publish the D181 survivor helper that reads the stored mapping."""
-    statement = STORED_SURVIVOR_VIEW_DDL.split("COMMENT ON VIEW", maxsplit=1)[0]
     assert AUTHORED_AUTHORIZATION_HELPERS[
         "v_memory_entity_survivor"
-    ].definition_ast == serialize_definition(authored_definition=statement.strip())
+    ].definition_ast == serialize_definition(
+        authored_definition=_d182_view("v_memory_entity_survivor")
+    )
 
 
 def test_latest_mention_survivor_definition_is_part_of_the_surface_identity() -> None:
     """Publish the private mention helper applied by the latest migration."""
     assert AUTHORED_AUTHORIZATION_HELPERS[
         "v_memory_mention_current_content"
-    ].definition_ast == serialize_definition(authored_definition=MENTION_SURVIVOR_DDL)
+    ].definition_ast == serialize_definition(
+        authored_definition=_d182_view("v_memory_mention_current_content")
+    )
 
 
 def test_latest_fact_view_definition_is_part_of_the_surface_identity() -> None:
@@ -454,7 +457,5 @@ def test_latest_fact_view_definition_is_part_of_the_surface_identity() -> None:
     assert AUTHORED_VIEWS[
         "facts_visible_history"
     ].definition_ast == serialize_definition(
-        authored_definition=FACTS_PUBLIC_DDL.split("COMMENT ON VIEW", maxsplit=1)[
-            0
-        ].strip()
+        authored_definition=_d182_view("memory_v1.facts_visible_history")
     )

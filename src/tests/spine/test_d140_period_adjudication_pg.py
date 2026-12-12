@@ -87,6 +87,7 @@ from rememberstack.workers import Worker
 from rememberstack.workers.fact_window_review import FactWindowReviewHandler
 from rememberstack.workers.reconcile import DeletionService
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.surfaces.lineage_seed import LiveDocumentLineage
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 from tests.workers.e3_test_doubles import fact_choices
@@ -140,9 +141,9 @@ class _Rig:
 
 @pytest.fixture()
 def rig(database_engine: Engine) -> _Rig:
-    """A fresh deployment with one subject entity and an adjudication unit."""
+    """An empty database with one fresh deployment, one subject entity and an adjudication unit."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT,
@@ -158,22 +159,21 @@ def rig(database_engine: Engine) -> _Rig:
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities(entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:entity, :dep, 'Books', 'books')"
+                "INSERT INTO entities(entity_id, canonical_name,"
+                " normalized_name) VALUES (:entity, 'Books', 'books')"
             ),
-            {"entity": subject, "dep": _DEPLOYMENT},
+            {"entity": subject},
         )
         connection.execute(
             text(
-                "INSERT INTO obs_flush_entity_units(unit_id, deployment_id,"
+                "INSERT INTO obs_flush_entity_units(unit_id,"
                 " version_id, representation_id, subject_entity_id, content_hash,"
                 " normalizer_version, chunker_version, extractor_version) VALUES"
-                " (:unit, :dep, :version, :representation, :subject, 'test',"
+                " (:unit, :version, :representation, :subject, 'test',"
                 " :normalizer, 'test', 'test')"
             ),
             {
                 "unit": uuid4(),
-                "dep": _DEPLOYMENT,
                 "version": unit_version,
                 "representation": uuid4(),
                 "subject": subject,
@@ -206,7 +206,6 @@ def _lineage(
         for number in range(1, editions + 1):
             edition = seed_live_document_lineage(
                 connection=connection,
-                deployment_id=_DEPLOYMENT,
                 doc_id=doc_id,
                 label=f"{label}-{number}",
                 source_ref=label,
@@ -246,15 +245,14 @@ def _claim(rig: _Rig, *, doc_id: UUID, body: str, chunks: tuple[UUID, ...]) -> U
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, is_current_testimony, extractor_version,"
-                " asserted_at) VALUES (:claim, :d, :doc, :chunk, :body, :body, 0,"
+                " asserted_at) VALUES (:claim, :doc, :chunk, :body, :body, 0,"
                 " :end, true, true, true, 'wpet7-test', :at)"
             ),
             {
                 "claim": claim_id,
-                "d": _DEPLOYMENT,
                 "doc": doc_id,
                 "chunk": chunks[0],
                 "body": body,
@@ -265,12 +263,11 @@ def _claim(rig: _Rig, *, doc_id: UUID, body: str, chunks: tuple[UUID, ...]) -> U
         for chunk_id in chunks:
             connection.execute(
                 text(
-                    "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                    " evidence_spans) VALUES (:d, :chunk, :claim,"
+                    "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                    " evidence_spans) VALUES (:chunk, :claim,"
                     " CAST(:spans AS jsonb))"
                 ),
                 {
-                    "d": _DEPLOYMENT,
                     "chunk": chunk_id,
                     "claim": claim_id,
                     "spans": json.dumps([{"char_start": 0, "char_end": len(body)}]),
@@ -282,7 +279,6 @@ def _claim(rig: _Rig, *, doc_id: UUID, body: str, chunks: tuple[UUID, ...]) -> U
 def _stage(rig: _Rig, *, claim_id: UUID, statement: str) -> UUID:
     """Freeze one observation assertion of the claim and stage its application."""
     rig.catalog.publish_normalization(
-        deployment_id=_DEPLOYMENT,
         claim_id=claim_id,
         normalizer_version=FACT_NORMALIZER_VERSION,
         output=NormalizationResponse.model_validate(
@@ -299,7 +295,6 @@ def _stage(rig: _Rig, *, claim_id: UUID, statement: str) -> UUID:
         accepted=(("observation", 0),),
     )  # type: ignore[arg-type]
     return rig.catalog.stage(
-        deployment_id=_DEPLOYMENT,
         claim_id=claim_id,
         normalizer_version=FACT_NORMALIZER_VERSION,
         kind="observation",
@@ -364,12 +359,11 @@ def _jobs(rig: _Rig, *, target_kind: str) -> list[dict[str, Any]]:
             for row in connection.execute(
                 text(
                     "SELECT processing_id, target_id, content_hash, payload, lane"
-                    " FROM processing_state WHERE deployment_id = :d"
-                    " AND stage = 'review_fact_windows'"
+                    " FROM processing_state WHERE stage = 'review_fact_windows'"
                     " AND target_kind = CAST(:kind AS processing_target)"
                     " ORDER BY enqueued_at"
                 ),
-                {"d": _DEPLOYMENT, "kind": target_kind},
+                {"kind": target_kind},
             ).mappings()
         ]
 
@@ -377,7 +371,6 @@ def _jobs(rig: _Rig, *, target_kind: str) -> list[dict[str, Any]]:
 def _claimed(job: dict[str, Any], *, target_kind: ProcessingTarget) -> ClaimedWork:
     return ClaimedWork(
         processing_id=job["processing_id"],
-        deployment_id=_DEPLOYMENT,
         target_kind=target_kind,
         target_id=job["target_id"],
         stage=PipelineStage.REVIEW_FACT_WINDOWS,
@@ -450,11 +443,7 @@ def test_claim_in_force_union_covers_every_edition_the_text_occurs_in(
         rig, doc_id=doc_id, body="both", chunks=(editions[2].chunk_id, undated.chunk_id)
     )
     with rig.engine.connect() as connection:
-        found = claim_in_force_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            claim_ids=(old, plain, both),
-        )
+        found = claim_in_force_on(connection=connection, claim_ids=(old, plain, both))
     assert found[str(old)] == {
         "in_force": [{"from": _Y2015.isoformat(), "until": _Y2024.isoformat()}],
         "also_undated": False,
@@ -507,7 +496,6 @@ def test_later_edition_opens_a_new_fact_and_reviews_the_old_window(rig: _Rig) ->
     with rig.engine.connect() as connection:
         current = fact_period_basis_on(
             connection=connection,
-            deployment_id=_DEPLOYMENT,
             kind="observation",
             fact_ids=(vat["old_fact"], vat["new_fact"]),
         )
@@ -540,16 +528,15 @@ def test_undated_adjudication_has_no_period_inputs_or_review_work(rig: _Rig) -> 
     with rig.engine.connect() as connection:
         prepared = connection.execute(
             text(
-                "SELECT count(*) FROM fact_applications WHERE deployment_id = :d"
-                " AND prepared::text LIKE '%in_force%'"
-            ),
-            {"d": _DEPLOYMENT},
+                "SELECT count(*) FROM fact_applications"
+                " WHERE prepared::text LIKE '%in_force%'"
+            )
         ).scalar_one()
     assert prepared == 0
     assert _jobs(rig, target_kind="document") == []
     assert (
         LifecycleCatalog(engine=rig.engine).request_window_review(
-            deployment_id=_DEPLOYMENT, doc_id=doc_id, reason="test"
+            doc_id=doc_id, reason="test"
         )
         is False
     )
@@ -618,11 +605,7 @@ def test_retroactive_correction_reviews_the_window_once(rig: _Rig) -> None:
     for fact_id in (vat["old_fact"], vat["new_fact"]):
         assert (
             reviewer.review(
-                deployment_id=_DEPLOYMENT,
-                kind="observation",
-                fact_id=fact_id,
-                meter=NoopCostMeter(),
-                call_key="t",
+                kind="observation", fact_id=fact_id, meter=NoopCostMeter(), call_key="t"
             )
             == "replaced"
         )
@@ -634,7 +617,6 @@ def test_retroactive_correction_reviews_the_window_once(rig: _Rig) -> None:
     # a repeated trigger is free: the basis now matches what was adjudicated
     assert (
         reviewer.review(
-            deployment_id=_DEPLOYMENT,
             kind="observation",
             fact_id=vat["old_fact"],
             meter=NoopCostMeter(),
@@ -654,11 +636,11 @@ def test_retroactive_correction_reviews_the_window_once(rig: _Rig) -> None:
         ).all()
         relabel = connection.execute(
             text(
-                "SELECT count(*) FROM processing_state WHERE deployment_id = :d"
-                " AND stage = 'label_relation' AND target_kind = 'observation'"
+                "SELECT count(*) FROM processing_state"
+                " WHERE stage = 'label_relation' AND target_kind = 'observation'"
                 " AND payload->>'observation_id' = CAST(:id AS text)"
             ),
-            {"d": _DEPLOYMENT, "id": vat["old_fact"]},
+            {"id": vat["old_fact"]},
         ).scalar_one()
     assert outcomes == [("update", FACT_WINDOW_REVIEW_VERSION)]
     assert relabel == 1
@@ -677,10 +659,7 @@ def test_clear_and_redeclare_each_review_and_a_kept_window_is_recorded(
     assert vat["old_fact"] in moved
     with rig.engine.connect() as connection:
         cleared = fact_period_basis_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            kind="observation",
-            fact_ids=(vat["old_fact"],),
+            connection=connection, kind="observation", fact_ids=(vat["old_fact"],)
         )
     assert cleared[vat["old_fact"]] is None  # no evidence is periodised any more
 
@@ -700,7 +679,6 @@ def test_clear_and_redeclare_each_review_and_a_kept_window_is_recorded(
     )
     assert (
         reviewer.review(
-            deployment_id=_DEPLOYMENT,
             kind="observation",
             fact_id=vat["old_fact"],
             meter=NoopCostMeter(),
@@ -764,18 +742,16 @@ def test_deleting_the_closing_edition_reviews_the_fact_it_ended(rig: _Rig) -> No
     DeletionService(
         catalog=LifecycleCatalog(engine=rig.engine),
         profile_refresher=RecordingProfileRefresher(),
-    ).delete_version(version_id=vat["editions"][2].version_id)
+    ).delete_version(
+        deployment_id=_DEPLOYMENT, version_id=vat["editions"][2].version_id
+    )
     jobs = _jobs(rig, target_kind="document")
     assert len(jobs) == before + 1
     assert jobs[-1]["payload"]["reason"] == "version_deleted"
     moved = {UUID(str(work.payload["fact_id"])) for work in _run_fan_out(rig, jobs[-1])}
     assert vat["old_fact"] in moved
     with rig.engine.connect() as connection:
-        found = claim_in_force_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            claim_ids=(vat["old_claim"],),
-        )
+        found = claim_in_force_on(connection=connection, claim_ids=(vat["old_claim"],))
     assert found[str(vat["old_claim"])]["in_force"] == [
         {"from": _Y2015.isoformat(), "until": None}
     ]
@@ -784,13 +760,7 @@ def test_deleting_the_closing_edition_reviews_the_fact_it_ended(rig: _Rig) -> No
 def _review(rig: _Rig, fact_id: UUID) -> str:
     return FactWindowReviewer(
         engine=rig.engine, model_provider=rig.provider, model="test-window-review"
-    ).review(
-        deployment_id=_DEPLOYMENT,
-        kind="observation",
-        fact_id=fact_id,
-        meter=NoopCostMeter(),
-        call_key="t",
-    )
+    ).review(kind="observation", fact_id=fact_id, meter=NoopCostMeter(), call_key="t")
 
 
 def _one_edition_rule(rig: _Rig, *, body: str) -> tuple[UUID, UUID, UUID]:
@@ -818,7 +788,7 @@ def test_jev_first_periodised_fact_is_dated_by_its_single_period(rig: _Rig) -> N
     assert rig.provider.generated_prompts == []
     # The basis matches: a completion review finds nothing to do.
     assert LifecycleCatalog(engine=rig.engine).request_window_review(
-        deployment_id=_DEPLOYMENT, doc_id=doc_id, reason="test"
+        doc_id=doc_id, reason="test"
     )
     assert _run_fan_out(rig, _jobs(rig, target_kind="document")[-1]) == []
 
@@ -829,8 +799,8 @@ def _ingest(
     content_hash = hashlib.sha256(content).hexdigest()
     doc_id = uuid5(NAMESPACE_URL, f"wpet7:{ref}")
     return DocumentCatalog(engine=rig.engine).record_upload(
+        deployment_id=_DEPLOYMENT,
         record=UploadRecord(
-            deployment_id=_DEPLOYMENT,
             doc_id=doc_id,
             source_kind="intranet",
             source_ref=ref,
@@ -865,10 +835,9 @@ def test_ingest_period_correction_on_an_existing_version_queues_review(
     with rig.engine.connect() as connection:
         pipeline = connection.execute(
             text(
-                "SELECT count(*) FROM processing_state WHERE deployment_id = :d"
-                " AND stage <> 'review_fact_windows'"
-            ),
-            {"d": _DEPLOYMENT},
+                "SELECT count(*) FROM processing_state"
+                " WHERE stage <> 'review_fact_windows'"
+            )
         ).scalar_one()
     assert pipeline == 1  # only the first version's convert job: nothing reprocessed
 
@@ -907,10 +876,10 @@ def test_every_applied_review_repairs_its_profiles_and_never_reembeds_the_fact(
         repairs = connection.execute(
             text(
                 "SELECT count(DISTINCT target_id) FROM processing_state"
-                " WHERE deployment_id = :d AND stage = 'label_relation'"
+                " WHERE stage = 'label_relation'"
                 " AND payload->>'observation_id' = CAST(:id AS text)"
             ),
-            {"d": _DEPLOYMENT, "id": vat["old_fact"]},
+            {"id": vat["old_fact"]},
         ).scalar_one()
     assert repairs == 3
 
@@ -954,7 +923,6 @@ def test_lineage_fan_out_pages_and_continues(rig: _Rig) -> None:
     second = handler.handle(
         work=ClaimedWork(
             processing_id=uuid4(),
-            deployment_id=_DEPLOYMENT,
             target_kind=ProcessingTarget.DOCUMENT,
             target_id=continuation.target_id,
             stage=PipelineStage.REVIEW_FACT_WINDOWS,
@@ -984,7 +952,7 @@ def test_review_apply_waits_for_the_period_fence(rig: _Rig) -> None:
     outcome: list[str] = []
     with rig.engine.connect() as holder:
         with holder.begin():
-            period_fence_barrier_on(connection=holder, deployment_id=_DEPLOYMENT)
+            period_fence_barrier_on(connection=holder)
             worker = threading.Thread(
                 target=lambda: outcome.append(_review(rig, vat["old_fact"]))
             )
@@ -1045,28 +1013,22 @@ def test_another_jobs_live_claim_defers_instead_of_paying_or_failing(rig: _Rig) 
         ).scalar_one()
     with (
         rig.engine.begin() as connection,
-        application_block(
-            connection=connection, deployment_id=_DEPLOYMENT, subject_entity_id=subject
-        ),
+        application_block(connection=connection, subject_entity_id=subject),
     ):
         digest = review_module._review_inputs(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            kind="observation",
-            fact_id=vat["old_fact"],
+            connection=connection, kind="observation", fact_id=vat["old_fact"]
         )["digest"]  # type: ignore[index]
         connection.execute(
             text(
                 "INSERT INTO fact_window_review_attempts"
-                " (deployment_id, fact_kind, fact_id, input_digest, claimed_by)"
-                " VALUES (:d, 'observation', :f, :g, 'another-job')"
+                " (fact_kind, fact_id, input_digest, claimed_by)"
+                " VALUES ('observation', :f, :g, 'another-job')"
             ),
-            {"d": _DEPLOYMENT, "f": vat["old_fact"], "g": digest},
+            {"f": vat["old_fact"], "g": digest},
         )
     prompts = len(rig.provider.generated_prompts)
     with pytest.raises(ReviewDeferred):
         reviewer.review(
-            deployment_id=_DEPLOYMENT,
             kind="observation",
             fact_id=vat["old_fact"],
             meter=NoopCostMeter(),
@@ -1087,7 +1049,6 @@ def _fan_out_review_for(rig: _Rig, fact_id: UUID) -> ClaimedWork:
         if UUID(str((work.payload or {})["fact_id"])) == fact_id:
             return ClaimedWork(
                 processing_id=uuid4(),
-                deployment_id=_DEPLOYMENT,
                 target_kind=work.target_kind,
                 target_id=work.target_id,
                 stage=work.stage,
@@ -1113,15 +1074,14 @@ def test_a_failed_inference_releases_its_claim_so_the_retry_succeeds(rig: _Rig) 
             ),
         ),
         registry=registry,
+        deployment_id=_DEPLOYMENT,
     )
 
     def run() -> list[RunResultOutcome]:
         outcomes: list[RunResultOutcome] = []
         while (
             outcome := worker.run_one(
-                deployment_id=_DEPLOYMENT,
-                stage=PipelineStage.REVIEW_FACT_WINDOWS,
-                lane=ProcessingLane.STEADY,
+                stage=PipelineStage.REVIEW_FACT_WINDOWS, lane=ProcessingLane.STEADY
             ).outcome
         ) is not RunResultOutcome.NO_WORK:
             outcomes.append(outcome)
@@ -1161,10 +1121,9 @@ def test_a_failed_inference_releases_its_claim_so_the_retry_succeeds(rig: _Rig) 
         failed_receipts = connection.execute(
             text(
                 "SELECT call_key, tier, model_name, tokens_in, tokens_out, cost_usd"
-                " FROM cost_ledger WHERE deployment_id = :d"
-                " AND stage = 'review_fact_windows' AND outcome = 'provider_error'"
-            ),
-            {"d": _DEPLOYMENT},
+                " FROM cost_ledger"
+                " WHERE stage = 'review_fact_windows' AND outcome = 'provider_error'"
+            )
         ).all()
     assert failed_receipts == [
         (
@@ -1236,10 +1195,7 @@ def test_ordinary_apply_never_certifies_periods_its_decision_did_not_see(
         _drain(rig)
     with rig.engine.connect() as connection:
         assert (
-            connection.execute(
-                text("SELECT count(*) FROM observations WHERE deployment_id = :d"),
-                {"d": _DEPLOYMENT},
-            ).scalar_one()
+            connection.execute(text("SELECT count(*) FROM observations")).scalar_one()
             == 0
         )  # the stale decision left nothing behind
     (fact,) = _drain(rig)
@@ -1249,10 +1205,7 @@ def test_ordinary_apply_never_certifies_periods_its_decision_did_not_see(
     assert rig.systemone.calls == []
     with rig.engine.connect() as connection:
         current = fact_period_basis_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            kind="observation",
-            fact_ids=(fact,),
+            connection=connection, kind="observation", fact_ids=(fact,)
         )
     assert row["period_basis"] == current[fact]
 
@@ -1297,10 +1250,7 @@ def test_ordinary_apply_never_certifies_evidence_periods_it_was_not_shown(
     _drain(rig)
     with rig.engine.connect() as connection:
         current = fact_period_basis_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            kind="observation",
-            fact_ids=(vat["old_fact"],),
+            connection=connection, kind="observation", fact_ids=(vat["old_fact"],)
         )
     assert _fact(rig, vat["old_fact"])["period_basis"] != current[vat["old_fact"]]
     assert _fan_out_review_for(rig, vat["old_fact"]).payload is not None
@@ -1359,14 +1309,10 @@ def test_a_correction_after_final_validation_is_never_certified(
     assert corrected
     with rig.engine.connect() as connection:
         (fact,) = connection.execute(
-            text("SELECT observation_id FROM observations WHERE deployment_id = :d"),
-            {"d": _DEPLOYMENT},
+            text("SELECT observation_id FROM observations")
         ).scalars()
         current = fact_period_basis_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            kind="observation",
-            fact_ids=(fact,),
+            connection=connection, kind="observation", fact_ids=(fact,)
         )
     row = _fact(rig, fact)
     # the window was decided on the corrected periods, and only then certified
@@ -1405,10 +1351,7 @@ def test_a_correction_inside_the_watch_is_never_certified(
     assert corrected["done"]
     with rig.engine.connect() as connection:
         current = fact_period_basis_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            kind="observation",
-            fact_ids=(vat["old_fact"],),
+            connection=connection, kind="observation", fact_ids=(vat["old_fact"],)
         )
     assert _fact(rig, vat["old_fact"])["period_basis"] != current[vat["old_fact"]]
     assert _fan_out_review_for(rig, vat["old_fact"]).payload is not None
@@ -1429,39 +1372,29 @@ def test_the_period_watch_stays_bounded_over_5001_evidence_claims(rig: _Rig) -> 
         )
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, is_current_testimony, extractor_version,"
-                " asserted_at) SELECT b.claim_id, :d, :doc, :chunk, 'rate ' || b.g,"
+                " asserted_at) SELECT b.claim_id, :doc, :chunk, 'rate ' || b.g,"
                 " 'rate ' || b.g, 0, 6, true, true, true, 'wpet7-test', :at FROM bulk b"
             ),
-            {
-                "d": _DEPLOYMENT,
-                "doc": vat["doc_id"],
-                "chunk": vat["editions"][0].chunk_id,
-                "at": _Y2015,
-            },
+            {"doc": vat["doc_id"], "chunk": vat["editions"][0].chunk_id, "at": _Y2015},
         )
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                " evidence_spans) SELECT :d, :chunk, b.claim_id,"
+                "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                " evidence_spans) SELECT :chunk, b.claim_id,"
                 ' \'[{"char_start": 0, "char_end": 6}]\'::jsonb FROM bulk b'
             ),
-            {"d": _DEPLOYMENT, "chunk": vat["editions"][0].chunk_id},
+            {"chunk": vat["editions"][0].chunk_id},
         )
         connection.execute(
             text(
-                "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                "INSERT INTO observation_evidence (observation_id,"
                 " claim_id, doc_id, stance, normalizer_version)"
-                " SELECT :d, :f, b.claim_id, :doc, 'supports', :n FROM bulk b"
+                " SELECT :f, b.claim_id, :doc, 'supports', :n FROM bulk b"
             ),
-            {
-                "d": _DEPLOYMENT,
-                "f": vat["old_fact"],
-                "doc": vat["doc_id"],
-                "n": FACT_NORMALIZER_VERSION,
-            },
+            {"f": vat["old_fact"], "doc": vat["doc_id"], "n": FACT_NORMALIZER_VERSION},
         )
         connection.execute(  # their periods are now the fact's adjudicated basis
             text(
@@ -1471,20 +1404,15 @@ def test_the_period_watch_stays_bounded_over_5001_evidence_claims(rig: _Rig) -> 
         )
         period_module.store_period_bases_on(
             connection=connection,
-            deployment_id=_DEPLOYMENT,
             kind="observation",
             bases=fact_period_basis_on(
-                connection=connection,
-                deployment_id=_DEPLOYMENT,
-                kind="observation",
-                fact_ids=(vat["old_fact"],),
+                connection=connection, kind="observation", fact_ids=(vat["old_fact"],)
             ),
         )
     with rig.engine.connect() as connection:
         tracemalloc.start()
         watch = watch_periods_on(
             connection=connection,
-            deployment_id=_DEPLOYMENT,
             kind="observation",
             fact_ids=(vat["old_fact"],),
             claim_ids=(vat["new_claim"],),
@@ -1500,10 +1428,7 @@ def test_the_period_watch_stays_bounded_over_5001_evidence_claims(rig: _Rig) -> 
     with rig.engine.connect() as connection:
         assert (
             verified_period_bases_on(
-                connection=connection,
-                deployment_id=_DEPLOYMENT,
-                watch=watch,
-                changed_fact_ids=(),
+                connection=connection, watch=watch, changed_fact_ids=()
             )
             is None
         )
@@ -1538,10 +1463,7 @@ def _assert_settled(rig: _Rig, fact_id: UUID) -> None:
     """A fact whose stored basis is current has the window its current periods give."""
     with rig.engine.connect() as connection:
         current = fact_period_basis_on(
-            connection=connection,
-            deployment_id=_DEPLOYMENT,
-            kind="observation",
-            fact_ids=(fact_id,),
+            connection=connection, kind="observation", fact_ids=(fact_id,)
         )[fact_id]
         (claim,) = connection.execute(
             text(
@@ -1552,9 +1474,9 @@ def _assert_settled(rig: _Rig, fact_id: UUID) -> None:
             ),
             {"f": fact_id},
         ).scalars()
-        (period,) = claim_in_force_on(
-            connection=connection, deployment_id=_DEPLOYMENT, claim_ids=(claim,)
-        )[str(claim)]["in_force"]
+        (period,) = claim_in_force_on(connection=connection, claim_ids=(claim,))[
+            str(claim)
+        ]["in_force"]
     row = _fact(rig, fact_id)
     assert row["period_basis"] == current
     until = row["valid_until"]
@@ -1600,7 +1522,7 @@ def test_a_torn_review_read_cannot_certify_a_window_from_another_period(
     assert len(reads) == 2
     with rig.engine.connect() as connection:
         moved, _ = period_module.facts_needing_review_on(
-            connection=connection, deployment_id=_DEPLOYMENT, doc_id=vat["doc_id"]
+            connection=connection, doc_id=vat["doc_id"]
         )
     if any(fact == vat["old_fact"] for _, fact, _ in moved):
         return  # left stale: its review is guaranteed
@@ -1625,6 +1547,7 @@ def test_reviews_racing_real_period_writers_settle_on_the_final_periods(
             ),
         ),
         registry=registry,
+        deployment_id=_DEPLOYMENT,
     )
     rig.answers.extend([_grounded_review] * 2000)
     starts = (_MID2023, datetime(2022, 1, 1, tzinfo=UTC), _Y2023, _MID2023)
@@ -1645,9 +1568,7 @@ def test_reviews_racing_real_period_writers_settle_on_the_final_periods(
 
     def run_once() -> RunResultOutcome:
         return worker.run_one(
-            deployment_id=_DEPLOYMENT,
-            stage=PipelineStage.REVIEW_FACT_WINDOWS,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.REVIEW_FACT_WINDOWS, lane=ProcessingLane.STEADY
         ).outcome
 
     writer = threading.Thread(target=write_periods)
@@ -1700,9 +1621,9 @@ def test_a_review_whose_window_leaves_profiles_unchanged_embeds_nothing(
         # eight undated, better-supported facts about the same subject
         connection.execute(
             text(
-                "INSERT INTO observations(observation_id, deployment_id,"
+                "INSERT INTO observations(observation_id,"
                 " subject_entity_id, statement, normalizer_version, evidence_count)"
-                " SELECT gen_random_uuid(), o.deployment_id, o.subject_entity_id,"
+                " SELECT gen_random_uuid(), o.subject_entity_id,"
                 " 'Books fact ' || g, o.normalizer_version, 9"
                 " FROM observations o, generate_series(1, 8) g"
                 " WHERE o.observation_id = :id"
@@ -1734,11 +1655,10 @@ def test_a_review_whose_window_leaves_profiles_unchanged_embeds_nothing(
             connection.execute(
                 text(
                     "SELECT processing_id, target_id, content_hash, payload"
-                    " FROM processing_state WHERE deployment_id = :d"
-                    " AND stage = 'label_relation'"
+                    " FROM processing_state WHERE stage = 'label_relation'"
                     " AND payload->>'observation_id' = CAST(:id AS text)"
                 ),
-                {"d": _DEPLOYMENT, "id": vat["old_fact"]},
+                {"id": vat["old_fact"]},
             )
             .mappings()
             .one()
@@ -1750,11 +1670,11 @@ def test_a_review_whose_window_leaves_profiles_unchanged_embeds_nothing(
             engine=rig.engine, embedding_model=P1Settings().embedding_model
         ),
         settings=P1Settings(),
+        deployment_id=_DEPLOYMENT,
         profile_refresher=profiles,
     ).handle(
         work=ClaimedWork(
             processing_id=repair["processing_id"],
-            deployment_id=_DEPLOYMENT,
             target_kind=ProcessingTarget.OBSERVATION,
             target_id=repair["target_id"],
             stage=PipelineStage.LABEL_RELATION,

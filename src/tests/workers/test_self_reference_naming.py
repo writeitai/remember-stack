@@ -51,7 +51,6 @@ if TYPE_CHECKING:
     from rememberstack.spine.chunk_catalog import ChunkCatalog
     from rememberstack.spine.claim_catalog import ClaimCatalog
 
-_DEPLOYMENT = UUID("91340000-0000-0000-0000-000000000001")
 _DOC = UUID("91340000-0000-0000-0000-000000000002")
 _CHUNK = UUID("91340000-0000-0000-0000-000000000003")
 _VERSION = UUID("91340000-0000-0000-0000-000000000004")
@@ -72,7 +71,6 @@ def _source(
 ) -> ChunkSource:
     """A version recorded under ``file_name``; the lineage title is its stem."""
     return ChunkSource(
-        deployment_id=_DEPLOYMENT,
         doc_id=_DOC,
         version_id=_VERSION,
         representation_id=_REPR,
@@ -513,7 +511,6 @@ def _run_claimify(*, claims: list[dict[str, object]]) -> _RecordingCatalog:
     )
     work = ClaimedWork(
         processing_id=chunk.chunk_id,
-        deployment_id=_DEPLOYMENT,
         target_kind=ProcessingTarget.CHUNK,
         target_id=chunk.chunk_id,
         stage=PipelineStage.EXTRACT_CLAIMS,

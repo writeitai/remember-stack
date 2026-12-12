@@ -1057,7 +1057,6 @@ def _engine_state() -> dict[str, Any]:
     )
     built = job._build_states(
         connection=connection,  # pyright: ignore[reportArgumentType]
-        deployment_id=UUID(int=9),
         roots=roots,
         aliases={low: ("Kate", "Kate's"), high: ("Katherine",)},
         salient=salient,

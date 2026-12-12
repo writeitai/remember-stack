@@ -95,10 +95,10 @@ def _as_query_role(database_url: str) -> psycopg.Connection:
 # --- §4.1 grammar batteries -------------------------------------------------
 
 _ACCEPTED = (
-    "SELECT fact_id, evidence_count FROM facts_current WHERE deployment_id = $1",
+    "SELECT fact_id, evidence_count FROM facts_current WHERE fact_kind = $1",
     "SELECT count(*) FROM claims_live",
     "SELECT c.claim_text FROM claims_live c JOIN claim_occurrences_live o"
-    " ON o.claim_id = c.claim_id AND o.deployment_id = c.deployment_id",
+    " ON o.claim_id = c.claim_id",
     "SELECT DISTINCT predicate FROM facts_current ORDER BY predicate",
     "SELECT DISTINCT ON (fact_kind) fact_kind, fact_id FROM facts_current"
     " ORDER BY fact_kind, fact_id",
@@ -398,9 +398,9 @@ def test_executor_evaluated_at_rule(migrated: str) -> None:
     )
     assert current_only.evaluated_at is not None
     mixed = _executor(migrated).query_sql(
-        sql="SELECT count(*) FROM facts_current f JOIN claims_live c"
-        " ON c.deployment_id = f.deployment_id"
+        sql="SELECT count(*) FROM facts_current f CROSS JOIN claims_live c"
     )
+    assert mixed.termination_reason == "completed", mixed.error_message
     assert mixed.evaluated_at is None
 
 
@@ -561,8 +561,8 @@ _ALLOWED_FRAGMENTS = (
     "SELECT count(*) FROM {view}",
     "SELECT * FROM {view} LIMIT {n}",
     "SELECT {col} FROM {view} WHERE {col} IS NOT NULL ORDER BY {col}",
-    "SELECT a.{col} FROM {view} a JOIN {view2} b ON a.deployment_id = b.deployment_id",
-    "SELECT {col} FROM {view} WHERE deployment_id = $1",
+    "SELECT a.{col} FROM {view} a JOIN {view2} b ON a.{col} = b.{col}",
+    "SELECT {col} FROM {view} WHERE {col} = $1",
     "SELECT max(length(CAST({col} AS text))) FROM {view}",
 )
 _FORBIDDEN_FRAGMENTS = (
@@ -578,7 +578,7 @@ _FORBIDDEN_FRAGMENTS = (
     "SELECT {col} FROM {view} FOR SHARE",
 )
 _VIEWS = ("claims_live", "facts_current", "documents_live", "entities_current")
-_COLS = ("deployment_id", "claim_id", "fact_id", "doc_id", "entity_id")
+_COLS = ("claim_id", "fact_id", "doc_id", "entity_id")
 _TABLES = ("claims", "documents", "relations")
 
 
@@ -689,8 +689,8 @@ def test_recursion_template_rejects_decorative_increments(sql: str) -> None:
 def test_parameters_execute_end_to_end(migrated: str) -> None:
     """A parameterized statement binds and runs (psycopg placeholder form)."""
     outcome = _executor(migrated).query_sql(
-        sql="SELECT count(*) AS n FROM claims_live WHERE deployment_id = $1",
-        parameters=[_DEPLOYMENT],
+        sql="SELECT count(*) AS n FROM claims_live WHERE claim_id <> $1",
+        parameters=[UUID(int=0)],
     )
     assert outcome.termination_reason == "completed", outcome.error_message
     assert outcome.returned_row_count == 1

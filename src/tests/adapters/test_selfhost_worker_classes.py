@@ -130,13 +130,11 @@ def _ledger(engine: Engine) -> WorkLedger:
 def _enqueue(
     ledger: WorkLedger,
     *,
-    deployment_id: UUID,
     stage: PipelineStage,
     lane: ProcessingLane = ProcessingLane.STEADY,
 ) -> UUID:
     return ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=deployment_id,
             target_kind=ProcessingTarget.CHUNK,
             target_id=uuid4(),
             stage=stage,
@@ -149,7 +147,7 @@ def _enqueue(
 
 @dataclass(frozen=True)
 class _Run:
-    deployment_id: UUID
+    processing_id: UUID
     stage: PipelineStage
     lane: ProcessingLane | None
     started: float
@@ -177,7 +175,7 @@ class _Recording:
             self._in_flight -= 1
             self.runs.append(
                 _Run(
-                    deployment_id=work.deployment_id,
+                    processing_id=work.processing_id,
                     stage=work.stage,
                     lane=work.lane,
                     started=started,
@@ -200,9 +198,8 @@ def _loop(
     for stage in _STAGES:
         registry.register(stage=stage, handler=handler)
     return SelfHostWorkerLoop(
-        worker=Worker(ledger=ledger, registry=registry),
+        worker=Worker(ledger=ledger, registry=registry, deployment_id=deployment_id),
         ledger=ledger,
-        deployment_id=deployment_id,
         stages=_STAGES,
         bucket=TokenBucket(rate_per_s=1_000.0, capacity=1_000.0),
         database_url=_psycopg_url(database_url),
@@ -216,20 +213,15 @@ def test_due_routes_lists_only_routes_with_claimable_work_in_order(
 ) -> None:
     """The one-query probe answers in the caller's order and skips idle routes."""
     ledger = _ledger(engine)
-    _enqueue(ledger, deployment_id=_DEPLOYMENT_A, stage=_UPSTREAM)
-    _enqueue(
-        ledger,
-        deployment_id=_DEPLOYMENT_A,
-        stage=_DOWNSTREAM,
-        lane=ProcessingLane.BACKFILL,
-    )
+    _enqueue(ledger, stage=_UPSTREAM)
+    _enqueue(ledger, stage=_DOWNSTREAM, lane=ProcessingLane.BACKFILL)
     routes = (
         (_DOWNSTREAM, ProcessingLane.STEADY),
         (_UPSTREAM, ProcessingLane.STEADY),
         (_DOWNSTREAM, ProcessingLane.BACKFILL),
         (_UPSTREAM, ProcessingLane.BACKFILL),
     )
-    assert ledger.due_routes(deployment_id=_DEPLOYMENT_A, routes=routes) == (
+    assert ledger.due_routes(routes=routes) == (
         (_UPSTREAM, ProcessingLane.STEADY),
         (_DOWNSTREAM, ProcessingLane.BACKFILL),
     )
@@ -247,7 +239,7 @@ def test_one_slot_drains_downstream_stages_first_and_steady_before_backfill(
         (_UPSTREAM, ProcessingLane.STEADY),
         (_DOWNSTREAM, ProcessingLane.STEADY),
     ):
-        _enqueue(ledger, deployment_id=_DEPLOYMENT_A, stage=stage, lane=lane)
+        _enqueue(ledger, stage=stage, lane=lane)
     handler = _Recording()
     loop = _loop(
         engine=engine,
@@ -279,7 +271,7 @@ def test_slots_run_tasks_of_several_stages_at_once(
     """
     ledger = _ledger(engine)
     for stage in (_UPSTREAM, _DOWNSTREAM) * 3:
-        _enqueue(ledger, deployment_id=_DEPLOYMENT_A, stage=stage)
+        _enqueue(ledger, stage=stage)
     handler = _Recording(seconds=0.6)
     loop = _loop(
         engine=engine,
@@ -323,15 +315,14 @@ def test_work_that_is_listed_but_cannot_be_claimed_does_not_spin_the_slots(
     database_url: str, engine: Engine
 ) -> None:
     """Only real claims wake further slots; otherwise slots wait for a wake-up."""
-    _enqueue(_ledger(engine), deployment_id=_DEPLOYMENT_A, stage=_UPSTREAM)
+    _enqueue(_ledger(engine), stage=_UPSTREAM)
     ledger = _HeldLedger(engine=engine)
     registry = HandlerRegistry()
     for stage in _STAGES:
         registry.register(stage=stage, handler=_Recording())
     loop = SelfHostWorkerLoop(
-        worker=Worker(ledger=ledger, registry=registry),
+        worker=Worker(ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_A),
         ledger=ledger,
-        deployment_id=_DEPLOYMENT_A,
         stages=_STAGES,
         bucket=TokenBucket(rate_per_s=1_000.0, capacity=1_000.0),
         database_url=_psycopg_url(database_url),
@@ -352,9 +343,8 @@ def test_idle_wake_ups_spend_no_claim_tokens(database_url: str, engine: Engine) 
     for stage in _STAGES:
         registry.register(stage=stage, handler=handler)
     loop = SelfHostWorkerLoop(
-        worker=Worker(ledger=ledger, registry=registry),
+        worker=Worker(ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_A),
         ledger=ledger,
-        deployment_id=_DEPLOYMENT_A,
         stages=_STAGES,
         bucket=TokenBucket(rate_per_s=0.001, capacity=1.0),  # one claim in total
         database_url=_psycopg_url(database_url),
@@ -369,7 +359,7 @@ def test_idle_wake_ups_spend_no_claim_tokens(database_url: str, engine: Engine) 
     )
     runner.start()
     time.sleep(0.8)  # several idle wake-ups pass first
-    _enqueue(ledger, deployment_id=_DEPLOYMENT_A, stage=_UPSTREAM)
+    _enqueue(ledger, stage=_UPSTREAM)
     runner.join()
 
     assert outcomes == [RunResultOutcome.SUCCEEDED]
@@ -387,9 +377,15 @@ def test_two_deployments_in_two_databases_interleave_in_one_process(
             (engine, database_url, _DEPLOYMENT_A),
             (second, second_database_url, _DEPLOYMENT_B),
         )
-        for store, _, deployment_id in stores:
-            for stage in (_UPSTREAM, _DOWNSTREAM) * 3:
-                _enqueue(_ledger(store), deployment_id=deployment_id, stage=stage)
+        # Rows carry no deployment (D182): each store's own processing IDs
+        # say which deployment a run belonged to.
+        enqueued = {
+            deployment_id: {
+                _enqueue(_ledger(store), stage=stage)
+                for stage in (_UPSTREAM, _DOWNSTREAM) * 3
+            }
+            for store, _, deployment_id in stores
+        }
         handler = _Recording(seconds=0.4)
         loops = [
             _loop(
@@ -422,8 +418,13 @@ def test_two_deployments_in_two_databases_interleave_in_one_process(
             _DEPLOYMENT_B: (RunResultOutcome.SUCCEEDED,) * 6,
         }
         assert handler.peak > 3  # more than one loop's slots were busy at once
-        runs_a = [run for run in handler.runs if run.deployment_id == _DEPLOYMENT_A]
-        runs_b = [run for run in handler.runs if run.deployment_id == _DEPLOYMENT_B]
+        runs_a = [
+            run for run in handler.runs if run.processing_id in enqueued[_DEPLOYMENT_A]
+        ]
+        runs_b = [
+            run for run in handler.runs if run.processing_id in enqueued[_DEPLOYMENT_B]
+        ]
+        assert len(runs_a) == len(runs_b) == 6
         assert any(
             a.started < b.finished and b.started < a.finished
             for a in runs_a
@@ -432,9 +433,12 @@ def test_two_deployments_in_two_databases_interleave_in_one_process(
         for store, _, deployment_id in stores:
             with store.connect() as connection:
                 rows = connection.execute(
-                    text("SELECT deployment_id, status::text FROM processing_state")
+                    text("SELECT processing_id, status::text FROM processing_state")
                 ).all()
-            assert {tuple(row) for row in rows} == {(deployment_id, "succeeded")}
+            assert {tuple(row) for row in rows} == {
+                (processing_id, "succeeded")
+                for processing_id in enqueued[deployment_id]
+            }
     finally:
         second.dispose()
 

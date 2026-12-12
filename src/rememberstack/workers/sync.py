@@ -53,7 +53,7 @@ class SyncSettings(BaseSettings):
 
 
 class SyncCycleRunner:
-    """Run one recorded poll cycle for one (deployment, source kind)."""
+    """Run one recorded poll cycle for one source kind."""
 
     def __init__(
         self,
@@ -74,17 +74,16 @@ class SyncCycleRunner:
     ) -> SyncCycleSummary:
         """One poll pass: observe, debounce, ingest, tombstone, record.
 
-        The cycle row always reaches ``completed_at`` — one bad item (or a
+        ``deployment_id`` is the deployment's own identity (from its
+        settings): ingest derives the forget source identity from it and
+        names it in each ingested version, and unarchive's profile refresh
+        derives identity-check slots from it. The cycle row always reaches ``completed_at`` — one bad item (or a
         failed poll) must not strand a cycle that already stamped versions,
         because an eternally open cycle can never pass reconciliation's
         finalization barrier. Lost items are counted on the row instead.
         """
-        known = self._catalog.known_revisions(
-            deployment_id=deployment_id, source_kind=source_kind
-        )
-        cycle_id = self._catalog.open_cycle(
-            deployment_id=deployment_id, source_kind=source_kind
-        )
+        known = self._catalog.known_revisions(source_kind=source_kind)
+        cycle_id = self._catalog.open_cycle(source_kind=source_kind)
         items: tuple[SourceItem, ...] = ()
         ingested: list[UUID] = []
         deletions: list[UUID] = []
@@ -158,10 +157,7 @@ class SyncCycleRunner:
         """Route one observed item down the efficiency ladder."""
         if item.deleted:
             lineage = self._catalog.observe_deletion(
-                deployment_id=deployment_id,
-                source_kind=source_kind,
-                source_ref=item.source_ref,
-                cycle_id=cycle_id,
+                source_kind=source_kind, source_ref=item.source_ref, cycle_id=cycle_id
             )
             return ("deleted", lineage)
         if known.get(item.source_ref) == item.revision:

@@ -41,6 +41,7 @@ from rememberstack.spine import DeploymentBootstrapper
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.surfaces import QueryEngine
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.surfaces.lineage_seed import seed_live_document_lineage
 
 _EXHAUSTED_ACCOUNT = P1SearchAccount(termination=P1Termination.EXHAUSTED)
@@ -62,7 +63,6 @@ class _NullSearchIndex:
     def search_claims(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         current_only: bool,
@@ -85,13 +85,13 @@ class _NullSearchIndex:
         return P1SearchIds((), account=_EXHAUSTED_ACCOUNT)
 
     def chunk_texts(
-        self, *, deployment_id: str, chunk_ids: tuple[str, ...], **_: object
+        self, *, chunk_ids: tuple[str, ...], **_: object
     ) -> dict[str, P1ChunkText]:
         """Never called by these primitives."""
         raise NotImplementedError
 
     def search_facts(
-        self, *, deployment_id: str, vector: tuple[float, ...], k: int, kind: str | None
+        self, *, vector: tuple[float, ...], k: int, kind: str | None
     ) -> P1SearchIds:
         """Never called by these primitives."""
         return P1SearchIds((), account=_EXHAUSTED_ACCOUNT)
@@ -139,11 +139,10 @@ class _Corpus:
         self.ids[name] = entity_id
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
-                " canonical_name, normalized_name)"
-                " VALUES (:e, :d, :n, lower(:n))"
+                "INSERT INTO entities (entity_id, canonical_name, normalized_name)"
+                " VALUES (:e, :n, lower(:n))"
             ),
-            {"e": entity_id, "d": _DEPLOYMENT_ID, "t": entity_type, "n": name},
+            {"e": entity_id, "t": entity_type, "n": name},
         )
         return entity_id
 
@@ -161,11 +160,11 @@ class _Corpus:
         self.ids["A. Nowak"] = absorbed
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
+                "INSERT INTO entities (entity_id,"
                 " canonical_name, normalized_name, status, merged_into)"
-                " VALUES (:e, :d, 'A. Nowak', 'a. nowak', 'merged', :m)"
+                " VALUES (:e, 'A. Nowak', 'a. nowak', 'merged', :m)"
             ),
-            {"e": absorbed, "d": _DEPLOYMENT_ID, "m": self.ids["Alice"]},
+            {"e": absorbed, "m": self.ids["Alice"]},
         )
 
     def _relation(
@@ -185,16 +184,15 @@ class _Corpus:
         self.rel[key] = relation_id
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id,"
                 " normalizer_version, fact_label, evidence_count, valid_from,"
                 " valid_until, valid_precision, window_claim_ids, ingested_at, invalidated_at)"
-                " VALUES (:r, :d, :s, :p, :o, 'toy', :label, :ec, :vf, :vu,"
+                " VALUES (:r, :s, :p, :o, 'toy', :label, :ec, :vf, :vu,"
                 " :precision, CAST(:witnesses AS uuid[]), :ing, :inv)"
             ),
             {
                 "r": relation_id,
-                "d": _DEPLOYMENT_ID,
                 "s": self.ids[subject],
                 "p": predicate,
                 "o": self.ids[obj],
@@ -275,14 +273,13 @@ class _Corpus:
         self.obs[key] = observation_id
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, normalizer_version,"
                 " evidence_count, ingested_at, invalidated_at)"
-                " VALUES (:o, :d, :s, :st, 'toy', :ec, :ing, :inv)"
+                " VALUES (:o, :s, :st, 'toy', :ec, :ing, :inv)"
             ),
             {
                 "o": observation_id,
-                "d": _DEPLOYMENT_ID,
                 "s": self.ids[subject],
                 "st": statement,
                 "ec": evidence,
@@ -317,15 +314,14 @@ class _Corpus:
         self.claim_ids[key] = claim_id
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, extractor_version, ingested_at)"
-                " VALUES (:c, :d, :doc, :ch, :ct, :ct, 0, 10, true, true,"
+                " VALUES (:c, :doc, :ch, :ct, :ct, 0, 10, true, true,"
                 " 'toy', :ing)"
             ),
             {
                 "c": claim_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": uuid4(),
                 "ch": uuid4(),
                 "ct": text_value,
@@ -343,15 +339,14 @@ class _Corpus:
         connection.execute(  # type: ignore[attr-defined]
             text(
                 "INSERT INTO relation_adjudications (adjudication_id,"
-                " deployment_id, relation_id, related_relation_id, outcome,"
+                " relation_id, related_relation_id, outcome,"
                 " method, confidence, adjudicator_version, decided_by,"
                 " decided_at)"
-                " VALUES (:a, :d, :rel, :related, 'supersede', 'small_model',"
+                " VALUES (:a, :rel, :related, 'supersede', 'small_model',"
                 " 0.9, 'toy', 'auto', :at)"
             ),
             {
                 "a": uuid4(),
-                "d": _DEPLOYMENT_ID,
                 "rel": self.rel["works_for_contoso"],
                 "related": self.rel["works_for_acme"],
                 "at": _CAP,
@@ -360,29 +355,23 @@ class _Corpus:
         connection.execute(  # type: ignore[attr-defined]
             text(
                 "INSERT INTO observation_adjudications (adjudication_id,"
-                " deployment_id, observation_id, outcome, method,"
+                " observation_id, outcome, method,"
                 " adjudicator_version, decided_by, decided_at)"
-                " VALUES (:a, :d, :obs, 'add', 'small_model', 'toy', 'auto', :at)"
+                " VALUES (:a, :obs, 'add', 'small_model', 'toy', 'auto', :at)"
             ),
-            {
-                "a": uuid4(),
-                "d": _DEPLOYMENT_ID,
-                "obs": self.obs["headcount"],
-                "at": _NEW,
-            },
+            {"a": uuid4(), "obs": self.obs["headcount"], "at": _NEW},
         )
         # an observation supersede caps the headcount window (delta 'capped')
         connection.execute(  # type: ignore[attr-defined]
             text(
                 "INSERT INTO observation_adjudications (adjudication_id,"
-                " deployment_id, observation_id, related_observation_id,"
+                " observation_id, related_observation_id,"
                 " outcome, method, adjudicator_version, decided_by, decided_at)"
-                " VALUES (:a, :d, :obs, :rel, 'supersede', 'small_model', 'toy',"
+                " VALUES (:a, :obs, :rel, 'supersede', 'small_model', 'toy',"
                 " 'auto', :at)"
             ),
             {
                 "a": uuid4(),
-                "d": _DEPLOYMENT_ID,
                 "obs": self.obs["headcount"],
                 "rel": self.obs["revenue"],
                 "at": _CAP,
@@ -391,29 +380,22 @@ class _Corpus:
         # Alice's identity history: a resolution decision, then a merge
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+                "INSERT INTO resolution_decisions (decision_id,"
                 " mention_id, entity_id, method, confidence, is_new_entity,"
                 " resolver_version, decided_by, decided_at)"
-                " VALUES (:x, :d, :m, :e, 'T3', 0.8, false, 'toy', 'auto', :at)"
+                " VALUES (:x, :m, :e, 'T3', 0.8, false, 'toy', 'auto', :at)"
             ),
-            {
-                "x": uuid4(),
-                "d": _DEPLOYMENT_ID,
-                "m": uuid4(),
-                "e": self.ids["Alice"],
-                "at": _OLD,
-            },
+            {"x": uuid4(), "m": uuid4(), "e": self.ids["Alice"], "at": _OLD},
         )
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO merge_events (merge_id, deployment_id, survivor_id,"
+                "INSERT INTO merge_events (merge_id, survivor_id,"
                 " absorbed_id, pre_merge_membership_snapshot, decided_by,"
                 " decided_at)"
-                " VALUES (:x, :d, :s, :a, '{}'::jsonb, 'auto', :at)"
+                " VALUES (:x, :s, :a, '{}'::jsonb, 'auto', :at)"
             ),
             {
                 "x": uuid4(),
-                "d": _DEPLOYMENT_ID,
                 "s": self.ids["Alice"],
                 "a": self.ids["A. Nowak"],
                 "at": _NEW,
@@ -428,16 +410,15 @@ class _Corpus:
         self.art[key] = artifact_id
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO knowledge_artifacts (artifact_id, deployment_id,"
+                "INSERT INTO knowledge_artifacts (artifact_id,"
                 " layer, page_kind, git_path, page_summary, last_compiled_at,"
                 " status)"
-                " VALUES (:a, :d, 'K1', CAST(:page_kind AS knowledge_page_kind),"
+                " VALUES (:a, 'K1', CAST(:page_kind AS knowledge_page_kind),"
                 " :path, :summary, :at,"
                 " CAST(:status AS knowledge_artifact_status))"
             ),
             {
                 "a": artifact_id,
-                "d": _DEPLOYMENT_ID,
                 "path": f"k/{key}.md",
                 "summary": f"Everything about {key}",
                 "at": _COMPILE,
@@ -453,10 +434,10 @@ class _Corpus:
         connection.execute(  # type: ignore[attr-defined]
             text(
                 "INSERT INTO knowledge_plan_decisions (decision_id,"
-                " deployment_id, action, payload, trigger, planner_version)"
-                " VALUES (:x, :d, 'create_page', '{}'::jsonb, 'human', 'toy')"
+                " action, payload, trigger, planner_version)"
+                " VALUES (:x, 'create_page', '{}'::jsonb, 'human', 'toy')"
             ),
-            {"x": decision_id, "d": _DEPLOYMENT_ID},
+            {"x": decision_id},
         )
         return decision_id
 
@@ -471,24 +452,18 @@ class _Corpus:
         rule_id = uuid4()
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO knowledge_page_rules (rule_id, deployment_id,"
+                "INSERT INTO knowledge_page_rules (rule_id,"
                 " artifact_id, plan_decision_id, rule_kind, params)"
-                " VALUES (:r, :d, :a, :pd, 'entity', '{}'::jsonb)"
+                " VALUES (:r, :a, :pd, 'entity', '{}'::jsonb)"
             ),
-            {
-                "r": rule_id,
-                "d": _DEPLOYMENT_ID,
-                "a": artifact_id,
-                "pd": plan_decision_id,
-            },
+            {"r": rule_id, "a": artifact_id, "pd": plan_decision_id},
         )
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO knowledge_rule_keys (deployment_id, rule_id,"
-                " key_kind, key_value)"
-                " VALUES (:d, :r, 'entity', :v)"
+                "INSERT INTO knowledge_rule_keys (rule_id, key_kind, key_value)"
+                " VALUES (:r, 'entity', :v)"
             ),
-            {"d": _DEPLOYMENT_ID, "r": rule_id, "v": str(self.ids["Alice"])},
+            {"r": rule_id, "v": str(self.ids["Alice"])},
         )
 
     def _knowledge(self, connection: object) -> None:
@@ -504,32 +479,32 @@ class _Corpus:
         # a queued, unprocessed refresh makes `stale` stale
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO knowledge_refresh_queue (refresh_id, deployment_id,"
+                "INSERT INTO knowledge_refresh_queue (refresh_id,"
                 " artifact_id, trigger)"
-                " VALUES (:r, :d, :a, 'evidence_changed')"
+                " VALUES (:r, :a, 'evidence_changed')"
             ),
-            {"r": uuid4(), "d": _DEPLOYMENT_ID, "a": stale},
+            {"r": uuid4(), "a": stale},
         )
         connection.execute(  # type: ignore[attr-defined]
             text(
-                "INSERT INTO knowledge_refresh_queue (refresh_id, deployment_id,"
+                "INSERT INTO knowledge_refresh_queue (refresh_id,"
                 " artifact_id, trigger, payload)"
-                " VALUES (:r, :d, :a, 'authored_review',"
+                " VALUES (:r, :a, 'authored_review',"
                 " jsonb_build_object('reasons', jsonb_build_array('tombstone'),"
                 " 'redaction_required', true))"
             ),
-            {"r": uuid4(), "d": _DEPLOYMENT_ID, "a": authored},
+            {"r": uuid4(), "a": authored},
         )
         # a compilation of the fresh page (the k_page transcript + delta feed)
         connection.execute(  # type: ignore[attr-defined]
             text(
                 "INSERT INTO knowledge_compilations (compilation_id,"
-                " deployment_id, artifact_id, inputs_hash, candidate_count,"
+                " artifact_id, inputs_hash, candidate_count,"
                 " cited_count, uncited_count, evidence_added, evidence_removed,"
                 " evidence_invalidated, writer_version, compiled_at)"
-                " VALUES (:c, :d, :a, 'h', 5, 4, 1, 4, 0, 0, 'writer-1', :at)"
+                " VALUES (:c, :a, 'h', 5, 4, 1, 4, 0, 0, 'writer-1', :at)"
             ),
-            {"c": uuid4(), "d": _DEPLOYMENT_ID, "a": fresh, "at": _COMPILE},
+            {"c": uuid4(), "a": fresh, "at": _COMPILE},
         )
 
 
@@ -537,7 +512,7 @@ class _Corpus:
 def corpus(database_engine: Engine) -> _Corpus:
     """A fresh deployment and seeded corpus per proof."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -665,9 +640,7 @@ def test_transcript_relation_returns_the_supersede_with_its_counterpart(
     """S8: a relation's decision history, with related_id pointing at the
     counterpart the supersede paired it with."""
     answer = _engine(corpus).transcript(
-        deployment_id=_DEPLOYMENT_ID,
-        subject_kind="relation",
-        subject_id=corpus.rel["works_for_contoso"],
+        subject_kind="relation", subject_id=corpus.rel["works_for_contoso"]
     )
     (entry,) = answer.transcript
     assert entry.subject_kind == "relation"
@@ -680,16 +653,12 @@ def test_transcript_observation_and_kpage(corpus: _Corpus) -> None:
     both first-class transcripts."""
     engine = _engine(corpus)
     observation = engine.transcript(
-        deployment_id=_DEPLOYMENT_ID,
-        subject_kind="observation",
-        subject_id=corpus.obs["headcount"],
+        subject_kind="observation", subject_id=corpus.obs["headcount"]
     )
     assert observation.transcript[0].subject_kind == "observation"
 
     page = engine.transcript(
-        deployment_id=_DEPLOYMENT_ID,
-        subject_kind="k_page",
-        subject_id=corpus.art["alice_fresh"],
+        subject_kind="k_page", subject_id=corpus.art["alice_fresh"]
     )
     (compile_entry,) = page.transcript
     assert compile_entry.outcome == "compiled"
@@ -700,9 +669,7 @@ def test_transcript_entity_braids_resolution_and_merge(corpus: _Corpus) -> None:
     """An entity's history is its resolution decisions and merges together,
     newest-last."""
     answer = _engine(corpus).transcript(
-        deployment_id=_DEPLOYMENT_ID,
-        subject_kind="entity",
-        subject_id=corpus.ids["Alice"],
+        subject_kind="entity", subject_id=corpus.ids["Alice"]
     )
     outcomes = [entry.outcome for entry in answer.transcript]
     assert outcomes == ["linked", "merge"]  # ordered by decided_at
@@ -716,9 +683,7 @@ def test_transcript_entity_braids_resolution_and_merge(corpus: _Corpus) -> None:
 
 def test_transcript_unknown_kind_is_boundary(corpus: _Corpus) -> None:
     """An unknown subject kind is a typed boundary naming the four that exist."""
-    answer = _engine(corpus).transcript(
-        deployment_id=_DEPLOYMENT_ID, subject_kind="planet", subject_id=uuid4()
-    )
+    answer = _engine(corpus).transcript(subject_kind="planet", subject_id=uuid4())
     assert answer.negative is not None
     assert answer.negative.kind is NegativeKind.BOUNDARY
 
@@ -727,9 +692,7 @@ def test_transcript_of_a_subject_with_no_history_is_known_empty(
     corpus: _Corpus,
 ) -> None:
     """A real kind with no decisions is known_empty, never a guess."""
-    answer = _engine(corpus).transcript(
-        deployment_id=_DEPLOYMENT_ID, subject_kind="relation", subject_id=uuid4()
-    )
+    answer = _engine(corpus).transcript(subject_kind="relation", subject_id=uuid4())
     assert answer.negative is not None
     assert answer.negative.kind is NegativeKind.KNOWN_EMPTY
 
@@ -753,23 +716,20 @@ def test_transcript_recent_first_bound_signals_truncation(corpus: _Corpus) -> No
         for index in range(over_cap):
             connection.execute(
                 text(
-                    "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+                    "INSERT INTO resolution_decisions (decision_id,"
                     " mention_id, entity_id, method, confidence, is_new_entity,"
                     " resolver_version, decided_by, decided_at)"
-                    " VALUES (:x, :d, :m, :e, 'T3', 0.8, false, 'toy', 'auto', :at)"
+                    " VALUES (:x, :m, :e, 'T3', 0.8, false, 'toy', 'auto', :at)"
                 ),
                 {
                     "x": uuid4(),
-                    "d": _DEPLOYMENT_ID,
                     "m": uuid4(),
                     "e": entity_id,
                     "at": origin + timedelta(hours=index),
                 },
             )
 
-    answer = _engine(corpus).transcript(
-        deployment_id=_DEPLOYMENT_ID, subject_kind="entity", subject_id=entity_id
-    )
+    answer = _engine(corpus).transcript(subject_kind="entity", subject_id=entity_id)
     assert answer.truncation is not None
     assert answer.truncation.truncated is True
     assert answer.truncation.returned == DEFAULT_TRANSCRIPT_LIMIT
@@ -783,10 +743,7 @@ def test_transcript_recent_first_bound_signals_truncation(corpus: _Corpus) -> No
     assert times[-1] == origin + timedelta(hours=over_cap - 1)
 
     full = _engine(corpus).transcript(
-        deployment_id=_DEPLOYMENT_ID,
-        subject_kind="entity",
-        subject_id=entity_id,
-        limit=over_cap,
+        subject_kind="entity", subject_id=entity_id, limit=over_cap
     )
     assert full.truncation is not None
     assert full.truncation.truncated is False
@@ -799,7 +756,7 @@ def test_transcript_recent_first_bound_signals_truncation(corpus: _Corpus) -> No
 def test_delta_reports_all_four_change_types(corpus: _Corpus) -> None:
     """S13/S14/S30: new, invalidated, capped, and recompiled all surface,
     each dated on a real column and ordered newest-first."""
-    answer = _engine(corpus).delta(deployment_id=_DEPLOYMENT_ID, since=_SINCE)
+    answer = _engine(corpus).delta(since=_SINCE)
     by_change = {(c.kind, c.change) for c in answer.changes}
     assert ("relation", "new") in by_change
     assert ("relation", "invalidated") in by_change
@@ -820,12 +777,10 @@ def test_delta_kinds_filter_and_truncation(corpus: _Corpus) -> None:
     """The kinds filter narrows the feed; hitting the limit is disclosed, not
     a silent cut."""
     engine = _engine(corpus)
-    relations_only = engine.delta(
-        deployment_id=_DEPLOYMENT_ID, since=_SINCE, kinds=("relation",)
-    )
+    relations_only = engine.delta(since=_SINCE, kinds=("relation",))
     assert {c.kind for c in relations_only.changes} == {"relation"}
 
-    capped = engine.delta(deployment_id=_DEPLOYMENT_ID, since=_SINCE, limit=1)
+    capped = engine.delta(since=_SINCE, limit=1)
     assert len(capped.changes) == 1
     assert capped.truncation is not None
     assert capped.truncation.truncated is True
@@ -833,9 +788,7 @@ def test_delta_kinds_filter_and_truncation(corpus: _Corpus) -> None:
 
 def test_delta_empty_window_is_known_empty(corpus: _Corpus) -> None:
     """A window in which nothing changed is a typed known_empty."""
-    answer = _engine(corpus).delta(
-        deployment_id=_DEPLOYMENT_ID, since=datetime(2099, 1, 1, tzinfo=UTC)
-    )
+    answer = _engine(corpus).delta(since=datetime(2099, 1, 1, tzinfo=UTC))
     assert answer.changes == ()
     assert answer.negative is not None
     assert answer.negative.kind is NegativeKind.KNOWN_EMPTY
@@ -846,15 +799,13 @@ def test_delta_pagination_via_cursor_drops_nothing(corpus: _Corpus) -> None:
     the same set as one unpaged call — a page boundary that splits rows
     sharing a timestamp never skips the tied remainder (Codex finding)."""
     engine = _engine(corpus)
-    whole = engine.delta(deployment_id=_DEPLOYMENT_ID, since=_SINCE, limit=1000)
+    whole = engine.delta(since=_SINCE, limit=1000)
     expected = [(c.kind, c.change, c.id) for c in whole.changes]
 
     paged: list[tuple[str, str, UUID]] = []
     cursor: str | None = None
     for _ in range(len(expected) + 5):  # a bound so a bug cannot loop forever
-        page = engine.delta(
-            deployment_id=_DEPLOYMENT_ID, since=_SINCE, limit=1, cursor=cursor
-        )
+        page = engine.delta(since=_SINCE, limit=1, cursor=cursor)
         paged.extend((c.kind, c.change, c.id) for c in page.changes)
         if page.next_cursor is None:
             break
@@ -870,9 +821,7 @@ def test_pages_about_discovers_pages_and_flags_stale(corpus: _Corpus) -> None:
     """S31/S45: the routing keys read backwards find the pages about an
     entity; a page with a queued refresh is flagged stale; a tombstoned one
     is gone."""
-    answer = _engine(corpus).pages_about(
-        deployment_id=_DEPLOYMENT_ID, entity_id=corpus.ids["Alice"]
-    )
+    answer = _engine(corpus).pages_about(entity_id=corpus.ids["Alice"])
     assert answer.grain == "compiled"
     by_id = {page.artifact_id: page for page in answer.pages}
     assert corpus.art["alice_fresh"] in by_id
@@ -888,9 +837,7 @@ def test_pages_about_discovers_pages_and_flags_stale(corpus: _Corpus) -> None:
 def test_pages_about_with_no_pages_is_known_empty(corpus: _Corpus) -> None:
     """An entity no page routes on is known_empty with a workaround — K
     synthesis is optional, the primitives still answer."""
-    answer = _engine(corpus).pages_about(
-        deployment_id=_DEPLOYMENT_ID, entity_id=corpus.ids["Bob"]
-    )
+    answer = _engine(corpus).pages_about(entity_id=corpus.ids["Bob"])
     assert answer.pages == ()
     assert answer.negative is not None
     assert answer.negative.kind is NegativeKind.KNOWN_EMPTY
@@ -905,24 +852,17 @@ def test_aggregate_count_and_group_forms(corpus: _Corpus) -> None:
     relations only (the invalidated one never counts)."""
     engine = _engine(corpus)
     alice = corpus.ids["Alice"]
-    count = engine.aggregate(
-        deployment_id=_DEPLOYMENT_ID, form="count", subject_entity_id=alice
-    )
+    count = engine.aggregate(form="count", subject_entity_id=alice)
     assert count.aggregate is not None
     assert count.aggregate.total == 2  # current: Acme and Beacon; Contoso is history
 
-    by_predicate = engine.aggregate(
-        deployment_id=_DEPLOYMENT_ID, form="group_by_predicate", subject_entity_id=alice
-    )
+    by_predicate = engine.aggregate(form="group_by_predicate", subject_entity_id=alice)
     assert by_predicate.aggregate is not None
     buckets = {b.key: b.count for b in by_predicate.aggregate.buckets}
     assert buckets == {"works_for": 1, "works_on": 1}
 
     by_object = engine.aggregate(
-        deployment_id=_DEPLOYMENT_ID,
-        form="group_by_object",
-        subject_entity_id=alice,
-        predicate="works_for",
+        form="group_by_object", subject_entity_id=alice, predicate="works_for"
     )
     assert by_object.aggregate is not None
     objects = {b.key for b in by_object.aggregate.buckets}
@@ -934,24 +874,18 @@ def test_aggregate_timeline_delta_top_and_predicate_absence(corpus: _Corpus) -> 
     """S30/S40: timeline, delta leaderboard, and predicate anti-join."""
     engine = _engine(corpus)
     alice = corpus.ids["Alice"]
-    timeline = engine.aggregate(
-        deployment_id=_DEPLOYMENT_ID, form="timeline", subject_entity_id=alice
-    )
+    timeline = engine.aggregate(form="timeline", subject_entity_id=alice)
     assert timeline.aggregate is not None
     assert timeline.aggregate.total >= 3
     assert all(bucket.key is not None for bucket in timeline.aggregate.buckets)
 
-    top = engine.aggregate(
-        deployment_id=_DEPLOYMENT_ID, form="delta_top_entities", since=_SINCE
-    )
+    top = engine.aggregate(form="delta_top_entities", since=_SINCE)
     assert top.aggregate is not None
     assert top.aggregate.bounded_by == "delta window"
     leaders = {b.entity_id: b.count for b in top.aggregate.buckets}
     assert leaders.get(alice) == 2  # two relations ingested in the window
 
-    absent = engine.aggregate(
-        deployment_id=_DEPLOYMENT_ID, form="predicate_absence", predicate="works_for"
-    )
+    absent = engine.aggregate(form="predicate_absence", predicate="works_for")
     assert absent.aggregate is not None
     absent_entities = {b.entity_id for b in absent.aggregate.buckets}
     assert corpus.ids["Acme"] in absent_entities  # orgs are never the subject
@@ -964,12 +898,12 @@ def test_aggregate_unknown_form_is_boundary_and_missing_param_raises(
     """An unknown form is a typed boundary; a form missing its required
     parameter is a programming error, raised, not a silent empty."""
     engine = _engine(corpus)
-    unknown = engine.aggregate(deployment_id=_DEPLOYMENT_ID, form="median_headcount")
+    unknown = engine.aggregate(form="median_headcount")
     assert unknown.negative is not None
     assert unknown.negative.kind is NegativeKind.BOUNDARY
 
     with pytest.raises(ValueError, match="subject_entity_id"):
-        engine.aggregate(deployment_id=_DEPLOYMENT_ID, form="group_by_predicate")
+        engine.aggregate(form="group_by_predicate")
 
 
 # --- scan: the batch surface -----------------------------------------------
@@ -983,18 +917,14 @@ def test_scan_streams_every_row_over_a_separate_pool(
     batch = create_engine(database_engine.url.render_as_string(hide_password=False))
     try:
         engine = _engine(corpus, batch_engine=batch)
-        stream = engine.scan(
-            deployment_id=_DEPLOYMENT_ID, kind="relation", batch_size=2
-        )
+        stream = engine.scan(kind="relation", batch_size=2)
         assert not isinstance(stream, list)  # a lazy generator, not a buffer
         rows = list(stream)
         assert len(rows) == 5  # every seeded relation
         assert all(row.kind == "relation" for row in rows)
         assert {row.id for row in rows} == set(corpus.rel.values())
 
-        observations = list(
-            engine.scan(deployment_id=_DEPLOYMENT_ID, kind="observation")
-        )
+        observations = list(engine.scan(kind="observation"))
         assert len(observations) == 2
     finally:
         batch.dispose()
@@ -1004,7 +934,7 @@ def test_scan_unknown_kind_raises(corpus: _Corpus) -> None:
     """An unknown export kind is a programming error, not a silent empty
     stream that reads as 'nothing to export'."""
     with pytest.raises(ValueError, match="scan export"):
-        next(_engine(corpus).scan(deployment_id=_DEPLOYMENT_ID, kind="galaxies"))
+        next(_engine(corpus).scan(kind="galaxies"))
 
 
 # --- regression proofs for the Codex review fixes --------------------------
@@ -1045,7 +975,6 @@ def test_transcript_related_id_is_the_counterpart_from_either_side(
     """Querying the transcript from the OTHER relation in a supersede pair
     still reports the counterpart as related_id, never the subject itself."""
     answer = _engine(corpus).transcript(
-        deployment_id=_DEPLOYMENT_ID,
         subject_kind="relation",
         subject_id=corpus.rel["works_for_acme"],  # the related side of the pair
     )
@@ -1058,10 +987,7 @@ def test_aggregate_truncation_is_disclosed(corpus: _Corpus) -> None:
     """A bounded aggregate that hits its limit says so — the bucket total is
     a floor, never a silent 'this is all there is' (Codex finding)."""
     absent = _engine(corpus).aggregate(
-        deployment_id=_DEPLOYMENT_ID,
-        form="predicate_absence",
-        predicate="works_for",
-        limit=1,
+        form="predicate_absence", predicate="works_for", limit=1
     )
     assert absent.truncation is not None
     assert absent.truncation.truncated is True
@@ -1075,16 +1001,16 @@ def test_scan_and_aggregate_reject_nonpositive_bounds(corpus: _Corpus) -> None:
     unbounded scan or an empty result posing as complete."""
     engine = _engine(corpus)
     with pytest.raises(ValueError, match="batch_size"):
-        next(engine.scan(deployment_id=_DEPLOYMENT_ID, kind="relation", batch_size=0))
+        next(engine.scan(kind="relation", batch_size=0))
     with pytest.raises(ValueError, match="limit"):
-        engine.aggregate(deployment_id=_DEPLOYMENT_ID, form="count", limit=0)
+        engine.aggregate(form="count", limit=0)
 
 
 class _AdjacentSearchIndex(_NullSearchIndex):
     """Scoped search index that hydrates chunk bodies for adjacent_chunks testing."""
 
     def chunk_texts(
-        self, *, deployment_id: str, chunk_ids: tuple[str, ...], **_: object
+        self, *, chunk_ids: tuple[str, ...], **_: object
     ) -> dict[str, P1ChunkText]:
         return {
             cid: P1ChunkText(
@@ -1105,16 +1031,11 @@ def test_adjacent_chunks_window_and_ordering(corpus: _Corpus) -> None:
     chunk_ids = tuple(uuid4() for _ in range(5))
     with corpus.engine.begin() as connection:
         lineage = seed_live_document_lineage(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            chunk_ids=chunk_ids,
-            label="adjacent-test",
+            connection=connection, chunk_ids=chunk_ids, label="adjacent-test"
         )
 
     # Window 1 around middle chunk (ordinal 2) -> ordinals 1, 2, 3
-    result_w1 = engine.adjacent_chunks(
-        deployment_id=_DEPLOYMENT_ID, chunk_id=lineage.chunk_ids[2], window=1
-    )
+    result_w1 = engine.adjacent_chunks(chunk_id=lineage.chunk_ids[2], window=1)
     assert result_w1.grain == "evidence"
     assert result_w1.negative is None
     assert [c.chunk_id for c in result_w1.chunks] == [
@@ -1124,34 +1045,24 @@ def test_adjacent_chunks_window_and_ordering(corpus: _Corpus) -> None:
     ]
 
     # Window 2 around middle chunk (ordinal 2) -> ordinals 0, 1, 2, 3, 4
-    result_w2 = engine.adjacent_chunks(
-        deployment_id=_DEPLOYMENT_ID, chunk_id=lineage.chunk_ids[2], window=2
-    )
+    result_w2 = engine.adjacent_chunks(chunk_id=lineage.chunk_ids[2], window=2)
     assert [c.chunk_id for c in result_w2.chunks] == list(lineage.chunk_ids)
 
     # Window 1 around boundary chunk (ordinal 0) -> ordinals 0, 1
-    result_edge = engine.adjacent_chunks(
-        deployment_id=_DEPLOYMENT_ID, chunk_id=lineage.chunk_ids[0], window=1
-    )
+    result_edge = engine.adjacent_chunks(chunk_id=lineage.chunk_ids[0], window=1)
     assert [c.chunk_id for c in result_edge.chunks] == [
         lineage.chunk_ids[0],
         lineage.chunk_ids[1],
     ]
 
     # Unknown chunk -> Negative UNKNOWN_ENTITY
-    unknown_result = engine.adjacent_chunks(
-        deployment_id=_DEPLOYMENT_ID, chunk_id=uuid4(), window=1
-    )
+    unknown_result = engine.adjacent_chunks(chunk_id=uuid4(), window=1)
     assert unknown_result.negative is not None
     assert unknown_result.negative.kind == NegativeKind.UNKNOWN_ENTITY
     assert len(unknown_result.chunks) == 0
 
     # Window parameter validation
     with pytest.raises(ValueError, match="window must be between"):
-        engine.adjacent_chunks(
-            deployment_id=_DEPLOYMENT_ID, chunk_id=lineage.chunk_ids[0], window=0
-        )
+        engine.adjacent_chunks(chunk_id=lineage.chunk_ids[0], window=0)
     with pytest.raises(ValueError, match="window must be between"):
-        engine.adjacent_chunks(
-            deployment_id=_DEPLOYMENT_ID, chunk_id=lineage.chunk_ids[0], window=3
-        )
+        engine.adjacent_chunks(chunk_id=lineage.chunk_ids[0], window=3)

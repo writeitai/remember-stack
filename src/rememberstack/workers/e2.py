@@ -504,7 +504,6 @@ class ExtractClaimsHandler:
         return HandlerOutcome(
             follow_up=tuple(
                 EnqueueWork(
-                    deployment_id=work.deployment_id,
                     target_kind=ProcessingTarget.CHUNK,
                     target_id=chunk_id,
                     stage=PipelineStage.EXTRACT_CLAIMS,
@@ -539,7 +538,6 @@ class ExtractClaimsHandler:
             # D133 §4.5: an ineligible chunk completes like an empty Selection
             # result, with no model call and no reference cards.
             self._catalog.selections.freeze(
-                deployment_id=source.deployment_id,
                 representation_id=source.representation_id,
                 chunk_id=chunk.chunk_id,
                 extractor_version=E2_EXTRACTOR_VERSION,
@@ -672,7 +670,6 @@ class ExtractClaimsHandler:
         """Replay a same-input earlier Selection, remapping every published card."""
         while True:
             prior = self._catalog.selections.prior(
-                deployment_id=source.deployment_id,
                 doc_id=source.doc_id,
                 version_id=chunk.version_id,
                 input_hash=chunk.extraction_input_hash,
@@ -691,7 +688,6 @@ class ExtractClaimsHandler:
                 return False
             try:
                 self._catalog.selections.freeze(
-                    deployment_id=source.deployment_id,
                     representation_id=source.representation_id,
                     chunk_id=chunk.chunk_id,
                     extractor_version=E2_EXTRACTOR_VERSION,
@@ -821,7 +817,6 @@ class ExtractClaimsHandler:
             owner_chunk=chunk,
         )
         self._catalog.selections.freeze(
-            deployment_id=source.deployment_id,
             representation_id=source.representation_id,
             chunk_id=chunk.chunk_id,
             extractor_version=E2_EXTRACTOR_VERSION,
@@ -849,7 +844,6 @@ class ExtractClaimsHandler:
         """
         while True:
             prior = self._catalog.prior_extracted_chunk(
-                deployment_id=source.deployment_id,
                 doc_id=source.doc_id,
                 version_id=chunk.version_id,
                 extraction_input_hash=chunk.extraction_input_hash,
@@ -870,7 +864,6 @@ class ExtractClaimsHandler:
             )
             try:
                 self._catalog.attach_reused_claims(
-                    deployment_id=source.deployment_id,
                     chunk_id=chunk.chunk_id,
                     prior_chunk_id=prior,
                     occurrences=occurrences,
@@ -1362,7 +1355,6 @@ def _grounded_claim(
     origin_range = (origin.char_start, origin.char_end)
     return ClaimRecord(
         claim_id=uuid4(),
-        deployment_id=source.deployment_id,
         doc_id=source.doc_id,
         chunk_id=chunk.chunk_id,
         section_id=None,
@@ -1965,7 +1957,6 @@ def _empty_extraction_marker(
     """The terminal no_info row for a chunk whose extraction found nothing."""
     return DecisionRecord(
         decision_id=uuid4(),
-        deployment_id=source.deployment_id,
         doc_id=source.doc_id,
         chunk_id=chunk.chunk_id,
         claim_id=None,
@@ -2003,7 +1994,6 @@ def _selection_barrier(
     """Selection completion; the ledger opens Claimify after every freeze exists."""
     return HandlerOutcome(
         selection_chunk_barrier=SelectionChunkBarrier(
-            deployment_id=work.deployment_id,
             version_id=source.version_id,
             representation_id=source.representation_id,
             chunker_version=chunker_version,
@@ -2021,7 +2011,6 @@ def _extract_barrier(
     """Claimify completion; normalizing waits for every ground_claims row."""
     return HandlerOutcome(
         extract_chunk_barrier=ExtractChunkBarrier(
-            deployment_id=work.deployment_id,
             version_id=source.version_id,
             representation_id=source.representation_id,
             chunker_version=chunker_version,
@@ -2110,7 +2099,6 @@ def _grounding_rejected_decision(
             edit_detail["ordinal"] = rejection.failed_tokens[0]
     return DecisionRecord(
         decision_id=uuid4(),
-        deployment_id=source.deployment_id,
         doc_id=source.doc_id,
         chunk_id=chunk.chunk_id,
         claim_id=None,
@@ -2129,7 +2117,6 @@ def _claimify_omitted_decision(
     """One D33 row for a kept span Claimify returned no claim for (#161)."""
     return DecisionRecord(
         decision_id=uuid4(),
-        deployment_id=source.deployment_id,
         doc_id=source.doc_id,
         chunk_id=chunk.chunk_id,
         claim_id=None,
@@ -2151,7 +2138,6 @@ def _normalize_follow_up(
     return HandlerOutcome(
         follow_up=(),
         empty_obs_flush=EmptyObsFlushComplete(
-            deployment_id=work.deployment_id,
             version_id=source.version_id,
             representation_id=source.representation_id,
             doc_id=source.doc_id,
@@ -2171,7 +2157,6 @@ def _selection_decisions(
     return tuple(
         DecisionRecord(
             decision_id=uuid4(),
-            deployment_id=source.deployment_id,
             doc_id=source.doc_id,
             chunk_id=chunk.chunk_id,
             claim_id=None,
@@ -2222,7 +2207,6 @@ def _edit_decision(
         }
     return DecisionRecord(
         decision_id=uuid4(),
-        deployment_id=source.deployment_id,
         doc_id=source.doc_id,
         chunk_id=record.chunk_id,
         claim_id=record.claim_id,

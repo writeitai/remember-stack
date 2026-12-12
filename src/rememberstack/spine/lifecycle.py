@@ -43,8 +43,7 @@ CURRENCY_CACHE_MISMATCH_SQL = """
         ORDER BY e.occurred_at DESC, e.event_id DESC
         LIMIT 1
     ) last ON true
-    WHERE cl.deployment_id = :deployment_id
-      AND cl.is_current_testimony <> coalesce(last.became_current, true)
+    WHERE cl.is_current_testimony <> coalesce(last.became_current, true)
 """
 """Single source for the D33 currency-cache versus append-only-ledger invariant."""
 
@@ -107,12 +106,7 @@ class LifecycleCatalog:
             yield LifecycleCatalog.on_connection(connection=connection)
 
     def request_window_review(
-        self,
-        *,
-        deployment_id: UUID,
-        doc_id: UUID,
-        reason: str,
-        request_id: UUID | None = None,
+        self, *, doc_id: UUID, reason: str, request_id: UUID | None = None
     ) -> bool:
         """Queue a D140 §8.2 fact window review of a lineage that had periods.
 
@@ -124,20 +118,17 @@ class LifecycleCatalog:
         with self._engine.begin() as connection:
             return request_window_review_on(
                 connection=connection,
-                deployment_id=deployment_id,
                 doc_id=doc_id,
                 reason=reason,
                 request_id=request_id,
             )
 
-    def lineage_ever_periodised(self, *, deployment_id: UUID, doc_id: UUID) -> bool:
+    def lineage_ever_periodised(self, *, doc_id: UUID) -> bool:
         """Whether the lineage ever recorded an effective-time event (D140)."""
         from rememberstack.spine.period_adjudication import lineage_ever_periodised_on
 
         with self._engine.connect() as connection:
-            return lineage_ever_periodised_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
+            return lineage_ever_periodised_on(connection=connection, doc_id=doc_id)
 
     def reconciliation_context(self, *, version_id: UUID) -> dict[str, object]:
         """What reconciling one completed version needs to know."""
@@ -149,22 +140,15 @@ class LifecycleCatalog:
             )
         return dict(row)
 
-    def layers_configured(self, *, deployment_id: UUID) -> bool:
+    def layers_configured(self) -> bool:
         """Whether the deployment has a D143 processing-layer configuration."""
         from rememberstack.spine.processing_layers import layer_configuration_on
 
         with self._engine.connect() as connection:
-            return layer_configuration_on(
-                connection=connection, deployment_id=deployment_id
-            ).configured
+            return layer_configuration_on(connection=connection).configured
 
     def apply_guarded_supersession(
-        self,
-        *,
-        deployment_id: UUID,
-        doc_id: UUID,
-        version_id: UUID,
-        reconciliation_id: UUID,
+        self, *, doc_id: UUID, version_id: UUID, reconciliation_id: UUID
     ) -> tuple[CurrencyTransition, ...]:
         """D143 §4.2: living supersession against a settled current version only.
 
@@ -190,17 +174,15 @@ class LifecycleCatalog:
             ):
                 return ()
             stale = catalog.stale_for_supersession(
-                deployment_id=deployment_id, doc_id=doc_id, current_version_id=current
+                doc_id=doc_id, current_version_id=current
             )
             catalog.apply_transitions(
-                deployment_id=deployment_id,
-                reconciliation_id=reconciliation_id,
-                transitions=stale,
+                reconciliation_id=reconciliation_id, transitions=stale
             )
             return stale
 
     def stale_for_supersession(
-        self, *, deployment_id: UUID, doc_id: UUID, current_version_id: UUID
+        self, *, doc_id: UUID, current_version_id: UUID
     ) -> tuple[CurrencyTransition, ...]:
         """Living-mode §3 rule: current claims the current version left behind.
 
@@ -212,11 +194,7 @@ class LifecycleCatalog:
             rows = (
                 connection.execute(
                     _SELECT_STALE_SUPERSEDED,
-                    {
-                        "deployment_id": deployment_id,
-                        "doc_id": doc_id,
-                        "current_version_id": current_version_id,
-                    },
+                    {"doc_id": doc_id, "current_version_id": current_version_id},
                 )
                 .mappings()
                 .all()
@@ -275,7 +253,7 @@ class LifecycleCatalog:
         )
 
     def stale_for_version_deletion(
-        self, *, deployment_id: UUID, version_id: UUID
+        self, *, version_id: UUID
     ) -> tuple[CurrencyTransition, ...]:
         """§8 version grain: ONLY the deleted version's exclusive testimony ends.
 
@@ -286,8 +264,7 @@ class LifecycleCatalog:
         with self._engine.connect() as connection:
             rows = (
                 connection.execute(
-                    _SELECT_STALE_VERSION_DELETED,
-                    {"deployment_id": deployment_id, "version_id": version_id},
+                    _SELECT_STALE_VERSION_DELETED, {"version_id": version_id}
                 )
                 .mappings()
                 .all()
@@ -304,12 +281,7 @@ class LifecycleCatalog:
         )
 
     def regained_by_current_version(
-        self,
-        *,
-        deployment_id: UUID,
-        doc_id: UUID,
-        current_version_id: UUID,
-        superseded_only: bool = False,
+        self, *, doc_id: UUID, current_version_id: UUID, superseded_only: bool = False
     ) -> tuple[CurrencyTransition, ...]:
         """Non-current claims the (new) current version carries — regained.
 
@@ -324,11 +296,7 @@ class LifecycleCatalog:
                     _SELECT_REGAINED_SUPERSEDED
                     if superseded_only
                     else _SELECT_REGAINED,
-                    {
-                        "deployment_id": deployment_id,
-                        "doc_id": doc_id,
-                        "current_version_id": current_version_id,
-                    },
+                    {"doc_id": doc_id, "current_version_id": current_version_id},
                 )
                 .mappings()
                 .all()
@@ -375,11 +343,7 @@ class LifecycleCatalog:
         )
 
     def apply_transitions(
-        self,
-        *,
-        deployment_id: UUID,
-        reconciliation_id: UUID,
-        transitions: tuple[CurrencyTransition, ...],
+        self, *, reconciliation_id: UUID, transitions: tuple[CurrencyTransition, ...]
     ) -> int:
         """Append ledger rows and update the cache flags (D54, F11-idempotent).
 
@@ -426,20 +390,13 @@ class LifecycleCatalog:
         with self._engine.begin() as connection:
             connection.execute(
                 text(
-                    "SELECT claim_id FROM claims WHERE deployment_id=:deployment_id AND claim_id=ANY(:ids) ORDER BY claim_id FOR UPDATE"
+                    "SELECT claim_id FROM claims WHERE claim_id=ANY(:ids) ORDER BY claim_id FOR UPDATE"
                 ),
-                {
-                    "deployment_id": deployment_id,
-                    "ids": sorted({transition.claim_id for transition in transitions}),
-                },
+                {"ids": sorted({transition.claim_id for transition in transitions})},
             ).all()
             applied = connection.execute(
                 _INSERT_CURRENCY_EVENTS,
-                {
-                    "deployment_id": deployment_id,
-                    "reconciliation_id": reconciliation_id,
-                    "events": event_rows,
-                },
+                {"reconciliation_id": reconciliation_id, "events": event_rows},
             ).scalar_one()
             connection.execute(_UPDATE_CURRENCY_CACHES, {"claims": cache_rows})
         return int(applied)
@@ -517,7 +474,7 @@ class LifecycleCatalog:
         )
 
     def open_zero_support_relations(
-        self, *, deployment_id: UUID, relation_ids: tuple[UUID, ...]
+        self, *, relation_ids: tuple[UUID, ...]
     ) -> tuple[UUID, ...]:
         """Still-open, still-believed relations whose support hit zero."""
         if not relation_ids:
@@ -525,16 +482,12 @@ class LifecycleCatalog:
         with self._engine.connect() as connection:
             return tuple(
                 connection.execute(
-                    _SELECT_ZERO_RELATIONS,
-                    {
-                        "deployment_id": deployment_id,
-                        "relation_ids": list(relation_ids),
-                    },
+                    _SELECT_ZERO_RELATIONS, {"relation_ids": list(relation_ids)}
                 ).scalars()
             )
 
     def open_zero_support_observations(
-        self, *, deployment_id: UUID, observation_ids: tuple[UUID, ...]
+        self, *, observation_ids: tuple[UUID, ...]
     ) -> tuple[UUID, ...]:
         """Still-believed observations whose support hit zero."""
         if not observation_ids:
@@ -543,17 +496,13 @@ class LifecycleCatalog:
             return tuple(
                 connection.execute(
                     _SELECT_ZERO_OBSERVATIONS,
-                    {
-                        "deployment_id": deployment_id,
-                        "observation_ids": list(observation_ids),
-                    },
+                    {"observation_ids": list(observation_ids)},
                 ).scalars()
             )
 
     def close_relations(
         self,
         *,
-        deployment_id: UUID,
         relation_ids: tuple[UUID, ...],
         boundary: object,
         reconciliation_id: UUID,
@@ -571,7 +520,6 @@ class LifecycleCatalog:
                     _INVALIDATE_RELATION,
                     {
                         "relation_id": relation_id,
-                        "deployment_id": deployment_id,
                         "reconciliation_id": str(reconciliation_id),
                     },
                 ).scalar_one_or_none()
@@ -581,7 +529,6 @@ class LifecycleCatalog:
                 _record_adjudication(
                     connection=connection,
                     sql=_INSERT_RELATION_RETRACTION,
-                    deployment_id=deployment_id,
                     fact_id=relation_id,
                     reconciliation_id=reconciliation_id,
                     archive=archive,
@@ -592,7 +539,6 @@ class LifecycleCatalog:
     def close_observations(
         self,
         *,
-        deployment_id: UUID,
         observation_ids: tuple[UUID, ...],
         reconciliation_id: UUID,
         archive: bool = False,
@@ -620,7 +566,6 @@ class LifecycleCatalog:
                 _record_adjudication(
                     connection=connection,
                     sql=_INSERT_OBSERVATION_RETRACTION,
-                    deployment_id=deployment_id,
                     fact_id=observation_id,
                     reconciliation_id=reconciliation_id,
                     archive=archive,
@@ -628,9 +573,7 @@ class LifecycleCatalog:
                 )
         return tuple(closed)
 
-    def emit_evidence_changed(
-        self, *, deployment_id: UUID, delta: ReconciliationDelta
-    ) -> bool:
+    def emit_evidence_changed(self, *, delta: ReconciliationDelta) -> bool:
         """Queue one fact-level `evidence_changed` trigger (D45).
 
         Guarded by the reconciliation id inside the payload, so a retried
@@ -651,7 +594,6 @@ class LifecycleCatalog:
                 _INSERT_EVIDENCE_CHANGED,
                 {
                     "refresh_id": uuid4(),
-                    "deployment_id": deployment_id,
                     "reconciliation_id": str(delta.reconciliation_id),
                     "payload": delta.model_dump(mode="json"),
                 },
@@ -677,11 +619,7 @@ class LifecycleCatalog:
             )
             # D143 §6.3: the layer fence and lineage lock precede the tombstone,
             # so the repoint and the gap wake-up commit together.
-            lock_lineage_for_layers_on(
-                connection=connection,
-                deployment_id=lineage["deployment_id"],
-                doc_id=lineage["doc_id"],
-            )
+            lock_lineage_for_layers_on(connection=connection, doc_id=lineage["doc_id"])
             row = (
                 connection.execute(_TOMBSTONE_VERSION, {"version_id": version_id})
                 .mappings()
@@ -694,31 +632,16 @@ class LifecycleCatalog:
             # D167: replace the document's bindings from the surviving
             # versions' testimony in the tombstone's own transaction, under
             # the lineage lock it holds, so no conflict row disappears.
-            rebuild_document_bindings_on(
-                connection=connection,
-                deployment_id=row["deployment_id"],
-                doc_id=row["doc_id"],
-            )
+            rebuild_document_bindings_on(connection=connection, doc_id=row["doc_id"])
             # D140 §8.2: the lineage continues with different in-force
             # intervals; queued in the tombstone's transaction (crash-safe)
             _request_review_on(
-                connection=connection,
-                deployment_id=row["deployment_id"],
-                doc_id=row["doc_id"],
-                reason="version_deleted",
+                connection=connection, doc_id=row["doc_id"], reason="version_deleted"
             )
             # D143: a deleted head never blocks its successors; a repointed
             # living lineage processes its new current version.
-            lineage_changed_on(
-                connection=connection,
-                deployment_id=row["deployment_id"],
-                doc_id=row["doc_id"],
-            )
-            corpus_changed_on(
-                connection=connection,
-                deployment_id=row["deployment_id"],
-                doc_id=row["doc_id"],
-            )
+            lineage_changed_on(connection=connection, doc_id=row["doc_id"])
+            corpus_changed_on(connection=connection, doc_id=row["doc_id"])
         return dict(row)
 
     def delete_lineage(self, *, doc_id: UUID) -> datetime:
@@ -732,45 +655,29 @@ class LifecycleCatalog:
         from rememberstack.spine.processing_layers import lock_lineage_for_layers_on
 
         with self._engine.begin() as connection:
-            deployment_id = connection.execute(
-                text("SELECT deployment_id FROM documents WHERE doc_id = :doc_id"),
-                {"doc_id": doc_id},
-            ).scalar_one()
             # D143 §6.3: fence and lineage lock first; gaps go with the tombstone.
-            lock_lineage_for_layers_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
+            lock_lineage_for_layers_on(connection=connection, doc_id=doc_id)
             connection.execute(_TOMBSTONE_LINEAGE_BY_ID, {"doc_id": doc_id})
             connection.execute(_TOMBSTONE_LINEAGE_VERSIONS, {"doc_id": doc_id})
-            connection.execute(_CLEAR_DOCUMENT_BINDINGS_BY_DOC, {"doc_id": doc_id})
+            connection.execute(_CLEAR_DOCUMENT_BINDINGS, {"doc_id": doc_id})
             # D140 §8.2: facts that also rest on other sources lose this
             # lineage's periods; queued in the tombstone's transaction
             _request_review_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                reason="lineage_deleted",
+                connection=connection, doc_id=doc_id, reason="lineage_deleted"
             )
-            lineage_changed_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
-            corpus_changed_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
+            lineage_changed_on(connection=connection, doc_id=doc_id)
+            corpus_changed_on(connection=connection, doc_id=doc_id)
             return connection.execute(
                 _SELECT_LINEAGE_DELETED_AT, {"doc_id": doc_id}
             ).scalar_one()
 
-    def clear_document_bindings(self, *, deployment_id: UUID, doc_id: UUID) -> None:
+    def clear_document_bindings(self, *, doc_id: UUID) -> None:
         """Drop T4 anchors a deleted lineage's late pipeline work created (D102)."""
         with self._engine.begin() as connection:
-            connection.execute(
-                _CLEAR_DOCUMENT_BINDINGS,
-                {"deployment_id": deployment_id, "doc_id": doc_id},
-            )
+            connection.execute(_CLEAR_DOCUMENT_BINDINGS, {"doc_id": doc_id})
 
     def stale_for_lineage_removal(
-        self, *, deployment_id: UUID, doc_id: UUID
+        self, *, doc_id: UUID
     ) -> tuple[CurrencyTransition, ...]:
         """Current claims of the lineage that no live version carries.
 
@@ -781,10 +688,7 @@ class LifecycleCatalog:
         """
         with self._engine.connect() as connection:
             rows = (
-                connection.execute(
-                    _SELECT_STALE_UNCARRIED,
-                    {"deployment_id": deployment_id, "doc_id": doc_id},
-                )
+                connection.execute(_SELECT_STALE_UNCARRIED, {"doc_id": doc_id})
                 .mappings()
                 .all()
             )
@@ -828,25 +732,17 @@ class LifecycleCatalog:
                 .mappings()
                 .one()
             )
-            deployment_id: UUID = row["deployment_id"]
-            connection.execute(_CLEAR_DOCUMENT_BINDINGS_BY_DOC, {"doc_id": doc_id})
+            connection.execute(_CLEAR_DOCUMENT_BINDINGS, {"doc_id": doc_id})
             if not row["newly_archived"]:
                 return row["archived_at"]
             _request_review_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                reason="lineage_archived",
+                connection=connection, doc_id=doc_id, reason="lineage_archived"
             )
-            lineage_changed_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
-            corpus_changed_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
+            lineage_changed_on(connection=connection, doc_id=doc_id)
+            corpus_changed_on(connection=connection, doc_id=doc_id)
             return row["archived_at"]
 
-    def clear_archived(self, *, deployment_id: UUID, doc_id: UUID) -> None:
+    def clear_archived(self, *, doc_id: UUID) -> None:
         """The lineage is live again (D159 §2.3): clear the archive marks.
 
         Restores the lineage's document bindings from its live testimony
@@ -858,24 +754,15 @@ class LifecycleCatalog:
 
         with self._engine.begin() as connection:
             connection.execute(_CLEAR_ARCHIVED, {"doc_id": doc_id})
-            rebuild_document_bindings_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
+            rebuild_document_bindings_on(connection=connection, doc_id=doc_id)
             _request_review_on(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_id=doc_id,
-                reason="lineage_unarchived",
+                connection=connection, doc_id=doc_id, reason="lineage_unarchived"
             )
-            lineage_changed_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
-            corpus_changed_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
+            lineage_changed_on(connection=connection, doc_id=doc_id)
+            corpus_changed_on(connection=connection, doc_id=doc_id)
 
     def archived_testimony(
-        self, *, deployment_id: UUID, doc_id: UUID, archive_reconciliation_id: UUID
+        self, *, doc_id: UUID, archive_reconciliation_id: UUID
     ) -> tuple[CurrencyTransition, ...]:
         """The claims this archive ended that a live version carries again.
 
@@ -889,11 +776,7 @@ class LifecycleCatalog:
             rows = (
                 connection.execute(
                     _SELECT_ARCHIVED_TESTIMONY,
-                    {
-                        "deployment_id": deployment_id,
-                        "doc_id": doc_id,
-                        "reconciliation_id": archive_reconciliation_id,
-                    },
+                    {"doc_id": doc_id, "reconciliation_id": archive_reconciliation_id},
                 )
                 .mappings()
                 .all()
@@ -910,7 +793,7 @@ class LifecycleCatalog:
         )
 
     def regained_after_archive(
-        self, *, deployment_id: UUID, version_id: UUID
+        self, *, version_id: UUID
     ) -> tuple[CurrencyTransition, ...]:
         """Claims a completing version carries whose currency an archive ended.
 
@@ -922,8 +805,7 @@ class LifecycleCatalog:
         with self._engine.connect() as connection:
             rows = (
                 connection.execute(
-                    _SELECT_REGAINED_AFTER_ARCHIVE,
-                    {"deployment_id": deployment_id, "version_id": version_id},
+                    _SELECT_REGAINED_AFTER_ARCHIVE, {"version_id": version_id}
                 )
                 .mappings()
                 .all()
@@ -942,7 +824,6 @@ class LifecycleCatalog:
     def reopen_archive_closures(
         self,
         *,
-        deployment_id: UUID,
         relation_ids: tuple[UUID, ...],
         observation_ids: tuple[UUID, ...],
         reconciliation_id: UUID,
@@ -971,7 +852,7 @@ class LifecycleCatalog:
                 # snapshot that sees whatever committed before the locks).
                 connection.execute(lock, {"fact_ids": sorted(ids)})
                 for fact_id in connection.execute(
-                    select, {"deployment_id": deployment_id, "fact_ids": sorted(ids)}
+                    select, {"fact_ids": sorted(ids)}
                 ).scalars():
                     if connection.execute(reopen, {"fact_id": fact_id}).rowcount != 1:
                         continue
@@ -979,7 +860,6 @@ class LifecycleCatalog:
                         record,
                         {
                             "adjudication_id": uuid4(),
-                            "deployment_id": deployment_id,
                             "fact_id": fact_id,
                             "features": {"reconciliation_id": str(reconciliation_id)},
                         },
@@ -1008,7 +888,7 @@ class LifecycleCatalog:
             )
 
     def resolve_deleted_support_reviews(
-        self, *, deployment_id: UUID, claim_ids: tuple[UUID, ...]
+        self, *, claim_ids: tuple[UUID, ...]
     ) -> tuple[UUID, ...]:
         """Auto-resolve support_withdrawn reviews whose claim was removed.
 
@@ -1026,16 +906,11 @@ class LifecycleCatalog:
             return tuple(
                 connection.execute(
                     _AUTO_RESOLVE_DELETED_REVIEWS,
-                    {
-                        "deployment_id": deployment_id,
-                        "claim_ids": [str(claim_id) for claim_id in claim_ids],
-                    },
+                    {"claim_ids": [str(claim_id) for claim_id in claim_ids]},
                 ).scalars()
             )
 
-    def rebuild_live_document_bindings(
-        self, *, deployment_id: UUID, doc_id: UUID
-    ) -> None:
+    def rebuild_live_document_bindings(self, *, doc_id: UUID) -> None:
         """Replace a lineage's D102/D167 rows from its live testimony only.
 
         Late work of a deleted version can add bindings to a lineage that is
@@ -1044,31 +919,22 @@ class LifecycleCatalog:
         whose claim a live version carries, whatever its contract (§3.1.2).
         """
         with self._engine.begin() as connection:
-            rebuild_document_bindings_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
+            rebuild_document_bindings_on(connection=connection, doc_id=doc_id)
 
-    def lineage_state(
-        self, *, deployment_id: UUID, doc_id: UUID
-    ) -> dict[str, object] | None:
+    def lineage_state(self, *, doc_id: UUID) -> dict[str, object] | None:
         """``archived_at``, ``archived_by`` and ``deleted_at`` of a lineage.
 
-        ``None`` when the deployment never held the lineage.
+        ``None`` for an unknown lineage.
         """
         with self._engine.connect() as connection:
             row = (
-                connection.execute(
-                    _SELECT_LINEAGE_STATE,
-                    {"deployment_id": deployment_id, "doc_id": doc_id},
-                )
+                connection.execute(_SELECT_LINEAGE_STATE, {"doc_id": doc_id})
                 .mappings()
                 .one_or_none()
             )
         return None if row is None else dict(row)
 
-    def cycles_ready_to_finalize(
-        self, *, deployment_id: UUID
-    ) -> tuple[tuple[UUID, int], ...]:
+    def cycles_ready_to_finalize(self) -> tuple[tuple[UUID, int], ...]:
         """Completed, unfinalized cycles whose observed versions are done.
 
         A cycle is ready when no version it stamped still has pending,
@@ -1079,13 +945,7 @@ class LifecycleCatalog:
         drive absence-based closure.
         """
         with self._engine.connect() as connection:
-            rows = (
-                connection.execute(
-                    _SELECT_READY_CYCLES, {"deployment_id": deployment_id}
-                )
-                .mappings()
-                .all()
-            )
+            rows = connection.execute(_SELECT_READY_CYCLES).mappings().all()
         return tuple((row["cycle_id"], row["failed_items"]) for row in rows)
 
     def cycle_reopened_at(self, *, cycle_id: UUID) -> datetime | None:
@@ -1218,21 +1078,16 @@ class LifecycleCatalog:
                 {"doc_id": doc_id},
             ).scalar_one_or_none()
 
-    def version_claim_ids(
-        self, *, deployment_id: UUID, version_id: UUID
-    ) -> tuple[UUID, ...]:
+    def version_claim_ids(self, *, version_id: UUID) -> tuple[UUID, ...]:
         """Every claim a version carries, by origin or by a reuse link."""
         with self._engine.connect() as connection:
             return tuple(
                 connection.execute(
-                    _SELECT_VERSION_CLAIMS,
-                    {"deployment_id": deployment_id, "version_id": version_id},
+                    _SELECT_VERSION_CLAIMS, {"version_id": version_id}
                 ).scalars()
             )
 
-    def pending_archives(
-        self, *, deployment_id: UUID
-    ) -> tuple[tuple[UUID, datetime], ...]:
+    def pending_archives(self) -> tuple[tuple[UUID, datetime], ...]:
         """Archived lineages whose cascade still has work left (D159).
 
         A source archive defers its cascade until its observing cycle is
@@ -1248,21 +1103,14 @@ class LifecycleCatalog:
         with self._engine.connect() as connection:
             return tuple(
                 (row["doc_id"], row["archived_at"])
-                for row in connection.execute(
-                    _SELECT_PENDING_ARCHIVES, {"deployment_id": deployment_id}
-                ).mappings()
+                for row in connection.execute(_SELECT_PENDING_ARCHIVES).mappings()
             )
 
-    def lineage_claim_ids(
-        self, *, deployment_id: UUID, doc_id: UUID
-    ) -> tuple[UUID, ...]:
+    def lineage_claim_ids(self, *, doc_id: UUID) -> tuple[UUID, ...]:
         """Every claim the lineage ever produced (the closure-scan scope)."""
         with self._engine.connect() as connection:
             return tuple(
-                connection.execute(
-                    _SELECT_LINEAGE_CLAIMS,
-                    {"deployment_id": deployment_id, "doc_id": doc_id},
-                ).scalars()
+                connection.execute(_SELECT_LINEAGE_CLAIMS, {"doc_id": doc_id}).scalars()
             )
 
     def closure_boundary(self, *, doc_id: UUID) -> object:
@@ -1272,7 +1120,7 @@ class LifecycleCatalog:
                 _SELECT_CLOSURE_BOUNDARY, {"doc_id": doc_id}
             ).scalar_one_or_none()
 
-    def claim_ready_finalization(self, *, deployment_id: UUID, cycle_id: UUID) -> bool:
+    def claim_ready_finalization(self, *, cycle_id: UUID) -> bool:
         """Claim a cycle only if it is still ready, serialized against layers (D143).
 
         Used on a pinned transaction that also runs the cycle's closure. The
@@ -1284,13 +1132,11 @@ class LifecycleCatalog:
         from rememberstack.spine.processing_layers import take_layer_fence_on
 
         with self._engine.begin() as connection:
-            take_layer_fence_on(connection=connection, deployment_id=deployment_id)
+            take_layer_fence_on(connection=connection)
             connection.execute(_LOCK_CYCLE, {"cycle_id": cycle_id})
             still_ready = cycle_id in {
                 row["cycle_id"]
-                for row in connection.execute(
-                    _SELECT_READY_CYCLES, {"deployment_id": deployment_id}
-                ).mappings()
+                for row in connection.execute(_SELECT_READY_CYCLES).mappings()
             }
             if not still_ready:
                 return False
@@ -1306,7 +1152,6 @@ def _record_adjudication(
     *,
     connection: Connection,
     sql: object,
-    deployment_id: UUID,
     fact_id: UUID,
     reconciliation_id: UUID,
     archive: bool,
@@ -1324,7 +1169,6 @@ def _record_adjudication(
         sql,  # type: ignore[arg-type]
         {
             "adjudication_id": uuid4(),
-            "deployment_id": deployment_id,
             "fact_id": fact_id,
             "features": features,
             "reconciliation_id": str(reconciliation_id),
@@ -1335,10 +1179,8 @@ def _record_adjudication(
 
 REVIEW_MOOT_SQL = """EXISTS (
             SELECT 1 FROM claims mc
-            JOIN documents md
-              ON md.deployment_id = mc.deployment_id AND md.doc_id = mc.doc_id
-            WHERE mc.deployment_id = q.deployment_id
-              AND mc.claim_id = CAST(q.candidate ->> 'claim_id' AS uuid)
+            JOIN documents md ON md.doc_id = mc.doc_id
+            WHERE mc.claim_id = CAST(q.candidate ->> 'claim_id' AS uuid)
               AND md.archived_at IS NOT NULL
         )"""
 """SQL predicate: review ``q``'s claim belongs to an archived document (D159).
@@ -1351,12 +1193,11 @@ back (§2.1).
 """
 
 
-def _review_holds(*, kind: str, fact: str, deployment: str) -> str:
+def _review_holds(*, kind: str, fact: str) -> str:
     """SQL predicate: an open support_withdrawn review that is not moot holds the fact."""
     return f"""EXISTS (
           SELECT 1 FROM review_queue q
-          WHERE q.deployment_id = {deployment}
-            AND q.item_kind = 'support_withdrawn'
+          WHERE q.item_kind = 'support_withdrawn'
             AND q.status IN ('pending', 'deferred')
             AND q.candidate ->> 'fact_kind' = '{kind}'
             AND q.candidate ->> 'fact_id' = {fact}::text
@@ -1364,14 +1205,13 @@ def _review_holds(*, kind: str, fact: str, deployment: str) -> str:
       )"""
 
 
-def _live_review_holds(*, kind: str, fact: str, deployment: str) -> str:
+def _live_review_holds(*, kind: str, fact: str) -> str:
     """SQL predicate: an open support_withdrawn review on a live-carried claim."""
     return f"""EXISTS (
           SELECT 1 FROM review_queue q
           JOIN claims rc
             ON rc.claim_id = CAST(q.candidate ->> 'claim_id' AS uuid)
-          WHERE q.deployment_id = {deployment}
-            AND q.item_kind = 'support_withdrawn'
+          WHERE q.item_kind = 'support_withdrawn'
             AND q.status IN ('pending', 'deferred')
             AND q.candidate ->> 'fact_kind' = '{kind}'
             AND q.candidate ->> 'fact_id' = {fact}::text
@@ -1381,7 +1221,7 @@ def _live_review_holds(*, kind: str, fact: str, deployment: str) -> str:
 
 _SELECT_CONTEXT = text(
     """
-    SELECT v.deployment_id, v.doc_id, v.version_id, v.version_no,
+    SELECT v.doc_id, v.version_id, v.version_no,
            v.sync_cycle_id, d.versioning_mode::text AS versioning_mode,
            d.current_version_id,
            d.deleted_at AS lineage_deleted_at,
@@ -1400,8 +1240,7 @@ _SELECT_STALE_SUPERSEDED = text(
     SELECT cl.claim_id, c.version_id AS from_version_id
     FROM claims cl
     JOIN chunks c ON c.chunk_id = cl.chunk_id
-    WHERE cl.deployment_id = :deployment_id
-      AND cl.doc_id = :doc_id
+    WHERE cl.doc_id = :doc_id
       AND cl.is_current_testimony
       AND c.version_id <> :current_version_id
       AND NOT EXISTS (SELECT 1 FROM chunk_claims cc
@@ -1442,8 +1281,7 @@ _SELECT_STALE_VERSION_DELETED = text(
     """
     SELECT cl.claim_id, cl.doc_id
     FROM claims cl
-    WHERE cl.deployment_id = :deployment_id
-      AND cl.is_current_testimony
+    WHERE cl.is_current_testimony
       AND EXISTS (SELECT 1 FROM chunks c
                   WHERE c.chunk_id = cl.chunk_id
                     AND c.version_id = :version_id
@@ -1474,8 +1312,7 @@ _SELECT_REGAINED = text(
     SELECT cl.claim_id, c.version_id AS from_version_id
     FROM claims cl
     JOIN chunks c ON c.chunk_id = cl.chunk_id
-    WHERE cl.deployment_id = :deployment_id
-      AND cl.doc_id = :doc_id
+    WHERE cl.doc_id = :doc_id
       AND NOT cl.is_current_testimony
       AND (c.version_id = :current_version_id
            OR EXISTS (SELECT 1 FROM chunk_claims cc
@@ -1520,13 +1357,13 @@ _INSERT_CURRENCY_EVENTS = text(
         )
     ), inserted AS (
         INSERT INTO testimony_currency_events (
-            event_id, deployment_id, claim_id, doc_id, reconciliation_id,
+            event_id, claim_id, doc_id, reconciliation_id,
             became_current, reason, from_extractor_version, from_version_id,
             occurred_at
         )
         -- the clock, not the transaction start: currency writes take the
         -- claims' row locks first, so event order follows lock order
-        SELECT input.event_id, :deployment_id, input.claim_id, input.doc_id,
+        SELECT input.event_id, input.claim_id, input.doc_id,
                :reconciliation_id, input.became_current,
                CAST(input.reason AS currency_reason),
                input.from_extractor_version, input.from_version_id,
@@ -1640,24 +1477,22 @@ _RECOUNT_OBSERVATIONS = text(
 _SELECT_ZERO_RELATIONS = text(
     f"""
     SELECT relation_id FROM relations
-    WHERE deployment_id = :deployment_id
-      AND relation_id = ANY(:relation_ids)
+    WHERE relation_id = ANY(:relation_ids)
       AND evidence_count = 0
       AND invalidated_at IS NULL
       -- a fact under an open support_withdrawn review is the
       -- transcription-only branch: a reviewer decides, never mechanics
-      AND NOT {_review_holds(kind="relation", fact="relations.relation_id", deployment="relations.deployment_id")}
+      AND NOT {_review_holds(kind="relation", fact="relations.relation_id")}
     """
 )
 
 _SELECT_ZERO_OBSERVATIONS = text(
     f"""
     SELECT observation_id FROM observations
-    WHERE deployment_id = :deployment_id
-      AND observation_id = ANY(:observation_ids)
+    WHERE observation_id = ANY(:observation_ids)
       AND evidence_count = 0
       AND invalidated_at IS NULL
-      AND NOT {_review_holds(kind="observation", fact="observations.observation_id", deployment="observations.deployment_id")}
+      AND NOT {_review_holds(kind="observation", fact="observations.observation_id")}
     """
 )
 
@@ -1665,7 +1500,7 @@ _INVALIDATE_RELATION = text(
     """
     UPDATE relations
     SET invalidated_at = clock_timestamp(), updated_at=now()
-    WHERE deployment_id=:deployment_id AND relation_id = :relation_id
+    WHERE relation_id = :relation_id
       AND evidence_count=0 AND invalidated_at IS NULL
       -- a run closes a fact once: one its closure was reopened since is
       -- another run's to close (D159)
@@ -1697,10 +1532,10 @@ _INVALIDATE_OBSERVATION = text(
 _INSERT_RELATION_RETRACTION = text(
     """
     INSERT INTO relation_adjudications (
-        adjudication_id, deployment_id, relation_id, outcome, method,
+        adjudication_id, relation_id, outcome, method,
         features, adjudicator_version, decided_at
     )
-    SELECT :adjudication_id, :deployment_id, :fact_id,
+    SELECT :adjudication_id, :fact_id,
            'retracted_source_removal', 'exact', :features, 'reconcile-2026.07',
            :decided_at
     WHERE NOT EXISTS (
@@ -1715,10 +1550,10 @@ _INSERT_RELATION_RETRACTION = text(
 _INSERT_OBSERVATION_RETRACTION = text(
     """
     INSERT INTO observation_adjudications (
-        adjudication_id, deployment_id, observation_id, outcome, method,
+        adjudication_id, observation_id, outcome, method,
         features, adjudicator_version, decided_at
     )
-    SELECT :adjudication_id, :deployment_id, :fact_id,
+    SELECT :adjudication_id, :fact_id,
            'retracted_source_removal', 'exact', :features, 'reconcile-2026.07',
            :decided_at
     WHERE NOT EXISTS (
@@ -1732,14 +1567,11 @@ _INSERT_OBSERVATION_RETRACTION = text(
 
 _INSERT_EVIDENCE_CHANGED = text(
     """
-    INSERT INTO knowledge_refresh_queue (
-        refresh_id, deployment_id, trigger, payload
-    )
-    SELECT :refresh_id, :deployment_id, 'evidence_changed', :payload
+    INSERT INTO knowledge_refresh_queue (refresh_id, trigger, payload)
+    SELECT :refresh_id, 'evidence_changed', :payload
     WHERE NOT EXISTS (
         SELECT 1 FROM knowledge_refresh_queue q
-        WHERE q.deployment_id = :deployment_id
-          AND q.trigger = 'evidence_changed'
+        WHERE q.trigger = 'evidence_changed'
           AND q.payload ->> 'reconciliation_id' = :reconciliation_id
     )
     RETURNING refresh_id
@@ -1748,7 +1580,7 @@ _INSERT_EVIDENCE_CHANGED = text(
 
 _SELECT_VERSION_LINEAGE = text(
     """
-    SELECT deployment_id, doc_id FROM document_versions WHERE version_id = :version_id
+    SELECT doc_id FROM document_versions WHERE version_id = :version_id
     """
 )
 
@@ -1756,7 +1588,7 @@ _TOMBSTONE_VERSION = text(
     """
     UPDATE document_versions SET deleted_at = coalesce(deleted_at, clock_timestamp())
     WHERE version_id = :version_id
-    RETURNING deployment_id, doc_id, version_id
+    RETURNING doc_id, version_id
     """
 )
 
@@ -1798,8 +1630,7 @@ _SELECT_STALE_UNCARRIED = text(
     SELECT cl.claim_id, c.version_id AS from_version_id
     FROM claims cl
     JOIN chunks c ON c.chunk_id = cl.chunk_id
-    WHERE cl.deployment_id = :deployment_id
-      AND cl.doc_id = :doc_id
+    WHERE cl.doc_id = :doc_id
       AND cl.is_current_testimony
       AND NOT {LIVE_CARRIAGE_SQL}
     """
@@ -1821,11 +1652,9 @@ _AUTO_RESOLVE_DELETED_REVIEWS = text(
             true
         )
     FROM claims cl
-    WHERE q.deployment_id = :deployment_id
-      AND q.item_kind = 'support_withdrawn'
+    WHERE q.item_kind = 'support_withdrawn'
       AND q.status IN ('pending', 'deferred')
       AND q.candidate ->> 'claim_id' = ANY(CAST(:claim_ids AS text[]))
-      AND cl.deployment_id = q.deployment_id
       AND cl.claim_id = CAST(q.candidate ->> 'claim_id' AS uuid)
       -- an archived carrier still carries it: archive leaves the review
       -- moot, never answered (D159)
@@ -1854,7 +1683,7 @@ _SET_ARCHIVED = text(
         END
     FROM prior
     WHERE d.doc_id = :doc_id
-    RETURNING d.deployment_id, d.archived_at, prior.was IS NULL AS newly_archived
+    RETURNING d.archived_at, prior.was IS NULL AS newly_archived
     """
 )
 
@@ -1881,8 +1710,7 @@ _SELECT_ARCHIVED_TESTIMONY = text(
     FROM claims cl
     JOIN chunks c ON c.chunk_id = cl.chunk_id
     {_LATEST_EVENT}
-    WHERE cl.deployment_id = :deployment_id
-      AND cl.doc_id = :doc_id
+    WHERE cl.doc_id = :doc_id
       AND NOT cl.is_current_testimony
       AND last.reconciliation_id = :reconciliation_id
       AND NOT last.became_current
@@ -1896,20 +1724,19 @@ _SELECT_REGAINED_AFTER_ARCHIVE = text(
         SELECT cc.claim_id
         FROM chunk_claims cc
         JOIN chunks c ON c.chunk_id = cc.chunk_id
-        WHERE c.deployment_id = :deployment_id AND c.version_id = :version_id
+        WHERE c.version_id = :version_id
         UNION
         SELECT origin.claim_id
         FROM claims origin
         JOIN chunks c ON c.chunk_id = origin.chunk_id
-        WHERE c.deployment_id = :deployment_id AND c.version_id = :version_id
+        WHERE c.version_id = :version_id
     )
     SELECT cl.claim_id, cl.doc_id
     FROM carried
     JOIN claims cl ON cl.claim_id = carried.claim_id
     JOIN document_versions arrived ON arrived.version_id = :version_id
     {_LATEST_EVENT}
-    WHERE cl.deployment_id = :deployment_id
-      AND NOT cl.is_current_testimony
+    WHERE NOT cl.is_current_testimony
       AND last.reason = 'version_archived'
       AND NOT last.became_current
       -- only a version that arrived after the archive brings testimony back;
@@ -1927,11 +1754,10 @@ def _reopen_sql(
     select = text(
         f"""
         SELECT f.{kind}_id FROM {table} f
-        WHERE f.deployment_id = :deployment_id
-          AND f.{kind}_id = ANY(CAST(:fact_ids AS uuid[]))
+        WHERE f.{kind}_id = ANY(CAST(:fact_ids AS uuid[]))
           AND f.invalidated_at IS NOT NULL
           AND (f.evidence_count > 0
-               OR {_live_review_holds(kind=kind, fact=f"f.{kind}_id", deployment="f.deployment_id")})
+               OR {_live_review_holds(kind=kind, fact=f"f.{kind}_id")})
           AND coalesce((
               SELECT a.outcome = 'retracted_source_removal'
                      AND coalesce((a.features ->> 'archive')::boolean, false)
@@ -1964,10 +1790,10 @@ def _reopen_sql(
     record = text(
         f"""
         INSERT INTO {adjudications} (
-            adjudication_id, deployment_id, {kind}_id, outcome, method,
+            adjudication_id, {kind}_id, outcome, method,
             features, adjudicator_version, decided_at
         ) VALUES (
-            :adjudication_id, :deployment_id, :fact_id, 'reopened_unarchive',
+            :adjudication_id, :fact_id, 'reopened_unarchive',
             'exact', :features, 'reconcile-2026.07', clock_timestamp()
         )
         """
@@ -2022,18 +1848,11 @@ _SELECT_LINEAGE_STATE = text(
     """
     SELECT archived_at, archived_by, archived_cycle_id, deleted_at
     FROM documents
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
     """
 )
 
 _CLEAR_DOCUMENT_BINDINGS = text(
-    """
-    DELETE FROM document_entity_bindings
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
-    """
-)
-
-_CLEAR_DOCUMENT_BINDINGS_BY_DOC = text(
     "DELETE FROM document_entity_bindings WHERE doc_id = :doc_id"
 )
 
@@ -2041,8 +1860,7 @@ _SELECT_READY_CYCLES = text(
     """
     SELECT y.cycle_id, y.failed_items
     FROM connector_sync_cycles y
-    WHERE y.deployment_id = :deployment_id
-      AND y.completed_at IS NOT NULL
+    WHERE y.completed_at IS NOT NULL
       AND y.finalized_at IS NULL
       AND NOT EXISTS (
           SELECT 1
@@ -2063,8 +1881,7 @@ _SELECT_READY_CYCLES = text(
                     v.deleted_at IS NULL
                     AND EXISTS (
                         SELECT 1 FROM documents d
-                        WHERE d.deployment_id = v.deployment_id
-                          AND d.doc_id = v.doc_id AND d.deleted_at IS NULL
+                        WHERE d.doc_id = v.doc_id AND d.deleted_at IS NULL
                           AND d.archived_at IS NULL
                     )
                 )
@@ -2075,8 +1892,7 @@ _SELECT_READY_CYCLES = text(
           FROM document_versions v
           JOIN chunks c ON c.version_id = v.version_id
           JOIN processing_state w
-            ON w.deployment_id = y.deployment_id
-           AND w.target_kind = 'chunk'
+            ON w.target_kind = 'chunk'
            AND w.target_id = c.chunk_id
            AND w.stage IN ('extract_claims', 'ground_claims')
           WHERE v.sync_cycle_id = y.cycle_id
@@ -2094,8 +1910,7 @@ _SELECT_READY_CYCLES = text(
           JOIN chunk_claims cc ON cc.chunk_id = c.chunk_id
           JOIN claims cl ON cl.claim_id = cc.claim_id
           JOIN processing_state w
-            ON w.deployment_id = y.deployment_id
-           AND w.target_kind = 'claim'
+            ON w.target_kind = 'claim'
            AND w.target_id = cl.claim_id
            AND w.stage = 'normalize_relations'
           WHERE v.sync_cycle_id = y.cycle_id
@@ -2107,12 +1922,9 @@ _SELECT_READY_CYCLES = text(
           -- (membership is the expected set). Pin the fan-out generation.
           SELECT 1
           FROM document_versions v
-          JOIN obs_flush_entity_units u
-            ON u.deployment_id = y.deployment_id
-           AND u.version_id = v.version_id
+          JOIN obs_flush_entity_units u ON u.version_id = v.version_id
           LEFT JOIN processing_state w
-            ON w.deployment_id = u.deployment_id
-           AND w.target_kind = 'entity'
+            ON w.target_kind = 'entity'
            AND w.target_id = u.unit_id
            AND w.stage = 'adjudicate_observations'
            -- Match D90 fanout generation without using SQLAlchemy bind syntax.
@@ -2128,10 +1940,8 @@ _SELECT_READY_CYCLES = text(
           SELECT 1
           FROM document_versions v
           JOIN documents d ON d.doc_id = v.doc_id
-          JOIN processing_layer_gaps g
-            ON g.deployment_id = y.deployment_id AND g.version_id = v.version_id
-          LEFT JOIN deployment_processing_layers l
-            ON l.deployment_id = y.deployment_id
+          JOIN processing_layer_gaps g ON g.version_id = v.version_id
+          LEFT JOIN deployment_processing_layers l ON true
           WHERE v.sync_cycle_id = y.cycle_id
             AND v.deleted_at IS NULL AND d.deleted_at IS NULL
             AND d.archived_at IS NULL
@@ -2169,8 +1979,7 @@ def archive_cycle_open(*, doc: str) -> str:
           WHERE y.cycle_id = {doc}.archived_cycle_id AND y.finalized_at IS NULL
             AND (y.completed_at IS NOT NULL OR NOT EXISTS (
                 SELECT 1 FROM connector_sync_cycles later
-                WHERE later.deployment_id = y.deployment_id
-                  AND later.source_kind = y.source_kind
+                WHERE later.source_kind = y.source_kind
                   AND later.started_at > y.started_at
                   AND later.finalized_at IS NOT NULL
             ))
@@ -2210,8 +2019,7 @@ _SELECT_PENDING_ARCHIVES = text(
     f"""
     SELECT d.doc_id, d.archived_at
     FROM documents d
-    WHERE d.deployment_id = :deployment_id
-      AND d.archived_at IS NOT NULL
+    WHERE d.archived_at IS NOT NULL
       AND d.deleted_at IS NULL
       -- a source archive waits for its observing cycle's finalization (the
       -- retract-timing barrier): a move resolves as a support swap
@@ -2220,8 +2028,7 @@ _SELECT_PENDING_ARCHIVES = text(
       -- work it has (its first, full cascade); then only work left over
       AND (d.archived_cycle_id IS NOT NULL OR EXISTS (
           SELECT 1 FROM claims cl
-          WHERE cl.deployment_id = d.deployment_id
-            AND cl.doc_id = d.doc_id
+          WHERE cl.doc_id = d.doc_id
             AND (
                 cl.is_current_testimony
                 OR EXISTS (
@@ -2229,7 +2036,7 @@ _SELECT_PENDING_ARCHIVES = text(
                     JOIN relations r ON r.relation_id = e.relation_id
                     WHERE e.claim_id = cl.claim_id
                       AND r.invalidated_at IS NULL AND r.evidence_count = 0
-                      AND NOT {_review_holds(kind="relation", fact="r.relation_id", deployment="r.deployment_id")}
+                      AND NOT {_review_holds(kind="relation", fact="r.relation_id")}
                       -- a settled archive waits only on facts no other
                       -- lineage evidences
                       AND {_exclusive_to_lineage(evidence="relation_evidence", column="relation_id", fact="r.relation_id", doc="d.doc_id")}
@@ -2239,7 +2046,7 @@ _SELECT_PENDING_ARCHIVES = text(
                     JOIN observations o ON o.observation_id = e.observation_id
                     WHERE e.claim_id = cl.claim_id
                       AND o.invalidated_at IS NULL AND o.evidence_count = 0
-                      AND NOT {_review_holds(kind="observation", fact="o.observation_id", deployment="o.deployment_id")}
+                      AND NOT {_review_holds(kind="observation", fact="o.observation_id")}
                       AND {_exclusive_to_lineage(evidence="observation_evidence", column="observation_id", fact="o.observation_id", doc="d.doc_id")}
                 )
             )
@@ -2252,18 +2059,18 @@ _SELECT_VERSION_CLAIMS = text(
     """
     SELECT cl.claim_id FROM claims cl
     JOIN chunks c ON c.chunk_id = cl.chunk_id
-    WHERE cl.deployment_id = :deployment_id AND c.version_id = :version_id
+    WHERE c.version_id = :version_id
     UNION
     SELECT cc.claim_id FROM chunk_claims cc
     JOIN chunks c ON c.chunk_id = cc.chunk_id
-    WHERE c.deployment_id = :deployment_id AND c.version_id = :version_id
+    WHERE c.version_id = :version_id
     """
 )
 
 _SELECT_LINEAGE_CLAIMS = text(
     """
     SELECT claim_id FROM claims
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
     """
 )
 
@@ -2289,12 +2096,8 @@ _CLAIM_FINALIZATION = text(
 )
 
 
-def _request_review_on(
-    *, connection: Connection, deployment_id: UUID, doc_id: UUID, reason: str
-) -> None:
+def _request_review_on(*, connection: Connection, doc_id: UUID, reason: str) -> None:
     """Queue a D140 §8.2 window review in the caller's transaction (if periodised)."""
     from rememberstack.spine.period_adjudication import request_window_review_on
 
-    request_window_review_on(
-        connection=connection, deployment_id=deployment_id, doc_id=doc_id, reason=reason
-    )
+    request_window_review_on(connection=connection, doc_id=doc_id, reason=reason)

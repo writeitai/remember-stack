@@ -138,6 +138,8 @@ def test_customer_sql_can_bypass_the_pooler(monkeypatch) -> None:  # noqa: ANN00
     monkeypatch.setattr(
         selfhost.psycopg, "connect", lambda **kwargs: seen.append(kwargs)
     )
+    monkeypatch.setattr(selfhost, "_database_identity_of", lambda **_: (1, 2))
+    monkeypatch.setattr(selfhost, "_require_same_database", lambda **_: None)
     engine = sqlalchemy.create_engine(
         "postgresql+psycopg://u:p@pgbouncer.invalid:6432/project_a"
     )
@@ -169,6 +171,8 @@ def test_customer_sql_tls_settings_reach_libpq(monkeypatch) -> None:  # noqa: AN
     monkeypatch.setattr(
         selfhost.psycopg, "connect", lambda **kwargs: seen.append(kwargs)
     )
+    monkeypatch.setattr(selfhost, "_database_identity_of", lambda **_: (1, 2))
+    monkeypatch.setattr(selfhost, "_require_same_database", lambda **_: None)
     engine = sqlalchemy.create_engine("postgresql+psycopg://u:p@pg.invalid/project_a")
     try:
         selfhost._query_role_connect_factory(  # noqa: SLF001
@@ -184,6 +188,65 @@ def test_customer_sql_tls_settings_reach_libpq(monkeypatch) -> None:  # noqa: AN
         query_role_sslrootcert=Path("/etc/umc/pg-ca.pem"),
     )
     assert settings.query_role_sslmode == "verify-full"
+
+
+def test_customer_sql_refuses_a_connection_to_another_database(monkeypatch) -> None:  # noqa: ANN001
+    """A query-role connection on another cluster or database is closed and refused (D182)."""
+    import sqlalchemy
+
+    from rememberstack.model import DeploymentConflictError
+    from rememberstack.profiles import selfhost
+
+    class _Cursor:
+        def __init__(self, row: tuple[object, ...]) -> None:
+            self._row = row
+
+        def __enter__(self) -> "_Cursor":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def execute(self, _sql: str) -> None:
+            return None
+
+        def fetchone(self) -> tuple[object, ...]:
+            return self._row
+
+    class _Connection:
+        def __init__(self, row: tuple[object, ...]) -> None:
+            self.row = row
+            self.closed = False
+
+        def cursor(self) -> _Cursor:
+            return _Cursor(self.row)
+
+        def rollback(self) -> None:
+            return None
+
+        def close(self) -> None:
+            self.closed = True
+
+    opened: list[_Connection] = []
+
+    def _connect(**_: object) -> _Connection:
+        opened.append(_Connection(rows.pop(0)))
+        return opened[-1]
+
+    rows: list[tuple[object, ...]] = [(7, 16384), (8, 16384)]
+    monkeypatch.setattr(selfhost.psycopg, "connect", _connect)
+    monkeypatch.setattr(selfhost, "_database_identity_of", lambda **_: (7, 16384))
+    engine = sqlalchemy.create_engine("postgresql+psycopg://u:p@pg.invalid/project_a")
+    try:
+        connect = selfhost._query_role_connect_factory(  # noqa: SLF001
+            engine=engine, host="postgres.invalid", port=5432
+        )
+        assert connect() is opened[0]
+        with pytest.raises(DeploymentConflictError, match="another database"):
+            connect()
+    finally:
+        engine.dispose()
+    assert opened[1].closed
 
 
 def test_setup_hands_alembic_a_url_encoded_password_verbatim() -> None:
@@ -524,7 +587,7 @@ def test_setup_fails_when_the_binding_cutover_does_not_verify(
 
     later: list[str] = []
 
-    def unverified(self: object, *, deployment_id: object) -> bool:
+    def unverified(self: object) -> bool:
         raise DocumentBindingRebuildError("not every live decision is represented")
 
     monkeypatch.setattr(selfhost, "_migration_config", lambda **_: None)

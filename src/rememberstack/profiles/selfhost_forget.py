@@ -41,6 +41,7 @@ class SelfHostForget:
         cls,
         *,
         engine: Engine,
+        deployment_id: UUID,
         model_provider: ModelProviderPort,
         embedding_model: str,
         object_purgers: tuple[ObjectPurgePort, ...],
@@ -55,6 +56,9 @@ class SelfHostForget:
 
         The stock API profile has no K store. If K pages exist, the host must
         supply the K repository; its absence never silently skips them.
+        ``deployment_id`` comes from the deployment's settings: the sweep's
+        profile refresh derives identity-check slots from it, and it names the
+        K commit lease.
         """
         catalog = ForgetCatalog(engine=engine)
         service = ForgetService(engine=engine, catalog=catalog)
@@ -65,6 +69,7 @@ class SelfHostForget:
                 catalog=catalog,
                 control_plane=KnowledgeControlPlane(engine=engine),
                 repository=k_git,
+                deployment_id=deployment_id,
             )
         )
         handler = ForgetHandler(
@@ -81,6 +86,7 @@ class SelfHostForget:
                 publisher=publisher, object_purger=corpus_store, caches=caches
             ),
             knowledge=knowledge,
+            deployment_id=deployment_id,
             quiet_period_s=quiet_period_s,
         )
         return cls(
@@ -126,20 +132,15 @@ class SelfHostForgetRequests:
         )
         return _answer(forget), created
 
-    def list_forgets(self, *, deployment_id: UUID) -> ForgetList:
+    def list_forgets(self) -> ForgetList:
         """Every record of the deployment, oldest first."""
         return ForgetList(
-            forgets=tuple(
-                _answer(forget)
-                for forget in self._catalog.records(deployment_id=deployment_id)
-            )
+            forgets=tuple(_answer(forget) for forget in self._catalog.records())
         )
 
-    def get_forget(self, *, deployment_id: UUID, forget_id: UUID) -> ForgetAnswer:
+    def get_forget(self, *, forget_id: UUID) -> ForgetAnswer:
         """One record, or ``ForgetNotFoundError``."""
-        return _answer(
-            self._catalog.record(deployment_id=deployment_id, forget_id=forget_id)
-        )
+        return _answer(self._catalog.record(forget_id=forget_id))
 
 
 def _answer(forget: Forget) -> ForgetAnswer:
@@ -164,16 +165,15 @@ class _NoKnowledgeStore:
     def erase(
         self, *, forget: Forget, drop_artifact_ids: tuple[UUID, ...], first: bool
     ) -> KnowledgeErasure:
-        del first
+        del forget, first
         if drop_artifact_ids:
             with self._engine.connect() as connection:
                 present = connection.execute(
                     text(
                         "SELECT EXISTS (SELECT 1 FROM knowledge_artifacts"
-                        " WHERE deployment_id = :d"
-                        " AND artifact_id = ANY(CAST(:ids AS uuid[])))"
+                        " WHERE artifact_id = ANY(CAST(:ids AS uuid[])))"
                     ),
-                    {"d": forget.deployment_id, "ids": list(drop_artifact_ids)},
+                    {"ids": list(drop_artifact_ids)},
                 ).scalar_one()
             if present:
                 raise RuntimeError("K pages require a composed K repository")

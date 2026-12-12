@@ -42,6 +42,7 @@ from rememberstack.spine import PipelineReadinessCatalog
 from rememberstack.spine import WorkLedger
 from rememberstack.spine.processing_layers import ProcessingLayerCatalog
 from rememberstack.surfaces import build_api
+from tests.workers.test_corpus_reader_export_pg import _DEPLOYMENT_ID
 from tests.workers.test_corpus_reader_export_pg import _seed
 from tests.workers.test_corpus_reader_export_pg import corpus as corpus
 from tests.workers.test_corpus_reader_export_pg import engine as engine
@@ -63,7 +64,7 @@ def active(
             store.write_bytes(key=ObjectKey(key), content=content, storage_class="hot")
     profile = SelfHostProfile(
         settings=SelfHostSettings(
-            deployment_id=source.deployment_id, forget_quiet_period_s=0
+            deployment_id=_DEPLOYMENT_ID, forget_quiet_period_s=0
         ),
         engine=engine,
         raw_store=stores[0],  # type: ignore[arg-type]
@@ -77,7 +78,6 @@ def active(
 
 def _ready(engine: Engine, source: CorpusDocument, *versions):
     return PipelineReadinessCatalog(engine=engine, expected_components={}).inspect(
-        deployment_id=source.deployment_id,
         version_ids=versions or (source.version_id,),
         require=ReadinessRequirements(
             pipeline=False, p1=False, live_graph=False, p3=True
@@ -179,7 +179,7 @@ def test_git_links_publish_and_refresh_as_target_appears_moves_and_leaves(
 
     archive = profile.api_deployment().archive
     assert archive is not None
-    archive.archive_document(deployment_id=source.deployment_id, doc_id=target.doc_id)
+    archive.archive_document(deployment_id=_DEPLOYMENT_ID, doc_id=target.doc_id)
     assert profile.run_projection(plane="p3") == {"p3": 1}
     assert links() == {"Decision": None, "Missing": None}
 
@@ -224,7 +224,7 @@ def test_profile_publication_and_synchronous_archive_in_every_layer(
 ) -> None:
     profile, source, store = active
     ProcessingLayerCatalog(engine=engine).reconcile_settings(
-        deployment_id=source.deployment_id, claims_enabled=claims, facts_enabled=facts
+        claims_enabled=claims, facts_enabled=facts
     )
     profile.seed_corpus_work()
     results = profile.worker_loop(worker_class="llm", concurrency=1).drain_due()
@@ -235,7 +235,7 @@ def test_profile_publication_and_synchronous_archive_in_every_layer(
     assert result is not None
     assert (
         result.archive_document(
-            deployment_id=source.deployment_id, doc_id=source.doc_id
+            deployment_id=_DEPLOYMENT_ID, doc_id=source.doc_id
         ).doc_id
         == source.doc_id
     )
@@ -321,9 +321,7 @@ def test_archive_failure_reports_failure_and_retains_durable_retry(
         )
         message = None if failure == "provider-delete" else "Corpus publication failed"
         with pytest.raises(expected, match=message) as raised:
-            archive.archive_document(
-                deployment_id=source.deployment_id, doc_id=source.doc_id
-            )
+            archive.archive_document(deployment_id=_DEPLOYMENT_ID, doc_id=source.doc_id)
         processing_id = _pending_publication(engine, source.doc_id)
         with engine.connect() as connection:
             assert connection.execute(
@@ -422,9 +420,7 @@ def test_corpus_delete_failure_stays_out_of_bookkeeping_tracebacks(
     archive = profile.api_deployment().archive
     assert archive is not None
     with pytest.raises(ObjectStoreUnavailableError if transient else RuntimeError):
-        archive.archive_document(
-            deployment_id=source.deployment_id, doc_id=source.doc_id
-        )
+        archive.archive_document(deployment_id=_DEPLOYMENT_ID, doc_id=source.doc_id)
     processing_id = _pending_publication(engine, source.doc_id)
 
     if failure_point == "lease-lost":
@@ -522,7 +518,7 @@ def test_unarchive_keeps_read_outage_when_corpus_cleanup_fails(
             assert archive is not None
             with pytest.raises(ObjectStoreUnavailableError) as raised:
                 archive.unarchive_document(
-                    deployment_id=source.deployment_id, doc_id=source.doc_id
+                    deployment_id=_DEPLOYMENT_ID, doc_id=source.doc_id
                 )
             _assert_safe_archive_outage(
                 raised.value, operation="GetObject", filename=filename
@@ -644,17 +640,15 @@ def test_a_forget_erases_the_corpus_while_publication_keeps_running(
     assert profile.run_projection(plane="p3") == {"p3": 1}
     assert list(store.iter_keys(prefix=source.path))
     forget, created = profile.forget().request(
-        deployment_id=source.deployment_id, doc_id=source.doc_id
+        deployment_id=_DEPLOYMENT_ID, doc_id=source.doc_id
     )
     assert created
     # Ordinary publication and repair keep running while the forget erases.
-    profile.corpus_publisher().reconcile(deployment_id=source.deployment_id)
+    profile.corpus_publisher().reconcile()
     record = forget
     for _ in range(4):
         profile.worker_loop(worker_class="llm", concurrency=1).drain_due()
-        record = ForgetCatalog(engine=engine).record(
-            deployment_id=source.deployment_id, forget_id=forget.forget_id
-        )
+        record = ForgetCatalog(engine=engine).record(forget_id=forget.forget_id)
         if record.status is ForgetStatus.COMPLETE:
             break
     assert record.status is ForgetStatus.COMPLETE
@@ -672,15 +666,15 @@ def test_equivalent_configured_cadences_share_one_delayed_verification(
     _, source, _ = active
     catalog = CorpusPublicationCatalog(engine=engine)
     first = catalog.schedule_verification(
-        deployment_id=source.deployment_id, interval_s=86400
+        deployment_id=_DEPLOYMENT_ID, interval_s=86400
     )
     duplicate = catalog.schedule_verification(
-        deployment_id=source.deployment_id, interval_s=86400.0
+        deployment_id=_DEPLOYMENT_ID, interval_s=86400.0
     )
     assert first.created and not duplicate.created
     assert first.processing_id == duplicate.processing_id
     for invalid in (0, -1, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="positive"):
             catalog.schedule_verification(
-                deployment_id=source.deployment_id, interval_s=invalid
+                deployment_id=_DEPLOYMENT_ID, interval_s=invalid
             )

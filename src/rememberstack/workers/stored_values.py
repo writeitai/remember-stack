@@ -15,6 +15,7 @@ class ReconcileStoredValuesHandler:
 
     def handle(self, *, work: ClaimedWork, meter: CostMeterPort) -> HandlerOutcome:
         """Seed in a committed transaction of its own, so a failure keeps the cadence."""
-        self._reconciler.schedule(deployment_id=work.deployment_id)
-        self._reconciler.reconcile(deployment_id=work.deployment_id)
+        del work
+        self._reconciler.schedule()
+        self._reconciler.reconcile()
         return HandlerOutcome()

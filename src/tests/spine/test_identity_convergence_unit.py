@@ -724,8 +724,7 @@ class _StubConvergence:
             setattr(report, name, value)
         return report
 
-    def status(self, *, deployment_id: UUID):
-        del deployment_id
+    def status(self):
         from rememberstack.spine.identity_convergence import IdentityGenerationStatus
         from rememberstack.spine.identity_convergence import IdentityStatus
         from rememberstack.spine.identity_convergence import OUTCOMES
@@ -1053,10 +1052,7 @@ def test_same_name_pair_evaluates_only_the_closure_guard() -> None:
         for root, name, members in ((_A, "Dána", (_A, _C)), (_B, " dana ", (_B, _D)))
     ]
     assert job._guard(  # pyright: ignore[reportPrivateUsage]
-        connection=connection,
-        deployment_id=_DEPLOYMENT,
-        survivor=roots[0],
-        absorbed=roots[1],
+        connection=connection, survivor=roots[0], absorbed=roots[1]
     ) == _GuardFacts(kind="closure", survivor_value=2, absorbed_value=2, cap=1)
     connection.execute.assert_not_called()
 
@@ -1098,8 +1094,7 @@ def test_the_post_merge_refresh_raises_accounting_stops_on_an_outage_and_logs_ot
             parks.append(parameters)
 
     @contextmanager
-    def generation_write(*, deployment_id: UUID) -> Iterator[_Connection]:
-        del deployment_id
+    def generation_write() -> Iterator[_Connection]:
         yield _Connection()
 
     survivor = (uuid4(), 41)

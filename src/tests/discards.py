@@ -1,7 +1,5 @@
 """Run D165 ``discard_object`` work in tests, as a self-hosted worker would."""
 
-from uuid import UUID
-
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
@@ -17,9 +15,17 @@ from rememberstack.workers.discard import DiscardObjectHandler
 
 
 def run_discards(
-    *, engine: Engine, raw_store: ObjectPurgePort, deployment_id: UUID
+    *, engine: Engine, raw_store: ObjectPurgePort
 ) -> list[RunResultOutcome]:
-    """Run every due discard item once; return each attempt's outcome."""
+    """Run every due discard item once; return each attempt's outcome.
+
+    The worker names the database's deployment (its ``deployments`` row) in
+    its telemetry, as a self-hosted worker names its configured one.
+    """
+    with engine.connect() as connection:
+        deployment_id = connection.execute(
+            text("SELECT deployment_id FROM deployments")
+        ).scalar_one()
     registry = HandlerRegistry()
     registry.register(
         stage=PipelineStage.DISCARD_OBJECT,
@@ -30,12 +36,11 @@ def run_discards(
     worker = Worker(
         ledger=WorkLedger(engine=engine, settings=WorkLedgerSettings()),
         registry=registry,
+        deployment_id=deployment_id,
     )
     outcomes: list[RunResultOutcome] = []
     while True:
-        result = worker.run_one(
-            deployment_id=deployment_id, stage=PipelineStage.DISCARD_OBJECT, lane=None
-        )
+        result = worker.run_one(stage=PipelineStage.DISCARD_OBJECT, lane=None)
         if result.outcome is RunResultOutcome.NO_WORK:
             return outcomes
         outcomes.append(result.outcome)

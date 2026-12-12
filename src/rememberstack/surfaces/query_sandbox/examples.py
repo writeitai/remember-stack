@@ -42,10 +42,8 @@ EXAMPLE_QUERIES: Final[dict[str, tuple[str, str]]] = {
         "SELECT c.claim_id, c.claim_text, c.source_handle, c.asserted_at,"
         "       o.chunk_id, o.derivation_kind"
         " FROM mentions_live AS m"
-        " JOIN claim_occurrences_live AS o"
-        "   ON o.deployment_id = m.deployment_id AND o.claim_id = m.claim_id"
-        " JOIN claims_live AS c"
-        "   ON c.deployment_id = o.deployment_id AND c.claim_id = o.claim_id"
+        " JOIN claim_occurrences_live AS o ON o.claim_id = m.claim_id"
+        " JOIN claims_live AS c ON c.claim_id = o.claim_id"
         " WHERE m.resolved_entity_id = $1::uuid"
         " ORDER BY c.asserted_at DESC, c.claim_id"
         " LIMIT 50",
@@ -79,9 +77,7 @@ EXAMPLE_QUERIES: Final[dict[str, tuple[str, str]]] = {
         "The chunks either side of one chunk in its current section",
         "SELECT n.chunk_id, n.ordinal, n.section_id"
         " FROM chunks_live AS n"
-        " JOIN chunks_live AS anchor"
-        "   ON anchor.deployment_id = n.deployment_id"
-        "  AND anchor.section_id = n.section_id"
+        " JOIN chunks_live AS anchor ON anchor.section_id = n.section_id"
         " WHERE anchor.chunk_id = $1::uuid"
         "   AND n.ordinal BETWEEN anchor.ordinal - 2 AND anchor.ordinal + 2"
         " ORDER BY n.ordinal",
@@ -91,8 +87,7 @@ EXAMPLE_QUERIES: Final[dict[str, tuple[str, str]]] = {
         "SELECT d.doc_id, d.title, d.source_kind, m.mention_count,"
         "       m.first_mentioned_at, m.last_mentioned_at"
         " FROM entity_document_mentions AS m"
-        " JOIN documents_live AS d"
-        "   ON d.deployment_id = m.deployment_id AND d.doc_id = m.doc_id"
+        " JOIN documents_live AS d ON d.doc_id = m.doc_id"
         " WHERE m.entity_id = $1::uuid"
         "   AND d.archived_at IS NULL"
         " ORDER BY m.mention_count DESC, d.doc_id"
@@ -105,12 +100,9 @@ EXAMPLE_QUERIES: Final[dict[str, tuple[str, str]]] = {
         # evidence alone may not share a live mention with the entity).
         "SELECT p.artifact_id, p.page_kind, p.git_path, p.status"
         " FROM pages_live AS p"
-        " JOIN page_evidence_visible AS e"
-        "   ON e.deployment_id = p.deployment_id AND e.artifact_id = p.artifact_id"
+        " JOIN page_evidence_visible AS e ON e.artifact_id = p.artifact_id"
         " JOIN entity_document_mentions AS m"
-        "   ON m.deployment_id = e.deployment_id"
-        "  AND e.target_kind = 'document'"
-        "  AND m.doc_id = e.target_id"
+        "   ON e.target_kind = 'document' AND m.doc_id = e.target_id"
         " WHERE m.entity_id = $1::uuid"
         " GROUP BY p.artifact_id, p.page_kind, p.git_path, p.status"
         " ORDER BY p.git_path, p.artifact_id"
@@ -176,17 +168,14 @@ EXAMPLE_QUERIES: Final[dict[str, tuple[str, str]]] = {
         "       d.title AS source_title, d.source_kind AS document_source_kind"
         " FROM f"
         " JOIN e"
-        "   ON e.deployment_id = f.deployment_id"
-        "  AND e.fact_kind = f.fact_kind"
+        "   ON e.fact_kind = f.fact_kind"
         "  AND e.fact_id = f.fact_id"
         " JOIN l"
-        "   ON l.deployment_id = f.deployment_id"
-        "  AND l.fact_kind = f.fact_kind"
+        "   ON l.fact_kind = f.fact_kind"
         "  AND l.fact_id = f.fact_id"
         "  AND l.doc_id = e.doc_id"
         "  AND l.stance = e.stance"
-        " JOIN documents_live AS d"
-        "   ON d.deployment_id = l.deployment_id AND d.doc_id = l.doc_id"
+        " JOIN documents_live AS d ON d.doc_id = l.doc_id"
         " ORDER BY e.stance, e.asserted_at DESC NULLS LAST, e.claim_id"
         " LIMIT 100",
     ),
@@ -194,18 +183,17 @@ EXAMPLE_QUERIES: Final[dict[str, tuple[str, str]]] = {
         "Evidence along a route between two entities, with semantic nominations",
         "WITH route AS ("
         "  SELECT hops, relation_ids, node_ids"
-        "  FROM graph_path($1::uuid, $2::uuid, $3::uuid, 4)"
+        "  FROM graph_path($1::uuid, $2::uuid, 4)"
         "),"
         " nominated AS ("
-        "  SELECT claim_id, rank FROM semantic_claims($4, 20)"
+        "  SELECT claim_id, rank FROM semantic_claims($3, 20)"
         " )"
         " SELECT r.hops, r.node_ids, e.fact_id AS relation_id,"
         "        e.claim_id, e.stance, c.claim_text, c.source_handle, n.rank"
         " FROM route AS r"
         " JOIN fact_claim_evidence_live AS e"
         "   ON e.fact_id = ANY(r.relation_ids) AND e.fact_kind = 'relation'"
-        " JOIN claims_live AS c"
-        "   ON c.deployment_id = e.deployment_id AND c.claim_id = e.claim_id"
+        " JOIN claims_live AS c ON c.claim_id = e.claim_id"
         " JOIN nominated AS n ON n.claim_id = c.claim_id"
         " ORDER BY r.hops, r.node_ids, n.rank, e.claim_id"
         " LIMIT 100",
@@ -221,19 +209,19 @@ EXAMPLE_QUERIES: Final[dict[str, tuple[str, str]]] = {
     "graph_neighborhood": (
         "Relations within N hops of an entity",
         "SELECT hops, relation_ids, node_ids"
-        " FROM graph_neighborhood($1::uuid, $2::uuid, 2)"
+        " FROM graph_neighborhood($1::uuid, 2)"
         " ORDER BY hops, relation_ids",
     ),
     "graph_path": (
         "Routes between two entities, each returned whole",
         "SELECT hops, relation_ids, node_ids"
-        " FROM graph_path($1::uuid, $2::uuid, $3::uuid, 4)"
+        " FROM graph_path($1::uuid, $2::uuid, 4)"
         " ORDER BY hops, relation_ids",
     ),
     "graph_citation_path": (
         "Directed citation routes between two live documents",
         "SELECT hops, crossref_ids, document_ids"
-        " FROM graph_citation_path($1::uuid, $2::uuid, $3::uuid, 6)"
+        " FROM graph_citation_path($1::uuid, $2::uuid, 6)"
         " ORDER BY hops, crossref_ids",
     ),
     # D156: a fact carries its documents' tags through its supporting claims.
@@ -243,11 +231,9 @@ EXAMPLE_QUERIES: Final[dict[str, tuple[str, str]]] = {
         "       f.evidence_count, count(DISTINCT e.doc_id) AS tagged_documents"
         " FROM document_tags_live AS t"
         " JOIN fact_claim_evidence_live AS e"
-        "   ON e.deployment_id = t.deployment_id AND e.doc_id = t.doc_id"
-        "  AND e.stance = 'supports'"
+        "   ON e.doc_id = t.doc_id AND e.stance = 'supports'"
         " JOIN facts_current AS f"
-        "   ON f.deployment_id = e.deployment_id AND f.fact_kind = e.fact_kind"
-        "  AND f.fact_id = e.fact_id"
+        "   ON f.fact_kind = e.fact_kind AND f.fact_id = e.fact_id"
         " WHERE lower(t.name) = lower($1::text)"
         " GROUP BY f.fact_kind, f.fact_id, f.fact_label, f.support_state,"
         "          f.evidence_count"
@@ -276,7 +262,6 @@ class ExampleFixtureHandles:
     lineage carries); cap reuses positive parameters under a tight row bound.
     """
 
-    deployment_id: UUID
     live_entity: UUID
     other_entity: UUID
     empty_entity: UUID
@@ -408,30 +393,10 @@ def example_fixture_parameters(
             "cap_max_rows": 1,
         },
         "multi_hop_context": {
-            "positive": (
-                h.deployment_id,
-                h.live_entity,
-                h.other_entity,
-                SEARCH_POSITIVE_QUERY,
-            ),
-            "empty": (
-                h.deployment_id,
-                h.empty_entity,
-                h.other_entity,
-                SEARCH_EMPTY_QUERY,
-            ),
-            "tombstone": (
-                h.deployment_id,
-                h.tombstone_entity,
-                h.other_entity,
-                SEARCH_TOMBSTONE_QUERY,
-            ),
-            "cap": (
-                h.deployment_id,
-                h.live_entity,
-                h.other_entity,
-                SEARCH_POSITIVE_QUERY,
-            ),
+            "positive": (h.live_entity, h.other_entity, SEARCH_POSITIVE_QUERY),
+            "empty": (h.empty_entity, h.other_entity, SEARCH_EMPTY_QUERY),
+            "tombstone": (h.tombstone_entity, h.other_entity, SEARCH_TOMBSTONE_QUERY),
+            "cap": (h.live_entity, h.other_entity, SEARCH_POSITIVE_QUERY),
             "cap_max_rows": 1,
         },
         "changed_since": {
@@ -442,24 +407,24 @@ def example_fixture_parameters(
             "cap_max_rows": 1,
         },
         "graph_neighborhood": {
-            "positive": (h.deployment_id, h.live_entity),
-            "empty": (h.deployment_id, h.empty_entity),
-            "tombstone": (h.deployment_id, h.tombstone_entity),
-            "cap": (h.deployment_id, h.live_entity),
+            "positive": (h.live_entity,),
+            "empty": (h.empty_entity,),
+            "tombstone": (h.tombstone_entity,),
+            "cap": (h.live_entity,),
             "cap_max_rows": 1,
         },
         "graph_path": {
-            "positive": (h.deployment_id, h.live_entity, h.other_entity),
-            "empty": (h.deployment_id, h.empty_entity, h.other_entity),
-            "tombstone": (h.deployment_id, h.tombstone_entity, h.other_entity),
-            "cap": (h.deployment_id, h.live_entity, h.other_entity),
+            "positive": (h.live_entity, h.other_entity),
+            "empty": (h.empty_entity, h.other_entity),
+            "tombstone": (h.tombstone_entity, h.other_entity),
+            "cap": (h.live_entity, h.other_entity),
             "cap_max_rows": 1,
         },
         "graph_citation_path": {
-            "positive": (h.deployment_id, h.live_from_doc, h.live_to_doc),
-            "empty": (h.deployment_id, h.empty_doc, h.live_to_doc),
-            "tombstone": (h.deployment_id, h.tombstone_doc, h.live_to_doc),
-            "cap": (h.deployment_id, h.live_from_doc, h.live_to_doc),
+            "positive": (h.live_from_doc, h.live_to_doc),
+            "empty": (h.empty_doc, h.live_to_doc),
+            "tombstone": (h.tombstone_doc, h.live_to_doc),
+            "cap": (h.live_from_doc, h.live_to_doc),
             "cap_max_rows": 1,
         },
         "facts_by_tag": {

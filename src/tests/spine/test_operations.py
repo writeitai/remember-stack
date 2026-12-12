@@ -73,7 +73,17 @@ def database_engine() -> Iterator[Engine]:
 def bootstrapped_deployment(database_engine: Engine) -> None:
     """Give every proof fresh deployment-owned state."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+                " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+                " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+                " WHERE d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables} CASCADE"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -125,7 +135,6 @@ class _BrokenExporter:
 
 def _work(*, target_id: UUID, component_version: str) -> EnqueueWork:
     return EnqueueWork(
-        deployment_id=_DEPLOYMENT_ID,
         target_kind=ProcessingTarget.DOCUMENT,
         target_id=target_id,
         stage=PipelineStage.CONVERT,
@@ -152,31 +161,24 @@ def test_bounded_inspection_replay_and_original_exception(
     registry = HandlerRegistry()
     registry.register(stage=PipelineStage.CONVERT, handler=handler)
     telemetry = RecordingTelemetry()
-    worker = Worker(ledger=ledger, registry=registry, telemetry=telemetry)
+    worker = Worker(
+        ledger=ledger,
+        registry=registry,
+        deployment_id=_DEPLOYMENT_ID,
+        telemetry=telemetry,
+    )
 
     assert (
-        worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.CONVERT,
-            lane=ProcessingLane.STEADY,
-        ).outcome
+        worker.run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY).outcome
         is RunResultOutcome.DEAD_LETTERED
     )
     assert (
-        worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.CONVERT,
-            lane=ProcessingLane.STEADY,
-        ).outcome
+        worker.run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY).outcome
         is RunResultOutcome.DEAD_LETTERED
     )
     before_no_work = len(telemetry.exceptions)
     assert (
-        worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.CONVERT,
-            lane=ProcessingLane.STEADY,
-        ).outcome
+        worker.run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY).outcome
         is RunResultOutcome.NO_WORK
     )
     assert len(telemetry.exceptions) == before_no_work
@@ -186,16 +188,15 @@ def test_bounded_inspection_replay_and_original_exception(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO projection_snapshots (snapshot_id, deployment_id, "
+                "INSERT INTO projection_snapshots (snapshot_id, "
                 "plane, version, gcs_uri, status, is_latest, published_at) "
-                "VALUES (:snapshot_id, :deployment_id, "
+                "VALUES (:snapshot_id, "
                 "CAST(:plane AS projection_plane), :version, :uri, 'published', "
                 "true, now())"
             ),
             [
                 {
                     "snapshot_id": uuid4(),
-                    "deployment_id": _DEPLOYMENT_ID,
                     "plane": plane,
                     "version": f"{plane}-drill",
                     "uri": f"mem://{plane}",
@@ -208,7 +209,7 @@ def test_bounded_inspection_replay_and_original_exception(
         engine=database_engine,
         settings=OperationalSettings(sample_limit=1),
         identity_settings=IdentityConvergenceSettings(),
-    ).inspect(deployment_id=_DEPLOYMENT_ID)
+    ).inspect()
     assert report.dead_letters.total == 2
     assert report.dead_letters.group_total == 2
     assert len(report.dead_letters.groups) == 1
@@ -240,10 +241,7 @@ def test_bounded_inspection_replay_and_original_exception(
         )
     queue = RecordingTaskQueue()
     replayed = DeadLetterReplayer(ledger=ledger, queue=queue).replay(
-        deployment_id=_DEPLOYMENT_ID,
-        processing_id=processing_id,
-        attempt_allowance=1,
-        lane=ProcessingLane.BACKFILL,
+        processing_id=processing_id, attempt_allowance=1, lane=ProcessingLane.BACKFILL
     )
     assert replayed.attempts == failed["attempts"] == 1
     assert replayed.max_attempts == 2
@@ -271,16 +269,11 @@ def test_bounded_inspection_replay_and_original_exception(
         "finished_at": None,
     }
     with pytest.raises(WorkNotDeadLetterError):
-        ledger.replay_dead_letter(
-            deployment_id=_DEPLOYMENT_ID, processing_id=processing_id
-        )
+        ledger.replay_dead_letter(processing_id=processing_id)
 
     scheduled_at = datetime.now(UTC) + timedelta(hours=1)
     scheduled = ledger.replay_dead_letter(
-        deployment_id=_DEPLOYMENT_ID,
-        processing_id=processing_ids[1],
-        attempt_allowance=2,
-        not_before=scheduled_at,
+        processing_id=processing_ids[1], attempt_allowance=2, not_before=scheduled_at
     )
     assert scheduled.attempts == 1
     assert scheduled.max_attempts == 3
@@ -297,7 +290,6 @@ def test_bounded_inspection_replay_and_original_exception(
 
     unlaned_id = ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.ENTITY,
             target_id=uuid4(),
             stage=PipelineStage.REFRESH_PROFILE,
@@ -310,19 +302,13 @@ def test_bounded_inspection_replay_and_original_exception(
     unlaned_registry.register(
         stage=PipelineStage.REFRESH_PROFILE, handler=_PermanentFailure()
     )
-    Worker(ledger=ledger, registry=unlaned_registry).run_one(
-        deployment_id=_DEPLOYMENT_ID, stage=PipelineStage.REFRESH_PROFILE, lane=None
-    )
+    Worker(
+        ledger=ledger, registry=unlaned_registry, deployment_id=_DEPLOYMENT_ID
+    ).run_one(stage=PipelineStage.REFRESH_PROFILE, lane=None)
     with pytest.raises(LaneRouteError):
-        ledger.replay_dead_letter(
-            deployment_id=_DEPLOYMENT_ID,
-            processing_id=unlaned_id,
-            lane=ProcessingLane.STEADY,
-        )
+        ledger.replay_dead_letter(processing_id=unlaned_id, lane=ProcessingLane.STEADY)
     with pytest.raises(ValueError, match="at least one"):
-        ledger.replay_dead_letter(
-            deployment_id=_DEPLOYMENT_ID, processing_id=unlaned_id, attempt_allowance=0
-        )
+        ledger.replay_dead_letter(processing_id=unlaned_id, attempt_allowance=0)
 
 
 def test_inspect_reports_the_identity_check_backlog(database_engine: Engine) -> None:
@@ -338,17 +324,9 @@ def test_inspect_reports_the_identity_check_backlog(database_engine: Engine) -> 
         identity_settings=settings,
     )
     with database_engine.begin() as connection:
-        connection.execute(
-            text("DELETE FROM identity_check_requests WHERE deployment_id = :d"),
-            {"d": _DEPLOYMENT_ID},
-        )
-        connection.execute(
-            text(
-                "DELETE FROM identity_convergence_generations WHERE deployment_id = :d"
-            ),
-            {"d": _DEPLOYMENT_ID},
-        )
-    empty = catalog.inspect(deployment_id=_DEPLOYMENT_ID).identity_convergence
+        connection.execute(text("DELETE FROM identity_check_requests"))
+        connection.execute(text("DELETE FROM identity_convergence_generations"))
+    empty = catalog.inspect().identity_convergence
     assert empty.requests == 0
     assert empty.oldest_request_age_s is None
     assert empty.remaining.model_dump() == {"unparked": 0, "parked": 0}
@@ -361,41 +339,34 @@ def test_inspect_reports_the_identity_check_backlog(database_engine: Engine) -> 
         connection.execute(
             text(
                 "INSERT INTO identity_check_requests"
-                " (deployment_id, entity_id, requested_at, retry_after, parked_at)"
-                " VALUES (:d, :e, now() + interval '1 hour', now(), NULL)"
+                " (entity_id, requested_at, retry_after, parked_at)"
+                " VALUES (:e, now() + interval '1 hour', now(), NULL)"
             ),
-            {"d": _DEPLOYMENT_ID, "e": uuid4()},
+            {"e": uuid4()},
         )
-    future_only = catalog.inspect(deployment_id=_DEPLOYMENT_ID).identity_convergence
+    future_only = catalog.inspect().identity_convergence
     assert future_only.oldest_request_age_s == 0.0
 
     with database_engine.begin() as connection:
         connection.execute(
             text(
                 "INSERT INTO identity_check_requests"
-                " (deployment_id, entity_id, requested_at, retry_after, parked_at,"
-                "  last_error_code)"
-                " VALUES (:d, :due, now() - interval '10 minutes', now(), NULL, NULL),"
-                " (:d, :parked, now() - interval '20 minutes', now(), now(),"
+                " (entity_id, requested_at, retry_after, parked_at, last_error_code)"
+                " VALUES (:due, now() - interval '10 minutes', now(), NULL, NULL),"
+                " (:parked, now() - interval '20 minutes', now(), now(),"
                 "  'identity_jev_rejected'),"
-                " (:d, :waiting, now() - interval '5 minutes',"
+                " (:waiting, now() - interval '5 minutes',"
                 "  now() + interval '1 hour', NULL, 'identity_jev_model_unknown')"
             ),
-            {
-                "d": _DEPLOYMENT_ID,
-                "due": uuid4(),
-                "parked": uuid4(),
-                "waiting": uuid4(),
-            },
+            {"due": uuid4(), "parked": uuid4(), "waiting": uuid4()},
         )
         connection.execute(
             text(
                 "INSERT INTO identity_convergence_generations"
-                " (deployment_id, generation, seeded_at) VALUES (:d, 'older', now())"
-            ),
-            {"d": _DEPLOYMENT_ID},
+                " (generation, seeded_at) VALUES ('older', now())"
+            )
         )
-    status = catalog.inspect(deployment_id=_DEPLOYMENT_ID).identity_convergence
+    status = catalog.inspect().identity_convergence
     assert status.requests == 4
     assert status.remaining.model_dump() == {"unparked": 3, "parked": 1}
     assert status.error_codes == {
@@ -415,33 +386,28 @@ def test_currency_audit_uses_the_lifecycle_invariant(database_engine: Engine) ->
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind, "
-                "source_ref, title) VALUES (:doc, :deployment, 'test', 'currency', "
+                "INSERT INTO documents (doc_id, source_kind, "
+                "source_ref, title) VALUES (:doc, 'test', 'currency', "
                 "'Currency')"
             ),
-            {"doc": doc_id, "deployment": _DEPLOYMENT_ID},
+            {"doc": doc_id},
         )
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id, "
+                "INSERT INTO claims (claim_id, doc_id, chunk_id, "
                 "claim_text, source_span, char_start, char_end, anchor_ok, "
                 "window_membership_ok, extractor_version, is_current_testimony) "
-                "VALUES (:claim, :deployment, :doc, :chunk, 'claim', 'span', 0, 4, "
+                "VALUES (:claim, :doc, :chunk, 'claim', 'span', 0, 4, "
                 "true, true, 'extractor-v1', false)"
             ),
-            {
-                "claim": claim_id,
-                "deployment": _DEPLOYMENT_ID,
-                "doc": doc_id,
-                "chunk": uuid4(),
-            },
+            {"claim": claim_id, "doc": doc_id, "chunk": uuid4()},
         )
     catalog = OperationalCatalog(
         engine=database_engine,
         settings=OperationalSettings(sample_limit=1),
         identity_settings=IdentityConvergenceSettings(),
     )
-    audit = catalog.inspect(deployment_id=_DEPLOYMENT_ID).currency
+    audit = catalog.inspect().currency
     assert audit.claims == 1
     assert audit.mismatch_total == 1
     assert audit.mismatches[0].claim_id == claim_id
@@ -451,7 +417,7 @@ def test_currency_audit_uses_the_lifecycle_invariant(database_engine: Engine) ->
             text("UPDATE claims SET is_current_testimony = true WHERE claim_id = :id"),
             {"id": claim_id},
         )
-    assert catalog.inspect(deployment_id=_DEPLOYMENT_ID).currency.mismatch_total == 0
+    assert catalog.inspect().currency.mismatch_total == 0
 
 
 def test_success_state_commits_before_exporter_failure(database_engine: Engine) -> None:
@@ -462,13 +428,14 @@ def test_success_state_commits_before_exporter_failure(database_engine: Engine) 
     ).processing_id
     registry = HandlerRegistry()
     registry.register(stage=PipelineStage.CONVERT, handler=_Success())
-    worker = Worker(ledger=ledger, registry=registry, telemetry=_BrokenExporter())
+    worker = Worker(
+        ledger=ledger,
+        registry=registry,
+        deployment_id=_DEPLOYMENT_ID,
+        telemetry=_BrokenExporter(),
+    )
     with pytest.raises(RuntimeError, match="export unavailable"):
-        worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.CONVERT,
-            lane=ProcessingLane.STEADY,
-        )
+        worker.run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY)
     with database_engine.connect() as connection:
         status = connection.execute(
             text(
@@ -493,15 +460,15 @@ def test_retry_is_announced_before_exporter_failure(database_engine: Engine) -> 
     registry.register(stage=PipelineStage.CONVERT, handler=_RetryableFailure())
     queue = RecordingTaskQueue()
     worker = Worker(
-        ledger=ledger, registry=registry, queue=queue, telemetry=_BrokenExporter()
+        ledger=ledger,
+        registry=registry,
+        deployment_id=_DEPLOYMENT_ID,
+        queue=queue,
+        telemetry=_BrokenExporter(),
     )
 
     with pytest.raises(RuntimeError, match="export unavailable"):
-        worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.CONVERT,
-            lane=ProcessingLane.STEADY,
-        )
+        worker.run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY)
 
     assert queue.announcements[0].processing_id == processing_id
     with database_engine.connect() as connection:
@@ -524,7 +491,6 @@ def test_budget_park_emits_one_worker_event_without_running_handler(
         settings=WorkLedgerSettings(
             budgets=(
                 CostBudget(
-                    deployment_id=_DEPLOYMENT_ID,
                     stage=PipelineStage.CONVERT,
                     lane=ProcessingLane.STEADY,
                     window_seconds=3_600,
@@ -536,11 +502,7 @@ def test_budget_park_emits_one_worker_event_without_running_handler(
     charged = ledger.enqueue(
         work=_work(target_id=uuid4(), component_version="convert-charged")
     ).processing_id
-    claimed = ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.CONVERT,
-        lane=ProcessingLane.STEADY,
-    )
+    claimed = ledger.claim_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY)
     assert claimed is not None
     ledger.record_call(
         call=RecordCall(
@@ -559,11 +521,12 @@ def test_budget_park_emits_one_worker_event_without_running_handler(
     registry.register(stage=PipelineStage.CONVERT, handler=_Success())
     telemetry = RecordingTelemetry()
 
-    result = Worker(ledger=ledger, registry=registry, telemetry=telemetry).run_one(
+    result = Worker(
+        ledger=ledger,
+        registry=registry,
         deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.CONVERT,
-        lane=ProcessingLane.STEADY,
-    )
+        telemetry=telemetry,
+    ).run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY)
 
     assert result.processing_id == parked_id
     assert result.outcome is RunResultOutcome.BUDGET_PARKED
@@ -588,7 +551,7 @@ def test_budget_park_emits_one_worker_event_without_running_handler(
         engine=database_engine,
         settings=OperationalSettings(),
         identity_settings=IdentityConvergenceSettings(),
-    ).inspect(deployment_id=_DEPLOYMENT_ID)
+    ).inspect()
     parked = [
         (route.status, route.count)
         for route in report.routes

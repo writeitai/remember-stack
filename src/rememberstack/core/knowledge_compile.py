@@ -39,9 +39,6 @@ def knowledge_compile_order(
         raise KnowledgeCompileGraphError(
             "compile graph contains duplicate artifact IDs"
         )
-    deployments = {artifact.deployment_id for artifact in artifacts}
-    if len(deployments) > 1:
-        raise KnowledgeCompileGraphError("compile graph crosses deployments")
     model_scopes = [
         artifact.scope_id
         for artifact in artifacts
@@ -125,8 +122,6 @@ def validate_knowledge_page_output(
 ) -> None:
     """Enforce artifact binding, content hash, exclusions, and internal links."""
     compilation = output.compilation
-    if compilation.deployment_id != artifact.deployment_id:
-        raise KnowledgePageValidationError("compilation crosses deployments")
     if compilation.artifact_id != artifact.artifact_id:
         raise KnowledgePageValidationError("compilation targets a different artifact")
     if compilation.content_hash != knowledge_content_hash(markdown=output.markdown):

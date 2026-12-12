@@ -22,7 +22,7 @@ from tests.fact_application_support import WriterCase
 
 
 @pytest.fixture(scope="module")
-def database_engine() -> Iterator[Engine]:
+def migrated_engine() -> Iterator[Engine]:
     """Use the explicitly configured integration database at the real schema head."""
     try:
         url = load_database_settings().sqlalchemy_url()
@@ -36,6 +36,27 @@ def database_engine() -> Iterator[Engine]:
         yield engine
     finally:
         engine.dispose()
+
+
+@pytest.fixture()
+def database_engine(migrated_engine: Engine) -> Engine:
+    """Empty the data so each proof's ``WriterCase`` bootstraps the one deployment.
+
+    Since D182 a database holds at most one deployment.
+    """
+    with migrated_engine.begin() as connection:
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+                " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+                " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+                " WHERE d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables} CASCADE"))
+    return migrated_engine
 
 
 @pytest.mark.parametrize("kind", ["relation", "observation"])
@@ -65,18 +86,14 @@ def test_correction_keeps_identity_and_enqueues_repair(
     with database_engine.connect() as connection:
         table = "relations" if kind == "relation" else "observations"
         row = connection.execute(
-            text(
-                f"SELECT {kind}_id,valid_from,evidence_count FROM {table} WHERE deployment_id=:dep"
-            ),
-            {"dep": case.dep},
+            text(f"SELECT {kind}_id,valid_from,evidence_count FROM {table}")
         ).one()
         assert row[0] == fact and row[1].day == corrected_day and row[2] == 2
         assert (
             connection.execute(
                 text(
-                    "SELECT count(*) FROM processing_state WHERE deployment_id=:dep AND target_kind='fact_application' AND stage='label_relation'"
-                ),
-                {"dep": case.dep},
+                    "SELECT count(*) FROM processing_state WHERE target_kind='fact_application' AND stage='label_relation'"
+                )
             ).scalar_one()
             == 2
         )
@@ -198,10 +215,7 @@ def test_two_helpers_apply_one_receipt_once(database_engine: Engine) -> None:
             "processing_state",
         ):
             assert (
-                connection.execute(
-                    text(f"SELECT count(*) FROM {table} WHERE deployment_id=:dep"),
-                    {"dep": case.dep},
-                ).scalar_one()
+                connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
                 == 1
             )
 
@@ -236,10 +250,7 @@ def test_split_moves_original_support_without_replaying_old_result(
     assert case.apply(app=later_app) == original_result
     with database_engine.connect() as connection:
         rows = connection.execute(
-            text(
-                "SELECT observation_id,evidence_count FROM observations WHERE deployment_id=:dep"
-            ),
-            {"dep": case.dep},
+            text("SELECT observation_id,evidence_count FROM observations")
         ).all()
         assert len(rows) == 3 and all(row[1] == 1 for row in rows)
         pointer = connection.execute(
@@ -279,14 +290,15 @@ def test_projection_retry_uses_latest_dates(
         ),
         settings=settings,
         profile_refresher=profiles,
+        deployment_id=case.dep,
     )
     with database_engine.connect() as connection:
         row = (
             connection.execute(
-                text("""SELECT processing_id,deployment_id,target_kind::text,
+                text("""SELECT processing_id,target_kind::text,
         target_id,stage::text,component_version,content_hash,lane::text,1 AS attempt,payload
-        FROM processing_state WHERE deployment_id=:dep AND target_id=:id"""),
-                {"dep": case.dep, "id": app},
+        FROM processing_state WHERE target_id=:id"""),
+                {"id": app},
             )
             .mappings()
             .one()
@@ -357,12 +369,7 @@ def test_counts_separate_undated_candidates_from_confirmed_history(
     # World dates are historical; system belief predates this read as well.
     # Avoid depending on subsecond host/VM clock synchronization.
     with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                "UPDATE relations SET ingested_at='2023-01-01Z' WHERE deployment_id=:dep"
-            ),
-            {"dep": case.dep},
-        )
+        connection.execute(text("UPDATE relations SET ingested_at='2023-01-01Z'"))
     query = QueryEngine(
         engine=database_engine,
         search_index=PostgresP1Index(engine=database_engine, embedding_model="test"),
@@ -382,24 +389,17 @@ def test_counts_separate_undated_candidates_from_confirmed_history(
     ):
         for form in ("count", "group_by_predicate", "group_by_object"):
             result = query.aggregate(
-                deployment_id=case.dep,
-                subject_entity_id=case.subject,
-                form=form,
-                time=mode,
+                subject_entity_id=case.subject, form=form, time=mode
             )
             assert result.aggregate is not None
             assert result.aggregate.total == 1 and result.aggregate.possible_total == 1
             assert (
                 result.truncation is not None and not result.truncation.total_is_exact
             )
-    current = query.aggregate(
-        deployment_id=case.dep, subject_entity_id=case.subject, form="count"
-    )
+    current = query.aggregate(subject_entity_id=case.subject, form="count")
     assert current.aggregate is not None
     assert current.aggregate.total == 0 and current.aggregate.possible_total == 1
-    timeline = query.aggregate(
-        deployment_id=case.dep, subject_entity_id=case.subject, form="timeline"
-    )
+    timeline = query.aggregate(subject_entity_id=case.subject, form="timeline")
     assert timeline.aggregate is not None
     assert {(b.key, b.count, b.possible_count) for b in timeline.aggregate.buckets} == {
         ("2022", 1, 0),
@@ -433,7 +433,7 @@ def test_stale_embedding_does_not_discard_other_paid_vectors(
         with database_engine.connect() as connection:
             values = dict(
                 connection.execute(
-                    text("""SELECT relation_id AS fact_id,deployment_id,
+                    text("""SELECT relation_id AS fact_id,
                 'relation' AS kind,'paid label' AS label,status::text,valid_from,valid_until,
                 valid_precision::text,ingested_at,invalidated_at FROM relations WHERE relation_id=:id"""),
                     {"id": fact},
@@ -479,10 +479,7 @@ def test_stale_embedding_does_not_discard_other_paid_vectors(
         values = {
             row[0]: row[1]
             for row in connection.execute(
-                text(
-                    "SELECT relation_id,embedding IS NOT NULL FROM relations WHERE deployment_id=:dep"
-                ),
-                {"dep": case.dep},
+                text("SELECT relation_id,embedding IS NOT NULL FROM relations")
             )
         }
         assert values == {first: False, second: True}
@@ -554,10 +551,7 @@ def test_empty_candidate_set_is_decided_without_the_model(
     assert len(drained) == 1
     with database_engine.connect() as connection:
         transcript = connection.execute(
-            text(
-                "SELECT method::text,outcome::text FROM observation_adjudications WHERE deployment_id=:dep"
-            ),
-            {"dep": case.dep},
+            text("SELECT method::text,outcome::text FROM observation_adjudications")
         ).all()
     assert [tuple(row) for row in transcript] == [("novelty_gate", "add")]
     # With one candidate now present, the next assertion must be inferred.
@@ -582,45 +576,32 @@ def test_exact_triple_is_nominated_ahead_of_ranked_lookalikes(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                """INSERT INTO relations(relation_id,deployment_id,subject_entity_id,predicate,object_entity_id,normalizer_version)
-                VALUES(:id,:dep,:subject,'related_to',:object,'test')"""
+                """INSERT INTO relations(relation_id,subject_entity_id,predicate,object_entity_id,normalizer_version)
+                VALUES(:id,:subject,'related_to',:object,'test')"""
             ),
-            {
-                "id": exact,
-                "dep": case.dep,
-                "subject": case.subject,
-                "object": case.object,
-            },
+            {"id": exact, "subject": case.subject, "object": case.object},
         )
         for index in range(30):
             decoy = uuid4()
             connection.execute(
                 text(
-                    """INSERT INTO entities(entity_id,deployment_id,canonical_name,normalized_name)
-                    VALUES(:entity,:dep,:name,:name)"""
+                    """INSERT INTO entities(entity_id,canonical_name,normalized_name)
+                    VALUES(:entity,:name,:name)"""
                 ),
                 {
                     "entity": decoy,
-                    "dep": case.dep,
                     "name": f"Riverside Cup Riverside Cup Riverside Cup Nate {index}",
                 },
             )
             connection.execute(
                 text(
-                    """INSERT INTO relations(relation_id,deployment_id,subject_entity_id,predicate,object_entity_id,normalizer_version)
-                    VALUES(:id,:dep,:subject,'related_to',:object,'test')"""
+                    """INSERT INTO relations(relation_id,subject_entity_id,predicate,object_entity_id,normalizer_version)
+                    VALUES(:id,:subject,'related_to',:object,'test')"""
                 ),
-                {
-                    "id": uuid4(),
-                    "dep": case.dep,
-                    "subject": case.subject,
-                    "object": decoy,
-                },
+                {"id": uuid4(), "subject": case.subject, "object": decoy},
             )
     case.stage(day=10, kind="relation")
-    prepared = case.writer.prepare(
-        deployment_id=case.dep, subject_entity_id=case.subject
-    )
+    prepared = case.writer.prepare(subject_entity_id=case.subject)
     assert prepared is not None
     nominated = [fact["fact_id"] for fact in prepared.inputs["facts"]]
     assert str(exact) in nominated

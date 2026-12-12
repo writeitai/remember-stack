@@ -107,7 +107,9 @@ class _CommitMismatchConnection:
             return _Result(scalars=[datetime(2026, 11, 30, 12, 0, 30, tzinfo=UTC)])
         if "INSERT INTO processing_state" in sql:
             self.slot_rows.append(dict(params))
-            return _Result(mappings=[{"processing_id": uuid4()}])
+            return _Result(
+                mappings=[{"processing_id": uuid4(), "deployment_id": _DEPLOYMENT_ID}]
+            )
         if "pg_advisory_xact_lock(hashtextextended(lock_key" in sql:
             self.lock_keys_batches.append(list(cast(list[str], params["keys"])))
             return _Result()
@@ -203,9 +205,7 @@ def test_commit_batch_raises_on_returning_entity_id_mismatch() -> None:
             batch=batch,
             vector_literals=("[0.1]", "[0.2]"),
         )
-    assert conn.lock_keys_batches == [
-        sorted([f"{_DEPLOYMENT_ID}:obs:{_E1}", f"{_DEPLOYMENT_ID}:obs:{_E2}"])
-    ]
+    assert conn.lock_keys_batches == [sorted([f"obs:{_E1}", f"obs:{_E2}"])]
 
 
 def test_commit_batch_skips_already_current_row_with_updated_false() -> None:

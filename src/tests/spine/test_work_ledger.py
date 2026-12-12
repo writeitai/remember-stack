@@ -81,9 +81,21 @@ def database_engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def bootstrapped_deployment(database_engine: Engine) -> None:
-    """Give every proof a fresh deployment (processing rows FK onto it)."""
+    """Give every proof an empty database with its one deployment.
+
+    Since D182 nothing references ``deployments`` to cascade from, so every
+    table is emptied.
+    """
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')"
+                " FROM pg_tables WHERE schemaname = 'public'"
+                " AND tablename NOT IN ('alembic_version',"
+                " 'part_config', 'part_config_sub')"
+            )
+        ).scalar_one()
+        connection.execute(statement=text(f"TRUNCATE TABLE {tables}"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -124,7 +136,6 @@ def _work(
 ) -> EnqueueWork:
     """One enqueueable unit of work with a stable default shape."""
     return EnqueueWork(
-        deployment_id=_DEPLOYMENT_ID,
         target_kind=ProcessingTarget.CHUNK,
         target_id=target_id or uuid4(),
         stage=stage,
@@ -159,9 +170,7 @@ def test_enqueue_is_idempotent_and_promotes_backfill_to_steady(
     )
     assert not demote_attempt.created and not demote_attempt.promoted_to_steady
     claimed = ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
     assert isinstance(claimed, ClaimedWork)
     assert claimed.processing_id == first.processing_id
@@ -179,9 +188,7 @@ def test_lane_pairing_is_enforced_at_enqueue_and_claim(ledger: WorkLedger) -> No
         )
     with pytest.raises(LaneRouteError):
         ledger.claim_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.COMPILE_KNOWLEDGE,
-            lane=ProcessingLane.BACKFILL,
+            stage=PipelineStage.COMPILE_KNOWLEDGE, lane=ProcessingLane.BACKFILL
         )
 
 
@@ -191,9 +198,7 @@ def test_cost_attribution_is_copied_from_the_running_row(
     """A billed call copies stage/lane/attempt from the claimed row, idempotently."""
     ledger.enqueue(work=_work())
     claimed = ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
     assert isinstance(claimed, ClaimedWork)
 
@@ -259,11 +264,7 @@ def test_budget_parking_consumes_no_attempt_and_keeps_no_error(
     assert row["attempts"] == 0
     assert row["last_error"] is None
     assert (
-        ledger.claim_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.EXTRACT_CLAIMS,
-            lane=ProcessingLane.STEADY,
-        )
+        ledger.claim_one(stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY)
         is None
     )  # parked work is not due
 
@@ -272,9 +273,7 @@ def test_running_work_can_never_be_budget_parked(ledger: WorkLedger) -> None:
     """Parking a running attempt would allow a second concurrent claim — refused."""
     ledger.enqueue(work=_work())
     claimed = ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
     assert isinstance(claimed, ClaimedWork)
     with pytest.raises(WorkNotRunningError):
@@ -303,7 +302,6 @@ def test_configured_budget_parks_reports_and_resumes_without_losing_work(
 ) -> None:
     """A fixture ceiling parks before an attempt and the next window resumes normally."""
     budget = CostBudget(
-        deployment_id=_DEPLOYMENT_ID,
         stage=PipelineStage.EXTRACT_CLAIMS,
         lane=ProcessingLane.STEADY,
         window_seconds=86_400,
@@ -318,9 +316,7 @@ def test_configured_budget_parks_reports_and_resumes_without_losing_work(
 
     billed = budgeted.enqueue(work=_work())
     claimed = budgeted.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
     assert isinstance(claimed, ClaimedWork)
     assert claimed.processing_id == billed.processing_id
@@ -349,12 +345,12 @@ def test_configured_budget_parks_reports_and_resumes_without_losing_work(
     registry = HandlerRegistry()
     registry.register(stage=PipelineStage.EXTRACT_CLAIMS, handler=handler)
     queue = RecordingTaskQueue()
-    worker = Worker(ledger=budgeted, registry=registry, queue=queue)
+    worker = Worker(
+        deployment_id=_DEPLOYMENT_ID, ledger=budgeted, registry=registry, queue=queue
+    )
 
     parked_result = worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
     assert parked_result.processing_id == waiting.processing_id
     assert parked_result.outcome is RunResultOutcome.BUDGET_PARKED
@@ -393,9 +389,7 @@ def test_configured_budget_parks_reports_and_resumes_without_losing_work(
         )
 
     resumed = worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
     assert resumed.processing_id == waiting.processing_id
     assert resumed.outcome is RunResultOutcome.SUCCEEDED
@@ -405,7 +399,6 @@ def test_configured_budget_parks_reports_and_resumes_without_losing_work(
 def test_budget_settings_are_unique(monkeypatch: pytest.MonkeyPatch) -> None:
     """The environment declares one unambiguous route ceiling."""
     configured = {
-        "deployment_id": str(_DEPLOYMENT_ID),
         "stage": PipelineStage.EXTRACT_CLAIMS.value,
         "lane": ProcessingLane.STEADY.value,
         "window_seconds": 3600,
@@ -427,7 +420,6 @@ class _ChainingNoOpHandler:
         return HandlerOutcome(
             follow_up=(
                 EnqueueWork(
-                    deployment_id=work.deployment_id,
                     target_kind=work.target_kind,
                     target_id=work.target_id,
                     stage=PipelineStage.EMBED_CHUNK,
@@ -483,13 +475,11 @@ def test_worker_does_not_automatically_retry_unaccounted_paid_response(
     registry.register(
         stage=PipelineStage.EXTRACT_CLAIMS, handler=_UnaccountedPaidResponseHandler()
     )
-    worker = Worker(ledger=ledger, registry=registry)
+    worker = Worker(deployment_id=_DEPLOYMENT_ID, ledger=ledger, registry=registry)
     enqueued = ledger.enqueue(work=_work())
 
     result = worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
 
     assert result.outcome is RunResultOutcome.DEAD_LETTERED
@@ -516,13 +506,11 @@ def test_worker_meters_usage_bearing_provider_failure_before_retry(
     registry.register(
         stage=PipelineStage.EXTRACT_CLAIMS, handler=_BillableFailingHandler()
     )
-    worker = Worker(ledger=ledger, registry=registry)
+    worker = Worker(deployment_id=_DEPLOYMENT_ID, ledger=ledger, registry=registry)
     enqueued = ledger.enqueue(work=_work())
 
     result = worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
 
     assert result.outcome is RunResultOutcome.RETRY_SCHEDULED
@@ -558,23 +546,19 @@ def test_demo_no_op_worker_chain_retry_and_dead_letter(
         stage=PipelineStage.EXTRACT_CLAIMS, handler=_ChainingNoOpHandler()
     )
     registry.register(stage=PipelineStage.EMBED_CHUNK, handler=_AlwaysFailingHandler())
-    worker = Worker(ledger=ledger, registry=registry)
+    worker = Worker(deployment_id=_DEPLOYMENT_ID, ledger=ledger, registry=registry)
 
     target_id = uuid4()
     ledger.enqueue(work=_work(target_id=target_id))
 
     success = worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
     assert success.outcome == "succeeded"
 
     outcomes = [
         worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.EMBED_CHUNK,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.EMBED_CHUNK, lane=ProcessingLane.STEADY
         ).outcome
         for _ in range(4)
     ]
@@ -622,9 +606,7 @@ def test_promotion_clears_backfill_budget_parking(
     assert promoted.promoted_to_steady
 
     claimed = ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
     assert isinstance(claimed, ClaimedWork)
     assert claimed.processing_id == enqueued.processing_id
@@ -635,13 +617,11 @@ def test_unregistered_stage_never_strands_a_claimed_row(
 ) -> None:
     """Codex review 3: handler resolution precedes the claim — no attempt consumed."""
     enqueued = ledger.enqueue(work=_work())
-    worker = Worker(ledger=ledger, registry=HandlerRegistry())
+    worker = Worker(
+        deployment_id=_DEPLOYMENT_ID, ledger=ledger, registry=HandlerRegistry()
+    )
     with pytest.raises(UnknownStageHandlerError):
-        worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.EXTRACT_CLAIMS,
-            lane=ProcessingLane.STEADY,
-        )
+        worker.run_one(stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY)
     with database_engine.connect() as connection:
         row = (
             connection.execute(
@@ -669,13 +649,13 @@ def test_scheduled_retry_is_announced_through_the_queue_port(
     registry.register(
         stage=PipelineStage.EXTRACT_CLAIMS, handler=_AlwaysFailingHandler()
     )
-    worker = Worker(ledger=ledger, registry=registry, queue=recorder)
+    worker = Worker(
+        deployment_id=_DEPLOYMENT_ID, ledger=ledger, registry=registry, queue=recorder
+    )
     enqueued = ledger.enqueue(work=_work())
 
     result = worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
     assert result.outcome is RunResultOutcome.RETRY_SCHEDULED
     (announcement,) = recorder.announcements
@@ -717,13 +697,14 @@ def test_dependency_outage_uses_durable_backoff_and_the_attempt_limit(
     registry = HandlerRegistry()
     registry.register(stage=PipelineStage.EXTRACT_CLAIMS, handler=OutageHandler())
     recorder = RecordingTaskQueue()
-    worker = Worker(ledger=ledger, registry=registry, queue=recorder)
+    worker = Worker(
+        deployment_id=_DEPLOYMENT_ID, ledger=ledger, registry=registry, queue=recorder
+    )
     enqueued = ledger.enqueue(work=_work())
 
     def run_one() -> RunResultOutcome:
         """Deliver the same route and observe the authoritative ledger outcome."""
         return worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
             stage=PipelineStage.EXTRACT_CLAIMS,
             lane=ProcessingLane.STEADY,
             processing_id=enqueued.processing_id,
@@ -771,19 +752,14 @@ def test_a_forget_stops_nothing_but_its_own_document(
             text(
                 """
                 INSERT INTO forgets (
-                    forget_id, deployment_id, doc_id, version_ids, content_hashes
-                ) VALUES (:forget_id, :deployment_id, :doc_id, '{}', '{}')
+                    forget_id, doc_id, version_ids, content_hashes
+                ) VALUES (:forget_id, :doc_id, '{}', '{}')
                 """
             ),
-            {
-                "forget_id": forget_id,
-                "deployment_id": _DEPLOYMENT_ID,
-                "doc_id": forgotten_doc,
-            },
+            {"forget_id": forget_id, "doc_id": forgotten_doc},
         )
     refused = ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT,
             target_id=forgotten_doc,
             stage=PipelineStage.EXTRACT_CLAIMS,
@@ -795,7 +771,6 @@ def test_a_forget_stops_nothing_but_its_own_document(
     ordinary = ledger.enqueue(work=_work())
     sweep = ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.FORGET,
             target_id=forget_id,
             stage=PipelineStage.FORGET,
@@ -806,24 +781,16 @@ def test_a_forget_stops_nothing_but_its_own_document(
     )
 
     claimed = ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EXTRACT_CLAIMS,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY
     )
     assert isinstance(claimed, ClaimedWork)
     assert claimed.processing_id == ordinary.processing_id
     assert (
-        ledger.claim_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.EXTRACT_CLAIMS,
-            lane=ProcessingLane.STEADY,
-        )
+        ledger.claim_one(stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.STEADY)
         is None
     )
     assert refused.created
-    forget_work = ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID, stage=PipelineStage.FORGET, lane=None
-    )
+    forget_work = ledger.claim_one(stage=PipelineStage.FORGET, lane=None)
     assert isinstance(forget_work, ClaimedWork)
     assert forget_work.processing_id == sweep.processing_id
 
@@ -839,17 +806,16 @@ def test_forget_record_is_an_exact_ingest_guard(database_engine: Engine) -> None
             text(
                 """
                 INSERT INTO forgets (
-                    forget_id, deployment_id, doc_id, version_ids,
+                    forget_id, doc_id, version_ids,
                     source_identity_hash, content_hashes, status, completed_at
                 ) VALUES (
-                    :forget_id, :deployment_id, :doc_id, '{}',
+                    :forget_id, :doc_id, '{}',
                     :source_identity_hash, ARRAY[:content_hash], 'complete', now()
                 )
                 """
             ),
             {
                 "forget_id": uuid4(),
-                "deployment_id": _DEPLOYMENT_ID,
                 "doc_id": uuid4(),
                 "source_identity_hash": forgotten_identity_hash,
                 "content_hash": forgotten_content_hash,

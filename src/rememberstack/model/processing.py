@@ -73,7 +73,6 @@ class EnqueueWork(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     target_kind: ProcessingTarget
     target_id: UUID
     stage: PipelineStage
@@ -111,7 +110,6 @@ class BackfillSeedRequest(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     stage: PipelineStage
     component_version: str = Field(min_length=1)
 
@@ -133,7 +131,6 @@ class ClaimedWork(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     processing_id: UUID
-    deployment_id: UUID
     target_kind: ProcessingTarget
     target_id: UUID
     stage: PipelineStage
@@ -158,11 +155,10 @@ class ExpiredLease(BaseModel):
 
 
 class CostBudget(BaseModel):
-    """One explicit spend ceiling for a deployment, stage, lane, and fixed window."""
+    """One explicit spend ceiling for a stage, lane and fixed window of this deployment."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     stage: PipelineStage
     lane: ProcessingLane | None
     window_seconds: int = Field(gt=0)

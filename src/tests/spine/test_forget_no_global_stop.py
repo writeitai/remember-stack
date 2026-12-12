@@ -83,6 +83,7 @@ from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from rememberstack.workers.corpus_publication import CorpusPublisher
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("75900000-0000-0000-0000-000000000001")
@@ -167,9 +168,7 @@ def engine(database_url: str) -> Iterator[Engine]:
     """A fresh deployment with published P1 channels."""
     engine = create_engine(database_url)
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
-        for table in ("chunks", "chunk_claims", "claims", "claim_extraction_decisions"):
-            connection.execute(text(f"TRUNCATE TABLE {table} CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -182,9 +181,9 @@ def engine(database_url: str) -> Iterator[Engine]:
             knowledge_repo_uri="mem://knowledge.git",
         )
     )
-    PostgresP1Index(engine=engine, embedding_model=_EMBEDDING_MODEL).configure_channels(
-        deployment_id=_DEPLOYMENT_ID
-    )
+    PostgresP1Index(
+        engine=engine, embedding_model=_EMBEDDING_MODEL
+    ).configure_channels()
     try:
         yield engine
     finally:
@@ -238,6 +237,7 @@ class _Rig:
                     router=ConversionRouter(
                         routes={"text/markdown": MarkdownPassthroughConverter()}
                     ),
+                    deployment_id=_DEPLOYMENT_ID,
                 ),
             ),
             (
@@ -266,7 +266,9 @@ class _Rig:
             (PipelineStage.GROUND_CLAIMS, extract),
         ):
             registry.register(stage=stage, handler=handler)
-        self.worker = Worker(ledger=ledger, registry=registry)
+        self.worker = Worker(
+            ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+        )
 
         self.repository = _k_repository(root=root)
         self.control = KnowledgeControlPlane(engine=engine)
@@ -275,7 +277,10 @@ class _Rig:
             repository=self.repository, author_name="R", author_email="r@example.test"
         )
         self.redactions = ForgetKnowledgeEraser(
-            catalog=self.catalog, control_plane=self.control, repository=git
+            catalog=self.catalog,
+            control_plane=self.control,
+            repository=git,
+            deployment_id=_DEPLOYMENT_ID,
         )
         self.forget = SelfHostForget.from_stores(
             engine=engine,
@@ -290,13 +295,17 @@ class _Rig:
                 raw_store=raw,
                 artifact_store=artifacts,
                 corpus_store=corpus,
+                deployment_id=_DEPLOYMENT_ID,
             ),
             k_git=git,
             quiet_period_s=0,
+            deployment_id=_DEPLOYMENT_ID,
         )
         forget_registry = HandlerRegistry()
         self.forget.register(registry=forget_registry)
-        self.forget_worker = Worker(ledger=ledger, registry=forget_registry)
+        self.forget_worker = Worker(
+            ledger=ledger, registry=forget_registry, deployment_id=_DEPLOYMENT_ID
+        )
         role = query_role_name(make_url(database_url).database or "")
         prefix, _, tail = _psycopg_url(database_url).partition("://")
         host = tail.partition("@")[2]
@@ -310,10 +319,10 @@ class _Rig:
         with engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO scopes (scope_id, deployment_id, slug, name, git_path)"
-                    " VALUES (:s, :d, 'work', 'Work', 'work')"
+                    "INSERT INTO scopes (scope_id, slug, name, git_path)"
+                    " VALUES (:s, 'work', 'Work', 'work')"
                 ),
-                {"s": self.scope_id, "d": _DEPLOYMENT_ID},
+                {"s": self.scope_id},
             )
 
     def ingest(self, *, name: str) -> UUID:
@@ -331,14 +340,12 @@ class _Rig:
         """Run one unit of each stage on the steady lane; each must succeed."""
         for stage in stages:
             outcome = self.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
+                stage=stage, lane=ProcessingLane.STEADY
             ).outcome
             assert outcome is RunResultOutcome.SUCCEEDED, stage
 
     def status(self, *, forget_id: UUID) -> ForgetStatus:
-        return self.catalog.record(
-            deployment_id=_DEPLOYMENT_ID, forget_id=forget_id
-        ).status
+        return self.catalog.record(forget_id=forget_id).status
 
 
 def _k_repository(*, root: Path) -> Path:
@@ -370,7 +377,6 @@ class _Compiler:
         return KnowledgePageCompileOutput(
             compilation=KnowledgeCompilationWrite(
                 compilation_id=uuid4(),
-                deployment_id=artifact.deployment_id,
                 artifact_id=artifact.artifact_id,
                 inputs_hash=knowledge_content_hash(
                     markdown=f"inputs:{artifact.artifact_id}"
@@ -394,7 +400,7 @@ def _seed_target(*, rig: _Rig) -> UUID:
     """
     doc_id = rig.ingest(name="Forgotten target")
     rig.run(*_INGEST, *_EXTRACT)
-    params = {"d": _DEPLOYMENT_ID, "doc": doc_id, "n": _CLONES}
+    params = {"doc": doc_id, "n": _CLONES}
     with rig.engine.begin() as connection:
         connection.execute(
             text(
@@ -403,7 +409,7 @@ def _seed_target(*, rig: _Rig) -> UUID:
                 "'chunk_id', md5('chunk' || c.chunk_id || g)::uuid,"
                 " 'ordinal', c.ordinal + g))).*"
                 " FROM chunks c CROSS JOIN generate_series(1, :n) g"
-                " WHERE c.deployment_id = :d AND c.doc_id = :doc"
+                " WHERE c.doc_id = :doc"
             ),
             params,
         )
@@ -412,9 +418,9 @@ def _seed_target(*, rig: _Rig) -> UUID:
                 "INSERT INTO chunk_search SELECT (jsonb_populate_record("
                 "NULL::chunk_search, to_jsonb(s) || jsonb_build_object("
                 "'chunk_id', md5('chunk' || s.chunk_id || g)::uuid))).*"
-                " FROM chunk_search s JOIN chunks c USING (deployment_id, chunk_id)"
+                " FROM chunk_search s JOIN chunks c USING (chunk_id)"
                 " CROSS JOIN generate_series(1, :n) g"
-                " WHERE c.deployment_id = :d AND c.doc_id = :doc"
+                " WHERE c.doc_id = :doc"
             ),
             params,
         )
@@ -425,7 +431,7 @@ def _seed_target(*, rig: _Rig) -> UUID:
                 "'claim_id', md5('claim' || c.claim_id || g)::uuid,"
                 " 'chunk_id', md5('chunk' || c.chunk_id || g)::uuid))).*"
                 " FROM claims c CROSS JOIN generate_series(1, :n) g"
-                " WHERE c.deployment_id = :d AND c.doc_id = :doc"
+                " WHERE c.doc_id = :doc"
             ),
             params,
         )
@@ -435,9 +441,9 @@ def _seed_target(*, rig: _Rig) -> UUID:
                 "NULL::chunk_claims, to_jsonb(l) || jsonb_build_object("
                 "'chunk_id', md5('chunk' || l.chunk_id || g)::uuid,"
                 " 'claim_id', md5('claim' || l.claim_id || g)::uuid))).*"
-                " FROM chunk_claims l JOIN claims c USING (deployment_id, claim_id)"
+                " FROM chunk_claims l JOIN claims c USING (claim_id)"
                 " CROSS JOIN generate_series(1, :n) g"
-                " WHERE c.deployment_id = :d AND c.doc_id = :doc"
+                " WHERE c.doc_id = :doc"
             ),
             params,
         )
@@ -454,7 +460,7 @@ def _counts(*, engine: Engine, doc_id: UUID) -> tuple[int, int, int]:
             connection.execute(
                 text(
                     "SELECT count(*) FROM chunk_search s JOIN chunks c"
-                    " USING (deployment_id, chunk_id) WHERE c.doc_id = :doc"
+                    " USING (chunk_id) WHERE c.doc_id = :doc"
                 ),
                 {"doc": doc_id},
             ).scalar_one(),
@@ -507,12 +513,8 @@ def _legs(
             ).scalar_one()
 
     def search() -> None:
-        chunks = rig.index.search_chunks_lexical(
-            deployment_id=str(_DEPLOYMENT_ID), query="Bluefin", k=10
-        )
-        claims = rig.index.search_claims_lexical(
-            deployment_id=str(_DEPLOYMENT_ID), query="Atlas", k=50, current_only=True
-        )
+        chunks = rig.index.search_chunks_lexical(query="Bluefin", k=10)
+        claims = rig.index.search_claims_lexical(query="Atlas", k=50, current_only=True)
         assert set(chunks) == _ids(engine=rig.engine, table="chunks", doc_id=searched)
         assert _ids(engine=rig.engine, table="claims", doc_id=searched) <= set(claims)
         assert not hidden & set(claims)
@@ -531,7 +533,6 @@ def _legs(
         rig.control.create_artifact(
             artifact=KnowledgeArtifactCreate(
                 artifact_id=artifact_id,
-                deployment_id=_DEPLOYMENT_ID,
                 layer=KnowledgeLayer.K1,
                 page_kind=KnowledgePageKind.COMPILED,
                 scope_id=rig.scope_id,
@@ -619,9 +620,7 @@ def test_forget_of_thousands_of_chunks_stops_no_other_work(
 
     def sweep_once() -> None:
         outcomes.append(
-            rig.forget_worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=PipelineStage.FORGET, lane=None
-            ).outcome
+            rig.forget_worker.run_one(stage=PipelineStage.FORGET, lane=None).outcome
         )
 
     sweeper = threading.Thread(target=sweep_once, name="forget-sweep")
@@ -658,5 +657,5 @@ def test_forget_of_thousands_of_chunks_stops_no_other_work(
     record("forget_sweep2_s", time.monotonic() - sweep_started)
     assert outcomes[-1] is RunResultOutcome.SUCCEEDED
     record("forget_hide_to_complete_s", time.monotonic() - started)
-    done = rig.catalog.record(deployment_id=_DEPLOYMENT_ID, forget_id=forget.forget_id)
+    done = rig.catalog.record(forget_id=forget.forget_id)
     assert (done.status, done.last_error) == (ForgetStatus.COMPLETE, None)

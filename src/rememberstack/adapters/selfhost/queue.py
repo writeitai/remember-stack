@@ -106,7 +106,6 @@ class SelfHostWorkerLoop:
         *,
         worker: Worker,
         ledger: WorkLedger,
-        deployment_id: UUID,
         stages: tuple[PipelineStage, ...],
         bucket: TokenBucket,
         database_url: str,
@@ -118,7 +117,6 @@ class SelfHostWorkerLoop:
             raise ValueError("a worker loop needs at least one slot")
         self._worker = worker
         self._ledger = ledger
-        self._deployment_id = deployment_id
         self._routes = tuple(
             (stage, lane)
             for lane in (ProcessingLane.STEADY, ProcessingLane.BACKFILL, None)
@@ -219,13 +217,10 @@ class SelfHostWorkerLoop:
         The probe comes first and costs no token, so idle slots never drain
         the claim budget; each claim attempt takes one.
         """
-        for stage, lane in self._ledger.due_routes(
-            deployment_id=self._deployment_id, routes=self._routes
-        ):
+        for stage, lane in self._ledger.due_routes(routes=self._routes):
             if not self._bucket.try_acquire():
                 return None
             result = self._worker.run_one(
-                deployment_id=self._deployment_id,
                 stage=stage,
                 lane=lane,
                 # A claim succeeded, so more may be due: let one idle slot
@@ -247,4 +242,4 @@ class SelfHostWorkerLoop:
         """Sweep expired claims when a fallback-poll interval has passed."""
         if time.monotonic() - self._reaped_at >= self._fallback_poll_s:
             self._reaped_at = time.monotonic()
-            self._worker.reap_expired_leases(deployment_id=self._deployment_id)
+            self._worker.reap_expired_leases()

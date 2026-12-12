@@ -27,7 +27,6 @@ class SupersessionAdjudicator:
     def adjudicate_new_relation(
         self,
         *,
-        deployment_id: UUID,
         relation_id: UUID,
         meter: CostMeterPort | None = None,
         call_key: str = "supersession",

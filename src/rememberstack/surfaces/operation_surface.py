@@ -65,9 +65,7 @@ class OperationSurface:
 
     def descriptors(self) -> tuple[ToolDescriptor, ...]:
         """Render the complete four-operation catalog."""
-        return operation_descriptors(
-            operations=self._registry.active(deployment_id=self._deployment_id)
-        )
+        return operation_descriptors(operations=self._registry.active())
 
     def run(
         self,
@@ -80,11 +78,10 @@ class OperationSurface:
 
         ``layers`` is the D143 request option narrowing the layers it reads.
         """
-        operation = self._registry.by_name(deployment_id=self._deployment_id, name=name)
+        operation = self._registry.by_name(name=name)
         if operation is None:
             raise UnknownOperationError(name)
         return self._executor.execute(
-            deployment_id=self._deployment_id,
             operation=operation,
             arguments=_coerce_arguments(operation=operation, arguments=arguments),
             layers=layers,
@@ -92,9 +89,7 @@ class OperationSurface:
 
     def adjacent_chunks(self, *, chunk_id: UUID, window: int = 1) -> Envelope:
         """Fetch surrounding chunks through the composed executor."""
-        return self._executor.adjacent_chunks(
-            deployment_id=self._deployment_id, chunk_id=chunk_id, window=window
-        )
+        return self._executor.adjacent_chunks(chunk_id=chunk_id, window=window)
 
 
 FACTS_ONLY_OPERATIONS: frozenset[str] = frozenset({"facts_context", "resolve_entity"})
@@ -104,14 +99,12 @@ FACTS_ONLY_OPERATIONS: frozenset[str] = frozenset({"facts_context", "resolve_ent
 class ProcessingLayersPort(Protocol):
     """The deployment's D143 layer states (``ProcessingLayerCatalog``)."""
 
-    def states(self, *, deployment_id: UUID) -> ProcessingLayerStates:
+    def states(self) -> ProcessingLayerStates:
         """Each switchable layer: enabled, backfilling or disabled."""
         ...
 
 
-def unserved_operation_names(
-    *, layers: ProcessingLayersPort | None, deployment_id: UUID
-) -> frozenset[str]:
+def unserved_operation_names(*, layers: ProcessingLayersPort | None) -> frozenset[str]:
     """Operation tools the deployment does not serve (D143 §7.4).
 
     Without a composed layers port, or with the facts layer served, nothing
@@ -119,7 +112,7 @@ def unserved_operation_names(
     """
     if layers is None:
         return frozenset()
-    if layers.states(deployment_id=deployment_id).facts != "disabled":
+    if layers.states().facts != "disabled":
         return frozenset()
     return FACTS_ONLY_OPERATIONS
 

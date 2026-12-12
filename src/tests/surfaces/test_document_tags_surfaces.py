@@ -83,9 +83,8 @@ class _Tags:
         return found
 
     def list_tags(
-        self, *, deployment_id: UUID, query: str | None = None, name: str | None = None
+        self, *, query: str | None = None, name: str | None = None
     ) -> TagList:
-        assert deployment_id == _DEPLOYMENT_ID
         exact = None if name is None else unicodedata.normalize("NFC", name).lower()
         return TagList(
             tags=tuple(
@@ -105,7 +104,7 @@ class _Tags:
             )
         )
 
-    def create_tag(self, *, deployment_id: UUID, request: TagCreate) -> Tag:
+    def create_tag(self, *, request: TagCreate) -> Tag:
         if any(t.name.lower() == request.name.lower() for t in self.registry.values()):
             raise TagConflictError(name=request.name)
         tag = Tag(
@@ -118,7 +117,7 @@ class _Tags:
         self.registry[tag.tag_id] = tag
         return tag
 
-    def update_tag(self, *, deployment_id: UUID, tag: str, request: TagUpdate) -> Tag:
+    def update_tag(self, *, tag: str, request: TagUpdate) -> Tag:
         (tag_id,) = self.resolve((tag,), status_code=404)
         updated = self.registry[tag_id].model_copy(
             update={
@@ -133,14 +132,14 @@ class _Tags:
         self.registry[tag_id] = updated
         return updated
 
-    def delete_tag(self, *, deployment_id: UUID, tag: str) -> Tag:
+    def delete_tag(self, *, tag: str) -> Tag:
         (tag_id,) = self.resolve((tag,), status_code=404)
         for tags in self.assigned.values():
             tags.discard(tag_id)
         return self.registry.pop(tag_id)
 
     def update_document_tags(
-        self, *, deployment_id: UUID, doc_id: UUID, request: DocumentTagsUpdate
+        self, *, doc_id: UUID, request: DocumentTagsUpdate
     ) -> DocumentTags:
         if doc_id not in self.assigned:
             raise DocumentNotFoundError(f"document {doc_id} does not exist")

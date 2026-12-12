@@ -181,9 +181,11 @@ class OperatorFixture:
 class SavedQueryRegistry:
     """One deployment's saved queries.
 
-    `connection` must already be scoped to the deployment: the connection IS
-    the tenancy boundary here as everywhere else on this surface (§4.2), so
-    nothing in this class takes a deployment from the caller.
+    `connection` must already be connected to the deployment's database: the
+    connection IS the tenancy boundary here as everywhere else on this surface
+    (§4.2), so no statement names a deployment. `deployment_id` is only the
+    identity the open-query facade checks the registry against (D50: one
+    deployment is one trust domain).
 
     The host constructs one registry per authenticated actor. `actor` is the
     bound identity used for authoring, activation, audit, and shipped-example
@@ -329,12 +331,11 @@ class SavedQueryRegistry:
         if identity is None:
             query_id = uuid4()
             self._connection.execute(
-                b"INSERT INTO saved_queries (deployment_id, query_id, namespace,"
+                b"INSERT INTO saved_queries (query_id, namespace,"
                 b" name, description, owner_principal, origin)"
-                b" VALUES (%(deployment)s, %(query)s, %(namespace)s, %(name)s,"
+                b" VALUES (%(query)s, %(namespace)s, %(name)s,"
                 b" %(description)s, %(principal)s, %(origin)s)",
                 {
-                    "deployment": str(self._deployment_id),
                     "query": str(query_id),
                     "namespace": namespace,
                     "name": name,
@@ -349,17 +350,16 @@ class SavedQueryRegistry:
             version = self._next_version(query_id)
 
         self._connection.execute(
-            b"INSERT INTO saved_query_versions (deployment_id, query_id, version,"
+            b"INSERT INTO saved_query_versions (query_id, version,"
             b" sql, query_hash, parameter_schema, declared_result_schema,"
             b" declared_interpretation, query_space_major,"
             b" validated_surface_manifest_hash, default_limits, status, assurance,"
             b" author_principal, validation_report)"
-            b" VALUES (%(deployment)s, %(query)s, %(version)s, %(sql)s, %(hash)s,"
+            b" VALUES (%(query)s, %(version)s, %(sql)s, %(hash)s,"
             b" %(schema)s::jsonb, %(result_schema)s::jsonb, %(interpretation)s,"
             b" %(major)s, %(manifest)s, %(limits)s::jsonb, 'draft', %(assurance)s,"
             b" %(principal)s, '{}'::jsonb)",
             {
-                "deployment": str(self._deployment_id),
                 "query": str(query_id),
                 "version": version,
                 "sql": sql,
@@ -379,12 +379,8 @@ class SavedQueryRegistry:
         # v2 does not hide an active v1.
         self._connection.execute(
             b"UPDATE saved_queries SET latest_version = %(version)s"
-            b" WHERE deployment_id = %(deployment)s AND query_id = %(query)s",
-            {
-                "version": version,
-                "deployment": str(self._deployment_id),
-                "query": str(query_id),
-            },
+            b" WHERE query_id = %(query)s",
+            {"version": version, "query": str(query_id)},
         )
         return SavedQueryVersion(
             query_id=query_id,
@@ -435,13 +431,8 @@ class SavedQueryRegistry:
         row = self._connection.execute(
             b"SELECT sql, query_hash, status"
             b" FROM saved_query_versions"
-            b" WHERE deployment_id = %(deployment)s"
-            b"   AND query_id = %(query)s AND version = %(version)s",
-            {
-                "deployment": str(self._deployment_id),
-                "query": str(query_id),
-                "version": version,
-            },
+            b" WHERE query_id = %(query)s AND version = %(version)s",
+            {"query": str(query_id), "version": version},
         ).fetchone()
         if row is None:
             raise SandboxRejection(
@@ -472,10 +463,7 @@ class SavedQueryRegistry:
         # Do not hold this lock through EXPLAIN/fixtures; only the short
         # quota + write transition is serialized here.
         state = self._connection.execute(
-            b"SELECT surface_manifest_hash FROM saved_query_registry_state"
-            b" WHERE deployment_id = %(deployment)s"
-            b" FOR UPDATE",
-            {"deployment": str(self._deployment_id)},
+            b"SELECT surface_manifest_hash FROM saved_query_registry_state FOR UPDATE"
         ).fetchone()
         if state is None or str(state[0]) != start_hash:
             raise SurfaceMoved(
@@ -484,14 +472,9 @@ class SavedQueryRegistry:
         current = self._connection.execute(
             b"SELECT sql, query_hash, status, author_principal, validation_report"
             b" FROM saved_query_versions"
-            b" WHERE deployment_id = %(deployment)s"
-            b"   AND query_id = %(query)s AND version = %(version)s"
+            b" WHERE query_id = %(query)s AND version = %(version)s"
             b" FOR UPDATE",
-            {
-                "deployment": str(self._deployment_id),
-                "query": str(query_id),
-                "version": version,
-            },
+            {"query": str(query_id), "version": version},
         ).fetchone()
         if current is None:
             raise SandboxRejection(
@@ -523,19 +506,16 @@ class SavedQueryRegistry:
             b"UPDATE saved_query_versions"
             b" SET validation_report = %(report)s::jsonb,"
             b"     validated_surface_manifest_hash = %(manifest)s"
-            b" WHERE deployment_id = %(deployment)s"
-            b"   AND query_id = %(query)s AND version = %(version)s"
+            b" WHERE query_id = %(query)s AND version = %(version)s"
             b"   AND query_hash = %(query_hash)s"
             b"   AND status = 'draft'"
             b"   AND EXISTS ("
             b"     SELECT 1 FROM saved_query_registry_state AS s"
-            b"     WHERE s.deployment_id = saved_query_versions.deployment_id"
-            b"       AND s.surface_manifest_hash = %(manifest)s"
+            b"     WHERE s.surface_manifest_hash = %(manifest)s"
             b"   )",
             {
                 "report": _json(report_json),
                 "manifest": start_hash,
-                "deployment": str(self._deployment_id),
                 "query": str(query_id),
                 "version": version,
                 "query_hash": query_hash,
@@ -578,13 +558,8 @@ class SavedQueryRegistry:
             b"SELECT status, validated_surface_manifest_hash, validation_report,"
             b"       author_principal, query_hash, assurance"
             b" FROM saved_query_versions"
-            b" WHERE deployment_id = %(deployment)s"
-            b"   AND query_id = %(query)s AND version = %(version)s",
-            {
-                "deployment": str(self._deployment_id),
-                "query": str(query_id),
-                "version": version,
-            },
+            b" WHERE query_id = %(query)s AND version = %(version)s",
+            {"query": str(query_id), "version": version},
         ).fetchone()
         if row is None:
             raise SandboxRejection(
@@ -633,13 +608,11 @@ class SavedQueryRegistry:
             b"     approver_principal = %(approver)s,"
             b"     assurance = %(assurance)s::saved_query_assurance,"
             b"     superseded_at = NULL"
-            b" WHERE deployment_id = %(deployment)s"
-            b"   AND query_id = %(query)s AND version = %(version)s"
+            b" WHERE query_id = %(query)s AND version = %(version)s"
             b"   AND status = ANY(%(allowed)s)",
             {
                 "approver": approver,
                 "assurance": new_assurance,
-                "deployment": str(self._deployment_id),
                 "query": str(query_id),
                 "version": version,
                 "allowed": list(_ACTIVATABLE_STATUSES),
@@ -658,15 +631,10 @@ class SavedQueryRegistry:
         self._connection.execute(
             b"UPDATE saved_query_versions"
             b" SET status = 'deprecated', superseded_at = now()"
-            b" WHERE deployment_id = %(deployment)s"
-            b"   AND query_id = %(query)s"
+            b" WHERE query_id = %(query)s"
             b"   AND status = 'active'"
             b"   AND version <> %(version)s",
-            {
-                "deployment": str(self._deployment_id),
-                "query": str(query_id),
-                "version": version,
-            },
+            {"query": str(query_id), "version": version},
         )
         self._audit(
             action="activate",
@@ -695,13 +663,8 @@ class SavedQueryRegistry:
         """
         identity = self._connection.execute(
             b"SELECT query_id, disabled_at, latest_version FROM saved_queries"
-            b" WHERE deployment_id = %(deployment)s"
-            b"   AND namespace = %(namespace)s AND name = %(name)s",
-            {
-                "deployment": str(self._deployment_id),
-                "namespace": namespace,
-                "name": name,
-            },
+            b" WHERE namespace = %(namespace)s AND name = %(name)s",
+            {"namespace": namespace, "name": name},
         ).fetchone()
         if identity is None:
             raise SandboxRejection(
@@ -724,12 +687,11 @@ class SavedQueryRegistry:
             b"SELECT v.version, v.sql, v.query_hash, v.parameter_schema, v.status,"
             b" v.validated_surface_manifest_hash, v.assurance, v.default_limits"
             b" FROM saved_query_versions AS v"
-            b" WHERE v.deployment_id = %(deployment)s"
-            b"   AND v.query_id = %(query)s"
+            b" WHERE v.query_id = %(query)s"
             b"   AND v.status = 'active'"
             b" ORDER BY v.version DESC"
             b" LIMIT 1",
-            {"deployment": str(self._deployment_id), "query": str(query_id)},
+            {"query": str(query_id)},
         ).fetchone()
         if active is not None:
             current_hash = self._require_authoritative_manifest()
@@ -760,13 +722,8 @@ class SavedQueryRegistry:
         latest = self._connection.execute(
             b"SELECT v.status, v.validated_surface_manifest_hash"
             b" FROM saved_query_versions AS v"
-            b" WHERE v.deployment_id = %(deployment)s"
-            b"   AND v.query_id = %(query)s AND v.version = %(version)s",
-            {
-                "deployment": str(self._deployment_id),
-                "query": str(query_id),
-                "version": latest_version,
-            },
+            b" WHERE v.query_id = %(query)s AND v.version = %(version)s",
+            {"query": str(query_id), "version": latest_version},
         ).fetchone()
         status = latest[0] if latest else "draft"
         if status == "pending_revalidation":
@@ -790,14 +747,9 @@ class SavedQueryRegistry:
             b"SELECT v.version, v.sql, v.query_hash, v.parameter_schema, v.status,"
             b" v.validated_surface_manifest_hash, v.assurance, v.default_limits"
             b" FROM saved_query_versions AS v"
-            b" WHERE v.deployment_id = %(deployment)s"
-            b"   AND v.query_id = %(query)s"
+            b" WHERE v.query_id = %(query)s"
             b"   AND v.version = %(version)s",
-            {
-                "deployment": str(self._deployment_id),
-                "query": str(query_id),
-                "version": version,
-            },
+            {"query": str(query_id), "version": version},
         ).fetchone()
         if row is None:
             raise SandboxRejection(
@@ -857,13 +809,8 @@ class SavedQueryRegistry:
         default. Passing `status` (including `draft`) is an explicit request
         for that state, not the default listing.
         """
-        clauses = [
-            b"q.deployment_id = %(deployment)s",
-            b"q.disabled_at IS NULL",
-            b"v.deployment_id = q.deployment_id",
-            b"v.query_id = q.query_id",
-        ]
-        params: dict[str, object] = {"deployment": str(self._deployment_id)}
+        clauses = [b"q.disabled_at IS NULL", b"v.query_id = q.query_id"]
+        params: dict[str, object] = {}
         if namespace is not None:
             clauses.append(b"q.namespace = %(namespace)s")
             params["namespace"] = namespace
@@ -878,8 +825,7 @@ class SavedQueryRegistry:
                 clauses.append(
                     b"v.version = ("
                     b" SELECT max(v2.version) FROM saved_query_versions AS v2"
-                    b" WHERE v2.deployment_id = v.deployment_id"
-                    b"   AND v2.query_id = v.query_id"
+                    b" WHERE v2.query_id = v.query_id"
                     b"   AND v2.status = 'draft')"
                 )
         where = b" AND ".join(clauses)
@@ -889,7 +835,6 @@ class SavedQueryRegistry:
             b" v.validated_surface_manifest_hash"
             b" FROM saved_queries AS q"
             b" JOIN saved_query_versions AS v ON v.query_id = q.query_id"
-            b"  AND v.deployment_id = q.deployment_id"
             b" WHERE " + where + b" ORDER BY q.namespace, q.name, v.version",
             params,
         ).fetchall()
@@ -928,16 +873,11 @@ class SavedQueryRegistry:
                 b" v.author_principal, v.approver_principal"
                 b" FROM saved_queries AS q"
                 b" JOIN saved_query_versions AS v"
-                b"   ON v.query_id = q.query_id AND v.deployment_id = q.deployment_id"
-                b" WHERE q.deployment_id = %(deployment)s"
-                b"   AND q.namespace = %(namespace)s AND q.name = %(name)s"
+                b"   ON v.query_id = q.query_id"
+                b" WHERE q.namespace = %(namespace)s AND q.name = %(name)s"
                 b" ORDER BY (v.status = 'active') DESC, v.version DESC"
                 b" LIMIT 1",
-                {
-                    "deployment": str(self._deployment_id),
-                    "namespace": namespace,
-                    "name": name,
-                },
+                {"namespace": namespace, "name": name},
             ).fetchone()
         else:
             row = self._connection.execute(
@@ -949,16 +889,10 @@ class SavedQueryRegistry:
                 b" v.author_principal, v.approver_principal"
                 b" FROM saved_queries AS q"
                 b" JOIN saved_query_versions AS v"
-                b"   ON v.query_id = q.query_id AND v.deployment_id = q.deployment_id"
-                b" WHERE q.deployment_id = %(deployment)s"
-                b"   AND q.namespace = %(namespace)s AND q.name = %(name)s"
+                b"   ON v.query_id = q.query_id"
+                b" WHERE q.namespace = %(namespace)s AND q.name = %(name)s"
                 b"   AND v.version = %(version)s",
-                {
-                    "deployment": str(self._deployment_id),
-                    "namespace": namespace,
-                    "name": name,
-                    "version": version,
-                },
+                {"namespace": namespace, "name": name, "version": version},
             ).fetchone()
         if row is None:
             raise SandboxRejection(
@@ -998,15 +932,14 @@ class SavedQueryRegistry:
         """Take an identity out of service at admission time (§5)."""
         self._reject_customer_mutation_of_shipped(query_id=query_id, action="disable")
         self._connection.execute(
-            b"UPDATE saved_queries SET disabled_at = now()"
-            b" WHERE deployment_id = %(deployment)s AND query_id = %(query)s",
-            {"deployment": str(self._deployment_id), "query": str(query_id)},
+            b"UPDATE saved_queries SET disabled_at = now() WHERE query_id = %(query)s",
+            {"query": str(query_id)},
         )
         self._connection.execute(
             b"UPDATE saved_query_versions SET status = 'disabled'"
-            b" WHERE deployment_id = %(deployment)s AND query_id = %(query)s"
+            b" WHERE query_id = %(query)s"
             b"   AND status = 'active'",
-            {"deployment": str(self._deployment_id), "query": str(query_id)},
+            {"query": str(query_id)},
         )
         self._audit(
             action="disable",
@@ -1031,8 +964,8 @@ class SavedQueryRegistry:
         versions = self._connection.execute(
             b"SELECT version, query_hash, validated_surface_manifest_hash"
             b" FROM saved_query_versions"
-            b" WHERE deployment_id = %(deployment)s AND query_id = %(query)s",
-            {"deployment": str(self._deployment_id), "query": str(query_id)},
+            b" WHERE query_id = %(query)s",
+            {"query": str(query_id)},
         ).fetchall()
         for version, query_hash, manifest_hash in versions:
             self._audit(
@@ -1055,9 +988,8 @@ class SavedQueryRegistry:
                 new_hash=None,
             )
         self._connection.execute(
-            b"DELETE FROM saved_queries"
-            b" WHERE deployment_id = %(deployment)s AND query_id = %(query)s",
-            {"deployment": str(self._deployment_id), "query": str(query_id)},
+            b"DELETE FROM saved_queries WHERE query_id = %(query)s",
+            {"query": str(query_id)},
         )
 
     def install_shipped_examples(self) -> int:
@@ -1094,8 +1026,8 @@ class SavedQueryRegistry:
             if identity is not None:
                 meta = self._connection.execute(
                     b"SELECT origin, disabled_at FROM saved_queries"
-                    b" WHERE deployment_id = %(deployment)s AND query_id = %(query)s",
-                    {"deployment": str(self._deployment_id), "query": str(identity)},
+                    b" WHERE query_id = %(query)s",
+                    {"query": str(identity)},
                 ).fetchone()
                 if meta is None:
                     raise SandboxRejection(
@@ -1124,29 +1056,23 @@ class SavedQueryRegistry:
                     )
                 same = self._connection.execute(
                     b"SELECT 1 FROM saved_query_versions"
-                    b" WHERE deployment_id = %(deployment)s"
-                    b"   AND query_id = %(query)s"
+                    b" WHERE query_id = %(query)s"
                     b"   AND query_hash = %(hash)s"
                     b"   AND status = 'active'"
                     b"   AND assurance = 'shipped_example'"
                     b" LIMIT 1",
-                    {
-                        "deployment": str(self._deployment_id),
-                        "query": str(identity),
-                        "hash": validated.query_hash,
-                    },
+                    {"query": str(identity), "hash": validated.query_hash},
                 ).fetchone()
                 if same is not None:
                     continue
             if identity is None:
                 query_id = uuid4()
                 self._connection.execute(
-                    b"INSERT INTO saved_queries (deployment_id, query_id, namespace,"
+                    b"INSERT INTO saved_queries (query_id, namespace,"
                     b" name, description, owner_principal, origin)"
-                    b" VALUES (%(deployment)s, %(query)s, %(namespace)s, %(name)s,"
+                    b" VALUES (%(query)s, %(namespace)s, %(name)s,"
                     b" %(description)s, %(principal)s, 'shipped_example')",
                     {
-                        "deployment": str(self._deployment_id),
                         "query": str(query_id),
                         "namespace": EXAMPLES_NAMESPACE,
                         "name": name,
@@ -1166,17 +1092,16 @@ class SavedQueryRegistry:
                 "passed": True,
             }
             self._connection.execute(
-                b"INSERT INTO saved_query_versions (deployment_id, query_id, version,"
+                b"INSERT INTO saved_query_versions (query_id, version,"
                 b" sql, query_hash, parameter_schema, declared_result_schema,"
                 b" declared_interpretation, query_space_major,"
                 b" validated_surface_manifest_hash, default_limits, status, assurance,"
                 b" author_principal, approver_principal, validation_report)"
-                b" VALUES (%(deployment)s, %(query)s, %(version)s, %(sql)s, %(hash)s,"
+                b" VALUES (%(query)s, %(version)s, %(sql)s, %(hash)s,"
                 b" '{}'::jsonb, '{}'::jsonb, %(interpretation)s, 'memory_v1',"
                 b" %(manifest)s, '{}'::jsonb, 'active', 'shipped_example',"
                 b" %(author)s, %(approver)s, %(report)s::jsonb)",
                 {
-                    "deployment": str(self._deployment_id),
                     "query": str(query_id),
                     "version": version,
                     "sql": sql,
@@ -1194,24 +1119,15 @@ class SavedQueryRegistry:
             self._connection.execute(
                 b"UPDATE saved_query_versions"
                 b" SET status = 'deprecated', superseded_at = now()"
-                b" WHERE deployment_id = %(deployment)s"
-                b"   AND query_id = %(query)s"
+                b" WHERE query_id = %(query)s"
                 b"   AND status IN ('active', 'pending_revalidation')"
                 b"   AND version <> %(version)s",
-                {
-                    "deployment": str(self._deployment_id),
-                    "query": str(query_id),
-                    "version": version,
-                },
+                {"query": str(query_id), "version": version},
             )
             self._connection.execute(
                 b"UPDATE saved_queries SET latest_version = %(version)s"
-                b" WHERE deployment_id = %(deployment)s AND query_id = %(query)s",
-                {
-                    "version": version,
-                    "deployment": str(self._deployment_id),
-                    "query": str(query_id),
-                },
+                b" WHERE query_id = %(query)s",
+                {"version": version, "query": str(query_id)},
             )
             self._audit(
                 action="activate",
@@ -1248,7 +1164,6 @@ class SavedQueryRegistry:
         """
         return _revalidate_version(
             connection=self._connection,
-            deployment_id=self._deployment_id,
             query_id=query_id,
             version=version,
             started_against=started_against,
@@ -1266,9 +1181,8 @@ class SavedQueryRegistry:
     ) -> None:
         """Refuse customer mutation of platform-owned shipped example identities."""
         row = self._connection.execute(
-            b"SELECT namespace, origin FROM saved_queries"
-            b" WHERE deployment_id = %(deployment)s AND query_id = %(query)s",
-            {"deployment": str(self._deployment_id), "query": str(query_id)},
+            b"SELECT namespace, origin FROM saved_queries WHERE query_id = %(query)s",
+            {"query": str(query_id)},
         ).fetchone()
         if row is None:
             return
@@ -1336,25 +1250,17 @@ class SavedQueryRegistry:
         """
         lock = b" FOR UPDATE" if for_update else b""
         row = self._connection.execute(
-            b"SELECT surface_manifest_hash FROM saved_query_registry_state"
-            b" WHERE deployment_id = %(deployment)s" + lock,
-            {"deployment": str(self._deployment_id)},
+            b"SELECT surface_manifest_hash FROM saved_query_registry_state" + lock
         ).fetchone()
         if row is None:
             self._connection.execute(
-                b"INSERT INTO saved_query_registry_state"
-                b" (deployment_id, surface_manifest_hash)"
-                b" VALUES (%(deployment)s, %(manifest)s)"
-                b" ON CONFLICT (deployment_id) DO NOTHING",
-                {
-                    "deployment": str(self._deployment_id),
-                    "manifest": self._manifest_hash,
-                },
+                b"INSERT INTO saved_query_registry_state (surface_manifest_hash)"
+                b" VALUES (%(manifest)s)"
+                b" ON CONFLICT (singleton) DO NOTHING",
+                {"manifest": self._manifest_hash},
             )
             row = self._connection.execute(
-                b"SELECT surface_manifest_hash FROM saved_query_registry_state"
-                b" WHERE deployment_id = %(deployment)s" + lock,
-                {"deployment": str(self._deployment_id)},
+                b"SELECT surface_manifest_hash FROM saved_query_registry_state" + lock
             ).fetchone()
         if row is None:
             raise SandboxRejection(
@@ -1386,12 +1292,11 @@ class SavedQueryRegistry:
         """Persist non-content governance evidence for a transition."""
         self._connection.execute(
             b"INSERT INTO saved_query_audit"
-            b" (deployment_id, query_id, version, query_hash, actor, action,"
+            b" (query_id, version, query_hash, actor, action,"
             b"  old_hash, new_hash)"
-            b" VALUES (%(deployment)s, %(query)s, %(version)s, %(query_hash)s,"
+            b" VALUES (%(query)s, %(version)s, %(query_hash)s,"
             b" %(actor)s, %(action)s, %(old_hash)s, %(new_hash)s)",
             {
-                "deployment": str(self._deployment_id),
                 "query": str(query_id) if query_id is not None else None,
                 "version": version,
                 "query_hash": query_hash,
@@ -1405,21 +1310,17 @@ class SavedQueryRegistry:
     def _identity(self, *, namespace: str, name: str) -> UUID | None:
         row = self._connection.execute(
             b"SELECT query_id FROM saved_queries"
-            b" WHERE deployment_id = %(deployment)s AND namespace = %(namespace)s"
+            b" WHERE namespace = %(namespace)s"
             b"   AND name = %(name)s",
-            {
-                "deployment": str(self._deployment_id),
-                "namespace": namespace,
-                "name": name,
-            },
+            {"namespace": namespace, "name": name},
         ).fetchone()
         return row[0] if row else None
 
     def _next_version(self, query_id: UUID) -> int:
         row = self._connection.execute(
             b"SELECT coalesce(max(version), 0) + 1 FROM saved_query_versions"
-            b" WHERE deployment_id = %(deployment)s AND query_id = %(query)s",
-            {"deployment": str(self._deployment_id), "query": str(query_id)},
+            b" WHERE query_id = %(query)s",
+            {"query": str(query_id)},
         ).fetchone()
         version = int(row[0]) if row else 1
         if version > VERSIONS_PER_IDENTITY_MAX:
@@ -1442,17 +1343,15 @@ class SavedQueryRegistry:
         """Every §5 registry bound, refused by name when it is reached."""
         counts = self._connection.execute(
             b"SELECT"
+            b" (SELECT count(*) FROM saved_queries),"
             b" (SELECT count(*) FROM saved_queries"
-            b"   WHERE deployment_id = %(deployment)s),"
-            b" (SELECT count(*) FROM saved_queries"
-            b"   WHERE deployment_id = %(deployment)s"
-            b"     AND owner_principal = %(principal)s"
+            b"   WHERE owner_principal = %(principal)s"
             b"     AND created_at > now() - interval '1 hour'),"
             b" (SELECT count(DISTINCT v.query_id) FROM saved_query_versions AS v"
-            b"   WHERE v.deployment_id = %(deployment)s AND v.status = 'draft'"
+            b"   WHERE v.status = 'draft'"
             b"     AND v.author_principal = %(principal)s),"
             b" (SELECT count(*) FROM saved_query_versions AS v"
-            b"   WHERE v.deployment_id = %(deployment)s AND v.status = 'draft'"
+            b"   WHERE v.status = 'draft'"
             b"     AND v.author_principal = %(principal)s),"
             b" (SELECT coalesce(sum("
             b"     octet_length(v.sql)"
@@ -1463,21 +1362,19 @@ class SavedQueryRegistry:
             b"     + octet_length(coalesce(v.declared_interpretation, ''))"
             b"   ), 0)"
             b"   FROM saved_query_versions AS v"
-            b"   WHERE v.deployment_id = %(deployment)s AND v.status = 'draft'"
+            b"   WHERE v.status = 'draft'"
             b"     AND v.author_principal = %(principal)s),"
             # Description is identity-level (saved_queries once). Count each
             # draft identity once — never once per draft version.
             b" (SELECT coalesce(sum(octet_length(coalesce(q.description, ''))), 0)"
             b"   FROM saved_queries AS q"
-            b"   WHERE q.deployment_id = %(deployment)s"
-            b"     AND EXISTS ("
+            b"   WHERE EXISTS ("
             b"       SELECT 1 FROM saved_query_versions AS v"
-            b"       WHERE v.deployment_id = q.deployment_id"
-            b"         AND v.query_id = q.query_id"
+            b"       WHERE v.query_id = q.query_id"
             b"         AND v.status = 'draft'"
             b"         AND v.author_principal = %(principal)s"
             b"     ))",
-            {"deployment": str(self._deployment_id), "principal": principal},
+            {"principal": principal},
         ).fetchone()
         assert counts is not None
         (
@@ -1494,16 +1391,11 @@ class SavedQueryRegistry:
             existing_draft_identity = (
                 self._connection.execute(
                     b"SELECT 1 FROM saved_query_versions"
-                    b" WHERE deployment_id = %(deployment)s"
-                    b"   AND query_id = %(query)s"
+                    b" WHERE query_id = %(query)s"
                     b"   AND status = 'draft'"
                     b"   AND author_principal = %(principal)s"
                     b" LIMIT 1",
-                    {
-                        "deployment": str(self._deployment_id),
-                        "query": str(identity),
-                        "principal": principal,
-                    },
+                    {"query": str(identity), "principal": principal},
                 ).fetchone()
                 is not None
             )
@@ -1540,9 +1432,8 @@ class SavedQueryRegistry:
             stored_desc = self._connection.execute(
                 b"SELECT octet_length(coalesce(description, ''))"
                 b" FROM saved_queries"
-                b" WHERE deployment_id = %(deployment)s"
-                b"   AND query_id = %(query)s",
-                {"deployment": str(self._deployment_id), "query": str(identity)},
+                b" WHERE query_id = %(query)s",
+                {"query": str(identity)},
             ).fetchone()
             if stored_desc is not None:
                 pending += int(stored_desc[0])
@@ -1565,7 +1456,7 @@ class SavedQueryRegistry:
         The draft-byte sum already includes the current report; the pending
         write replaces it, so only the delta is added. Description is counted
         once per draft identity (not once per version). Must be called while
-        holding the per-deployment registry-state lock (same authority as draft).
+        holding the registry-state lock (same authority as draft).
         """
         counts = self._connection.execute(
             b"SELECT"
@@ -1578,19 +1469,17 @@ class SavedQueryRegistry:
             b"     + octet_length(coalesce(v.declared_interpretation, ''))"
             b"   ), 0)"
             b"   FROM saved_query_versions AS v"
-            b"   WHERE v.deployment_id = %(deployment)s AND v.status = 'draft'"
+            b"   WHERE v.status = 'draft'"
             b"     AND v.author_principal = %(principal)s),"
             b" (SELECT coalesce(sum(octet_length(coalesce(q.description, ''))), 0)"
             b"   FROM saved_queries AS q"
-            b"   WHERE q.deployment_id = %(deployment)s"
-            b"     AND EXISTS ("
+            b"   WHERE EXISTS ("
             b"       SELECT 1 FROM saved_query_versions AS v"
-            b"       WHERE v.deployment_id = q.deployment_id"
-            b"         AND v.query_id = q.query_id"
+            b"       WHERE v.query_id = q.query_id"
             b"         AND v.status = 'draft'"
             b"         AND v.author_principal = %(principal)s"
             b"     ))",
-            {"deployment": str(self._deployment_id), "principal": principal},
+            {"principal": principal},
         ).fetchone()
         assert counts is not None
         already = int(counts[0]) + int(counts[1])
@@ -1618,7 +1507,6 @@ class SurfaceMoved(Exception):
 def _revalidate_version(
     *,
     connection: psycopg.Connection,
-    deployment_id: UUID,
     query_id: UUID,
     version: int,
     started_against: str,
@@ -1642,8 +1530,6 @@ def _revalidate_version(
     # Capture-at-start: no FOR UPDATE — publication must remain unblocked.
     state = connection.execute(
         b"SELECT surface_manifest_hash FROM saved_query_registry_state"
-        b" WHERE deployment_id = %(deployment)s",
-        {"deployment": str(deployment_id)},
     ).fetchone()
     current_hash = state[0] if state is not None else None
     if current_hash is None or current_hash != started_against:
@@ -1654,9 +1540,8 @@ def _revalidate_version(
     row = connection.execute(
         b"SELECT status, query_hash, validated_surface_manifest_hash, sql"
         b" FROM saved_query_versions"
-        b" WHERE deployment_id = %(deployment)s"
-        b"   AND query_id = %(query)s AND version = %(version)s",
-        {"deployment": str(deployment_id), "query": str(query_id), "version": version},
+        b" WHERE query_id = %(query)s AND version = %(version)s",
+        {"query": str(query_id), "version": version},
     ).fetchone()
     if row is None:
         raise SandboxRejection(
@@ -1668,9 +1553,8 @@ def _revalidate_version(
 
     query_hash, old_manifest, sql = row[1], row[2], row[3]
     identity = connection.execute(
-        b"SELECT namespace, origin FROM saved_queries"
-        b" WHERE deployment_id = %(deployment)s AND query_id = %(query)s",
-        {"deployment": str(deployment_id), "query": str(query_id)},
+        b"SELECT namespace, origin FROM saved_queries WHERE query_id = %(query)s",
+        {"query": str(query_id)},
     ).fetchone()
     platform_owned = identity is not None and (
         identity[0] == EXAMPLES_NAMESPACE or identity[1] == "shipped_example"
@@ -1710,10 +1594,7 @@ def _revalidate_version(
 
     # CAS-at-transition: lock, re-read, fail closed if the surface moved.
     state = connection.execute(
-        b"SELECT surface_manifest_hash FROM saved_query_registry_state"
-        b" WHERE deployment_id = %(deployment)s"
-        b" FOR UPDATE",
-        {"deployment": str(deployment_id)},
+        b"SELECT surface_manifest_hash FROM saved_query_registry_state FOR UPDATE"
     ).fetchone()
     if state is None or state[0] != started_against:
         raise SurfaceMoved(
@@ -1729,20 +1610,17 @@ def _revalidate_version(
         b"       WHEN %(status)s = 'active'"
         b"       THEN coalesce(v.approver_principal, %(actor)s)"
         b"       ELSE v.approver_principal END"
-        b" WHERE v.deployment_id = %(deployment)s"
-        b"   AND v.query_id = %(query)s AND v.version = %(version)s"
+        b" WHERE v.query_id = %(query)s AND v.version = %(version)s"
         b"   AND v.status = 'pending_revalidation'"
         b"   AND EXISTS ("
         b"     SELECT 1 FROM saved_query_registry_state AS s"
-        b"     WHERE s.deployment_id = v.deployment_id"
-        b"       AND s.surface_manifest_hash = %(manifest)s"
+        b"     WHERE s.surface_manifest_hash = %(manifest)s"
         b"   )",
         {
             "status": outcome,
             "manifest": started_against,
             "report": _json(report.as_json()),
             "actor": actor,
-            "deployment": str(deployment_id),
             "query": str(query_id),
             "version": version,
         },
@@ -1752,12 +1630,11 @@ def _revalidate_version(
 
     connection.execute(
         b"INSERT INTO saved_query_audit"
-        b" (deployment_id, query_id, version, query_hash, actor, action,"
+        b" (query_id, version, query_hash, actor, action,"
         b"  old_hash, new_hash)"
-        b" VALUES (%(deployment)s, %(query)s, %(version)s, %(query_hash)s,"
+        b" VALUES (%(query)s, %(version)s, %(query_hash)s,"
         b" %(actor)s, 'revalidate', %(old_hash)s, %(new_hash)s)",
         {
-            "deployment": str(deployment_id),
             "query": str(query_id),
             "version": version,
             "query_hash": query_hash,
@@ -1772,7 +1649,6 @@ def _revalidate_version(
 def revalidate(
     *,
     connection: psycopg.Connection,
-    deployment_id: UUID,
     query_id: UUID,
     version: int,
     started_against: str,
@@ -1810,7 +1686,6 @@ def revalidate(
     """
     return _revalidate_version(
         connection=connection,
-        deployment_id=deployment_id,
         query_id=query_id,
         version=version,
         started_against=started_against,
@@ -1844,55 +1719,42 @@ def seed_shipped_examples(
 
 
 def publish_surface_hash(
-    *,
-    connection: psycopg.Connection,
-    deployment_id: UUID,
-    manifest_hash: str,
-    actor: str = "surface",
+    *, connection: psycopg.Connection, manifest_hash: str, actor: str = "surface"
 ) -> int:
     """Publish a new surface hash and suspend active versions, atomically (§5).
 
-    Writes the deployment's authoritative hash into registry state and moves
+    Writes the authoritative hash into the one registry-state row and moves
     every active version to `pending_revalidation` in the CALLER'S transaction.
     Between the two there must be no instant at which a version is executable
     while claiming validation against a surface that has been replaced.
     """
     old = connection.execute(
-        b"SELECT surface_manifest_hash FROM saved_query_registry_state"
-        b" WHERE deployment_id = %(deployment)s"
-        b" FOR UPDATE",
-        {"deployment": str(deployment_id)},
+        b"SELECT surface_manifest_hash FROM saved_query_registry_state FOR UPDATE"
     ).fetchone()
     old_hash = old[0] if old is not None else None
     if old_hash == manifest_hash:
         return 0
     connection.execute(
-        b"INSERT INTO saved_query_registry_state"
-        b" (deployment_id, surface_manifest_hash, updated_at)"
-        b" VALUES (%(deployment)s, %(manifest)s, now())"
-        b" ON CONFLICT (deployment_id) DO UPDATE"
+        b"INSERT INTO saved_query_registry_state (surface_manifest_hash, updated_at)"
+        b" VALUES (%(manifest)s, now())"
+        b" ON CONFLICT (singleton) DO UPDATE"
         b" SET surface_manifest_hash = EXCLUDED.surface_manifest_hash,"
         b"     updated_at = now()",
-        {"deployment": str(deployment_id), "manifest": manifest_hash},
+        {"manifest": manifest_hash},
     )
     cursor = connection.execute(
         b"UPDATE saved_query_versions SET status = 'pending_revalidation'"
-        b" WHERE deployment_id = %(deployment)s AND status = 'active'"
+        b" WHERE status = 'active'"
         b"   AND validated_surface_manifest_hash <> %(manifest)s",
-        {"deployment": str(deployment_id), "manifest": manifest_hash},
+        {"manifest": manifest_hash},
     )
     connection.execute(
         b"INSERT INTO saved_query_audit"
-        b" (deployment_id, query_id, version, query_hash, actor, action,"
+        b" (query_id, version, query_hash, actor, action,"
         b"  old_hash, new_hash)"
-        b" VALUES (%(deployment)s, NULL, NULL, NULL, %(actor)s, 'publish',"
+        b" VALUES (NULL, NULL, NULL, %(actor)s, 'publish',"
         b" %(old_hash)s, %(new_hash)s)",
-        {
-            "deployment": str(deployment_id),
-            "actor": actor,
-            "old_hash": old_hash,
-            "new_hash": manifest_hash,
-        },
+        {"actor": actor, "old_hash": old_hash, "new_hash": manifest_hash},
     )
     return cursor.rowcount
 

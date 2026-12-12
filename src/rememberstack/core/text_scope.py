@@ -22,8 +22,7 @@ that sits *inside* the ranked statement, before its ``ORDER BY … LIMIT``:
 
 The window is the inclusive instant range the mode stands for: ``current``
 is the evaluation instant, ``at`` one instant, ``overlap`` its inclusive
-bounds and ``history`` everything up to the evaluation instant. Every
-statement that uses these fragments binds ``:deployment_id``.
+bounds and ``history`` everything up to the evaluation instant.
 """
 
 from __future__ import annotations
@@ -143,8 +142,7 @@ def version_selected(*, version: str, alias: str = "scope_row") -> str:
     """One predicate: version ``version`` is selected by the scope (§3.2)."""
     return (
         f"EXISTS (SELECT 1 FROM public.document_version_scope {alias}"
-        f" WHERE {alias}.deployment_id = :deployment_id"
-        f" AND {alias}.version_id = {version}"
+        f" WHERE {alias}.version_id = {version}"
         f" AND {alias}.selectable"
         f" AND {alias}.in_force && {WINDOW_SQL})"
     )
@@ -154,8 +152,7 @@ def lineage_periodised(*, doc: str, alias: str = "mode_row") -> str:
     """One predicate: lineage ``doc`` has declared effective time (current belief)."""
     return (
         f"EXISTS (SELECT 1 FROM public.document_version_scope {alias}"
-        f" WHERE {alias}.deployment_id = :deployment_id"
-        f" AND {alias}.doc_id = {doc}"
+        f" WHERE {alias}.doc_id = {doc}"
         f" AND {alias}.periodised)"
     )
 
@@ -170,18 +167,14 @@ def occurrence_selected(*, claim: str, alias: str = "occurrence") -> str:
     return (
         f"EXISTS (SELECT 1 FROM public.chunk_claims {alias}"
         f" JOIN public.chunks {alias}_chunk"
-        f"   ON {alias}_chunk.deployment_id = {alias}.deployment_id"
-        f"  AND {alias}_chunk.chunk_id = {alias}.chunk_id"
+        f"   ON {alias}_chunk.chunk_id = {alias}.chunk_id"
         f" JOIN public.document_versions {alias}_version"
-        f"   ON {alias}_version.deployment_id = {alias}_chunk.deployment_id"
-        f"  AND {alias}_version.version_id = {alias}_chunk.version_id"
+        f"   ON {alias}_version.version_id = {alias}_chunk.version_id"
         f"  AND {alias}_version.current_representation_id"
         f"      = {alias}_chunk.representation_id"
         f" JOIN public.document_version_scope {alias}_scope"
-        f"   ON {alias}_scope.deployment_id = {alias}_chunk.deployment_id"
-        f"  AND {alias}_scope.version_id = {alias}_chunk.version_id"
-        f" WHERE {alias}.deployment_id = :deployment_id"
-        f"   AND {alias}.claim_id = {claim}"
+        f"   ON {alias}_scope.version_id = {alias}_chunk.version_id"
+        f" WHERE {alias}.claim_id = {claim}"
         f"   AND {alias}_scope.periodised"
         f"   AND {alias}_scope.selectable"
         f"   AND {alias}_scope.in_force && {WINDOW_SQL})"
@@ -223,8 +216,7 @@ def _current_reading(*, chunk: str, alias: str) -> str:
     """
     return (
         f" JOIN public.document_versions {alias}"
-        f"   ON {alias}.deployment_id = {chunk}.deployment_id"
-        f"  AND {alias}.version_id = {chunk}.version_id"
+        f"   ON {alias}.version_id = {chunk}.version_id"
         f"  AND {alias}.current_representation_id = {chunk}.representation_id"
     )
 
@@ -235,41 +227,37 @@ def _in_scope_fact_occurrence(
     """Bind evidence, then its occurrences and their coordinates (D163)."""
     table, column = fact_evidence_relation(fact_kind=fact_kind)
     stance = "AND raw.stance = 'supports'" if supports_only else ""
-    # Keep the required deployment comparison as a filter on the chunk ID
-    # probe. With sparse statistics a deployment-only index can look cheaper.
     return f"""
     EXISTS (
       SELECT 1
       FROM LATERAL (
-        SELECT raw.deployment_id, raw.claim_id
+        SELECT raw.claim_id
         FROM {table} AS raw
-        WHERE raw.deployment_id = :deployment_id AND raw.{column} = {fact_id}
+        WHERE raw.{column} = {fact_id}
           {stance}
         OFFSET 0
       ) AS evidence
       CROSS JOIN LATERAL (
-        SELECT cc.deployment_id, cc.chunk_id
+        SELECT cc.chunk_id
         FROM public.chunk_claims AS cc
-        WHERE cc.deployment_id = evidence.deployment_id AND cc.claim_id = evidence.claim_id
+        WHERE cc.claim_id = evidence.claim_id
         OFFSET 0
       ) AS occurrence
       CROSS JOIN LATERAL (
-        SELECT ch.deployment_id, ch.version_id, ch.representation_id
+        SELECT ch.version_id, ch.representation_id
         FROM public.chunks AS ch
         WHERE ch.chunk_id = occurrence.chunk_id
-          AND ch.deployment_id IS NOT DISTINCT FROM occurrence.deployment_id
         OFFSET 0
       ) AS chunk
       CROSS JOIN LATERAL (
         SELECT 1 FROM public.document_versions AS version
-        WHERE version.deployment_id = chunk.deployment_id
-          AND version.version_id = chunk.version_id
+        WHERE version.version_id = chunk.version_id
           AND version.current_representation_id = chunk.representation_id
         OFFSET 0
       ) AS reading
       CROSS JOIN LATERAL (
         SELECT 1 FROM public.document_version_scope AS scope
-        WHERE scope.deployment_id = chunk.deployment_id AND scope.version_id = chunk.version_id
+        WHERE scope.version_id = chunk.version_id
           AND (NOT scope.periodised OR (scope.selectable AND scope.in_force && {WINDOW_SQL}))
         OFFSET 0
       ) AS in_scope
@@ -299,7 +287,7 @@ def fact_in_scope(*, fact_kind: str, fact_id: str, pinned_belief: bool = False) 
     if pinned_belief:
         return (
             "memory_v1.fact_in_scope_support("
-            f":deployment_id, '{fact_kind}', {fact_id},"
+            f"'{fact_kind}', {fact_id},"
             " CAST(:scope_mode AS text), CAST(:scope_at AS timestamptz),"
             " CAST(:scope_range_start AS timestamptz),"
             " CAST(:scope_range_end AS timestamptz),"
@@ -313,7 +301,7 @@ def fact_in_scope(*, fact_kind: str, fact_id: str, pinned_belief: bool = False) 
       OR (
         NOT EXISTS (
           SELECT 1 FROM {table} AS support
-          WHERE support.deployment_id = :deployment_id AND support.{column} = {fact_id}
+          WHERE support.{column} = {fact_id}
             AND support.stance = 'supports'
           OFFSET 0
         )
@@ -345,14 +333,11 @@ def claim_in_scope(*, claim: str, alias: str = "evidence_scope") -> str:
     occurrences = (
         f"FROM public.chunk_claims {alias}"
         f" JOIN public.chunks {alias}_chunk"
-        f"   ON {alias}_chunk.deployment_id = {alias}.deployment_id"
-        f"  AND {alias}_chunk.chunk_id = {alias}.chunk_id"
+        f"   ON {alias}_chunk.chunk_id = {alias}.chunk_id"
         f"{_current_reading(chunk=f'{alias}_chunk', alias=f'{alias}_version')}"
         f" JOIN public.document_version_scope {alias}_scope"
-        f"   ON {alias}_scope.deployment_id = {alias}_chunk.deployment_id"
-        f"  AND {alias}_scope.version_id = {alias}_chunk.version_id"
-        f" WHERE {alias}.deployment_id = :deployment_id"
-        f"   AND {alias}.claim_id = {claim}"
+        f"   ON {alias}_scope.version_id = {alias}_chunk.version_id"
+        f" WHERE {alias}.claim_id = {claim}"
     )
     return (
         f"EXISTS (SELECT 1 {occurrences}"

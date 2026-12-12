@@ -46,6 +46,7 @@ from rememberstack.workers import SyncSettings
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("c1000000-0000-0000-0000-000000000001")
@@ -75,7 +76,7 @@ def database_engine() -> Iterator[Engine]:
 def bootstrapped_deployment(database_engine: Engine) -> None:
     """A fresh deployment per proof."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -122,6 +123,7 @@ class _WatchRig:
                 router=ConversionRouter(
                     routes={"text/markdown": MarkdownPassthroughConverter()}
                 ),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -136,6 +138,7 @@ class _WatchRig:
                 ),
             ),
             registry=registry,
+            deployment_id=_DEPLOYMENT_ID,
         )
 
     def cycle(self, source: object = None):
@@ -150,11 +153,7 @@ class _WatchRig:
         """Run convert + structure until idle."""
         for stage in (PipelineStage.CONVERT, PipelineStage.STRUCTURE):
             while (
-                self.worker.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=stage,
-                    lane=ProcessingLane.STEADY,
-                ).outcome
+                self.worker.run_one(stage=stage, lane=ProcessingLane.STEADY).outcome
                 is not RunResultOutcome.NO_WORK
             ):
                 pass
@@ -195,10 +194,8 @@ def test_edit_becomes_a_new_version_of_the_same_lineage(rig: _WatchRig) -> None:
     with rig.engine.connect() as connection:
         lineages = connection.execute(
             text(
-                "SELECT count(*) FROM documents WHERE deployment_id = :d"
-                " AND source_kind = 'watched_directory'"
-            ),
-            {"d": _DEPLOYMENT_ID},
+                "SELECT count(*) FROM documents WHERE source_kind = 'watched_directory'"
+            )
         ).scalar_one()
         versions = (
             connection.execute(
@@ -262,7 +259,6 @@ def test_edit_becomes_a_new_version_of_the_same_lineage(rig: _WatchRig) -> None:
         )
     rig.catalog.record_synthetic_root(
         record=SyntheticRootRecord(
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=stale["doc_id"],
             version_id=stale["version_id"],
             representation_id=stale["current_representation_id"],

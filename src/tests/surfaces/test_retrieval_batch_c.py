@@ -55,6 +55,7 @@ from rememberstack.surfaces import QueryEngine
 from rememberstack.surfaces.graph_queries import GraphBusyError
 from rememberstack.surfaces.graph_queries import GraphHydrationError
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _EXHAUSTED_ACCOUNT = P1SearchAccount(termination=P1Termination.EXHAUSTED)
 
@@ -325,26 +326,20 @@ class _Corpus:
         ):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
+                    "INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name)"
-                    " VALUES (:entity, :deployment, :name, lower(:name))"
+                    " VALUES (:entity, :name, lower(:name))"
                 ),
-                {
-                    "entity": entity_id,
-                    "deployment": _DEPLOYMENT_ID,
-                    "kind": kind,
-                    "name": name,
-                },
+                {"entity": entity_id, "kind": kind, "name": name},
             )
             connection.execute(
                 text(
-                    "INSERT INTO documents (doc_id, deployment_id, source_kind,"
+                    "INSERT INTO documents (doc_id, source_kind,"
                     " source_ref, document_entity_id, title)"
-                    " VALUES (:doc, :deployment, 'upload', :ref, :entity, :name)"
+                    " VALUES (:doc, 'upload', :ref, :entity, :name)"
                 ),
                 {
                     "doc": uuid4(),
-                    "deployment": _DEPLOYMENT_ID,
                     "ref": f"batch-c-entity-{entity_id}",
                     "entity": entity_id,
                     "name": name,
@@ -354,12 +349,11 @@ class _Corpus:
     def _seed_primary_facts(self, connection: Connection) -> None:
         connection.execute(
             text(
-                "INSERT INTO predicates (deployment_id, predicate, parent_predicate,"
-                " description, tier) VALUES (:deployment, 'other:traveled',"
+                "INSERT INTO predicates (predicate, parent_predicate,"
+                " description, tier) VALUES ('other:traveled',"
                 " 'related_to', 'Batch C dynamic predicate', 'other')"
-                " ON CONFLICT (deployment_id, predicate) DO NOTHING"
-            ),
-            {"deployment": _DEPLOYMENT_ID},
+                " ON CONFLICT (predicate) DO NOTHING"
+            )
         )
         self._relation(
             connection,
@@ -385,31 +379,21 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, normalizer_version, evidence_count,"
-                " contradict_count, ingested_at) VALUES (:fact, :deployment,"
+                " contradict_count, ingested_at) VALUES (:fact,"
                 " :subject, 'Alice prefers concise reports', 'batch-c', 1, 1, :at)"
             ),
-            {
-                "fact": self.observation_id,
-                "deployment": _DEPLOYMENT_ID,
-                "subject": self.subject_id,
-                "at": _NOW,
-            },
+            {"fact": self.observation_id, "subject": self.subject_id, "at": _NOW},
         )
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, normalizer_version, evidence_count,"
-                " ingested_at) VALUES (:fact, :deployment, :subject,"
+                " ingested_at) VALUES (:fact, :subject,"
                 " 'Acme is a bank', 'batch-c', 1, :at)"
             ),
-            {
-                "fact": self.bank_observation_id,
-                "deployment": _DEPLOYMENT_ID,
-                "subject": self.object_id,
-                "at": _NOW,
-            },
+            {"fact": self.bank_observation_id, "subject": self.object_id, "at": _NOW},
         )
         self._relation(
             connection,
@@ -419,17 +403,12 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, normalizer_version, evidence_count,"
-                " contradict_count, ingested_at) VALUES (:fact, :deployment,"
+                " contradict_count, ingested_at) VALUES (:fact,"
                 " :subject, 'Shared-identity observation', 'batch-c', 0, 1, :at)"
             ),
-            {
-                "fact": self.kind_collision_id,
-                "deployment": _DEPLOYMENT_ID,
-                "subject": self.subject_id,
-                "at": _NOW,
-            },
+            {"fact": self.kind_collision_id, "subject": self.subject_id, "at": _NOW},
         )
 
     def _seed_primary_evidence(self, connection: Connection) -> None:
@@ -551,14 +530,13 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
+                "INSERT INTO review_queue (review_id, item_kind,"
                 " candidate, blast_radius, confidence, expected_impact, status)"
-                " VALUES (:review, :deployment, 'support_withdrawn',"
+                " VALUES (:review, 'support_withdrawn',"
                 " CAST(:candidate AS jsonb), 1, 0.5, 0.5, 'pending')"
             ),
             {
                 "review": uuid4(),
-                "deployment": _DEPLOYMENT_ID,
                 "candidate": (
                     f'{{"fact_kind":"relation","fact_id":"{self.withdrawn_id}"}}'
                 ),
@@ -644,25 +622,20 @@ class _Corpus:
             object_id = uuid4()
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id,"
-                    " canonical_name, normalized_name) VALUES (:entity, :deployment,"
+                    "INSERT INTO entities (entity_id,"
+                    " canonical_name, normalized_name) VALUES (:entity,"
                     " :name, lower(:name))"
                 ),
-                {
-                    "entity": object_id,
-                    "deployment": _DEPLOYMENT_ID,
-                    "name": f"Object {object_id}",
-                },
+                {"entity": object_id, "name": f"Object {object_id}"},
             )
             connection.execute(
                 text(
-                    "INSERT INTO documents (doc_id, deployment_id, source_kind,"
+                    "INSERT INTO documents (doc_id, source_kind,"
                     " source_ref, document_entity_id, title)"
-                    " VALUES (:doc, :deployment, 'upload', :ref, :entity, :name)"
+                    " VALUES (:doc, 'upload', :ref, :entity, :name)"
                 ),
                 {
                     "doc": uuid4(),
-                    "deployment": _DEPLOYMENT_ID,
                     "ref": f"batch-c-entity-{object_id}",
                     "entity": object_id,
                     "name": f"Object {object_id}",
@@ -670,17 +643,16 @@ class _Corpus:
             )
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id,"
                 " normalizer_version, fact_label, evidence_count, contradict_count,"
                 " valid_from, valid_until, ingested_at, invalidated_at, valid_precision, window_claim_ids) VALUES"
-                " (:fact, :deployment, :subject, :predicate, :object, 'batch-c',"
+                " (:fact, :subject, :predicate, :object, 'batch-c',"
                 " :label, :supports, :contradicts, :valid_from, :valid_until,"
                 " :ingested_at, :invalidated_at, CAST(:precision AS claim_valid_precision), :witnesses)"
             ),
             {
                 "fact": fact_id,
-                "deployment": _DEPLOYMENT_ID,
                 "subject": self.subject_id,
                 "object": object_id,
                 "predicate": predicate,
@@ -710,51 +682,37 @@ class _Corpus:
         content_hash = f"batch-c-{key}-{doc_id}"
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                " source_ref, title) VALUES (:doc, :deployment, 'upload', :ref, :title)"
+                "INSERT INTO documents (doc_id, source_kind,"
+                " source_ref, title) VALUES (:doc, 'upload', :ref, :title)"
             ),
             {
                 "doc": doc_id,
-                "deployment": _DEPLOYMENT_ID,
                 "ref": f"batch-c-{key}-{doc_id}",
                 "title": f"Batch C {key}",
             },
         )
         connection.execute(
             text(
-                "INSERT INTO content_objects (deployment_id, content_hash, mime, raw_uri)"
-                " VALUES (:deployment, :hash, 'text/plain', :uri)"
+                "INSERT INTO content_objects (content_hash, mime, raw_uri)"
+                " VALUES (:hash, 'text/plain', :uri)"
             ),
-            {
-                "deployment": _DEPLOYMENT_ID,
-                "hash": content_hash,
-                "uri": f"mem://{content_hash}",
-            },
+            {"hash": content_hash, "uri": f"mem://{content_hash}"},
         )
         connection.execute(
             text(
-                "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
-                " content_hash, version_no, status) VALUES (:version, :deployment,"
+                "INSERT INTO document_versions (version_id, doc_id,"
+                " content_hash, version_no, status) VALUES (:version,"
                 " :doc, :hash, 1, 'ready')"
             ),
-            {
-                "version": version_id,
-                "deployment": _DEPLOYMENT_ID,
-                "doc": doc_id,
-                "hash": content_hash,
-            },
+            {"version": version_id, "doc": doc_id, "hash": content_hash},
         )
         connection.execute(
             text(
-                "INSERT INTO document_representations (representation_id, deployment_id,"
-                " version_id, route, status) VALUES (:representation, :deployment,"
+                "INSERT INTO document_representations (representation_id,"
+                " version_id, route, status) VALUES (:representation,"
                 " :version, 'passthrough', 'ready')"
             ),
-            {
-                "representation": representation_id,
-                "deployment": _DEPLOYMENT_ID,
-                "version": version_id,
-            },
+            {"representation": representation_id, "version": version_id},
         )
         # a ready version reads its current representation (D65), as the
         # catalog records when the representation becomes ready
@@ -767,15 +725,14 @@ class _Corpus:
         )
         connection.execute(
             text(
-                "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                 " representation_id, ordinal, block_start, block_end,"
                 " chunk_content_hash, extraction_input_hash, char_start, char_end,"
-                " created_at) VALUES (:chunk, :deployment, :doc, :version,"
+                " created_at) VALUES (:chunk, :doc, :version,"
                 " :representation, 0, 0, 0, :hash, :hash, 0, 32, :at)"
             ),
             {
                 "chunk": chunk_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "version": version_id,
                 "representation": representation_id,
@@ -806,16 +763,15 @@ class _Corpus:
         self.claim_docs[claim_id] = doc_id
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
                 " window_membership_ok, is_current_testimony, extractor_version,"
-                " ingested_at, asserted_at) VALUES (:claim, :deployment, :doc,"
+                " ingested_at, asserted_at) VALUES (:claim, :doc,"
                 " :chunk, :body, :body, 0, :end, true, true, :current, 'batch-c',"
                 " :at, :at)"
             ),
             {
                 "claim": claim_id,
-                "deployment": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "chunk": chunk_id,
                 "body": body,
@@ -827,8 +783,8 @@ class _Corpus:
         # the origin occurrence claim_catalog writes with every claim
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id, evidence_spans)"
-                " SELECT deployment_id, chunk_id, claim_id, jsonb_build_array("
+                "INSERT INTO chunk_claims (chunk_id, claim_id, evidence_spans)"
+                " SELECT chunk_id, claim_id, jsonb_build_array("
                 "jsonb_build_object('char_start', char_start, 'char_end', char_end))"
                 " FROM claims WHERE claim_id = :origin_claim"
             ),
@@ -838,17 +794,11 @@ class _Corpus:
         fact_column = "relation_id" if kind == "relation" else "observation_id"
         connection.execute(
             text(
-                f"INSERT INTO {table} (deployment_id, {fact_column}, claim_id,"
-                " doc_id, stance, normalizer_version) VALUES (:deployment, :fact,"
+                f"INSERT INTO {table} ({fact_column}, claim_id,"
+                " doc_id, stance, normalizer_version) VALUES (:fact,"
                 " :claim, :doc, CAST(:stance AS evidence_stance), 'batch-c')"
             ),
-            {
-                "deployment": _DEPLOYMENT_ID,
-                "fact": fact_id,
-                "claim": claim_id,
-                "doc": doc_id,
-                "stance": stance,
-            },
+            {"fact": fact_id, "claim": claim_id, "doc": doc_id, "stance": stance},
         )
 
     def query_engine(
@@ -885,7 +835,7 @@ class _Corpus:
 @pytest.fixture(scope="module")
 def corpus(database_engine: Engine) -> _Corpus:
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -916,10 +866,9 @@ def test_retrieval_snapshot_reuses_one_read_only_mvcc_cut(corpus: _Corpus) -> No
             assert (
                 snapshot.execute(
                     text(
-                        "SELECT count(*) FROM predicates"
-                        " WHERE deployment_id = :deployment_id AND predicate = :predicate"
+                        "SELECT count(*) FROM predicates WHERE predicate = :predicate"
                     ),
-                    {"deployment_id": _DEPLOYMENT_ID, "predicate": predicate},
+                    {"predicate": predicate},
                 ).scalar_one()
                 == 0
             )
@@ -927,13 +876,13 @@ def test_retrieval_snapshot_reuses_one_read_only_mvcc_cut(corpus: _Corpus) -> No
                 writer.execute(
                     text(
                         "INSERT INTO predicates ("
-                        "deployment_id, predicate, parent_predicate, description, tier"
+                        "predicate, parent_predicate, description, tier"
                         ") VALUES ("
-                        ":deployment_id, :predicate, 'related_to',"
+                        ":predicate, 'related_to',"
                         " 'snapshot proof', 'other'"
                         ")"
                     ),
-                    {"deployment_id": _DEPLOYMENT_ID, "predicate": predicate},
+                    {"predicate": predicate},
                 )
             with corpus.read_pool.connect(deadline=monotonic() + 5.0) as nested:
                 assert nested is snapshot
@@ -941,10 +890,9 @@ def test_retrieval_snapshot_reuses_one_read_only_mvcc_cut(corpus: _Corpus) -> No
                     nested.execute(
                         text(
                             "SELECT count(*) FROM predicates"
-                            " WHERE deployment_id = :deployment_id"
-                            " AND predicate = :predicate"
+                            " WHERE predicate = :predicate"
                         ),
-                        {"deployment_id": _DEPLOYMENT_ID, "predicate": predicate},
+                        {"predicate": predicate},
                     ).scalar_one()
                     == 0
                 )
@@ -952,21 +900,17 @@ def test_retrieval_snapshot_reuses_one_read_only_mvcc_cut(corpus: _Corpus) -> No
             assert (
                 connection.execute(
                     text(
-                        "SELECT count(*) FROM predicates"
-                        " WHERE deployment_id = :deployment_id AND predicate = :predicate"
+                        "SELECT count(*) FROM predicates WHERE predicate = :predicate"
                     ),
-                    {"deployment_id": _DEPLOYMENT_ID, "predicate": predicate},
+                    {"predicate": predicate},
                 ).scalar_one()
                 == 1
             )
     finally:
         with corpus.engine.begin() as connection:
             connection.execute(
-                text(
-                    "DELETE FROM predicates"
-                    " WHERE deployment_id = :deployment_id AND predicate = :predicate"
-                ),
-                {"deployment_id": _DEPLOYMENT_ID, "predicate": predicate},
+                text("DELETE FROM predicates WHERE predicate = :predicate"),
+                {"predicate": predicate},
             )
 
 
@@ -982,7 +926,6 @@ def test_facts_context_returns_both_fact_kinds_with_both_stances(
         fact_ids=(corpus.relation_id, corpus.observation_id)
     )
     answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         query="Where does Alice work and what does she prefer?",
         k=k,
         candidate_k=candidate_k,
@@ -1012,7 +955,6 @@ def test_default_facts_context_expands_empty_predicate_neighborhood_for_observat
     graph = _GraphNeighborhood(neighbor_ids=(corpus.subject_id,))
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=cast(Any, graph),
         query="What does Alice prefer?",
         entity_ids=(corpus.object_id,),
@@ -1061,7 +1003,6 @@ def test_default_facts_context_obeys_the_real_live_graph_clock_contract(
     graph = GraphQueries(engine=corpus.engine, deployment_id=_DEPLOYMENT_ID)
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=graph,
         query="Where does Alice work?",
         entity_ids=(corpus.object_id,),
@@ -1088,7 +1029,6 @@ def test_default_facts_context_supplies_paired_clocks_for_at_time(
     graph = _GraphNeighborhood(neighbor_ids=(corpus.subject_id,))
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=cast(Any, graph),
         query="Where did Alice work?",
         entity_ids=(corpus.object_id,),
@@ -1122,7 +1062,6 @@ def test_default_facts_context_keeps_anchor_fact_rank_after_neighborhood_expansi
     graph = _GraphNeighborhood(neighbor_ids=(corpus.subject_id,))
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=cast(Any, graph),
         query="list banks",
         entity_ids=(corpus.object_id,),
@@ -1142,7 +1081,6 @@ def test_default_facts_context_drops_a_stale_neighbor_without_losing_anchor_fact
     graph = _GraphNeighborhood(neighbor_ids=(stale_neighbor_id,))
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=cast(Any, graph),
         query="Where does Alice work?",
         entity_ids=(corpus.subject_id,),
@@ -1170,11 +1108,10 @@ def test_default_facts_context_rechecks_only_caller_supplied_anchors(
     checked_scopes: list[tuple[UUID, ...]] = []
 
     def current_ids(
-        *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+        *, connection: Connection, entity_ids: tuple[UUID, ...]
     ) -> set[UUID]:
         """Retire the neighbor only after its explicit hydration check."""
         del connection
-        assert deployment_id == _DEPLOYMENT_ID
         checked_scopes.append(entity_ids)
         if len(checked_scopes) == 2:
             return set(entity_ids)
@@ -1182,7 +1119,6 @@ def test_default_facts_context_rechecks_only_caller_supplied_anchors(
 
     monkeypatch.setattr(query_engine_module, "_current_context_entity_ids", current_ids)
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=cast(Any, graph),
         query="Where does Alice work?",
         entity_ids=(corpus.subject_id,),
@@ -1213,7 +1149,6 @@ def test_default_facts_context_maps_graph_failures_to_a_boundary(
     engine, index = corpus.query_engine(fact_ids=(corpus.relation_id,))
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=cast(Any, _FailingGraph(error=error)),
         query="Where does Alice work?",
         entity_ids=(corpus.subject_id,),
@@ -1242,7 +1177,6 @@ def test_default_facts_context_maps_fact_pool_admission_timeout_to_boundary(
     started = monotonic()
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=cast(Any, _GraphNeighborhood(neighbor_ids=())),
         query="Where does Alice work?",
         entity_ids=(corpus.subject_id,),
@@ -1271,10 +1205,7 @@ def test_default_facts_context_maps_primary_p1_unavailability_to_boundary(
     )
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
-        graph_queries=None,
-        query="What is current?",
-        evaluated_at=_NOW,
+        graph_queries=None, query="What is current?", evaluated_at=_NOW
     )
 
     assert answer.negative is not None
@@ -1296,10 +1227,7 @@ def test_default_facts_context_fails_closed_without_bounded_fact_pool(
     )
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
-        graph_queries=None,
-        query="What is current?",
-        evaluated_at=_NOW,
+        graph_queries=None, query="What is current?", evaluated_at=_NOW
     )
 
     assert answer.negative is not None
@@ -1327,7 +1255,6 @@ def test_default_facts_context_stops_graph_expansion_at_the_shared_deadline(
     monkeypatch.setattr(bounded_read_module, "monotonic", operation_clock)
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=cast(Any, graph),
         query="shared context",
         entity_ids=(corpus.subject_id, corpus.object_id),
@@ -1349,7 +1276,6 @@ def test_default_facts_context_reserves_neighbor_capacity_and_graph_predicate_si
 
     with pytest.raises(ValueError, match="at most 19"):
         engine.default_facts_context(
-            deployment_id=_DEPLOYMENT_ID,
             graph_queries=None,
             query="context",
             entity_ids=tuple(uuid4() for _ in range(20)),
@@ -1357,7 +1283,6 @@ def test_default_facts_context_reserves_neighbor_capacity_and_graph_predicate_si
         )
     with pytest.raises(ValueError, match="between 1 and 200"):
         engine.default_facts_context(
-            deployment_id=_DEPLOYMENT_ID,
             graph_queries=None,
             query="context",
             entity_ids=(corpus.subject_id,),
@@ -1374,7 +1299,6 @@ def test_default_facts_context_forwards_dynamic_predicate_to_graph_and_confirmat
     graph = _GraphNeighborhood(neighbor_ids=(corpus.object_id,))
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=cast(Any, graph),
         query="Where did Alice travel?",
         entity_ids=(corpus.subject_id,),
@@ -1382,7 +1306,6 @@ def test_default_facts_context_forwards_dynamic_predicate_to_graph_and_confirmat
         evaluated_at=_NOW,
     )
     wrong_filter = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=cast(Any, graph),
         query="Where did Alice travel?",
         entity_ids=(corpus.subject_id,),
@@ -1404,7 +1327,6 @@ def test_default_facts_context_reports_missing_graph_without_widening(
     embedded_before = len(corpus.provider.embedded_texts)
 
     answer = engine.default_facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         graph_queries=None,
         query="Where does Alice work?",
         entity_ids=(corpus.subject_id,),
@@ -1430,24 +1352,19 @@ def test_default_facts_context_discloses_the_combined_entity_cap(
         ):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                    " normalized_name) VALUES (:entity, :deployment, :name, :name)"
+                    "INSERT INTO entities (entity_id, canonical_name,"
+                    " normalized_name) VALUES (:entity, :name, :name)"
                 ),
-                {
-                    "entity": entity_id,
-                    "deployment": _DEPLOYMENT_ID,
-                    "name": f"neighbor-{index}",
-                },
+                {"entity": entity_id, "name": f"neighbor-{index}"},
             )
             connection.execute(
                 text(
-                    "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                    " source_ref, document_entity_id, title) VALUES (:doc, :deployment,"
+                    "INSERT INTO documents (doc_id, source_kind,"
+                    " source_ref, document_entity_id, title) VALUES (:doc,"
                     " 'upload', :ref, :entity, :title)"
                 ),
                 {
                     "doc": document_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "ref": f"batch-c-neighbor-{index}",
                     "entity": entity_id,
                     "title": f"Neighbor {index}",
@@ -1457,7 +1374,6 @@ def test_default_facts_context_discloses_the_combined_entity_cap(
         engine, _index = corpus.query_engine(fact_ids=())
         graph = _GraphNeighborhood(neighbor_ids=neighbor_ids)
         answer = engine.default_facts_context(
-            deployment_id=_DEPLOYMENT_ID,
             graph_queries=cast(Any, graph),
             query="neighbor context",
             entity_ids=(corpus.subject_id,),
@@ -1498,9 +1414,7 @@ def test_facts_context_uses_profile_text_to_rescue_list_queries(
     )
     embedded_before = len(corpus.provider.embedded_texts)
 
-    answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID, query="list banks", evaluated_at=_NOW
-    )
+    answer = engine.facts_context(query="list banks", evaluated_at=_NOW)
 
     assert tuple(fact.fact_id for fact in answer.facts) == (corpus.bank_observation_id,)
     assert index.profile_requests == 1
@@ -1527,9 +1441,7 @@ def test_facts_context_falls_back_while_profile_channel_is_unpublished(
         fact_read_pool=corpus.read_pool,
     )
 
-    answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID, query="Alice employment", evaluated_at=_NOW
-    )
+    answer = engine.facts_context(query="Alice employment", evaluated_at=_NOW)
 
     assert tuple(fact.fact_id for fact in answer.facts) == (corpus.relation_id,)
 
@@ -1574,11 +1486,7 @@ def test_facts_context_keeps_evidence_separate_across_kind_id_collisions(
         )
     )
     answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
-        query="shared identity",
-        k=2,
-        evidence_per_fact=1,
-        evaluated_at=_NOW,
+        query="shared identity", k=2, evidence_per_fact=1, evaluated_at=_NOW
     )
 
     assert {(fact.kind, fact.fact_id) for fact in answer.facts} == {
@@ -1627,22 +1535,12 @@ def test_facts_context_enforces_public_bounds(
 ) -> None:
     engine, _index = corpus.query_engine(fact_ids=(corpus.relation_id,))
     with pytest.raises(ValueError, match=message):
-        engine.facts_context(
-            deployment_id=_DEPLOYMENT_ID,
-            query="Alice",
-            k=k,
-            evidence_per_fact=evidence_per_fact,
-        )
+        engine.facts_context(query="Alice", k=k, evidence_per_fact=evidence_per_fact)
 
 
 def test_facts_context_respects_the_60_record_budget(corpus: _Corpus) -> None:
     engine, _index = corpus.query_engine(fact_ids=tuple(corpus.budget_fact_ids))
-    answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
-        query="all budget facts",
-        k=30,
-        evidence_per_fact=3,
-    )
+    answer = engine.facts_context(query="all budget facts", k=30, evidence_per_fact=3)
 
     assert len(answer.facts) == 30
     assert len(answer.evidence) == 60
@@ -1658,9 +1556,7 @@ def test_facts_context_respects_the_60_record_budget(corpus: _Corpus) -> None:
 
 def test_evidence_totals_are_exact_under_per_stance_truncation(corpus: _Corpus) -> None:
     engine, _index = corpus.query_engine(fact_ids=(corpus.relation_id,))
-    answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID, query="Alice employment", k=1, evidence_per_fact=1
-    )
+    answer = engine.facts_context(query="Alice employment", k=1, evidence_per_fact=1)
     totals = {
         total.stance: (total.returned, total.total) for total in answer.evidence_totals
     }
@@ -1699,7 +1595,6 @@ def test_facts_context_time_modes_apply_world_and_belief_time(
     }
     engine, _index = corpus.query_engine(fact_ids=tuple(ids.values()))
     answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         query="project assignments over time",
         k=3,
         evidence_per_fact=1,
@@ -1720,7 +1615,6 @@ def test_current_facts_context_uses_the_disclosed_half_open_boundary(
     """A fact ending exactly at evaluated_at is outside current membership."""
     engine, _index = corpus.query_engine(fact_ids=(corpus.ended_id,))
     answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         query="boundary assignment",
         time=CurrentFactTime(),
         evaluated_at=_NOW - timedelta(days=2),
@@ -1735,9 +1629,7 @@ def test_withdrawn_fact_keeps_historical_provenance_and_zero_live_totals(
 ) -> None:
     """D54 flags a historically backed fact instead of making it disappear."""
     engine, _index = corpus.query_engine(fact_ids=(corpus.withdrawn_id,))
-    answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID, query="legacy project", evaluated_at=_NOW
-    )
+    answer = engine.facts_context(query="legacy project", evaluated_at=_NOW)
 
     assert tuple(fact.fact_id for fact in answer.facts) == (corpus.withdrawn_id,)
     assert answer.facts[0].support is FactSupport.WITHDRAWN
@@ -1754,7 +1646,6 @@ def test_facts_context_rejects_unknown_entity_ids_without_partial_results(
     """One unavailable anchor makes the whole scoped fact response opaque."""
     engine, index = corpus.query_engine(fact_ids=(corpus.relation_id,))
     answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         query="Alice employment",
         entity_ids=(corpus.subject_id, uuid4()),
         evaluated_at=_NOW,
@@ -1773,7 +1664,6 @@ def test_facts_context_orders_multi_anchor_coverage_before_relevance(
     one_anchor = corpus.budget_fact_ids[0]
     engine, _index = corpus.query_engine(fact_ids=(one_anchor, corpus.relation_id))
     answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         query="Alice and Acme",
         entity_ids=(corpus.subject_id, corpus.object_id),
         k=2,
@@ -1789,9 +1679,7 @@ def test_facts_context_orders_multi_anchor_coverage_before_relevance(
 
 def test_tombstoned_and_noncurrent_evidence_is_excluded(corpus: _Corpus) -> None:
     engine, _index = corpus.query_engine(fact_ids=(corpus.relation_id,))
-    answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID, query="Alice employment", k=1, evidence_per_fact=5
-    )
+    answer = engine.facts_context(query="Alice employment", k=1, evidence_per_fact=5)
     returned = {claim.claim_id for claim in answer.evidence}
 
     assert corpus.claims["tombstoned-support"] not in returned
@@ -1806,9 +1694,7 @@ def test_unbacked_fact_is_dropped_and_never_returned_without_evidence(
     corpus: _Corpus,
 ) -> None:
     engine, _index = corpus.query_engine(fact_ids=(corpus.unbacked_id,))
-    answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID, query="unbacked relationship"
-    )
+    answer = engine.facts_context(query="unbacked relationship")
 
     assert not answer.facts
     assert not answer.evidence
@@ -1823,10 +1709,7 @@ def test_facts_context_refills_a_dropped_head_candidate(corpus: _Corpus) -> None
         fact_ids=(corpus.unbacked_id, corpus.relation_id)
     )
     answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
-        query="employment after a stale nomination",
-        k=1,
-        evidence_per_fact=1,
+        query="employment after a stale nomination", k=1, evidence_per_fact=1
     )
 
     assert tuple(fact.fact_id for fact in answer.facts) == (corpus.relation_id,)
@@ -1851,10 +1734,7 @@ def test_facts_context_refill_crosses_the_default_confirmation_batch(
         fact_ids=(corpus.unbacked_id, corpus.ended_id, *corpus.budget_fact_ids[:16])
     )
     answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
-        query="budget facts after one stale nomination",
-        k=15,
-        evidence_per_fact=1,
+        query="budget facts after one stale nomination", k=15, evidence_per_fact=1
     )
 
     assert len(answer.facts) == 15
@@ -1870,9 +1750,7 @@ def test_no_results_uses_the_query_driven_known_empty_convention(
     corpus: _Corpus,
 ) -> None:
     engine, _index = corpus.query_engine(fact_ids=())
-    answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID, query="nothing resembles this"
-    )
+    answer = engine.facts_context(query="nothing resembles this")
 
     assert answer.negative is not None
     assert answer.negative.kind is NegativeKind.KNOWN_EMPTY
@@ -1889,9 +1767,7 @@ def test_envelope_associations_are_explicit_and_never_order_based(
     engine, _index = corpus.query_engine(
         fact_ids=(corpus.relation_id, corpus.observation_id)
     )
-    answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID, query="Alice context", k=2, evidence_per_fact=1
-    )
+    answer = engine.facts_context(query="Alice context", k=2, evidence_per_fact=1)
     evidence_ids = {claim.claim_id for claim in answer.evidence}
     fact_ids = {fact.fact_id for fact in answer.facts}
 
@@ -1904,9 +1780,7 @@ def test_fact_nomination_k_probe_discloses_truncation(corpus: _Corpus) -> None:
     engine, _index = corpus.query_engine(
         fact_ids=(corpus.relation_id, corpus.observation_id)
     )
-    answer = engine.facts_context(
-        deployment_id=_DEPLOYMENT_ID, query="Alice", k=1, evidence_per_fact=1
-    )
+    answer = engine.facts_context(query="Alice", k=1, evidence_per_fact=1)
 
     assert answer.truncation is not None
     assert answer.truncation.truncated

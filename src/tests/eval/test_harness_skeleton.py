@@ -49,9 +49,9 @@ def database_engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def bootstrapped_deployment(database_engine: Engine) -> None:
-    """Give every proof a fresh deployment."""
+    """Give every proof the deployment and no earlier canaries or runs."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        connection.execute(statement=text("TRUNCATE TABLE canary_cases, eval_runs"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -69,16 +69,13 @@ def test_all_empty_suites_run_and_pass(database_engine: Engine) -> None:
     """The skeleton contract: every suite runs green with zero golden cases."""
     harness = EvalHarness(engine=database_engine)
     for suite in EvalSuite:
-        report = harness.run_suite(
-            deployment_id=_DEPLOYMENT_ID, suite=suite, component_version=_VERSION
-        )
+        report = harness.run_suite(suite=suite, component_version=_VERSION)
         assert report.total_cases == 0
         assert report.passed
 
     with database_engine.connect() as connection:
         recorded = connection.execute(
-            text("SELECT count(*) FROM eval_runs WHERE deployment_id = :deployment_id"),
-            {"deployment_id": _DEPLOYMENT_ID},
+            text("SELECT count(*) FROM eval_runs")
         ).scalar_one()
     assert recorded == len(EvalSuite)
 
@@ -88,15 +85,14 @@ def test_seeded_canary_failure_blocks_and_is_recorded(database_engine: Engine) -
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO canary_cases (canary_id, deployment_id, suite,"
-                " description, input, expected) VALUES (:canary_id, :deployment_id,"
+                "INSERT INTO canary_cases (canary_id, suite,"
+                " description, input, expected) VALUES (:canary_id,"
                 " 'selection', :description, :input, :expected)"
             ).bindparams(
                 bindparam("input", type_=JSON), bindparam("expected", type_=JSON)
             ),
             {
                 "canary_id": uuid4(),
-                "deployment_id": _DEPLOYMENT_ID,
                 "description": "deliberately failing seed canary",
                 "input": {"claim": "a uniquely attested fact"},
                 "expected": {"kept": True},
@@ -108,11 +104,7 @@ def test_seeded_canary_failure_blocks_and_is_recorded(database_engine: Engine) -
         suite=EvalSuite.SELECTION,
         evaluator=lambda case: False,  # the deliberate failure
     )
-    report = harness.run_suite(
-        deployment_id=_DEPLOYMENT_ID,
-        suite=EvalSuite.SELECTION,
-        component_version=_VERSION,
-    )
+    report = harness.run_suite(suite=EvalSuite.SELECTION, component_version=_VERSION)
     assert report.total_cases == 1
     assert not report.passed
     assert report.failures[0].reason == "guarded behavior does not hold"
@@ -120,10 +112,9 @@ def test_seeded_canary_failure_blocks_and_is_recorded(database_engine: Engine) -
     with database_engine.connect() as connection:
         passed = connection.execute(
             text(
-                "SELECT passed FROM eval_runs WHERE deployment_id = :deployment_id"
-                " AND suite = 'selection' ORDER BY ran_at DESC LIMIT 1"
-            ),
-            {"deployment_id": _DEPLOYMENT_ID},
+                "SELECT passed FROM eval_runs"
+                " WHERE suite = 'selection' ORDER BY ran_at DESC LIMIT 1"
+            )
         ).scalar_one()
     assert passed is False
 
@@ -135,23 +126,16 @@ def test_unevaluated_cases_fail_rather_than_silently_pass(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO canary_cases (canary_id, deployment_id, suite,"
-                " description, input, expected) VALUES (:canary_id, :deployment_id,"
+                "INSERT INTO canary_cases (canary_id, suite,"
+                " description, input, expected) VALUES (:canary_id,"
                 " 'grounding', 'no evaluator yet', :input, :expected)"
             ).bindparams(
                 bindparam("input", type_=JSON), bindparam("expected", type_=JSON)
             ),
-            {
-                "canary_id": uuid4(),
-                "deployment_id": _DEPLOYMENT_ID,
-                "input": {},
-                "expected": {},
-            },
+            {"canary_id": uuid4(), "input": {}, "expected": {}},
         )
     report = EvalHarness(engine=database_engine).run_suite(
-        deployment_id=_DEPLOYMENT_ID,
-        suite=EvalSuite.GROUNDING,
-        component_version=_VERSION,
+        suite=EvalSuite.GROUNDING, component_version=_VERSION
     )
     assert not report.passed
     assert "no evaluator registered" in report.failures[0].reason

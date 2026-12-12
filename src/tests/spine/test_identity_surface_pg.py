@@ -39,6 +39,7 @@ from rememberstack.spine.settings import load_database_settings
 from rememberstack.surfaces import QueryEngine
 from rememberstack.surfaces.http_api import build_api
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT = UUID("d1660000-0000-0000-0000-0000000000a4")
@@ -69,18 +70,7 @@ def database_engine() -> Iterator[Engine]:
 def clean_deployment(database_engine: Engine) -> None:
     """A fresh deployment per proof."""
     with database_engine.begin() as connection:
-        for table in (
-            "identity_pair_verdicts",
-            "identity_check_requests",
-            "processing_state",
-            "merge_events",
-            "resolution_exclusions",
-            "aliases",
-            "resolution_decisions",
-            "mentions",
-        ):
-            connection.execute(text(f"TRUNCATE TABLE {table} CASCADE"))
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT,
@@ -116,11 +106,11 @@ def _entity(engine: Engine, name: str) -> UUID:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name, created_at) VALUES (:e, :d, :n, lower(:n),"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name, created_at) VALUES (:e, :n, lower(:n),"
                 " now() - make_interval(days => 1000) + make_interval(secs => :o))"
             ),
-            {"e": entity_id, "d": _DEPLOYMENT, "n": name, "o": next(_OFFSETS)},
+            {"e": entity_id, "n": name, "o": next(_OFFSETS)},
         )
     return entity_id
 
@@ -130,7 +120,6 @@ def _auto_merge(engine: Engine, survivor: UUID, absorbed: UUID) -> UUID:
     with engine.begin() as connection:
         merge_id = apply_merge(
             connection=connection,
-            deployment_id=_DEPLOYMENT,
             survivor_id=survivor,
             absorbed_id=absorbed,
             trigger_lemmas=[],
@@ -254,12 +243,7 @@ def test_merge_list_reads_through_the_recent_index(database_engine: Engine) -> N
             str(row[0])
             for row in connection.execute(
                 text(f"EXPLAIN {_PAGE.text}"),
-                {
-                    "deployment_id": _DEPLOYMENT,
-                    "limit": 51,
-                    "cursor_at": None,
-                    "cursor_id": None,
-                },
+                {"limit": 51, "cursor_at": None, "cursor_id": None},
             )
         )
     assert "ix_merge_events_recent" in plan

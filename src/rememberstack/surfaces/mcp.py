@@ -203,7 +203,7 @@ class _LocalMemoryWriteBackend:
     ) -> PipelineReadinessReport:
         """Inspect readiness through the composed pipeline-readiness port."""
         return self._pipeline_readiness.inspect(
-            deployment_id=self._deployment_id, version_ids=version_ids, require=require
+            version_ids=version_ids, require=require
         )
 
     def max_ingest_body_bytes(self) -> int | None:
@@ -323,36 +323,31 @@ class _LocalDocumentReferencesBackend:
 class _LocalTagBackend:
     """Adapt the in-process tag port to the shared tag tools (D156)."""
 
-    def __init__(self, *, tags: TagPort, deployment_id: UUID) -> None:
+    def __init__(self, *, tags: TagPort) -> None:
         self._tags = tags
-        self._deployment_id = deployment_id
 
     def list_tags(self, *, query: str | None) -> TagList:
         """List through the composed port."""
-        return self._tags.list_tags(deployment_id=self._deployment_id, query=query)
+        return self._tags.list_tags(query=query)
 
     def create_tag(self, *, request: TagCreate) -> Tag:
         """Register through the composed port."""
-        return self._tags.create_tag(deployment_id=self._deployment_id, request=request)
+        return self._tags.create_tag(request=request)
 
     def update_tag(self, *, tag: str, request: TagUpdate) -> Tag:
         """Rename or re-describe through the composed port (name or id)."""
-        return self._tags.update_tag(
-            deployment_id=self._deployment_id, tag=tag, request=request
-        )
+        return self._tags.update_tag(tag=tag, request=request)
 
     def delete_tag(self, *, tag: str) -> Tag:
         """Delete through the composed port (name or id)."""
-        return self._tags.delete_tag(deployment_id=self._deployment_id, tag=tag)
+        return self._tags.delete_tag(tag=tag)
 
     def update_document_tags(
         self, *, doc_id: UUID, request: DocumentTagsUpdate
     ) -> DocumentTags:
         """Change tags through the composed port; absence is a 404 shape."""
         try:
-            return self._tags.update_document_tags(
-                deployment_id=self._deployment_id, doc_id=doc_id, request=request
-            )
+            return self._tags.update_document_tags(doc_id=doc_id, request=request)
         except DocumentNotFoundError as error:
             raise _DocumentNotFound() from error
 
@@ -481,9 +476,7 @@ class OperationMcpServer:
             )
         )
         self._tag_backend: _LocalTagBackend | None = (
-            None
-            if tags is None
-            else _LocalTagBackend(tags=tags, deployment_id=surface.deployment_id)
+            None if tags is None else _LocalTagBackend(tags=tags)
         )
 
     def list_tools(self) -> dict[str, object]:
@@ -514,9 +507,7 @@ class OperationMcpServer:
             names.extend(TAG_TOOL_NAMES)
         # D143 §7.4: operations whose layer the deployment does not serve
         # (facts_context, resolve_entity without facts) are not listed.
-        unserved = unserved_operation_names(
-            layers=self._layers, deployment_id=self._surface.deployment_id
-        )
+        unserved = unserved_operation_names(layers=self._layers)
         names.extend(name for name in OPERATION_TOOL_NAMES if name not in unserved)
         names.append(ADJACENT_CHUNKS_TOOL_NAME)
         if self._open_query is not None:

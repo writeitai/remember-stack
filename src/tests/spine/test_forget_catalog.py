@@ -57,6 +57,7 @@ from rememberstack.workers import ForgetKnowledgeEraser
 from rememberstack.workers import ForgetService
 from rememberstack.workers import KnowledgeCommitDriver
 from rememberstack.workers import KnowledgeCommitSettings
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _NOW = datetime(2026, 7, 21, tzinfo=UTC)
@@ -130,14 +131,7 @@ def database_engine() -> Iterator[Engine]:
 def seeded_engine(database_engine: Engine) -> Engine:
     """Give the proof a fresh deployment with target and independent control data."""
     with database_engine.begin() as connection:
-        connection.execute(
-            text(
-                "TRUNCATE TABLE mentions, resolution_decisions, chunks,"
-                " chunk_claims, claims, claim_extraction_decisions,"
-                " testimony_currency_events, relation_evidence,"
-                " observation_evidence, deployments CASCADE"
-            )
-        )
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -278,7 +272,7 @@ _DISCOVER_REFERENCES = text(
         JOIN referencing ON fk.confrelid = referencing.rel
         JOIN pg_class k ON k.oid = fk.conrelid
         JOIN pg_attribute a ON a.attrelid = fk.conrelid AND a.attnum = ANY(fk.conkey)
-        WHERE NOT k.relispartition AND a.attname <> 'deployment_id'
+        WHERE NOT k.relispartition
     ), logical AS (
         SELECT k.relname, a.attname
         FROM pg_attribute a JOIN pg_class k ON k.oid = a.attrelid
@@ -590,14 +584,13 @@ def test_late_writer_residue_is_removed_by_the_next_sweep(
         # A worker that kept writing after the hide.
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, anchor_ok,"
-                " window_membership_ok, extractor_version) VALUES (:claim, :d,"
+                " window_membership_ok, extractor_version) VALUES (:claim,"
                 " :doc, :chunk, :token, :token, 0, 20, true, true, 'late')"
             ),
             {
                 "claim": late_claim,
-                "d": _DEPLOYMENT_ID,
                 "doc": _TARGET_DOC_ID,
                 "chunk": _TARGET_CHUNK_ID,
                 "token": _TOKEN,
@@ -631,7 +624,6 @@ def test_work_of_a_forgotten_document_is_never_claimed_and_loses_its_lease(
     ledger = WorkLedger(engine=seeded_engine, settings=WorkLedgerSettings())
     running = ledger.enqueue(
         work=EnqueueWork(
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.CHUNK,
             target_id=_TARGET_CHUNK_ID,
             stage=PipelineStage.EMBED_CHUNK,
@@ -641,9 +633,7 @@ def test_work_of_a_forgotten_document_is_never_claimed_and_loses_its_lease(
         )
     )
     claimed = ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EMBED_CHUNK,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EMBED_CHUNK, lane=ProcessingLane.STEADY
     )
     assert isinstance(claimed, ClaimedWork)
     assert claimed.processing_id == running.processing_id
@@ -654,7 +644,6 @@ def test_work_of_a_forgotten_document_is_never_claimed_and_loses_its_lease(
     ):
         ledger.enqueue(
             work=EnqueueWork(
-                deployment_id=_DEPLOYMENT_ID,
                 target_kind=target_kind,
                 target_id=target_id,
                 stage=PipelineStage.EMBED_CLAIM,
@@ -669,29 +658,23 @@ def test_work_of_a_forgotten_document_is_never_claimed_and_loses_its_lease(
         processing_id=claimed.processing_id, attempt=claimed.attempt
     )
     other = ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.EMBED_CLAIM,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.EMBED_CLAIM, lane=ProcessingLane.STEADY
     )
     # §5 test 5: the control document's work proceeds; the target's never runs.
     assert isinstance(other, ClaimedWork) and other.target_id == _CONTROL_CHUNK_ID
     assert (
-        ledger.claim_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.EMBED_CLAIM,
-            lane=ProcessingLane.STEADY,
-        )
+        ledger.claim_one(stage=PipelineStage.EMBED_CLAIM, lane=ProcessingLane.STEADY)
         is None
     )
     ForgetCatalog(engine=seeded_engine).sweep_postgres(forget=forget)
     with seeded_engine.connect() as connection:
         statuses = connection.execute(
             text(
-                "SELECT status::text FROM processing_state WHERE deployment_id = :d"
-                " AND component_version = 'forget-test'"
+                "SELECT status::text FROM processing_state"
+                " WHERE component_version = 'forget-test'"
                 " AND target_id <> :control ORDER BY status"
             ),
-            {"d": _DEPLOYMENT_ID, "control": _CONTROL_CHUNK_ID},
+            {"control": _CONTROL_CHUNK_ID},
         ).scalars()
         assert set(statuses) == {"skipped"}
 
@@ -756,15 +739,14 @@ def test_shared_survivor_profile_rebuild_removes_forgotten_phrase(
     with seeded_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:entity, :deployment,"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:entity,"
                 " 'Shared Survivor', 'shared survivor')"
             ),
-            {"entity": _MERGED_SURVIVOR_ID, "deployment": _DEPLOYMENT_ID},
+            {"entity": _MERGED_SURVIVOR_ID},
         )
         merge_id = apply_merge(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             survivor_id=_MERGED_SURVIVOR_ID,
             absorbed_id=_SHARED_ENTITY_ID,
             trigger_lemmas=["shared"],
@@ -780,13 +762,11 @@ def test_shared_survivor_profile_rebuild_removes_forgotten_phrase(
                 " embedding_model = 'profile-test',"
                 " embedding_input_policy_version = 'entity-profile-v2',"
                 " embedding_text_hash = :hash"
-                " WHERE deployment_id = :deployment"
-                " AND entity_id = ANY(CAST(:entities AS uuid[]))"
+                " WHERE entity_id = ANY(CAST(:entities AS uuid[]))"
             ),
             {
                 "summary": f"{_TOKEN}; shared observation",
                 "hash": embedding_text_hash(old_input),
-                "deployment": _DEPLOYMENT_ID,
                 "entities": [_SHARED_ENTITY_ID, _MERGED_SURVIVOR_ID],
             },
         )
@@ -815,9 +795,9 @@ def test_shared_survivor_profile_rebuild_removes_forgotten_phrase(
                 text(
                     "SELECT profile_summary, embedding IS NOT NULL,"
                     " embedding_text_hash FROM entities"
-                    " WHERE deployment_id = :deployment AND entity_id = :entity"
+                    " WHERE entity_id = :entity"
                 ),
-                {"deployment": _DEPLOYMENT_ID, "entity": entity_id},
+                {"entity": entity_id},
             ).one()
             for entity_id in (_MERGED_SURVIVOR_ID, _SHARED_ENTITY_ID)
         }
@@ -839,7 +819,6 @@ def test_late_extraction_response_cannot_publish_after_the_hide(
     with pytest.raises(LookupError):
         if phase == "selection":
             SelectionCatalog(engine=seeded_engine).freeze(
-                deployment_id=_DEPLOYMENT_ID,
                 representation_id=_TARGET_REPRESENTATION_ID,
                 chunk_id=_TARGET_CHUNK_ID,
                 extractor_version="forget-test",
@@ -855,7 +834,6 @@ def test_late_extraction_response_cannot_publish_after_the_hide(
                 decisions=(
                     DecisionRecord(
                         decision_id=_FORGET_ID,
-                        deployment_id=_DEPLOYMENT_ID,
                         doc_id=_TARGET_DOC_ID,
                         chunk_id=_TARGET_CHUNK_ID,
                         claim_id=None,
@@ -941,19 +919,18 @@ def _seed_structure_provenance(*, connection: Connection) -> None:
     connection.execute(
         text(
             "INSERT INTO document_skeleton_checks ("
-            " check_id, processing_id, deployment_id, doc_id, version_id,"
+            " check_id, processing_id, doc_id, version_id,"
             " representation_id, candidate_skeleton_hash, stats_version, stats,"
             " sampled_input_hash, check_outcome, checker_component_version,"
             " checker_model, checker_model_hash, checker_prompt_hash,"
             " checker_schema_hash"
             ") VALUES ("
-            " :check_id, :check_id, :d, :doc, :version, :representation,"
+            " :check_id, :check_id, :doc, :version, :representation,"
             " 'hash', 'stats-v', CAST('{}' AS jsonb), NULL, 'coherent',"
             " 'check-v', 'model', 'mh', 'ph', 'sh')"
         ),
         {
             "check_id": _TARGET_CHECK_ID,
-            "d": _DEPLOYMENT_ID,
             "doc": _TARGET_DOC_ID,
             "version": _TARGET_VERSION_ID,
             "representation": _TARGET_REPRESENTATION_ID,
@@ -969,18 +946,17 @@ def _seed_structure_provenance(*, connection: Connection) -> None:
         connection.execute(
             text(
                 "INSERT INTO document_structure_generations ("
-                " structure_generation_id, deployment_id, doc_id, version_id,"
+                " structure_generation_id, doc_id, version_id,"
                 " representation_id, skeleton_version, skeleton_hash,"
                 " skeleton_producer_family, selecting_check_id, route_tag,"
                 " candidate_skeleton_hash, stats_version, stats, pageindex_uri"
                 ") VALUES ("
-                " :generation_id, :d, :doc, :version, :representation,"
+                " :generation_id, :doc, :version, :representation,"
                 " 'skeleton-v', 'hash', 'N/A', :check_id, 'parser', 'hash',"
                 " 'stats-v', CAST('{}' AS jsonb), :pageindex_uri)"
             ),
             {
                 "generation_id": generation_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": _TARGET_DOC_ID,
                 "version": _TARGET_VERSION_ID,
                 "representation": _TARGET_REPRESENTATION_ID,
@@ -998,10 +974,10 @@ def _seed_documents(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                "INSERT INTO content_objects (deployment_id, content_hash, mime,"
-                " byte_size, raw_uri) VALUES (:d, :hash, 'text/plain', 128, :uri)"
+                "INSERT INTO content_objects (content_hash, mime,"
+                " byte_size, raw_uri) VALUES (:hash, 'text/plain', 128, :uri)"
             ),
-            {"d": _DEPLOYMENT_ID, "hash": content_hash, "uri": raw_uri},
+            {"hash": content_hash, "uri": raw_uri},
         )
     for doc_id, source_ref, title in (
         (_TARGET_DOC_ID, f"target-ref-{_TOKEN}", f"Target {_TOKEN}"),
@@ -1009,11 +985,11 @@ def _seed_documents(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind,"
+                "INSERT INTO documents (doc_id, source_kind,"
                 " source_ref, source_uri, title) VALUES"
-                " (:doc, :d, 'upload', :ref, :ref, :title)"
+                " (:doc, 'upload', :ref, :ref, :title)"
             ),
-            {"doc": doc_id, "d": _DEPLOYMENT_ID, "ref": source_ref, "title": title},
+            {"doc": doc_id, "ref": source_ref, "title": title},
         )
     for version_id, doc_id, content_hash, source_ref in (
         (
@@ -1031,13 +1007,12 @@ def _seed_documents(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+                "INSERT INTO document_versions (version_id, doc_id,"
                 " content_hash, version_no, source_version_ref, status, error) VALUES"
-                " (:version, :d, :doc, :hash, 1, :ref, 'ready', :error)"
+                " (:version, :doc, :hash, 1, :ref, 'ready', :error)"
             ),
             {
                 "version": version_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "hash": content_hash,
                 "ref": source_ref,
@@ -1051,14 +1026,13 @@ def _seed_documents(*, connection: Connection) -> None:
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, markdown_uri, pageindex_uri,"
+                " version_id, route, markdown_uri, pageindex_uri,"
                 " conversion_uri, blocks_uri, meta_uri, status, error) VALUES"
-                " (:representation, :d, :version, 'digital', :markdown, :pageindex,"
+                " (:representation, :version, 'digital', :markdown, :pageindex,"
                 " :conversion, :blocks, :meta, 'ready', :error)"
             ),
             {
                 "representation": representation_id,
-                "d": _DEPLOYMENT_ID,
                 "version": version_id,
                 "markdown": f"mem://artifacts/{prefix}-markdown.md",
                 "pageindex": f"mem://artifacts/{prefix}-pageindex.json",
@@ -1071,9 +1045,9 @@ def _seed_documents(*, connection: Connection) -> None:
         connection.execute(
             text(
                 "UPDATE document_versions SET current_representation_id = :rep"
-                " WHERE deployment_id = :d AND version_id = :version"
+                " WHERE version_id = :version"
             ),
-            {"rep": representation_id, "d": _DEPLOYMENT_ID, "version": version_id},
+            {"rep": representation_id, "version": version_id},
         )
     for version_id, doc_id, marker in (
         (_TARGET_VERSION_ID, _TARGET_DOC_ID, _TOKEN),
@@ -1082,14 +1056,13 @@ def _seed_documents(*, connection: Connection) -> None:
         # D134 metadata, people and observed names are source-bearing.
         connection.execute(
             text(
-                "INSERT INTO document_metadata (deployment_id, version_id, doc_id,"
+                "INSERT INTO document_metadata (version_id, doc_id,"
                 " family, file_name, source_path, title, thread_ref, extra,"
-                " metadata_mapping_version) VALUES (:d, :version, :doc, 'text',"
+                " metadata_mapping_version) VALUES (:version, :doc, 'text',"
                 " :file_name, :path, :marker, :marker, CAST(:extra AS jsonb),"
                 " 'test')"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "version": version_id,
                 "doc": doc_id,
                 "file_name": f"{marker}.txt",
@@ -1100,13 +1073,12 @@ def _seed_documents(*, connection: Connection) -> None:
         )
         connection.execute(
             text(
-                "INSERT INTO document_people (deployment_id, version_id, role,"
+                "INSERT INTO document_people (version_id, role,"
                 " ordinal, display_name, address, normalized_name,"
-                " normalized_address, provenance) VALUES (:d, :version, 'author',"
+                " normalized_address, provenance) VALUES (:version, 'author',"
                 " 0, :marker, :address, :marker, :address, 'source')"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "version": version_id,
                 "marker": marker,
                 "address": f"{marker}@example.com",
@@ -1114,13 +1086,12 @@ def _seed_documents(*, connection: Connection) -> None:
         )
         connection.execute(
             text(
-                "INSERT INTO document_names (deployment_id, version_id,"
+                "INSERT INTO document_names (version_id,"
                 " observed_at, file_name, title, source_path, name_text, origin)"
-                " VALUES (:d, :version, now(), :file_name, :marker, :path,"
+                " VALUES (:version, now(), :file_name, :marker, :path,"
                 " :name_text, 'ingest')"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "version": version_id,
                 "file_name": f"{marker}.txt",
                 "marker": marker,
@@ -1132,7 +1103,7 @@ def _seed_documents(*, connection: Connection) -> None:
         text(
             """
             INSERT INTO managed_ingest_measurements (
-              measurement_id, deployment_id, doc_id, version_id,
+              measurement_id, doc_id, version_id,
               ingest_attempt_id, org_id, project_id, opaque_lineage_id,
               opaque_source_version_id, format_family, cost_class,
               native_quantity, unit, canonical_source_bytes,
@@ -1140,7 +1111,7 @@ def _seed_documents(*, connection: Connection) -> None:
               processing_profile_id, measured_at, convert_component_version,
               lane, delivery_state, decision_reason
             ) VALUES (
-              :measurement_id, :deployment_id, :doc_id, :version_id,
+              :measurement_id, :doc_id, :version_id,
               'ing_forget_proof', :org_id, :project_id, 'opaque-lineage',
               'opaque-version', 'text', 'doc-text', 24, 'normalized_character',
               :source_bytes, 'route-cost-class-v1',
@@ -1152,7 +1123,6 @@ def _seed_documents(*, connection: Connection) -> None:
         ),
         {
             "measurement_id": _TARGET_MEASUREMENT_ID,
-            "deployment_id": _DEPLOYMENT_ID,
             "doc_id": _TARGET_DOC_ID,
             "version_id": _TARGET_VERSION_ID,
             "org_id": UUID("75000000-0000-0000-0000-000000000031"),
@@ -1165,10 +1135,8 @@ def _seed_documents(*, connection: Connection) -> None:
         text(
             "UPDATE documents SET current_version_id = CASE"
             " WHEN doc_id = :target_doc THEN :target_version ELSE :control_version END"
-            " WHERE deployment_id = :d"
         ),
         {
-            "d": _DEPLOYMENT_ID,
             "target_doc": _TARGET_DOC_ID,
             "target_version": _TARGET_VERSION_ID,
             "control_version": _CONTROL_VERSION_ID,
@@ -1182,13 +1150,12 @@ def _seed_documents(*, connection: Connection) -> None:
         connection.execute(
             text(
                 "INSERT INTO document_reference_generations (generation_id,"
-                " deployment_id, doc_id, version_id, origin, input_hash,"
-                " request_seq, artifact_uri, status) VALUES (:g, :d, :doc, :v,"
+                " doc_id, version_id, origin, input_hash,"
+                " request_seq, artifact_uri, status) VALUES (:g, :doc, :v,"
                 " 'supplied', :token, 1, :uri, 'active')"
             ),
             {
                 "g": generation_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "v": version_id,
                 "token": _TOKEN,
@@ -1215,15 +1182,14 @@ def _seed_documents(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                "INSERT INTO document_crossrefs (crossref_id, deployment_id,"
+                "INSERT INTO document_crossrefs (crossref_id,"
                 " from_doc_id, from_version_id, generation_id, to_doc_id, kind,"
-                " origin, raw_citation, context, resolved) VALUES (:id, :d,"
+                " origin, raw_citation, context, resolved) VALUES (:id,"
                 " :source, :version, :generation, :target,"
                 " CAST(:kind AS crossref_kind), 'supplied', :token, :token, true)"
             ),
             {
                 "id": crossref_id,
-                "d": _DEPLOYMENT_ID,
                 "source": source_doc,
                 "version": source_version,
                 "generation": generation_id,
@@ -1239,23 +1205,18 @@ def _seed_documents(*, connection: Connection) -> None:
     )
     connection.execute(
         text(
-            "INSERT INTO document_effective_periods (period_id, deployment_id,"
+            "INSERT INTO document_effective_periods (period_id,"
             " doc_id, version_id, effective_from, declared_by)"
-            " VALUES (gen_random_uuid(), :d, :doc, :v, :at, 'ingest')"
+            " VALUES (gen_random_uuid(), :doc, :v, :at, 'ingest')"
         ),
-        {
-            "d": _DEPLOYMENT_ID,
-            "doc": _TARGET_DOC_ID,
-            "v": _TARGET_VERSION_ID,
-            "at": _NOW,
-        },
+        {"doc": _TARGET_DOC_ID, "v": _TARGET_VERSION_ID, "at": _NOW},
     )
     connection.execute(
         text(
-            "INSERT INTO document_effective_time_events (deployment_id, doc_id, event)"
-            " VALUES (:d, :doc, 'declared')"
+            "INSERT INTO document_effective_time_events (doc_id, event)"
+            " VALUES (:doc, 'declared')"
         ),
-        {"d": _DEPLOYMENT_ID, "doc": _TARGET_DOC_ID},
+        {"doc": _TARGET_DOC_ID},
     )
 
 
@@ -1279,16 +1240,15 @@ def _seed_evidence(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                 " representation_id, ordinal, block_start, block_end,"
                 " chunk_content_hash, extraction_input_hash, char_start, char_end,"
                 " context_prefix, created_at) VALUES"
-                " (:chunk, :d, :doc, :version, :representation, 0, 0, 0, :hash,"
+                " (:chunk, :doc, :version, :representation, 0, 0, 0, :hash,"
                 " :input, 0, 20, :marker, :at)"
             ),
             {
                 "chunk": chunk_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "version": version_id,
                 "representation": representation_id,
@@ -1304,15 +1264,14 @@ def _seed_evidence(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " claim_text, source_span, char_start, char_end, added_context,"
                 " anchor_ok, window_membership_ok, extractor_version, ingested_at)"
-                " VALUES (:claim, :d, :doc, :chunk, :body, :body, 0, 20, :context,"
+                " VALUES (:claim, :doc, :chunk, :body, :body, 0, 20, :context,"
                 " true, true, 'extractor-test', :at)"
             ),
             {
                 "claim": claim_id,
-                "d": _DEPLOYMENT_ID,
                 "doc": doc_id,
                 "chunk": chunk_id,
                 "body": body,
@@ -1322,12 +1281,11 @@ def _seed_evidence(*, connection: Connection) -> None:
         )
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
+                "INSERT INTO chunk_claims (chunk_id, claim_id,"
                 " source_locators, evidence_spans, created_at)"
-                " VALUES (:d, :chunk, :claim, :locators, CAST(:spans AS jsonb), :at)"
+                " VALUES (:chunk, :claim, :locators, CAST(:spans AS jsonb), :at)"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "chunk": chunk_id,
                 "claim": claim_id,
                 "locators": f'[{{"marker":"{body}"}}]',
@@ -1337,15 +1295,14 @@ def _seed_evidence(*, connection: Connection) -> None:
         )
     connection.execute(
         text(
-            "INSERT INTO claim_extraction_decisions (decision_id, deployment_id,"
+            "INSERT INTO claim_extraction_decisions (decision_id,"
             " doc_id, chunk_id, claim_id, decision_type, source_span, edit_detail,"
-            " extractor_version, decided_at) VALUES (:id, :d, :doc, :chunk,"
+            " extractor_version, decided_at) VALUES (:id, :doc, :chunk,"
             " :claim, 'decontext_edit', :token, jsonb_build_object('marker',"
             " CAST(:token AS text)), 'extractor-test', :at)"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000040"),
-            "d": _DEPLOYMENT_ID,
             "doc": _TARGET_DOC_ID,
             "chunk": _TARGET_CHUNK_ID,
             "claim": _TARGET_CLAIM_ID,
@@ -1355,13 +1312,12 @@ def _seed_evidence(*, connection: Connection) -> None:
     )
     connection.execute(
         text(
-            "INSERT INTO grounding_audits (audit_id, deployment_id, claim_id,"
+            "INSERT INTO grounding_audits (audit_id, claim_id,"
             " verdict, judge_version, rationale) VALUES"
-            " (:id, :d, :claim, 'sampled_pass', 'judge-test', :token)"
+            " (:id, :claim, 'sampled_pass', 'judge-test', :token)"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000041"),
-            "d": _DEPLOYMENT_ID,
             "claim": _TARGET_CLAIM_ID,
             "token": _TOKEN,
         },
@@ -1373,26 +1329,20 @@ def _seed_evidence(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
+                "INSERT INTO entities (entity_id,"
                 " canonical_name, normalized_name, profile_summary) VALUES"
-                " (:entity, :d, :name, lower(:name), :profile)"
+                " (:entity, :name, lower(:name), :profile)"
             ),
-            {
-                "entity": entity_id,
-                "d": _DEPLOYMENT_ID,
-                "name": name,
-                "profile": profile,
-            },
+            {"entity": entity_id, "name": name, "profile": profile},
         )
     connection.execute(
         text(
-            "INSERT INTO aliases (alias_id, deployment_id, entity_id, alias_text,"
-            " normalized_lemma, provenance) VALUES (:id, :d, :entity, :token,"
+            "INSERT INTO aliases (alias_id, entity_id, alias_text,"
+            " normalized_lemma, provenance) VALUES (:id, :entity, :token,"
             " lower(:token), 'source')"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000025"),
-            "d": _DEPLOYMENT_ID,
             "entity": _EXCLUSIVE_ENTITY_ID,
             "token": _TOKEN,
         },
@@ -1428,27 +1378,24 @@ def _seed_evidence(*, connection: Connection) -> None:
         connection.execute(
             text(
                 "INSERT INTO document_entity_bindings ("
-                " deployment_id, doc_id, canonical_lemma, entity_id)"
-                " VALUES (:deployment, :doc, 'shared', :entity)"
+                " doc_id, canonical_lemma, entity_id)"
+                " VALUES (:doc, 'shared', :entity)"
             ),
-            {"deployment": _DEPLOYMENT_ID, "doc": doc_id, "entity": entity_id},
+            {"doc": doc_id, "entity": entity_id},
         )
     # D156: a registered tag assigned to both lineages.
     connection.execute(
         text(
-            "INSERT INTO tags (deployment_id, tag_id, name, description)"
-            " VALUES (:deployment, :tag, 'project:forget', 'Forget proof.')"
+            "INSERT INTO tags (tag_id, name, description)"
+            " VALUES (:tag, 'project:forget', 'Forget proof.')"
             " ON CONFLICT DO NOTHING"
         ),
-        {"deployment": _DEPLOYMENT_ID, "tag": _TAG_ID},
+        {"tag": _TAG_ID},
     )
     for doc_id in (_TARGET_DOC_ID, _CONTROL_DOC_ID):
         connection.execute(
-            text(
-                "INSERT INTO document_tags (deployment_id, doc_id, tag_id)"
-                " VALUES (:deployment, :doc, :tag)"
-            ),
-            {"deployment": _DEPLOYMENT_ID, "doc": doc_id, "tag": _TAG_ID},
+            text("INSERT INTO document_tags (doc_id, tag_id) VALUES (:doc, :tag)"),
+            {"doc": doc_id, "tag": _TAG_ID},
         )
     _seed_facts(connection=connection)
     _seed_resolution_residuals(connection=connection)
@@ -1458,18 +1405,17 @@ def _seed_postgres_p1_residuals(*, connection: Connection) -> None:
     """Seed source-bearing D94 state that hard-forget must erase selectively."""
     connection.execute(
         text(
-            "INSERT INTO chunk_search (deployment_id, chunk_id, search_text,"
+            "INSERT INTO chunk_search (chunk_id, search_text,"
             " embedding, embedding_model, embedding_input_policy_version,"
             " embedding_text_hash) VALUES"
-            " (:d, :target_chunk, :target_text,"
+            " (:target_chunk, :target_text,"
             " array_fill(0.125::real, ARRAY[1536])::vector, 'd94-test',"
             " 'e1-embed-input-v1:char', 'target-hash'),"
-            " (:d, :control_chunk, 'control search text',"
+            " (:control_chunk, 'control search text',"
             " array_fill(0.25::real, ARRAY[1536])::vector, 'd94-test',"
             " 'e1-embed-input-v1:char', 'control-hash')"
         ),
         {
-            "d": _DEPLOYMENT_ID,
             "target_chunk": _TARGET_CHUNK_ID,
             "target_text": f"search residual {_TOKEN}",
             "control_chunk": _CONTROL_CHUNK_ID,
@@ -1482,9 +1428,9 @@ def _seed_postgres_p1_residuals(*, connection: Connection) -> None:
             " embedding_model = 'd94-test',"
             " embedding_input_policy_version = 'entity-canonical-name-v1',"
             " embedding_text_hash = 'entity-hash'"
-            " WHERE deployment_id = :d AND entity_id = ANY(:entity_ids)"
+            " WHERE entity_id = ANY(:entity_ids)"
         ),
-        {"d": _DEPLOYMENT_ID, "entity_ids": [_EXCLUSIVE_ENTITY_ID, _CONTROL_ENTITY_ID]},
+        {"entity_ids": [_EXCLUSIVE_ENTITY_ID, _CONTROL_ENTITY_ID]},
     )
 
 
@@ -1500,14 +1446,13 @@ def _seed_mention(
     """Attach one mention to its resolved entity."""
     connection.execute(
         text(
-            "INSERT INTO mentions (mention_id, deployment_id, surface_form,"
+            "INSERT INTO mentions (mention_id, surface_form,"
             " normalized_lemma, claim_id, chunk_id, doc_id, context, created_at)"
-            " VALUES (:mention, :d, :surface, lower(:surface), :claim, :chunk,"
+            " VALUES (:mention, :surface, lower(:surface), :claim, :chunk,"
             " :doc, :surface, :at)"
         ),
         {
             "mention": mention_id,
-            "d": _DEPLOYMENT_ID,
             "surface": surface,
             "claim": claim_id,
             "chunk": (
@@ -1519,14 +1464,13 @@ def _seed_mention(
     )
     connection.execute(
         text(
-            "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+            "INSERT INTO resolution_decisions (decision_id,"
             " mention_id, entity_id, method, confidence, features, resolver_version,"
-            " decided_at) VALUES (:decision, :d, :mention, :entity, 'T3', 0.9,"
+            " decided_at) VALUES (:decision, :mention, :entity, 'T3', 0.9,"
             " :features, 'resolver-test', :at)"
         ),
         {
             "decision": UUID(int=mention_id.int + 100),
-            "d": _DEPLOYMENT_ID,
             "mention": mention_id,
             "entity": entity_id,
             "features": f'{{"marker":"{surface}"}}',
@@ -1539,17 +1483,16 @@ def _seed_resolution_residuals(*, connection: Connection) -> None:
     """Plant source-bearing ER audit material linked to the target lineage."""
     connection.execute(
         text(
-            "INSERT INTO merge_events (merge_id, deployment_id, survivor_id,"
+            "INSERT INTO merge_events (merge_id, survivor_id,"
             " absorbed_id, trigger_lemmas, evidence,"
             " pre_merge_membership_snapshot) VALUES"
-            " (:id, :d, :shared, :exclusive, ARRAY[CAST(:token AS text)],"
+            " (:id, :shared, :exclusive, ARRAY[CAST(:token AS text)],"
             " jsonb_build_object('marker', CAST(:token AS text)),"
             " jsonb_build_object('mention_id', CAST(:mention AS text),"
             " 'marker', CAST(:token AS text)))"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000039"),
-            "d": _DEPLOYMENT_ID,
             "shared": _SHARED_ENTITY_ID,
             "exclusive": _EXCLUSIVE_ENTITY_ID,
             "token": _TOKEN,
@@ -1558,12 +1501,11 @@ def _seed_resolution_residuals(*, connection: Connection) -> None:
     )
     connection.execute(
         text(
-            "INSERT INTO resolution_exclusions (deployment_id, entity_id_low,"
+            "INSERT INTO resolution_exclusions (entity_id_low,"
             " entity_id_high, reason, created_by, basis, is_effective) VALUES"
-            " (:d, :exclusive, :shared, :token, 'human', 'human', true)"
+            " (:exclusive, :shared, :token, 'human', 'human', true)"
         ),
         {
-            "d": _DEPLOYMENT_ID,
             "exclusive": _EXCLUSIVE_ENTITY_ID,
             "shared": _SHARED_ENTITY_ID,
             "token": _TOKEN,
@@ -1579,15 +1521,14 @@ def _seed_facts(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                "INSERT INTO relations (relation_id, deployment_id,"
+                "INSERT INTO relations (relation_id,"
                 " subject_entity_id, predicate, object_entity_id, fact_label,"
                 " normalizer_version, evidence_count, ingested_at) VALUES"
-                " (:relation, :d, :subject, 'related_to', :object, :label,"
+                " (:relation, :subject, 'related_to', :object, :label,"
                 " 'normalizer-test', 1, :at)"
             ),
             {
                 "relation": relation_id,
-                "d": _DEPLOYMENT_ID,
                 "subject": subject,
                 "object": object_id,
                 "label": label,
@@ -1601,17 +1542,11 @@ def _seed_facts(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                "INSERT INTO relation_evidence (relation_id,"
                 " claim_id, doc_id, stance, normalizer_version, created_at) VALUES"
-                " (:d, :relation, :claim, :doc, 'supports', 'normalizer-test', :at)"
+                " (:relation, :claim, :doc, 'supports', 'normalizer-test', :at)"
             ),
-            {
-                "d": _DEPLOYMENT_ID,
-                "relation": relation_id,
-                "claim": claim_id,
-                "doc": doc_id,
-                "at": _NOW,
-            },
+            {"relation": relation_id, "claim": claim_id, "doc": doc_id, "at": _NOW},
         )
     for observation_id, statement in (
         (_EXCLUSIVE_OBSERVATION_ID, _TOKEN),
@@ -1619,14 +1554,13 @@ def _seed_facts(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, normalizer_version, evidence_count,"
-                " ingested_at) VALUES (:observation, :d, :entity, :statement,"
+                " ingested_at) VALUES (:observation, :entity, :statement,"
                 " 'normalizer-test', 1, :at)"
             ),
             {
                 "observation": observation_id,
-                "d": _DEPLOYMENT_ID,
                 "entity": (
                     _EXCLUSIVE_ENTITY_ID
                     if observation_id == _EXCLUSIVE_OBSERVATION_ID
@@ -1643,13 +1577,12 @@ def _seed_facts(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                "INSERT INTO observation_evidence (observation_id,"
                 " claim_id, doc_id, stance, normalizer_version, created_at) VALUES"
-                " (:d, :observation, :claim, :doc, 'supports',"
+                " (:observation, :claim, :doc, 'supports',"
                 " 'normalizer-test', :at)"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "observation": observation_id,
                 "claim": claim_id,
                 "doc": doc_id,
@@ -1662,14 +1595,13 @@ def _seed_facts(*, connection: Connection) -> None:
     ):
         connection.execute(
             text(
-                f"INSERT INTO {table} (adjudication_id, deployment_id,"
+                f"INSERT INTO {table} (adjudication_id,"
                 f" {fact_column}, outcome, method, triggering_claim_id, features,"
-                " adjudicator_version) VALUES (:id, :d, :fact, 'noop', 'exact',"
+                " adjudicator_version) VALUES (:id, :fact, 'noop', 'exact',"
                 " :claim, :features, 'adjudicator-test')"
             ),
             {
                 "id": UUID(int=fact_id.int + 100),
-                "d": _DEPLOYMENT_ID,
                 "fact": fact_id,
                 "claim": _TARGET_CLAIM_ID,
                 "features": f'{{"marker":"{_TOKEN}"}}',
@@ -1681,74 +1613,66 @@ def _seed_knowledge_and_residuals(*, connection: Connection) -> None:
     """Plant source-bearing K, eval, review, and queue rows."""
     connection.execute(
         text(
-            "INSERT INTO scopes (scope_id, deployment_id, slug, name, git_path)"
-            " VALUES (:scope, :d, 'proof', 'Proof', 'k/proof')"
+            "INSERT INTO scopes (scope_id, slug, name, git_path)"
+            " VALUES (:scope, 'proof', 'Proof', 'k/proof')"
         ),
-        {"scope": _SCOPE_ID, "d": _DEPLOYMENT_ID},
+        {"scope": _SCOPE_ID},
     )
     connection.execute(
         text(
-            "INSERT INTO knowledge_artifacts (artifact_id, deployment_id, layer,"
+            "INSERT INTO knowledge_artifacts (artifact_id, layer,"
             " page_kind, scope_id, git_path, curation_path, page_summary,"
             " content_hash, inputs_hash, writer_version) VALUES"
-            " (:artifact, :d, 'K2', 'compiled', :scope, 'k/proof/page.md',"
+            " (:artifact, 'K2', 'compiled', :scope, 'k/proof/page.md',"
             " 'k/proof/page.curation.md', :token, :token, :token, 'writer-test')"
         ),
-        {
-            "artifact": _ARTIFACT_ID,
-            "d": _DEPLOYMENT_ID,
-            "scope": _SCOPE_ID,
-            "token": _TOKEN,
-        },
+        {"artifact": _ARTIFACT_ID, "scope": _SCOPE_ID, "token": _TOKEN},
     )
     connection.execute(
         text(
             "INSERT INTO knowledge_artifact_evidence (evidence_link_id,"
-            " deployment_id, artifact_id, doc_id, role) VALUES"
-            " (:id, :d, :artifact, :doc, 'cites')"
+            " artifact_id, doc_id, role) VALUES"
+            " (:id, :artifact, :doc, 'cites')"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000029"),
-            "d": _DEPLOYMENT_ID,
             "artifact": _ARTIFACT_ID,
             "doc": _TARGET_DOC_ID,
         },
     )
     connection.execute(
         text(
-            "INSERT INTO knowledge_compilations (compilation_id, deployment_id,"
+            "INSERT INTO knowledge_compilations (compilation_id,"
             " artifact_id, inputs_hash, candidate_count, cited_count,"
             " uncited_count, writer_version, session_transcript_uri) VALUES"
-            " (:id, :d, :artifact, :token, 1, 1, 0, 'writer-test',"
+            " (:id, :artifact, :token, 1, 1, 0, 'writer-test',"
             " 'mem://artifacts/writer-transcript.json')"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000030"),
-            "d": _DEPLOYMENT_ID,
             "artifact": _ARTIFACT_ID,
             "token": _TOKEN,
         },
     )
     connection.execute(
         text(
-            "INSERT INTO knowledge_plan_runs (run_id, deployment_id, scope_id,"
+            "INSERT INTO knowledge_plan_runs (run_id, scope_id,"
             " run_kind, trigger, component_version, input_hash,"
             " session_transcript_uri, status) VALUES"
-            " (:run, :d, :scope, 'planner', 'human', 'planner-test', :token,"
+            " (:run, :scope, 'planner', 'human', 'planner-test', :token,"
             " 'mem://artifacts/planner-transcript.json', 'succeeded')"
         ),
-        {"run": _PLAN_RUN_ID, "d": _DEPLOYMENT_ID, "scope": _SCOPE_ID, "token": _TOKEN},
+        {"run": _PLAN_RUN_ID, "scope": _SCOPE_ID, "token": _TOKEN},
     )
     connection.execute(
         text(
-            "INSERT INTO knowledge_plan_decisions (decision_id, deployment_id,"
+            "INSERT INTO knowledge_plan_decisions (decision_id,"
             " scope_id, action, payload, trigger, planner_version, plan_run_id)"
-            " VALUES (:id, :d, :scope, 'create_page', :payload, 'human',"
+            " VALUES (:id, :scope, 'create_page', :payload, 'human',"
             " 'planner-test', :run)"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000031"),
-            "d": _DEPLOYMENT_ID,
             "scope": _SCOPE_ID,
             "payload": f'{{"marker":"{_TOKEN}"}}',
             "run": _PLAN_RUN_ID,
@@ -1756,13 +1680,12 @@ def _seed_knowledge_and_residuals(*, connection: Connection) -> None:
     )
     connection.execute(
         text(
-            "INSERT INTO knowledge_refresh_queue (refresh_id, deployment_id,"
+            "INSERT INTO knowledge_refresh_queue (refresh_id,"
             " artifact_id, scope_id, trigger, payload) VALUES"
-            " (:id, :d, :artifact, :scope, 'evidence_changed', :payload)"
+            " (:id, :artifact, :scope, 'evidence_changed', :payload)"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000032"),
-            "d": _DEPLOYMENT_ID,
             "artifact": _ARTIFACT_ID,
             "scope": _SCOPE_ID,
             "payload": f'{{"marker":"{_TOKEN}"}}',
@@ -1770,83 +1693,71 @@ def _seed_knowledge_and_residuals(*, connection: Connection) -> None:
     )
     connection.execute(
         text(
-            "INSERT INTO knowledge_subscriptions (subscription_id, deployment_id,"
+            "INSERT INTO knowledge_subscriptions (subscription_id,"
             " scope_id, name, workflow_endpoint, debounce_seconds) VALUES"
-            " (:subscription, :d, :scope, 'proof', 'mem://proof', 1)"
+            " (:subscription, :scope, 'proof', 'mem://proof', 1)"
         ),
-        {"subscription": _SUBSCRIPTION_ID, "d": _DEPLOYMENT_ID, "scope": _SCOPE_ID},
+        {"subscription": _SUBSCRIPTION_ID, "scope": _SCOPE_ID},
     )
     connection.execute(
         text(
-            "INSERT INTO knowledge_dispatches (dispatch_id, deployment_id,"
-            " subscription_id, payload) VALUES (:id, :d, :subscription, :payload)"
+            "INSERT INTO knowledge_dispatches (dispatch_id,"
+            " subscription_id, payload) VALUES (:id, :subscription, :payload)"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000033"),
-            "d": _DEPLOYMENT_ID,
             "subscription": _SUBSCRIPTION_ID,
             "payload": f'{{"marker":"{_TOKEN}","doc_id":"{_TARGET_DOC_ID}"}}',
         },
     )
     connection.execute(
         text(
-            "INSERT INTO eval_runs (eval_run_id, deployment_id, suite,"
+            "INSERT INTO eval_runs (eval_run_id, suite,"
             " component_version, metrics) VALUES"
-            " (:id, :d, 'retrieval', 'proof', :payload)"
+            " (:id, 'retrieval', 'proof', :payload)"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000034"),
-            "d": _DEPLOYMENT_ID,
             "payload": f'{{"marker":"{_TOKEN}"}}',
         },
     )
     connection.execute(
         text(
-            "INSERT INTO canary_cases (canary_id, deployment_id, suite,"
+            "INSERT INTO canary_cases (canary_id, suite,"
             " description, input, expected) VALUES"
-            " (:id, :d, 'retrieval', :token, :payload, :payload)"
+            " (:id, 'retrieval', :token, :payload, :payload)"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000035"),
-            "d": _DEPLOYMENT_ID,
             "token": _TOKEN,
             "payload": f'{{"marker":"{_TOKEN}"}}',
         },
     )
     connection.execute(
         text(
-            "INSERT INTO golden_claim_labels (label_id, deployment_id,"
+            "INSERT INTO golden_claim_labels (label_id,"
             " proposition, context, expected_outcome, adjudicated_by) VALUES"
-            " (:id, :d, :token, :token, 'keep', 'proof')"
+            " (:id, :token, :token, 'keep', 'proof')"
         ),
-        {
-            "id": UUID("75000000-0000-0000-0000-000000000036"),
-            "d": _DEPLOYMENT_ID,
-            "token": _TOKEN,
-        },
+        {"id": UUID("75000000-0000-0000-0000-000000000036"), "token": _TOKEN},
     )
     connection.execute(
         text(
-            "INSERT INTO golden_pairs (pair_id, deployment_id,"
+            "INSERT INTO golden_pairs (pair_id,"
             " surface_a, surface_b, context_a, context_b, label, hardness,"
-            " adjudicated_by) VALUES (:id, :d, :token, :token, :token,"
+            " adjudicated_by) VALUES (:id, :token, :token, :token,"
             " :token, 'match', 'easy', 'proof')"
         ),
-        {
-            "id": UUID("75000000-0000-0000-0000-000000000037"),
-            "d": _DEPLOYMENT_ID,
-            "token": _TOKEN,
-        },
+        {"id": UUID("75000000-0000-0000-0000-000000000037"), "token": _TOKEN},
     )
     connection.execute(
         text(
-            "INSERT INTO review_queue (review_id, deployment_id, item_kind,"
+            "INSERT INTO review_queue (review_id, item_kind,"
             " candidate, blast_radius, confidence, expected_impact) VALUES"
-            " (:id, :d, 'support_withdrawn', :candidate, 1, 0.5, 0.5)"
+            " (:id, 'support_withdrawn', :candidate, 1, 0.5, 0.5)"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000038"),
-            "d": _DEPLOYMENT_ID,
             "candidate": (
                 f'{{"marker":"{_TOKEN}","entity_id":"{_EXCLUSIVE_ENTITY_ID}"}}'
             ),
@@ -1854,15 +1765,14 @@ def _seed_knowledge_and_residuals(*, connection: Connection) -> None:
     )
     connection.execute(
         text(
-            "INSERT INTO processing_state (processing_id, deployment_id,"
+            "INSERT INTO processing_state (processing_id,"
             " target_kind, target_id, stage, component_version, content_hash,"
-            " lane, last_error, payload) VALUES (:id, :d, 'document', :doc,"
+            " lane, last_error, payload) VALUES (:id, 'document', :doc,"
             " 'convert', 'converter-test', :hash, 'steady', :token,"
             " jsonb_build_object('marker', CAST(:token AS text)))"
         ),
         {
             "id": UUID("75000000-0000-0000-0000-000000000042"),
-            "d": _DEPLOYMENT_ID,
             "doc": _TARGET_DOC_ID,
             "hash": _TARGET_CONTENT_HASH,
             "token": _TOKEN,
@@ -1940,26 +1850,22 @@ def _assert_scrubbed_and_control_survives(*, engine: Engine) -> None:
             text(
                 "SELECT canonical_name, normalized_name, status, profile_summary,"
                 " embedding, embedding_model, embedding_text_hash"
-                " FROM entities WHERE deployment_id = :d AND entity_id = :entity"
+                " FROM entities WHERE entity_id = :entity"
             ),
-            {"d": _DEPLOYMENT_ID, "entity": _EXCLUSIVE_ENTITY_ID},
+            {"entity": _EXCLUSIVE_ENTITY_ID},
         ).one()
         assert tuple(exclusive_entity) == ("", "", "retired", None, None, None, None)
         assert _count(connection, "aliases", "entity_id", _EXCLUSIVE_ENTITY_ID) == 0
         merge_audit = connection.execute(
             text(
                 "SELECT trigger_lemmas, evidence, pre_merge_membership_snapshot"
-                " FROM merge_events WHERE deployment_id = :d"
-            ),
-            {"d": _DEPLOYMENT_ID},
+                " FROM merge_events"
+            )
         ).one()
         assert merge_audit == ([], None, {})
         assert (
             connection.execute(
-                text(
-                    "SELECT reason FROM resolution_exclusions WHERE deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                text("SELECT reason FROM resolution_exclusions")
             ).scalar_one()
             is None
         )
@@ -1968,9 +1874,9 @@ def _assert_scrubbed_and_control_survives(*, engine: Engine) -> None:
         assert connection.execute(
             text(
                 "SELECT to_doc_id, resolved FROM document_crossrefs"
-                " WHERE deployment_id = :d AND from_doc_id = :doc"
+                " WHERE from_doc_id = :doc"
             ),
-            {"d": _DEPLOYMENT_ID, "doc": _CONTROL_DOC_ID},
+            {"doc": _CONTROL_DOC_ID},
         ).one() == (None, False)
         assert (
             _count(connection, "document_crossrefs", "from_doc_id", _TARGET_DOC_ID) == 0
@@ -1978,18 +1884,18 @@ def _assert_scrubbed_and_control_survives(*, engine: Engine) -> None:
         processing = connection.execute(
             text(
                 "SELECT payload, last_error FROM processing_state"
-                " WHERE deployment_id = :d AND stage = 'convert'"
+                " WHERE stage = 'convert'"
                 " AND target_id = :doc"
             ),
-            {"d": _DEPLOYMENT_ID, "doc": _TARGET_DOC_ID},
+            {"doc": _TARGET_DOC_ID},
         ).one()
         assert processing == (None, None)
         original = connection.execute(
             text(
                 "SELECT raw_uri, purged_at IS NOT NULL FROM content_objects"
-                " WHERE deployment_id = :d AND content_hash = :h"
+                " WHERE content_hash = :h"
             ),
-            {"d": _DEPLOYMENT_ID, "h": _TARGET_CONTENT_HASH},
+            {"h": _TARGET_CONTENT_HASH},
         ).one()
         assert tuple(original) == (f"forgotten/{_TARGET_CONTENT_HASH}", True)
 
@@ -2003,11 +1909,7 @@ def _assert_scrubbed_and_control_survives(*, engine: Engine) -> None:
         assert _count(connection, "entities", "entity_id", _SHARED_ENTITY_ID) == 1
         for table in ("relation_adjudications", "observation_adjudications"):
             adjudication = connection.execute(
-                text(
-                    f"SELECT triggering_claim_id, features FROM {table}"
-                    " WHERE deployment_id = :d"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                text(f"SELECT triggering_claim_id, features FROM {table}")
             ).one()
             assert adjudication == (None, None)
 
@@ -2015,9 +1917,9 @@ def _assert_scrubbed_and_control_survives(*, engine: Engine) -> None:
             text(
                 "SELECT page_summary, content_hash, inputs_hash, status"
                 " FROM knowledge_artifacts"
-                " WHERE deployment_id = :d AND artifact_id = :artifact"
+                " WHERE artifact_id = :artifact"
             ),
-            {"d": _DEPLOYMENT_ID, "artifact": _ARTIFACT_ID},
+            {"artifact": _ARTIFACT_ID},
         ).one()
         assert artifact == (None, None, None, "stale")
         for table in (
@@ -2033,54 +1935,51 @@ def _assert_scrubbed_and_control_survives(*, engine: Engine) -> None:
             "golden_pairs",
             "review_queue",
         ):
-            assert _deployment_rows(connection=connection, table=table) == 0, table
-        assert (
-            _deployment_rows(connection=connection, table="knowledge_subscriptions")
-            == 1
-        )
+            assert _rows(connection=connection, table=table) == 0, table
+        assert _rows(connection=connection, table="knowledge_subscriptions") == 1
 
         token_residuals = connection.execute(
             text(
                 "SELECT count(*) FROM ("
-                " SELECT raw_uri AS value FROM content_objects WHERE deployment_id = :d"
-                " UNION ALL SELECT collected::text FROM forgets WHERE deployment_id = :d"
-                " UNION ALL SELECT source_ref FROM documents WHERE deployment_id = :d"
-                " UNION ALL SELECT source_uri FROM documents WHERE deployment_id = :d"
-                " UNION ALL SELECT title FROM documents WHERE deployment_id = :d"
+                " SELECT raw_uri AS value FROM content_objects"
+                " UNION ALL SELECT collected::text FROM forgets"
+                " UNION ALL SELECT source_ref FROM documents"
+                " UNION ALL SELECT source_uri FROM documents"
+                " UNION ALL SELECT title FROM documents"
                 " UNION ALL SELECT source_version_ref FROM document_versions"
-                "   WHERE deployment_id = :d"
-                " UNION ALL SELECT error FROM document_versions WHERE deployment_id = :d"
-                " UNION ALL SELECT claim_text FROM claims WHERE deployment_id = :d"
-                " UNION ALL SELECT source_span FROM claims WHERE deployment_id = :d"
+                "  "
+                " UNION ALL SELECT error FROM document_versions"
+                " UNION ALL SELECT claim_text FROM claims"
+                " UNION ALL SELECT source_span FROM claims"
                 " UNION ALL SELECT search_text FROM chunk_search"
-                "   WHERE deployment_id = :d"
-                " UNION ALL SELECT surface_form FROM mentions WHERE deployment_id = :d"
-                " UNION ALL SELECT fact_label FROM relations WHERE deployment_id = :d"
-                " UNION ALL SELECT statement FROM observations WHERE deployment_id = :d"
-                " UNION ALL SELECT canonical_name FROM entities WHERE deployment_id = :d"
-                " UNION ALL SELECT alias_text FROM aliases WHERE deployment_id = :d"
-                " UNION ALL SELECT profile_summary FROM entities WHERE deployment_id = :d"
+                "  "
+                " UNION ALL SELECT surface_form FROM mentions"
+                " UNION ALL SELECT fact_label FROM relations"
+                " UNION ALL SELECT statement FROM observations"
+                " UNION ALL SELECT canonical_name FROM entities"
+                " UNION ALL SELECT alias_text FROM aliases"
+                " UNION ALL SELECT profile_summary FROM entities"
                 " UNION ALL SELECT page_summary FROM knowledge_artifacts"
-                "   WHERE deployment_id = :d"
+                "  "
                 " UNION ALL SELECT file_name FROM document_metadata"
-                "   WHERE deployment_id = :d"
+                "  "
                 " UNION ALL SELECT source_path FROM document_metadata"
-                "   WHERE deployment_id = :d"
-                " UNION ALL SELECT title FROM document_metadata WHERE deployment_id = :d"
+                "  "
+                " UNION ALL SELECT title FROM document_metadata"
                 " UNION ALL SELECT extra::text FROM document_metadata"
-                "   WHERE deployment_id = :d"
+                "  "
                 " UNION ALL SELECT display_name FROM document_people"
-                "   WHERE deployment_id = :d"
-                " UNION ALL SELECT address FROM document_people WHERE deployment_id = :d"
+                "  "
+                " UNION ALL SELECT address FROM document_people"
                 " UNION ALL SELECT name_text FROM document_names"
-                "   WHERE deployment_id = :d"
+                "  "
                 " UNION ALL SELECT payload::text FROM processing_state"
-                "   WHERE deployment_id = :d"
+                "  "
                 " UNION ALL SELECT last_error FROM processing_state"
-                "   WHERE deployment_id = :d"
+                "  "
                 ") residual WHERE value LIKE '%' || :token || '%'"
             ),
-            {"d": _DEPLOYMENT_ID, "token": _TOKEN},
+            {"token": _TOKEN},
         ).scalar_one()
         assert token_residuals == 0
 
@@ -2089,23 +1988,15 @@ def _count(connection: Connection, table: str, column: str, value: UUID) -> int:
     """Count one exact UUID in a test-controlled table and column."""
     return int(
         connection.execute(
-            text(
-                f"SELECT count(*) FROM {table}"
-                f" WHERE deployment_id = :d AND {column} = :value"
-            ),
-            {"d": _DEPLOYMENT_ID, "value": value},
+            text(f"SELECT count(*) FROM {table} WHERE {column} = :value"),
+            {"value": value},
         ).scalar_one()
     )
 
 
-def _deployment_rows(*, connection: Connection, table: str) -> int:
-    """Count deployment-scoped rows in one test-controlled table."""
-    return int(
-        connection.execute(
-            text(f"SELECT count(*) FROM {table} WHERE deployment_id = :d"),
-            {"d": _DEPLOYMENT_ID},
-        ).scalar_one()
-    )
+def _rows(*, connection: Connection, table: str) -> int:
+    """Count the rows of one test-controlled table."""
+    return int(connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one())
 
 
 def test_mutable_fact_payloads_and_date_witnesses_are_erased(
@@ -2122,21 +2013,20 @@ def test_mutable_fact_payloads_and_date_witnesses_are_erased(
         ):
             connection.execute(
                 text("""INSERT INTO normalization_outputs
-                (deployment_id,claim_id,normalizer_version,output,accepted_outputs)
-                VALUES(:dep,:claim,'forget-test',jsonb_build_object('observations',
+                (claim_id,normalizer_version,output,accepted_outputs)
+                VALUES(:claim,'forget-test',jsonb_build_object('observations',
                     jsonb_build_array(jsonb_build_object('statement',CAST(:phrase AS text)))), '[]')"""),
-                {"dep": _DEPLOYMENT_ID, "claim": claim, "phrase": phrase},
+                {"claim": claim, "phrase": phrase},
             )
             connection.execute(
-                text("""INSERT INTO fact_applications(application_id,deployment_id,
+                text("""INSERT INTO fact_applications(application_id,
                 claim_id,normalizer_version,output_kind,output_ordinal,adjudicator_version,
                 subject_entity_id,attempt_id,input_hash,input_claim_ids,prepared,decision)
-                VALUES(:id,:dep,:claim,'forget-test','observation',0,'forget-test',:subject,
+                VALUES(:id,:claim,'forget-test','observation',0,'forget-test',:subject,
                 :attempt,'hash',CAST(:claims AS uuid[]),jsonb_build_object('source',CAST(:phrase AS text)),
                 jsonb_build_object('rationale',CAST(:phrase AS text)))"""),
                 {
                     "id": app,
-                    "dep": _DEPLOYMENT_ID,
                     "claim": claim,
                     "subject": _SHARED_ENTITY_ID,
                     "attempt": uuid4(),
@@ -2155,40 +2045,25 @@ def test_mutable_fact_payloads_and_date_witnesses_are_erased(
         ):
             connection.execute(
                 text("""INSERT INTO selection_results
-                    (deployment_id,chunk_id,representation_id,extractor_version,
+                    (chunk_id,representation_id,extractor_version,
                      selection_input_hash,output,cards)
-                    VALUES (:dep,:chunk,:rep,'forget-test','hash',
+                    VALUES (:chunk,:rep,'forget-test','hash',
                       jsonb_build_object('source',CAST(:phrase AS text)),
                       jsonb_build_array(jsonb_build_object('quote',CAST(:phrase AS text))))"""),
-                {
-                    "dep": _DEPLOYMENT_ID,
-                    "chunk": chunk,
-                    "rep": representation,
-                    "phrase": phrase,
-                },
+                {"chunk": chunk, "rep": representation, "phrase": phrase},
             )
             connection.execute(
                 text("""INSERT INTO application_context_bindings
-                    (deployment_id,application_id,ordinal,entity_id,resolver_decision_id)
-                    VALUES (:dep,:app,0,:entity,:decision)"""),
-                {
-                    "dep": _DEPLOYMENT_ID,
-                    "app": app,
-                    "entity": _SHARED_ENTITY_ID,
-                    "decision": uuid4(),
-                },
+                    (application_id,ordinal,entity_id,resolver_decision_id)
+                    VALUES (:app,0,:entity,:decision)"""),
+                {"app": app, "entity": _SHARED_ENTITY_ID, "decision": uuid4()},
             )
         connection.execute(
             text("""INSERT INTO managed_provider_projection_facts
-                (deployment_id,kind,fact_id,application_id,revision_digest)
-                VALUES (:dep,'observation',:fact,:app,:revision)
+                (kind,fact_id,application_id,revision_digest)
+                VALUES ('observation',:fact,:app,:revision)
             """),
-            {
-                "dep": _DEPLOYMENT_ID,
-                "fact": _SHARED_OBSERVATION_ID,
-                "app": own,
-                "revision": bytes(32),
-            },
+            {"fact": _SHARED_OBSERVATION_ID, "app": own, "revision": bytes(32)},
         )
         connection.execute(
             text("""UPDATE observations SET valid_from='2022-01-01Z',
@@ -2200,10 +2075,10 @@ def test_mutable_fact_payloads_and_date_witnesses_are_erased(
         # D140 §8.2: a stored window-review answer for the touched fact
         connection.execute(
             text("""INSERT INTO fact_window_review_attempts
-            (deployment_id,fact_kind,fact_id,input_digest,claimed_by,answer,answered_at)
-            VALUES (:dep,'observation',:id,'digest','job',
+            (fact_kind,fact_id,input_digest,claimed_by,answer,answered_at)
+            VALUES ('observation',:id,'digest','job',
               jsonb_build_object('rationale',CAST(:phrase AS text)),now())"""),
-            {"dep": _DEPLOYMENT_ID, "id": _SHARED_OBSERVATION_ID, "phrase": _TOKEN},
+            {"id": _SHARED_OBSERVATION_ID, "phrase": _TOKEN},
         )
     catalog = ForgetCatalog(engine=seeded_engine)
     forget = _hide(engine=seeded_engine)
@@ -2218,8 +2093,7 @@ def test_mutable_fact_payloads_and_date_witnesses_are_erased(
             == 0
         )
         assert connection.execute(
-            text("SELECT chunk_id FROM selection_results WHERE deployment_id=:dep"),
-            {"dep": _DEPLOYMENT_ID},
+            text("SELECT chunk_id FROM selection_results")
         ).scalars().all() == [_CONTROL_CHUNK_ID]
         assert (
             _count(
@@ -2228,10 +2102,7 @@ def test_mutable_fact_payloads_and_date_witnesses_are_erased(
             == 0
         )
         assert connection.execute(
-            text(
-                "SELECT application_id FROM application_context_bindings WHERE deployment_id=:dep"
-            ),
-            {"dep": _DEPLOYMENT_ID},
+            text("SELECT application_id FROM application_context_bindings")
         ).scalars().all() == [surviving]
         row = connection.execute(
             text(
@@ -2281,18 +2152,17 @@ def test_readiness_answers_for_a_forgotten_version_as_for_an_unknown_one(
     with seeded_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO processing_state (processing_id, deployment_id,"
+                "INSERT INTO processing_state (processing_id,"
                 " target_kind, target_id, stage, component_version, content_hash,"
-                " lane, status, finished_at) VALUES (gen_random_uuid(), :d,"
+                " lane, status, finished_at) VALUES (gen_random_uuid(),"
                 " 'document_version', :v, 'convert', 'converter-test', 'h',"
                 " 'steady', 'succeeded', now())"
             ),
-            {"d": _DEPLOYMENT_ID, "v": _TARGET_VERSION_ID},
+            {"v": _TARGET_VERSION_ID},
         )
     assert (
         '"succeeded"'
         in readiness.inspect(
-            deployment_id=_DEPLOYMENT_ID,
             version_ids=(_TARGET_VERSION_ID,),
             require=ReadinessRequirements(
                 pipeline=True, p1=False, live_graph=False, p3=False
@@ -2302,9 +2172,7 @@ def test_readiness_answers_for_a_forgotten_version_as_for_an_unknown_one(
     require = ReadinessRequirements(pipeline=True, p1=False, live_graph=False, p3=False)
 
     def answer(version_id: UUID) -> str:
-        report = readiness.inspect(
-            deployment_id=_DEPLOYMENT_ID, version_ids=(version_id,), require=require
-        )
+        report = readiness.inspect(version_ids=(version_id,), require=require)
         dumped = re.sub(r'"checked_at":"[^"]*"', "", report.model_dump_json())
         return dumped.replace(str(version_id), "<id>")
 
@@ -2403,18 +2271,12 @@ class _NoCompiler:
 def _settle(*, handler: ForgetHandler) -> None:
     """Run the forget's sweeps the way workers would, until none follows."""
     work = sweep_work(
-        deployment_id=_DEPLOYMENT_ID,
-        forget_id=_FORGET_ID,
-        sweep=1,
-        failures=0,
-        not_before=None,
-        first=True,
+        forget_id=_FORGET_ID, sweep=1, failures=0, not_before=None, first=True
     )
     for _ in range(10):
         outcome = handler.handle(
             work=ClaimedWork(
                 processing_id=uuid4(),
-                deployment_id=work.deployment_id,
                 target_kind=work.target_kind,
                 target_id=work.target_id,
                 stage=work.stage,
@@ -2447,46 +2309,34 @@ def test_knowledge_plane_erasure_and_the_authored_wait(
         ):
             connection.execute(
                 text(
-                    "INSERT INTO knowledge_artifacts (artifact_id, deployment_id,"
+                    "INSERT INTO knowledge_artifacts (artifact_id,"
                     " layer, page_kind, scope_id, git_path, writer_version,"
-                    " content_hash, status) VALUES (:a, :d, 'K2', 'compiled',"
+                    " content_hash, status) VALUES (:a, 'K2', 'compiled',"
                     " :scope, :path, 'writer-test', :hash, 'active')"
                 ),
-                {
-                    "a": artifact_id,
-                    "d": _DEPLOYMENT_ID,
-                    "scope": _SCOPE_ID,
-                    "path": path,
-                    "hash": "e" * 64,
-                },
+                {"a": artifact_id, "scope": _SCOPE_ID, "path": path, "hash": "e" * 64},
             )
         # A cycle published this page and died before finalizing it: its
         # citation of the document is only in the pending compilation.
         connection.execute(
             text(
-                "INSERT INTO knowledge_artifacts (artifact_id, deployment_id, layer,"
+                "INSERT INTO knowledge_artifacts (artifact_id, layer,"
                 " page_kind, scope_id, git_path, writer_version, content_hash)"
-                " VALUES (:a, :d, 'K2', 'compiled', :scope, 'k/proof/pending.md',"
+                " VALUES (:a, 'K2', 'compiled', :scope, 'k/proof/pending.md',"
                 " 'writer-test', :hash)"
             ),
-            {
-                "a": _PENDING_ARTIFACT_ID,
-                "d": _DEPLOYMENT_ID,
-                "scope": _SCOPE_ID,
-                "hash": "c" * 64,
-            },
+            {"a": _PENDING_ARTIFACT_ID, "scope": _SCOPE_ID, "hash": "c" * 64},
         )
         connection.execute(
             text(
-                "INSERT INTO knowledge_compilations (compilation_id, deployment_id,"
+                "INSERT INTO knowledge_compilations (compilation_id,"
                 " artifact_id, inputs_hash, candidate_count, cited_count,"
                 " uncited_count, writer_version, cycle_id, page_summary,"
-                " content_hash, citations) VALUES (:c, :d, :a, :h, 1, 1, 0,"
+                " content_hash, citations) VALUES (:c, :a, :h, 1, 1, 0,"
                 " 'writer-test', :cycle, 'summary', :h, CAST(:citations AS jsonb))"
             ),
             {
                 "c": uuid4(),
-                "d": _DEPLOYMENT_ID,
                 "a": _PENDING_ARTIFACT_ID,
                 "h": "d" * 64,
                 "cycle": uuid4(),
@@ -2497,10 +2347,10 @@ def test_knowledge_plane_erasure_and_the_authored_wait(
         )
         connection.execute(
             text(
-                "INSERT INTO knowledge_artifacts (artifact_id, deployment_id, layer,"
-                " page_kind, git_path) VALUES (:a, :d, 'K2', 'authored', :path)"
+                "INSERT INTO knowledge_artifacts (artifact_id, layer,"
+                " page_kind, git_path) VALUES (:a, 'K2', 'authored', :path)"
             ),
-            {"a": authored_id, "d": _DEPLOYMENT_ID, "path": open_page},
+            {"a": authored_id, "path": open_page},
         )
     catalog = ForgetCatalog(engine=seeded_engine)
     control = KnowledgeControlPlane(engine=seeded_engine)
@@ -2510,6 +2360,7 @@ def test_knowledge_plane_erasure_and_the_authored_wait(
         repository=LocalGitRepository(
             repository=repository, author_name="R", author_email="r@example.test"
         ),
+        deployment_id=_DEPLOYMENT_ID,
     )
     handler = ForgetHandler(
         service=ForgetService(engine=seeded_engine, catalog=catalog),
@@ -2519,12 +2370,13 @@ def test_knowledge_plane_erasure_and_the_authored_wait(
         projection_purger=cast(ProjectionPurgePort, _NoObjects()),
         knowledge=knowledge,
         quiet_period_s=0,
+        deployment_id=_DEPLOYMENT_ID,
     )
     _hide(engine=seeded_engine)
 
     _settle(handler=handler)
 
-    record = catalog.record(deployment_id=_DEPLOYMENT_ID, forget_id=_FORGET_ID)
+    record = catalog.record(forget_id=_FORGET_ID)
     assert record.status is ForgetStatus.WAITING_FOR_REDACTION
     assert record.blocking_k_paths == (open_page,)
     assert control.authored_review_state(artifact_id=authored_id).redaction_required
@@ -2575,12 +2427,10 @@ def test_knowledge_plane_erasure_and_the_authored_wait(
     with seeded_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO deployment_processing_layers (deployment_id,"
-                " claims_enabled, facts_enabled, changed_at)"
-                " VALUES (:d, true, false, now())"
-                " ON CONFLICT (deployment_id) DO UPDATE SET facts_enabled = false"
-            ),
-            {"d": _DEPLOYMENT_ID},
+                "INSERT INTO deployment_processing_layers (claims_enabled,"
+                " facts_enabled, changed_at) VALUES (true, false, now())"
+                " ON CONFLICT (singleton) DO UPDATE SET facts_enabled = false"
+            )
         )
     KnowledgeCommitDriver(
         control_plane=control,
@@ -2592,7 +2442,7 @@ def test_knowledge_plane_erasure_and_the_authored_wait(
         redactions=knowledge,
     ).run_cycle(deployment_id=_DEPLOYMENT_ID, exclusions_by_artifact={})
 
-    record = catalog.record(deployment_id=_DEPLOYMENT_ID, forget_id=_FORGET_ID)
+    record = catalog.record(forget_id=_FORGET_ID)
     assert (record.status, record.blocking_k_paths) == (ForgetStatus.COMPLETE, ())
     # The cited revision is gone from every object, hyphenated or compact.
     objects = _k_objects(repository)
@@ -2643,11 +2493,11 @@ def test_a_rationale_citing_an_entity_merged_into_a_touched_one_is_cleared(
     with seeded_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name, status, merged_into) VALUES (:e, :d,"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name, status, merged_into) VALUES (:e,"
                 " 'Absorbed', 'absorbed', 'merged', :survivor)"
             ),
-            {"e": absorbed, "d": _DEPLOYMENT_ID, "survivor": _SHARED_ENTITY_ID},
+            {"e": absorbed, "survivor": _SHARED_ENTITY_ID},
         )
         _record_merge(
             connection=connection, survivor=_SHARED_ENTITY_ID, absorbed=absorbed
@@ -2708,10 +2558,10 @@ def test_a_rationale_recording_only_the_survivor_of_an_undone_merge_is_cleared(
     with seeded_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:e, :d, 'Survivor', 'survivor')"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:e, 'Survivor', 'survivor')"
             ),
-            {"e": survivor, "d": _DEPLOYMENT_ID},
+            {"e": survivor},
         )
         merge = _record_merge(
             connection=connection, survivor=survivor, absorbed=_SHARED_ENTITY_ID
@@ -2768,16 +2618,11 @@ def _record_merge(*, connection: Connection, survivor: UUID, absorbed: UUID) -> 
     merge_id = uuid4()
     connection.execute(
         text(
-            "INSERT INTO merge_events (merge_id, deployment_id, survivor_id,"
+            "INSERT INTO merge_events (merge_id, survivor_id,"
             " absorbed_id, pre_merge_membership_snapshot) VALUES"
-            " (:m, :d, :survivor, :absorbed, '{}'::jsonb)"
+            " (:m, :survivor, :absorbed, '{}'::jsonb)"
         ),
-        {
-            "m": merge_id,
-            "d": _DEPLOYMENT_ID,
-            "survivor": survivor,
-            "absorbed": absorbed,
-        },
+        {"m": merge_id, "survivor": survivor, "absorbed": absorbed},
     )
     return merge_id
 
@@ -2862,7 +2707,6 @@ def test_a_merge_and_a_sweep_serialize_on_the_identity_epoch(
     def merge(connection: Connection, *, absorbed: UUID) -> None:
         apply_merge(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             survivor_id=_SHARED_ENTITY_ID,
             absorbed_id=absorbed,
             trigger_lemmas=[],
@@ -2943,15 +2787,15 @@ def _verdict(*, connection: Connection, first: UUID, second: UUID) -> None:
     low, high = sorted((first, second), key=lambda value: value.int)
     connection.execute(
         text(
-            "INSERT INTO identity_pair_verdicts (deployment_id, entity_id_low,"
+            "INSERT INTO identity_pair_verdicts (entity_id_low,"
             " entity_id_high, low_profile_hash, high_profile_hash, model,"
             " served_model, question_version, state_fingerprint, state_hash,"
             " choice, p_same, p_different, p_insufficient, confidence,"
-            " nominated_by) VALUES (:d, :low, :high, 'h-low', 'h-high', 'jev-1.14',"
+            " nominated_by) VALUES (:low, :high, 'h-low', 'h-high', 'jev-1.14',"
             " 'jev-1.14', 'q', 'f', 's', 'different', 0.05, 0.9, 0.05, 0.9,"
             " ARRAY['spelling'])"
         ),
-        {"d": _DEPLOYMENT_ID, "low": low, "high": high},
+        {"low": low, "high": high},
     )
 
 
@@ -2971,10 +2815,10 @@ def test_forget_deletes_the_verdicts_of_retired_and_profile_cleared_entities(
         for index, other in enumerate(others):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                    " normalized_name) VALUES (:e, :d, :n, lower(:n))"
+                    "INSERT INTO entities (entity_id, canonical_name,"
+                    " normalized_name) VALUES (:e, :n, lower(:n))"
                 ),
-                {"e": other, "d": _DEPLOYMENT_ID, "n": f"Verdict Other {index}"},
+                {"e": other, "n": f"Verdict Other {index}"},
             )
         connection.execute(
             text(
@@ -2998,7 +2842,6 @@ def test_forget_deletes_the_verdicts_of_retired_and_profile_cleared_entities(
             for low, high in connection.execute(
                 text(
                     "SELECT entity_id_low, entity_id_high FROM identity_pair_verdicts"
-                    " WHERE deployment_id = :d"
                 ),
                 {"d": _DEPLOYMENT_ID},
             )
@@ -3012,11 +2855,11 @@ def test_forget_deletes_the_verdicts_of_retired_and_profile_cleared_entities(
 
 
 def _survivors_match_the_walk(engine: Engine) -> None:
-    """D181: the stored mapping equals the pre-D181 walk for this deployment."""
+    """D181: the stored mapping equals the pre-D181 walk."""
     from tests.spine.test_entity_survivors_pg import _differences
 
     with engine.connect() as connection:
-        assert _differences(connection=connection, deployment_id=_DEPLOYMENT_ID) == []
+        assert _differences(connection=connection) == []
 
 
 def _merge_chain(engine: Engine, interior: UUID = _CONTROL_ENTITY_ID) -> UUID:
@@ -3025,10 +2868,10 @@ def _merge_chain(engine: Engine, interior: UUID = _CONTROL_ENTITY_ID) -> UUID:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:e, :d, 'Leaf', 'leaf')"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:e, 'Leaf', 'leaf')"
             ),
-            {"e": leaf, "d": _DEPLOYMENT_ID},
+            {"e": leaf},
         )
         for absorbed, survivor in (
             (leaf, _EXCLUSIVE_ENTITY_ID),
@@ -3038,9 +2881,9 @@ def _merge_chain(engine: Engine, interior: UUID = _CONTROL_ENTITY_ID) -> UUID:
             connection.execute(
                 text(
                     "UPDATE entities SET merged_into = :s, status = 'merged'"
-                    " WHERE deployment_id = :d AND entity_id = :a"
+                    " WHERE entity_id = :a"
                 ),
-                {"s": survivor, "a": absorbed, "d": _DEPLOYMENT_ID},
+                {"s": survivor, "a": absorbed},
             )
     _survivors_match_the_walk(engine)
     return leaf
@@ -3087,10 +2930,10 @@ def test_overlapping_sweeps_on_one_merge_chain_keep_stored_survivors_exact(
     with seeded_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                " normalized_name) VALUES (:e, :d, 'Interior', 'interior')"
+                "INSERT INTO entities (entity_id, canonical_name,"
+                " normalized_name) VALUES (:e, 'Interior', 'interior')"
             ),
-            {"e": interior, "d": _DEPLOYMENT_ID},
+            {"e": interior},
         )
         _seed_mention(
             connection=connection,
@@ -3108,16 +2951,14 @@ def test_overlapping_sweeps_on_one_merge_chain_keep_stored_survivors_exact(
                 text(
                     "WITH RECURSIVE walk(entity_id, current_id, chain) AS ("
                     " SELECT entity_id, entity_id, ARRAY[entity_id] FROM entities"
-                    " WHERE deployment_id = :d"
                     " UNION ALL"
                     " SELECT walk.entity_id, e.merged_into, walk.chain || e.merged_into"
-                    " FROM walk JOIN entities AS e ON e.deployment_id = :d"
-                    " AND e.entity_id = walk.current_id AND e.merged_into IS NOT NULL"
+                    " FROM walk JOIN entities AS e"
+                    " ON e.entity_id = walk.current_id AND e.merged_into IS NOT NULL"
                     " AND NOT e.merged_into = ANY(walk.chain))"
                     " SELECT DISTINCT ON (entity_id) entity_id, chain FROM walk"
                     " ORDER BY entity_id, cardinality(chain) DESC"
-                ),
-                {"d": _DEPLOYMENT_ID},
+                )
             )
         }
     assert chains[_EXCLUSIVE_ENTITY_ID] == {
@@ -3191,9 +3032,9 @@ def test_overlapping_sweeps_on_one_merge_chain_keep_stored_survivors_exact(
             for row in connection.execute(
                 text(
                     "SELECT entity_id, status, merged_into FROM entities"
-                    " WHERE deployment_id = :d AND entity_id = ANY(:ids)"
+                    " WHERE entity_id = ANY(:ids)"
                 ),
-                {"d": _DEPLOYMENT_ID, "ids": [_EXCLUSIVE_ENTITY_ID, interior]},
+                {"ids": [_EXCLUSIVE_ENTITY_ID, interior]},
             )
         }
     # Both redirect cuts happened, one in each sweep.
@@ -3234,35 +3075,27 @@ def test_a_rolled_back_sweep_leaves_stored_survivors_exact(
 def test_a_sweep_waiting_on_a_backfill_batch_keeps_stored_survivors_exact(
     seeded_engine: Engine,
 ) -> None:
-    """D181 §9: the previous release's sweep during the backfill.
+    """D181 §9: a sweep during a backfill or reconciliation batch.
 
     A batch repairs under the identity epoch; a sweep that starts meanwhile
     waits for it, then retires an entity in that batch and clears its
-    redirect. The table equals the walk once both commit.
+    redirect. The table equals the walk once both commit. The backfill and
+    the reconciliation are one function, so the head's repair stands in for
+    the backfill the previous release's sweep met.
     """
     from concurrent.futures import ThreadPoolExecutor
 
     leaf = _merge_chain(seeded_engine)
     forget = _hide(engine=seeded_engine)
-    config = Config(str(_ROOT / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", seeded_engine.url.render_as_string(False))
-    command.downgrade(config=config, revision="p9_77_0098")
     pool = ThreadPoolExecutor(max_workers=1)
     try:
         with seeded_engine.begin() as connection:
             # The rows the backfill has yet to write.
-            connection.execute(
-                text("DELETE FROM entity_survivors WHERE deployment_id = :d"),
-                {"d": _DEPLOYMENT_ID},
-            )
+            connection.execute(text("DELETE FROM entity_survivors"))
         with seeded_engine.connect() as batch:
             assert (
                 batch.execute(
-                    text(
-                        "SELECT repaired FROM reconcile_entity_survivors("
-                        "CAST(:d AS uuid), NULL, 1000)"
-                    ),
-                    {"d": _DEPLOYMENT_ID},
+                    text("SELECT repaired FROM reconcile_entity_survivors(NULL, 1000)")
                 ).scalar_one()
                 > 0
             )
@@ -3283,14 +3116,12 @@ def test_a_sweep_waiting_on_a_backfill_batch_keeps_stored_survivors_exact(
                 connection.execute(
                     text(
                         "SELECT terminal_entity_id FROM entity_survivors"
-                        " WHERE deployment_id = :d AND member_entity_id = :leaf"
+                        " WHERE member_entity_id = :leaf"
                     ),
-                    {"d": _DEPLOYMENT_ID, "leaf": leaf},
+                    {"leaf": leaf},
                 ).scalar_one()
                 == _EXCLUSIVE_ENTITY_ID
             )
         _survivors_match_the_walk(seeded_engine)
     finally:
         pool.shutdown(wait=True)
-        command.upgrade(config=config, revision="head")
-    _survivors_match_the_walk(seeded_engine)

@@ -18,8 +18,7 @@ the **same** occurrence (D156 §4.3): :func:`claim_selected_matching` for
 claims, :func:`matching_occurrence_exists` with ``in_scope`` for a fact's
 supporting claims.
 
-Every statement that uses it binds ``:deployment_id``; the scoped forms also
-bind the ``TextScope`` parameters.
+The scoped forms bind the ``TextScope`` parameters.
 """
 
 from __future__ import annotations
@@ -85,8 +84,7 @@ def metadata_predicates(
             parameter = f"{prefix}{role}_terms"
             predicates.append(
                 "EXISTS (SELECT 1 FROM document_people p"
-                " WHERE p.deployment_id = :deployment_id"
-                f" AND p.version_id = {version}"
+                f" WHERE p.version_id = {version}"
                 f" AND p.role = '{role}'"
                 f" AND {person_matches(parameter=parameter)})"
             )
@@ -118,8 +116,7 @@ def tag_predicates_on(
         )
         return (
             "EXISTS (SELECT 1 FROM document_tags assigned"
-            " WHERE assigned.deployment_id = :deployment_id"
-            f" AND assigned.doc_id = {doc} AND {tag_test})"
+            f" WHERE assigned.doc_id = {doc} AND {tag_test})"
         )
 
     for index, tag_id in enumerate(resolved_tag_ids(tags.all)):
@@ -169,12 +166,9 @@ def live_version_matches(
     where = "".join(f" AND {predicate}" for predicate in predicates)
     return (
         "EXISTS (SELECT 1 FROM document_metadata dm"
-        " JOIN document_versions dv"
-        "   ON dv.deployment_id = dm.deployment_id AND dv.version_id = dm.version_id"
-        " JOIN documents dd"
-        "   ON dd.deployment_id = dv.deployment_id AND dd.doc_id = dv.doc_id"
-        " WHERE dm.deployment_id = :deployment_id"
-        f"   AND dm.version_id = {version}"
+        " JOIN document_versions dv ON dv.version_id = dm.version_id"
+        " JOIN documents dd ON dd.doc_id = dv.doc_id"
+        f" WHERE dm.version_id = {version}"
         "   AND dv.deleted_at IS NULL AND dd.deleted_at IS NULL"
         f"   AND {archived_hidden(filters=filters, document='dd')}"
         f"{where})"
@@ -218,12 +212,9 @@ def _live_matching(
     where = "".join(f" AND {predicate}" for predicate in predicates)
     return (
         f"SELECT {column} FROM document_metadata dm"
-        " JOIN document_versions dv"
-        "   ON dv.deployment_id = dm.deployment_id AND dv.version_id = dm.version_id"
-        " JOIN documents dd"
-        "   ON dd.deployment_id = dv.deployment_id AND dd.doc_id = dv.doc_id"
-        " WHERE dm.deployment_id = :deployment_id"
-        "   AND dv.deleted_at IS NULL AND dd.deleted_at IS NULL"
+        " JOIN document_versions dv ON dv.version_id = dm.version_id"
+        " JOIN documents dd ON dd.doc_id = dv.doc_id"
+        " WHERE dv.deleted_at IS NULL AND dd.deleted_at IS NULL"
         f"   AND {archived_hidden(filters=filters, document='dd')}"
         f"{where}"
     ), parameters
@@ -259,8 +250,7 @@ def matching_occurrence_exists(
     if in_scope != "any":
         scope_join = (
             " JOIN document_version_scope occurrence_scope"
-            "   ON occurrence_scope.deployment_id = occurrence_chunk.deployment_id"
-            "  AND occurrence_scope.version_id = occurrence_chunk.version_id"
+            "   ON occurrence_scope.version_id = occurrence_chunk.version_id"
         )
         selected = (
             f"occurrence_scope.selectable AND occurrence_scope.in_force && {WINDOW_SQL}"
@@ -273,16 +263,13 @@ def matching_occurrence_exists(
     return (
         "EXISTS (SELECT 1 FROM chunk_claims occurrence"
         " JOIN chunks occurrence_chunk"
-        "   ON occurrence_chunk.deployment_id = occurrence.deployment_id"
-        "  AND occurrence_chunk.chunk_id = occurrence.chunk_id"
+        "   ON occurrence_chunk.chunk_id = occurrence.chunk_id"
         " JOIN document_versions occurrence_version"
-        "   ON occurrence_version.deployment_id = occurrence_chunk.deployment_id"
-        "  AND occurrence_version.version_id = occurrence_chunk.version_id"
+        "   ON occurrence_version.version_id = occurrence_chunk.version_id"
         "  AND occurrence_version.current_representation_id"
         "      = occurrence_chunk.representation_id"
         f"{scope_join}"
-        " WHERE occurrence.deployment_id = :deployment_id"
-        f"   AND occurrence.claim_id = {claim}"
+        f" WHERE occurrence.claim_id = {claim}"
         f"{scope_sql}"
         f"   AND {version_sql})"
     ), parameters
@@ -353,16 +340,13 @@ def fact_supported_matching(
         + " OR ".join(
             f"({fact_kind} = '{kind}' AND EXISTS (SELECT 1 FROM {table} support"
             " JOIN claims supporting"
-            "   ON supporting.deployment_id = support.deployment_id"
-            "  AND supporting.claim_id = support.claim_id"
+            "   ON supporting.claim_id = support.claim_id"
             "  AND supporting.doc_id = support.doc_id"
-            " WHERE support.deployment_id = :deployment_id"
-            f" AND support.{column} = {fact_id}"
+            f" WHERE support.{column} = {fact_id}"
             " AND support.stance = 'supports'"
             " AND supporting.is_current_testimony"
             " AND (EXISTS (SELECT 1 FROM memory_v1.claims_live live_claim"
-            "  WHERE live_claim.deployment_id = supporting.deployment_id"
-            "  AND live_claim.claim_id = supporting.claim_id)"
+            "  WHERE live_claim.claim_id = supporting.claim_id)"
             f" OR {lineage_periodised(doc='supporting.doc_id')})"
             f" AND {occurrence_sql} OFFSET 0))"
             for kind, table, column in (

@@ -177,8 +177,6 @@ def seeded_profile(
 ) -> dict[str, tuple[UUID, ...]]:
     """Seed one deterministic-shape, ungated full-extraction profile."""
     del schema_inventory  # fixture dependency guarantees head was verified first
-    with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -193,29 +191,28 @@ def seeded_profile(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                " source_ref, title) VALUES (:doc_id, :deployment_id, 'scale',"
+                "INSERT INTO documents (doc_id, source_kind,"
+                " source_ref, title) VALUES (:doc_id, 'scale',"
                 " 'ungated-profile', 'Ungated scale profile')"
             ),
-            {"doc_id": _DOC_ID, "deployment_id": _DEPLOYMENT_ID},
+            {"doc_id": _DOC_ID},
         )
         connection.execute(
             text(
-                "INSERT INTO content_objects (deployment_id, content_hash, mime,"
-                " raw_uri) VALUES (:deployment_id, :content_hash, 'text/plain',"
+                "INSERT INTO content_objects (content_hash, mime,"
+                " raw_uri) VALUES (:content_hash, 'text/plain',"
                 " 'mem://operational-scale-profile')"
             ),
-            {"deployment_id": _DEPLOYMENT_ID, "content_hash": _CONTENT_HASH},
+            {"content_hash": _CONTENT_HASH},
         )
         connection.execute(
             text(
-                "INSERT INTO document_versions (version_id, deployment_id, doc_id,"
+                "INSERT INTO document_versions (version_id, doc_id,"
                 " content_hash, version_no, status) VALUES (:version_id,"
-                " :deployment_id, :doc_id, :content_hash, 1, 'ready')"
+                " :doc_id, :content_hash, 1, 'ready')"
             ),
             {
                 "version_id": _VERSION_ID,
-                "deployment_id": _DEPLOYMENT_ID,
                 "doc_id": _DOC_ID,
                 "content_hash": _CONTENT_HASH,
             },
@@ -223,27 +220,22 @@ def seeded_profile(
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, status) VALUES"
-                " (:representation_id, :deployment_id, :version_id,"
+                " version_id, route, status) VALUES"
+                " (:representation_id, :version_id,"
                 " 'passthrough', 'ready')"
             ),
-            {
-                "representation_id": _REPRESENTATION_ID,
-                "deployment_id": _DEPLOYMENT_ID,
-                "version_id": _VERSION_ID,
-            },
+            {"representation_id": _REPRESENTATION_ID, "version_id": _VERSION_ID},
         )
         connection.execute(
             text(
-                "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                 " representation_id, ordinal, block_start, block_end,"
                 " chunk_content_hash, extraction_input_hash, char_start, char_end)"
-                " VALUES (:chunk_id, :deployment_id, :doc_id, :version_id,"
+                " VALUES (:chunk_id, :doc_id, :version_id,"
                 " :representation_id, 0, 0, 0, :content_hash, :content_hash, 0, 8)"
             ),
             {
                 "chunk_id": _CHUNK_ID,
-                "deployment_id": _DEPLOYMENT_ID,
                 "doc_id": _DOC_ID,
                 "version_id": _VERSION_ID,
                 "representation_id": _REPRESENTATION_ID,
@@ -253,39 +245,29 @@ def seeded_profile(
         connection.execute(
             text(
                 "UPDATE document_versions SET current_representation_id ="
-                " :representation_id WHERE deployment_id = :deployment_id"
-                " AND version_id = :version_id"
+                " :representation_id WHERE version_id = :version_id"
             ),
-            {
-                "representation_id": _REPRESENTATION_ID,
-                "deployment_id": _DEPLOYMENT_ID,
-                "version_id": _VERSION_ID,
-            },
+            {"representation_id": _REPRESENTATION_ID, "version_id": _VERSION_ID},
         )
         connection.execute(
             text(
                 "UPDATE documents SET current_version_id = :version_id"
-                " WHERE deployment_id = :deployment_id AND doc_id = :doc_id"
+                " WHERE doc_id = :doc_id"
             ),
-            {
-                "version_id": _VERSION_ID,
-                "deployment_id": _DEPLOYMENT_ID,
-                "doc_id": _DOC_ID,
-            },
+            {"version_id": _VERSION_ID, "doc_id": _DOC_ID},
         )
         claim_ids = tuple(
             connection.execute(
                 text(
-                    "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                    "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                     " claim_text, source_span, char_start, char_end, anchor_ok,"
                     " window_membership_ok, extractor_version)"
-                    " SELECT gen_random_uuid(), :deployment_id, :doc_id,"
+                    " SELECT gen_random_uuid(), :doc_id,"
                     " :chunk_id, 'ungated claim ' || n, 'source ' || n,"
                     " 0, 8, true, true, 'scale-extractor'"
                     " FROM generate_series(1, :rows) n RETURNING claim_id"
                 ),
                 {
-                    "deployment_id": _DEPLOYMENT_ID,
                     "doc_id": _DOC_ID,
                     "chunk_id": _CHUNK_ID,
                     "rows": _SETTINGS.hydration_ids,
@@ -294,71 +276,58 @@ def seeded_profile(
         )
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
+                "INSERT INTO entities (entity_id,"
                 " canonical_name, normalized_name) VALUES"
-                " (:hub, :deployment_id, 'Alexander Hub',"
-                " 'alexander hub'),"
-                " (:subject, :deployment_id, 'Fact Subject',"
-                " 'fact subject'),"
-                " (:batch, :deployment_id, 'Batch Subject',"
-                " 'batch subject')"
+                " (:hub, 'Alexander Hub', 'alexander hub'),"
+                " (:subject, 'Fact Subject', 'fact subject'),"
+                " (:batch, 'Batch Subject', 'batch subject')"
             ),
             {
                 "hub": _HUB_ENTITY_ID,
                 "subject": _FACT_SUBJECT_ID,
                 "batch": _BATCH_ENTITY_ID,
-                "deployment_id": _DEPLOYMENT_ID,
             },
         )
         connection.execute(
             text(
-                "INSERT INTO aliases (alias_id, deployment_id, entity_id,"
+                "INSERT INTO aliases (alias_id, entity_id,"
                 " alias_text, normalized_lemma, provenance)"
-                " SELECT gen_random_uuid(), :deployment_id, :entity_id,"
+                " SELECT gen_random_uuid(), :entity_id,"
                 " 'Alexander Hub ' || n, 'alexander hub ' || n, 'source'"
                 " FROM generate_series(1, :rows) n"
             ),
-            {
-                "deployment_id": _DEPLOYMENT_ID,
-                "entity_id": _HUB_ENTITY_ID,
-                "rows": _SETTINGS.hub_aliases,
-            },
+            {"entity_id": _HUB_ENTITY_ID, "rows": _SETTINGS.hub_aliases},
         )
         relation_ids = tuple(
             connection.execute(
                 text(
                     "WITH objects AS ("
-                    " INSERT INTO entities (entity_id, deployment_id,"
+                    " INSERT INTO entities (entity_id,"
                     " canonical_name, normalized_name)"
-                    " SELECT gen_random_uuid(), :deployment_id,"
+                    " SELECT gen_random_uuid(),"
                     " 'Scale Object ' || n, 'scale object ' || n"
                     " FROM generate_series(1, :rows) n RETURNING entity_id"
-                    ") INSERT INTO relations (relation_id, deployment_id,"
+                    ") INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id,"
                     " normalizer_version, evidence_count)"
-                    " SELECT gen_random_uuid(), :deployment_id, :subject_id,"
+                    " SELECT gen_random_uuid(), :subject_id,"
                     " 'related_to', entity_id, 'scale-normalizer', 1 FROM objects"
                     " RETURNING relation_id"
                 ),
-                {
-                    "deployment_id": _DEPLOYMENT_ID,
-                    "subject_id": _FACT_SUBJECT_ID,
-                    "rows": _SETTINGS.lineage_relations,
-                },
+                {"subject_id": _FACT_SUBJECT_ID, "rows": _SETTINGS.lineage_relations},
             ).scalars()
         )
         observation_ids = tuple(
             connection.execute(
                 text(
-                    "INSERT INTO observations (observation_id, deployment_id,"
+                    "INSERT INTO observations (observation_id,"
                     " subject_entity_id, statement, normalizer_version,"
                     " evidence_count)"
-                    " SELECT gen_random_uuid(), :deployment_id, :subject_id,"
+                    " SELECT gen_random_uuid(), :subject_id,"
                     " 'Scale observation ' || n, 'scale-normalizer', 1"
                     " FROM generate_series(1, :rows) n RETURNING observation_id"
                 ),
                 {
-                    "deployment_id": _DEPLOYMENT_ID,
                     "subject_id": _FACT_SUBJECT_ID,
                     "rows": _SETTINGS.lineage_observations,
                 },
@@ -367,14 +336,13 @@ def seeded_profile(
         first_claim = claim_ids[0]
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                "INSERT INTO relation_evidence (relation_id,"
                 " claim_id, doc_id, stance, normalizer_version)"
-                " SELECT :deployment_id, relation_id, :claim_id, :doc_id,"
+                " SELECT relation_id, :claim_id, :doc_id,"
                 " 'supports', 'scale-normalizer'"
                 " FROM unnest(CAST(:relation_ids AS uuid[])) relation_id"
             ),
             {
-                "deployment_id": _DEPLOYMENT_ID,
                 "claim_id": first_claim,
                 "doc_id": _DOC_ID,
                 "relation_ids": list(relation_ids),
@@ -382,14 +350,13 @@ def seeded_profile(
         )
         connection.execute(
             text(
-                "INSERT INTO observation_evidence (deployment_id, observation_id,"
+                "INSERT INTO observation_evidence (observation_id,"
                 " claim_id, doc_id, stance, normalizer_version)"
-                " SELECT :deployment_id, observation_id, :claim_id, :doc_id,"
+                " SELECT observation_id, :claim_id, :doc_id,"
                 " 'supports', 'scale-normalizer'"
                 " FROM unnest(CAST(:observation_ids AS uuid[])) observation_id"
             ),
             {
-                "deployment_id": _DEPLOYMENT_ID,
                 "claim_id": first_claim,
                 "doc_id": _DOC_ID,
                 "observation_ids": list(observation_ids),
@@ -422,9 +389,7 @@ def test_operational_scale_battery_records_complete_report(
             ),
         )
     )
-    run_id = record_operational_scale_report(
-        engine=database_engine, deployment_id=_DEPLOYMENT_ID, report=report
-    )
+    run_id = record_operational_scale_report(engine=database_engine, report=report)
 
     assert report.passed, report.model_dump()
     with database_engine.connect() as connection:
@@ -608,13 +573,7 @@ def _hub_lineage_recount(
 ) -> OperationalScaleMeasurement:
     """Recount thousands of facts in two set statements, independent of N."""
     with engine.begin() as connection:
-        connection.execute(
-            text(
-                "UPDATE claims SET is_current_testimony = false"
-                " WHERE deployment_id = :deployment_id"
-            ),
-            {"deployment_id": _DEPLOYMENT_ID},
-        )
+        connection.execute(text("UPDATE claims SET is_current_testimony = false"))
     catalog = LifecycleCatalog(engine=engine)
     (changed_relations, changed_observations), elapsed_ms, probe = _measure(
         engine=engine,
@@ -678,7 +637,7 @@ def _provider_neutral_batching(
     (confirmed, dropped, _coverage), hydration_ms, hydration_probe = _measure(
         engine=engine,
         operation=lambda: query._confirm_claims(  # pyright: ignore[reportPrivateUsage]
-            deployment_id=_DEPLOYMENT_ID, claim_ids=claim_ids
+            claim_ids=claim_ids
         ),
     )
 
@@ -695,12 +654,11 @@ def _provider_neutral_batching(
     with engine.begin() as connection:
         connection.execute(
             text("""INSERT INTO obs_flush_entity_units(
-            unit_id,deployment_id,version_id,representation_id,subject_entity_id,content_hash,
+            unit_id,version_id,representation_id,subject_entity_id,content_hash,
             normalizer_version,chunker_version,extractor_version)
-            VALUES(:unit,:dep,:version,:rep,:entity,'scale',:normalizer,'scale','scale')"""),
+            VALUES(:unit,:version,:rep,:entity,'scale',:normalizer,'scale','scale')"""),
             {
                 "unit": uuid4(),
-                "dep": _DEPLOYMENT_ID,
                 "version": version,
                 "rep": uuid4(),
                 "entity": _BATCH_ENTITY_ID,
@@ -709,7 +667,6 @@ def _provider_neutral_batching(
         )
     for assertion in assertions:
         catalog.publish_normalization(
-            deployment_id=_DEPLOYMENT_ID,
             claim_id=assertion.claim_id,
             normalizer_version=FACT_NORMALIZER_VERSION,
             output=NormalizationResponse.model_validate(
@@ -725,7 +682,6 @@ def _provider_neutral_batching(
             accepted=(("observation", 0),),
         )
         catalog.stage(
-            deployment_id=_DEPLOYMENT_ID,
             claim_id=assertion.claim_id,
             normalizer_version=FACT_NORMALIZER_VERSION,
             kind="observation",
@@ -762,9 +718,7 @@ def _provider_neutral_batching(
     applied, currency_ms, currency_probe = _measure(
         engine=engine,
         operation=lambda: LifecycleCatalog(engine=engine).apply_transitions(
-            deployment_id=_DEPLOYMENT_ID,
-            reconciliation_id=uuid4(),
-            transitions=transitions,
+            reconciliation_id=uuid4(), transitions=transitions
         ),
     )
 

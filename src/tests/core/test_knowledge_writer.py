@@ -21,7 +21,6 @@ from rememberstack.model import KnowledgeWriterClaimGroup
 from rememberstack.model import KnowledgeWriterFactReference
 
 _ARTIFACT_ID = UUID("64000000-0000-0000-0000-000000000001")
-_DEPLOYMENT_ID = UUID("64000000-0000-0000-0000-000000000002")
 _RELATION_ID = UUID("64000000-0000-0000-0000-000000000011")
 _OBSERVATION_ID = UUID("64000000-0000-0000-0000-000000000012")
 _AS_OF = datetime(2026, 7, 20, tzinfo=UTC)
@@ -108,7 +107,6 @@ def _bundle() -> KnowledgeWriterBundle:
     return KnowledgeWriterBundle(
         fact_sheet=KnowledgeFactSheetSnapshot(
             artifact_id=_ARTIFACT_ID,
-            deployment_id=_DEPLOYMENT_ID,
             evidence_as_of=_AS_OF,
             input_snapshot=snapshot,
             facts=facts,

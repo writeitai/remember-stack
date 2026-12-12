@@ -8,6 +8,7 @@ fixtures still exercise their ordinary Alembic downgrades.
 
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import Connection
 from sqlalchemy import create_engine
 from sqlalchemy import text
 
@@ -86,6 +87,7 @@ def reset_database(*, config: Config) -> None:
                     "p9_77_0098",
                     "p9_78_0099",
                     "p9_79_0100",
+                    "p9_80_0101",
                 }
                 or connection.execute(
                     text("SELECT to_regclass('public.fact_applications') IS NOT NULL")
@@ -106,3 +108,24 @@ def reset_database(*, config: Config) -> None:
     finally:
         engine.dispose()
     command.downgrade(config=config, revision="base")
+
+
+def truncate_data(connection: Connection) -> None:
+    """Empty every public table but ``alembic_version`` and extension-owned ones.
+
+    Since D182 no data table references ``deployments``, so truncating that one
+    row no longer cascades to the corpus; a test that reseeds a deployment
+    empties every table instead. pg_partman's configuration tables belong to
+    the extension and stay.
+    """
+    tables = connection.execute(
+        text(
+            "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+            " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+            " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+            " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+            " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+            " WHERE d.objid = c.oid AND d.deptype = 'e')"
+        )
+    ).scalar_one()
+    connection.execute(text(f"TRUNCATE TABLE {tables}"))

@@ -32,24 +32,22 @@ class FrozenSelection:
 
 
 def require_extraction_sources_on(
-    *, connection: Connection, deployment_id: UUID, chunk_ids: tuple[UUID, ...]
+    *, connection: Connection, chunk_ids: tuple[UUID, ...]
 ) -> None:
     """Require every source to survive; a hidden (forgotten) lineage publishes nothing."""
     present = set(
         connection.execute(
             text("""
-        SELECT c.chunk_id FROM chunks c JOIN documents d
-          ON d.deployment_id=c.deployment_id AND d.doc_id=c.doc_id
+        SELECT c.chunk_id FROM chunks c JOIN documents d ON d.doc_id=c.doc_id
         JOIN document_versions v ON v.version_id=c.version_id
         JOIN document_representations r ON r.representation_id=c.representation_id
-        WHERE c.deployment_id=:deployment_id
-          AND c.chunk_id=ANY(CAST(:chunk_ids AS uuid[])) AND d.deleted_at IS NULL
+        WHERE c.chunk_id=ANY(CAST(:chunk_ids AS uuid[])) AND d.deleted_at IS NULL
           -- D135: a deleted VERSION of a live (re-added) lineage publishes
           -- nothing either (the lock on d already serializes with a delete)
           AND v.deleted_at IS NULL
         FOR SHARE OF d, r
     """),
-            {"deployment_id": deployment_id, "chunk_ids": list(chunk_ids)},
+            {"chunk_ids": list(chunk_ids)},
         ).scalars()
     )
     if present != set(chunk_ids):
@@ -103,13 +101,7 @@ class SelectionCatalog:
         return {result.chunk_id: result for result in results}
 
     def prior(
-        self,
-        *,
-        deployment_id: UUID,
-        doc_id: UUID,
-        version_id: UUID,
-        input_hash: str,
-        extractor_version: str,
+        self, *, doc_id: UUID, version_id: UUID, input_hash: str, extractor_version: str
     ) -> FrozenSelection | None:
         """Reuse only an earlier version of this document with identical inputs."""
         with self._engine.connect() as connection:
@@ -117,9 +109,9 @@ class SelectionCatalog:
                 connection.execute(
                     text(f"""
                 SELECT s.* FROM selection_results s JOIN chunks c
-                  ON c.chunk_id=s.chunk_id AND c.deployment_id=s.deployment_id
+                  ON c.chunk_id=s.chunk_id
                 JOIN document_versions v ON v.version_id=c.version_id
-                WHERE s.deployment_id=:deployment_id AND c.doc_id=:doc_id
+                WHERE c.doc_id=:doc_id
                   AND s.selection_input_hash=:input_hash
                   AND s.extractor_version=:extractor_version
                   AND v.version_no < (SELECT version_no FROM document_versions
@@ -130,7 +122,6 @@ class SelectionCatalog:
                 ORDER BY v.version_no DESC,c.ordinal LIMIT 1
             """),
                     {
-                        "deployment_id": deployment_id,
                         "doc_id": doc_id,
                         "version_id": version_id,
                         "input_hash": input_hash,
@@ -145,7 +136,6 @@ class SelectionCatalog:
     def freeze(
         self,
         *,
-        deployment_id: UUID,
         representation_id: UUID,
         chunk_id: UUID,
         extractor_version: str,
@@ -172,21 +162,17 @@ class SelectionCatalog:
         with transaction as connection:
             require_extraction_sources_on(
                 connection=connection,
-                deployment_id=deployment_id,
                 chunk_ids=(chunk_id,)
                 if reused_from is None
                 else (chunk_id, reused_from),
             )
             if reused_from is not None:
                 require_reusable_chunks_on(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    chunk_ids=(chunk_id, reused_from),
+                    connection=connection, chunk_ids=(chunk_id, reused_from)
                 )
             connection.execute(
                 _INSERT,
                 {
-                    "deployment_id": deployment_id,
                     "representation_id": representation_id,
                     "chunk_id": chunk_id,
                     "extractor_version": extractor_version,
@@ -199,14 +185,10 @@ class SelectionCatalog:
             row = (
                 connection.execute(
                     text("""
-                SELECT * FROM selection_results WHERE deployment_id=:deployment_id
-                  AND chunk_id=:chunk_id AND extractor_version=:extractor_version
+                SELECT * FROM selection_results
+                WHERE chunk_id=:chunk_id AND extractor_version=:extractor_version
             """),
-                    {
-                        "deployment_id": deployment_id,
-                        "chunk_id": chunk_id,
-                        "extractor_version": extractor_version,
-                    },
+                    {"chunk_id": chunk_id, "extractor_version": extractor_version},
                 )
                 .mappings()
                 .one()
@@ -243,7 +225,7 @@ def _decode(*, row: dict[str, object]) -> FrozenSelection:
 
 _INSERT = text("""
     INSERT INTO selection_results
-      (deployment_id,chunk_id,representation_id,extractor_version,selection_input_hash,output,cards,truncated)
-    VALUES (:deployment_id,:chunk_id,:representation_id,:extractor_version,:input_hash,:output,:cards,:truncated)
-    ON CONFLICT (deployment_id,chunk_id,extractor_version) DO NOTHING
+      (chunk_id,representation_id,extractor_version,selection_input_hash,output,cards,truncated)
+    VALUES (:chunk_id,:representation_id,:extractor_version,:input_hash,:output,:cards,:truncated)
+    ON CONFLICT (chunk_id,extractor_version) DO NOTHING
 """).bindparams(bindparam("output", type_=JSON), bindparam("cards", type_=JSON))

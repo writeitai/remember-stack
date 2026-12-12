@@ -118,15 +118,15 @@ class FactAdjudicator:
 
         ``lane`` is the route of the flush unit draining the stream; the
         projection repairs the applications open take it (D143 §5.5).
+        ``deployment_id`` only keys the fact-projection locks shared with the
+        session-held fact-label locks (D182).
         """
         results: list[UUID] = []
         head: UUID | None = None
         hash_retries = 0
         while True:
             try:
-                prepared = self.prepare(
-                    deployment_id=deployment_id, subject_entity_id=subject_entity_id
-                )
+                prepared = self.prepare(subject_entity_id=subject_entity_id)
             except FactApplicationStreamBlocked:
                 require_current_provider_quote()
                 raise
@@ -151,9 +151,7 @@ class FactAdjudicator:
                             call_key=call_key,
                         )
                     published = self._catalog.publish_decision(
-                        deployment_id=deployment_id,
-                        prepared=prepared,
-                        decision=decision,
+                        prepared=prepared, decision=decision
                     )
                 if published:
                     result = self._apply(
@@ -167,9 +165,7 @@ class FactAdjudicator:
                         results.append(UUID(result["fact_id"]))
                     retry = result == "changed_inputs"
                 else:
-                    retry = self._catalog.attempt_replaced(
-                        deployment_id=deployment_id, prepared=prepared
-                    )
+                    retry = self._catalog.attempt_replaced(prepared=prepared)
             except (
                 ApplicationQuoteEnded
             ):  # error-contract: expected retired stream head
@@ -427,22 +423,17 @@ class FactAdjudicator:
             pass
         raise ProviderInvalidResponseError("Jev decision violates attempt constraints")
 
-    def prepare(
-        self, *, deployment_id: UUID, subject_entity_id: UUID
-    ) -> PreparedApplication | None:
+    def prepare(self, *, subject_entity_id: UUID) -> PreparedApplication | None:
         """Read after locks, persisting an exact attempt before releasing them."""
         active_rel, active_obs = active_adjudicator_versions()
         with (
             self._engine.begin() as connection,
             application_block(
-                connection=connection,
-                deployment_id=deployment_id,
-                subject_entity_id=subject_entity_id,
+                connection=connection, subject_entity_id=subject_entity_id
             ) as (root, members),
         ):
             app = self._catalog.admit_head(
                 connection=connection,
-                deployment_id=deployment_id,
                 members=members,
                 normalizer_version=FACT_NORMALIZER_VERSION,
                 adjudicator_versions=(active_rel, active_obs),
@@ -459,11 +450,7 @@ class FactAdjudicator:
                     "pending head belongs to an unsupported generation"
                 )
             snapshot = application_snapshot(
-                connection=connection,
-                deployment_id=deployment_id,
-                root=root,
-                members=members,
-                application=app,
+                connection=connection, root=root, members=members, application=app
             )
             digest = snapshot_hash(
                 snapshot=snapshot, question_identity=active_question_identity()
@@ -537,7 +524,10 @@ class FactAdjudicator:
         application_id: UUID,
         lane: ProcessingLane = ProcessingLane.STEADY,
     ) -> dict[str, Any] | None:
-        """Re-read the head and every input after locks; stale output has no effects."""
+        """Re-read the head and every input after locks; stale output has no effects.
+
+        ``deployment_id`` only keys the fact-projection locks (see :meth:`drain`).
+        """
         result = self._apply(
             deployment_id=deployment_id,
             subject_entity_id=subject_entity_id,
@@ -560,17 +550,15 @@ class FactAdjudicator:
         with (
             self._engine.begin() as connection,
             application_block(
-                connection=connection,
-                deployment_id=deployment_id,
-                subject_entity_id=subject_entity_id,
+                connection=connection, subject_entity_id=subject_entity_id
             ) as (root, members),
         ):
             receipt = (
                 connection.execute(
                     text(
-                        "SELECT applied_at,result,output_kind,claim_id,support_relation_id,support_observation_id FROM fact_applications WHERE deployment_id=:dep AND application_id=:id"
+                        "SELECT applied_at,result,output_kind,claim_id,support_relation_id,support_observation_id FROM fact_applications WHERE application_id=:id"
                     ),
-                    {"dep": deployment_id, "id": application_id},
+                    {"id": application_id},
                 )
                 .mappings()
                 .one_or_none()
@@ -584,13 +572,9 @@ class FactAdjudicator:
                     support is not None
                     and not connection.execute(
                         text(
-                            f"SELECT EXISTS(SELECT 1 FROM {kind}_evidence WHERE deployment_id=:dep AND {kind}_id=:fact AND claim_id=:claim)"
+                            f"SELECT EXISTS(SELECT 1 FROM {kind}_evidence WHERE {kind}_id=:fact AND claim_id=:claim)"
                         ),
-                        {
-                            "dep": deployment_id,
-                            "fact": support,
-                            "claim": receipt["claim_id"],
-                        },
+                        {"fact": support, "claim": receipt["claim_id"]},
                     ).scalar_one()
                 ):
                     raise RuntimeError(
@@ -600,7 +584,6 @@ class FactAdjudicator:
             lock_application_attempt_on(connection=connection)
             app = self._catalog.admit_head(
                 connection=connection,
-                deployment_id=deployment_id,
                 members=members,
                 normalizer_version=FACT_NORMALIZER_VERSION,
                 adjudicator_versions=(active_rel, active_obs),
@@ -625,7 +608,7 @@ class FactAdjudicator:
             )
             # D140 §8.2: from the final input validation through commit, no
             # lineage fan-out can read stored period bases (they would be stale)
-            share_period_fence_on(connection=connection, deployment_id=deployment_id)
+            share_period_fence_on(connection=connection)
             # What the bases recorded below may certify, read before the final
             # validation from the prepared inputs that validation must match.
             prepared_inputs = connection.execute(
@@ -634,7 +617,6 @@ class FactAdjudicator:
             ).scalar_one()
             watch = watch_periods_on(
                 connection=connection,
-                deployment_id=deployment_id,
                 kind=prepared_inputs["kind"],
                 fact_ids=(
                     UUID(str(fact["fact_id"])) for fact in prepared_inputs["facts"]
@@ -644,11 +626,7 @@ class FactAdjudicator:
                 ),
             )
             snapshot = application_snapshot(
-                connection=connection,
-                deployment_id=deployment_id,
-                root=root,
-                members=members,
-                application=app,
+                connection=connection, root=root, members=members, application=app
             )
             current = (
                 connection.execute(
@@ -703,10 +681,7 @@ class FactAdjudicator:
                     if watch is not None:
                         changed = [UUID(v) for v in result["changed_fact_ids"]]
                         bases = verified_period_bases_on(
-                            connection=connection,
-                            deployment_id=deployment_id,
-                            watch=watch,
-                            changed_fact_ids=changed,
+                            connection=connection, watch=watch, changed_fact_ids=changed
                         )
                         if bases is None:
                             raise ApplicationInputChanged(
@@ -714,7 +689,6 @@ class FactAdjudicator:
                             )
                         store_period_bases_on(
                             connection=connection,
-                            deployment_id=deployment_id,
                             kind=snapshot["kind"],
                             bases={
                                 fact_id: basis
@@ -728,9 +702,9 @@ class FactAdjudicator:
                 # saved answer so the existing work retry can obtain a fresh one.
                 connection.execute(
                     text(
-                        "UPDATE fact_applications SET attempt_id=NULL,input_hash=NULL,prepared=NULL,decision=NULL WHERE application_id=:id AND deployment_id=:dep"
+                        "UPDATE fact_applications SET attempt_id=NULL,input_hash=NULL,prepared=NULL,decision=NULL WHERE application_id=:id"
                     ),
-                    {"id": application_id, "dep": deployment_id},
+                    {"id": application_id},
                 )
         raise ApplicationInputChanged("adjudication answer violates writer constraints")
 

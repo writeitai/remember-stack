@@ -140,6 +140,9 @@ from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads im
 from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
     STORED_SURVIVOR_VIEW_DDL,
 )
+from rememberstack.spine.migrations.versions.p9_80_0101_drop_deployment_id import (
+    D182_VIEW_DDL,
+)
 from rememberstack.spine.query_space.ast_serializer import serialize_definition
 from rememberstack.spine.query_space.canonical import CanonicalValue
 from rememberstack.spine.query_space.catalog import QUERY_SPACE_SCHEMA
@@ -213,6 +216,13 @@ def _view_name(*, statement: str) -> str | None:
     return f"{schema}.{view.relname}" if schema else view.relname
 
 
+def _declared_columns(*, statement: str) -> tuple[str, ...]:
+    """Return the output-column list a `CREATE VIEW` statement declares."""
+    node = parse_sql(statement)[0].stmt
+    aliases = cast(tuple[String, ...], getattr(node, "aliases", None) or ())
+    return tuple(str(alias.sval) for alias in aliases)
+
+
 def _comment_target(*, statement: str) -> tuple[str, str] | None:
     """Return the (view name, comment) a `COMMENT ON VIEW` statement sets."""
     node = parse_sql(statement)[0].stmt
@@ -266,6 +276,7 @@ def _authored_parts() -> tuple[
         CLAIM_EVIDENCE_LOOKUP_DDL,
         STORED_SURVIVOR_VIEW_DDL,
         ENTITIES_STORED_MEMBERS_DDL,
+        D182_VIEW_DDL,
     ):
         statements.extend(_statements(sql=block))
         for view, column, comment in view_column_comments(sql=block):
@@ -297,10 +308,18 @@ def _build_authored_views() -> dict[str, AuthoredView]:
         comment = comments.get(qualified_name)
         if comment is None:
             raise SourceDefinitionError(f"{qualified_name} has no authored comment")
-        columns = tuple(column_comments.get(qualified_name, {}))
+        # The latest statement's column list is the published one: a column an
+        # earlier statement documented but the latest one drops is not public.
+        columns = _declared_columns(statement=statement)
         if not columns:
             raise SourceDefinitionError(
-                f"{qualified_name} declares no documented output columns"
+                f"{qualified_name} declares no output-column list"
+            )
+        documented = column_comments.get(qualified_name, {})
+        undocumented = [column for column in columns if column not in documented]
+        if undocumented:
+            raise SourceDefinitionError(
+                f"{qualified_name} leaves columns undocumented: {undocumented}"
             )
         views[name] = AuthoredView(
             name=name,
@@ -308,7 +327,7 @@ def _build_authored_views() -> dict[str, AuthoredView]:
             statement=statement,
             column_names=columns,
             comment=comment,
-            column_comments=dict(column_comments[qualified_name]),
+            column_comments={column: documented[column] for column in columns},
             definition_ast=serialize_definition(authored_definition=statement),
         )
     return dict(sorted(views.items()))

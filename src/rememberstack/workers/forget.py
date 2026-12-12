@@ -89,11 +89,17 @@ class ForgetKnowledgeEraser:
         catalog: ForgetCatalog,
         control_plane: KnowledgeControlPlane,
         repository: KGitPurgePort,
+        deployment_id: UUID,
     ) -> None:
-        """Bind the records, the K control plane (lease, flags) and the repository."""
+        """Bind the records, the K control plane (lease, flags) and the repository.
+
+        ``deployment_id`` comes from the deployment's settings; it names the
+        K commit lease, a session lock whose key keeps the ID.
+        """
         self._catalog = catalog
         self._control_plane = control_plane
         self._repository = repository
+        self._deployment_id = deployment_id
 
     def erase(
         self, *, forget: Forget, drop_artifact_ids: tuple[UUID, ...], first: bool
@@ -103,33 +109,27 @@ class ForgetKnowledgeEraser:
         Later sweeps drop only pages naming IDs that no longer exist, so a
         rebuilt page rendering a surviving shared fact is never dropped again.
         """
-        deployment_id = forget.deployment_id
         needles = self._catalog.needles(forget=forget)
         return self._repository.erase(
             needles=needles,
             page_needles=needles
             if first
             else self._catalog.page_needles(forget=forget),
-            compiled=compiled_paths(
-                control_plane=self._control_plane, deployment_id=deployment_id
-            ),
+            compiled=compiled_paths(control_plane=self._control_plane),
             drop=frozenset(drop_artifact_ids),
-            accepted=lambda ids: self._catalog.accepted_hashes(
-                deployment_id=deployment_id, artifact_ids=ids
-            ),
+            accepted=lambda ids: self._catalog.accepted_hashes(artifact_ids=ids),
             dropped=lambda ids: self._catalog.pages_dropped(
                 forget=forget, artifact_ids=ids
             ),
-            lease=self._control_plane.commit_lease(deployment_id=deployment_id),
+            lease=self._control_plane.commit_lease(deployment_id=self._deployment_id),
         )
 
     def flag(self, *, forget: Forget, paths: tuple[str, ...]) -> None:
         """Raise a redaction-required review flag on each listed authored page."""
-        self._control_plane.require_redaction(
-            deployment_id=forget.deployment_id, git_paths=paths
-        )
+        del forget
+        self._control_plane.require_redaction(git_paths=paths)
 
-    def sync_redactions(self, *, deployment_id: UUID, worktree: Path) -> None:
+    def sync_redactions(self, *, worktree: Path) -> None:
         """The K sync's check (D159 §3.4): finish records whose owners redacted.
 
         ``worktree`` is the K sync's checkout. A waiting record is looked at
@@ -139,7 +139,7 @@ class ForgetKnowledgeEraser:
         redaction flag stays raised, even if an edit kept the citation. On
         failure the record stays pending for the next K sync.
         """
-        for forget in self._catalog.waiting(deployment_id=deployment_id):
+        for forget in self._catalog.waiting():
             try:
                 needles = self._catalog.needles(forget=forget)
                 if all(
@@ -179,13 +179,11 @@ class ForgetKnowledgeEraser:
                 )
 
 
-def compiled_paths(
-    *, control_plane: KnowledgeControlPlane, deployment_id: UUID
-) -> dict[str, UUID]:
+def compiled_paths(*, control_plane: KnowledgeControlPlane) -> dict[str, UUID]:
     """Each live compiled page's path and artifact: what the snapshot holds."""
     return {
         state.git_path: state.artifact_id
-        for state in control_plane.artifact_path_states(deployment_id=deployment_id)
+        for state in control_plane.artifact_path_states()
         if state.page_kind is KnowledgePageKind.COMPILED
     }
 
@@ -215,16 +213,16 @@ class ForgetService:
         document is ``DocumentNotFoundError``. From the commit the document,
         its versions, passages and testimony are gone from every engine read,
         and its work can no longer be claimed or renew a lease.
+        ``deployment_id`` is the deployment's own identity; it only feeds the
+        record's source-identity hash.
         """
         with self._engine.begin() as connection:
             existing = self._catalog.record_for_doc_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
+                connection=connection, doc_id=doc_id
             )
             if existing is not None:
                 return existing, False
-            removal = remove_lineage_on(
-                connection=connection, deployment_id=deployment_id, doc_id=doc_id
-            )
+            removal = remove_lineage_on(connection=connection, doc_id=doc_id)
             if removal is None:
                 raise DocumentNotFoundError(str(doc_id))
             forget, created = self._catalog.insert_on(
@@ -237,7 +235,6 @@ class ForgetService:
                 enqueue_on(
                     connection=connection,
                     work=sweep_work(
-                        deployment_id=deployment_id,
                         forget_id=forget.forget_id,
                         sweep=1,
                         failures=0,
@@ -250,13 +247,9 @@ class ForgetService:
     def rehide(self, *, forget: Forget) -> None:
         """Hide again (finish the cascade) when a restored database holds the lineage."""
         with self._engine.begin() as connection:
-            remove_lineage_on(
-                connection=connection,
-                deployment_id=forget.deployment_id,
-                doc_id=forget.doc_id,
-            )
+            remove_lineage_on(connection=connection, doc_id=forget.doc_id)
 
-    def reapply(self, *, deployment_id: UUID) -> tuple[UUID, ...]:
+    def reapply(self) -> tuple[UUID, ...]:
         """``remember ops forget-reapply``: re-run every record's sweeps (§3.8).
 
         For each record: hide the document again if a restored database holds
@@ -264,18 +257,13 @@ class ForgetService:
         Ordinary workers run them; nothing waits for them.
         """
         reapplied: list[UUID] = []
-        for forget in self._catalog.records(deployment_id=deployment_id):
+        for forget in self._catalog.records():
             with self._engine.begin() as connection:
-                remove_lineage_on(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    doc_id=forget.doc_id,
-                )
+                remove_lineage_on(connection=connection, doc_id=forget.doc_id)
                 series = self._catalog.rearm_on(connection=connection, forget=forget)
                 enqueue_on(
                     connection=connection,
                     work=sweep_work(
-                        deployment_id=deployment_id,
                         forget_id=forget.forget_id,
                         sweep=1,
                         failures=0,
@@ -317,9 +305,15 @@ class ForgetHandler:
         object_purgers: tuple[ObjectPurgePort, ...],
         projection_purger: ProjectionPurgePort,
         knowledge: ForgetKnowledge,
+        deployment_id: UUID,
         quiet_period_s: float = DEFAULT_QUIET_PERIOD_S,
     ) -> None:
-        """Bind the record catalog and the selected stores' erasure capabilities."""
+        """Bind the record catalog and the selected stores' erasure capabilities.
+
+        ``deployment_id`` comes from the deployment's settings and only feeds
+        the profile refresh, which derives the identity-check slots it queues
+        from it.
+        """
         if not object_purgers:
             raise ValueError("forget requires at least one object-store purger")
         if quiet_period_s < 0:
@@ -330,14 +324,13 @@ class ForgetHandler:
         self._object_purgers = object_purgers
         self._projection_purger = projection_purger
         self._knowledge = knowledge
+        self._deployment_id = deployment_id
         self._quiet_period_s = quiet_period_s
 
     def handle(self, *, work: ClaimedWork, meter: CostMeterPort) -> HandlerOutcome:
         """Sweep once and return the next sweep as a follow-up, unless clean."""
         payload = _payload(work=work)
-        forget = self._catalog.record(
-            deployment_id=work.deployment_id, forget_id=payload.forget_id
-        )
+        forget = self._catalog.record(forget_id=payload.forget_id)
         if payload.series != self._catalog.current_series(forget=forget):
             # A forget-reapply started a newer series; this one stops here.
             return HandlerOutcome()
@@ -356,18 +349,13 @@ class ForgetHandler:
             exception_type = type(error).__name__
         else:
             # Residue found, or the first sweep: look again after a quiet period.
-            return HandlerOutcome(
-                follow_up=(
-                    self._next(deployment_id=work.deployment_id, payload=payload),
-                )
-            )
+            return HandlerOutcome(follow_up=(self._next(payload=payload),))
         # Provider errors and erasure verification can echo forgotten keys.
         _logger.error(
             "Forget sweep failed.",
             extra={
                 "error_code": "forget_sweep_failed",
                 "exception_type": exception_type,
-                "deployment_id": str(forget.deployment_id),
                 "doc_id": str(forget.doc_id),
                 "forget_id": str(forget.forget_id),
                 "sweep": payload.sweep,
@@ -378,9 +366,7 @@ class ForgetHandler:
             },
         )
         self._catalog.record_error(forget=forget, code=exception_type)
-        return HandlerOutcome(
-            follow_up=(self._retry(deployment_id=work.deployment_id, payload=payload),)
-        )
+        return HandlerOutcome(follow_up=(self._retry(payload=payload),))
 
     def sweep(
         self, *, forget: Forget, payload: _SweepPayload, meter: CostMeterPort | None
@@ -398,7 +384,7 @@ class ForgetHandler:
         if findings.profile_entity_ids:
             try:
                 self._profile_refresher.refresh_many(
-                    deployment_id=forget.deployment_id,
+                    deployment_id=self._deployment_id,
                     entity_ids=findings.profile_entity_ids,
                     meter=meter,
                     call_key=f"profile:forget:{forget.forget_id}:{payload.sweep}",
@@ -424,12 +410,11 @@ class ForgetHandler:
         # Another lineage's <owner>/<hash>/ prefix is purged only while no
         # surviving version (an archived one included) uses that content.
         in_use = self._catalog.hashes_in_use(
-            forget=forget,
             hashes=tuple(
                 value
                 for key in foreign
                 if (value := locator_hash(locator=key.root)) is not None
-            ),
+            )
         )
         prefixes = (
             ObjectKey(f"{forget.doc_id}/"),
@@ -453,16 +438,13 @@ class ForgetHandler:
             # Deployment-wide K plan transcripts: purged, never counted.
             for purger in self._object_purgers:
                 purger.purge_objects(keys=findings.fixture_keys, prefixes=())
-        found |= self._projection_purger.erase_document(
-            deployment_id=forget.deployment_id, doc_id=forget.doc_id
-        )
+        found |= self._projection_purger.erase_document(doc_id=forget.doc_id)
         compiled = findings.compiled_artifact_ids
         if payload.reapply and payload.first:
             # A restored K repository may hold the pages the record names;
             # they are deleted and rebuilt, never kept as owner edits.
             marked = self._catalog.mark_stale(
-                forget=forget,
-                artifact_ids=self._catalog.collected_artifact_ids(forget=forget),
+                artifact_ids=self._catalog.collected_artifact_ids(forget=forget)
             )
             compiled = tuple(sorted({*compiled, *marked}, key=str))
         erasure = self._knowledge.erase(
@@ -472,9 +454,8 @@ class ForgetHandler:
             self._catalog.clear_k_pending(forget=forget, artifact_ids=compiled)
         return found or erasure.removed, erasure.blocking_paths
 
-    def _next(self, *, deployment_id: UUID, payload: _SweepPayload) -> EnqueueWork:
+    def _next(self, *, payload: _SweepPayload) -> EnqueueWork:
         return sweep_work(
-            deployment_id=deployment_id,
             forget_id=payload.forget_id,
             sweep=payload.sweep + 1,
             failures=0,
@@ -484,10 +465,9 @@ class ForgetHandler:
             series=payload.series,
         )
 
-    def _retry(self, *, deployment_id: UUID, payload: _SweepPayload) -> EnqueueWork:
+    def _retry(self, *, payload: _SweepPayload) -> EnqueueWork:
         failures = payload.failures + 1
         return sweep_work(
-            deployment_id=deployment_id,
             forget_id=payload.forget_id,
             sweep=payload.sweep + 1,
             failures=failures,

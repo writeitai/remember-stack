@@ -36,7 +36,7 @@ class WriterCase:
         subject_id: UUID | None = None,
         object_id: UUID | None = None,
     ) -> None:
-        """Bind existing entities or create an isolated deployment for a writer proof."""
+        """Bind existing entities or bootstrap the database's deployment for a writer proof."""
         self.engine = engine
         self.dep = deployment_id or uuid4()
         self.subject = subject_id or uuid4()
@@ -61,18 +61,17 @@ class WriterCase:
                     (self.object, "Riverside Cup"),
                 ):
                     connection.execute(
-                        text("""INSERT INTO entities(entity_id,deployment_id,canonical_name,normalized_name)
-                        VALUES(:entity,:dep,:name,:name)"""),
-                        {"entity": entity, "dep": self.dep, "name": name},
+                        text("""INSERT INTO entities(entity_id,canonical_name,normalized_name)
+                        VALUES(:entity,:name,:name)"""),
+                        {"entity": entity, "name": name},
                     )
             connection.execute(
                 text("""INSERT INTO obs_flush_entity_units(
-                unit_id,deployment_id,version_id,representation_id,subject_entity_id,
+                unit_id,version_id,representation_id,subject_entity_id,
                 content_hash,normalizer_version,chunker_version,extractor_version)
-                VALUES(:unit,:dep,:version,:representation,:subject,'test',:normalizer,'test','test')"""),
+                VALUES(:unit,:version,:representation,:subject,'test',:normalizer,'test','test')"""),
                 {
                     "unit": uuid4(),
-                    "dep": self.dep,
                     "version": self.version,
                     "representation": uuid4(),
                     "subject": self.subject,
@@ -118,21 +117,17 @@ class WriterCase:
             # a fact is shown only with in-scope supporting text)
             if lineage is None:
                 lineage = seed_live_document_lineage(
-                    connection=connection,
-                    deployment_id=self.dep,
-                    label=f"writer-{claim.hex[:12]}",
-                    at=instant,
+                    connection=connection, label=f"writer-{claim.hex[:12]}", at=instant
                 )
             doc_id, chunk = lineage.doc_id, lineage.chunk_id
             connection.execute(
-                text("""INSERT INTO claims(claim_id,deployment_id,doc_id,chunk_id,claim_text,source_span,
+                text("""INSERT INTO claims(claim_id,doc_id,chunk_id,claim_text,source_span,
                 char_start,char_end,anchor_ok,window_membership_ok,extractor_version,asserted_at,
                 claim_valid_from,claim_valid_until,claim_valid_precision,claim_valid_kind)
-                VALUES(:claim,:dep,:doc,:chunk,'Nate won the Riverside final','Nate won the Riverside final',
+                VALUES(:claim,:doc,:chunk,'Nate won the Riverside final','Nate won the Riverside final',
                 0,28,true,true,'test',:at,:at,:end,:precision,:kind)"""),
                 {
                     "claim": claim,
-                    "dep": self.dep,
                     "doc": doc_id,
                     "chunk": chunk,
                     "at": instant,
@@ -145,11 +140,11 @@ class WriterCase:
             )
             connection.execute(
                 text(
-                    "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                    " evidence_spans) VALUES (:dep, :chunk, :claim,"
+                    "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                    " evidence_spans) VALUES (:chunk, :claim,"
                     ' \'[{"char_start": 0, "char_end": 28}]\'::jsonb)'
                 ),
-                {"dep": self.dep, "chunk": chunk, "claim": claim},
+                {"chunk": chunk, "claim": claim},
             )
         item: dict[str, object] = {
             "subject": {"name": "Nate"},
@@ -163,12 +158,11 @@ class WriterCase:
             item["context_refs"] = [{"name": name} for name in context_ref_names]
         response = NormalizationResponse.model_validate({f"{kind}s": [item]})
         self.catalog.publish_normalization(
-            deployment_id=self.dep,
             claim_id=claim,
             normalizer_version=FACT_NORMALIZER_VERSION,
             output=response,
             accepted=((kind, 0),),
-        )  # type: ignore[arg-type]
+        )
         bindings = context_bindings
         if context_entities:
             bindings = tuple(
@@ -185,7 +179,6 @@ class WriterCase:
                 for ordinal, entity_id in enumerate(context_entities)
             )
         app = self.catalog.stage(
-            deployment_id=self.dep,
             claim_id=claim,
             normalizer_version=FACT_NORMALIZER_VERSION,
             kind=kind,
@@ -197,7 +190,7 @@ class WriterCase:
             object_entity_id=self.object if kind == "relation" else None,
             version_ids=(self.version,),
             context_bindings=bindings,
-        )  # type: ignore[arg-type]
+        )
         return claim, app
 
     def record_resolution(
@@ -208,12 +201,11 @@ class WriterCase:
         decision_id = uuid4()
         with self.engine.begin() as connection:
             connection.execute(
-                text("""INSERT INTO mentions(mention_id,deployment_id,surface_form,
+                text("""INSERT INTO mentions(mention_id,surface_form,
                 normalized_lemma,canonical_name_form,claim_id,doc_id)
-                VALUES(:mention,:dep,:name,:lemma,:name,:claim,:doc)"""),
+                VALUES(:mention,:name,:lemma,:name,:claim,:doc)"""),
                 {
                     "mention": mention_id,
-                    "dep": self.dep,
                     "name": name,
                     "lemma": name.casefold(),
                     "claim": claim_id,
@@ -221,23 +213,16 @@ class WriterCase:
                 },
             )
             connection.execute(
-                text("""INSERT INTO resolution_decisions(decision_id,deployment_id,
+                text("""INSERT INTO resolution_decisions(decision_id,
                 mention_id,entity_id,method,confidence,resolver_version)
-                VALUES(:decision,:dep,:mention,:entity,'T0',1.0,'test')"""),
-                {
-                    "decision": decision_id,
-                    "dep": self.dep,
-                    "mention": mention_id,
-                    "entity": entity_id,
-                },
+                VALUES(:decision,:mention,:entity,'T0',1.0,'test')"""),
+                {"decision": decision_id, "mention": mention_id, "entity": entity_id},
             )
         return decision_id
 
     def decide(self, *, decision: dict[str, object]) -> UUID:
         """Publish a supplied answer for the actual locked prepared head."""
-        prepared = self.writer.prepare(
-            deployment_id=self.dep, subject_entity_id=self.subject
-        )
+        prepared = self.writer.prepare(subject_entity_id=self.subject)
         assert prepared is not None
         if prepared.decision is not None:
             # An empty candidate set is decided deterministically (contract §8):
@@ -254,9 +239,7 @@ class WriterCase:
                 **decision,
             }
         )
-        assert self.catalog.publish_decision(
-            deployment_id=self.dep, prepared=prepared, decision=answer
-        )
+        assert self.catalog.publish_decision(prepared=prepared, decision=answer)
         return prepared.application_id
 
     def apply(self, *, app: UUID) -> dict:

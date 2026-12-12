@@ -370,13 +370,7 @@ def test_search_documents_filter_passes_through_sdk_and_http() -> None:
 
     assert engine.calls[0] == (
         "claims",
-        {
-            "deployment_id": _DEPLOYMENT_ID,
-            "query": "project x",
-            "k": 7,
-            "channel": "bm25",
-            "documents": filters,
-        },
+        {"query": "project x", "k": 7, "channel": "bm25", "documents": filters},
     )
     assert engine.calls[1][0] == "chunks"
     assert engine.calls[1][1]["documents"] == filters

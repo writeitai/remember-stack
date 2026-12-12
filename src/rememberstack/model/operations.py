@@ -195,7 +195,6 @@ class OperationalReport(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     generated_at: UTCDateTime
     routes: tuple[PipelineRouteStatus, ...]
     dead_letters: DeadLetterReport

@@ -32,6 +32,7 @@ from rememberstack.spine.surface_cost import SurfaceCostMeter
 from rememberstack.surfaces.operation_executor import OperationExecutor
 from rememberstack.surfaces.query_engine import QueryEngine
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("11111111-1111-1111-1111-111111111111")
@@ -80,7 +81,7 @@ class _NullSearchIndex:
 def _bootstrap(engine: Engine) -> None:
     """Create one deployment for surface-cost proofs."""
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -97,9 +98,7 @@ def _bootstrap(engine: Engine) -> None:
 def test_semantic_search_writes_one_surface_row(database_engine: Engine) -> None:
     """A semantic search records exactly one surface receipt."""
     _bootstrap(database_engine)
-    recorder = SqlSurfaceCostRecorder(
-        engine=database_engine, deployment_id=_DEPLOYMENT_ID
-    )
+    recorder = SqlSurfaceCostRecorder(engine=database_engine)
     query_engine = QueryEngine(
         engine=database_engine,
         search_index=cast(P1SearchPort, _NullSearchIndex()),
@@ -107,9 +106,7 @@ def test_semantic_search_writes_one_surface_row(database_engine: Engine) -> None
         embedding_model="toy",
         surface_cost=recorder,
     )
-    query_engine.search_claims(
-        deployment_id=_DEPLOYMENT_ID, query="hello world", channel="semantic"
-    )
+    query_engine.search_claims(query="hello world", channel="semantic")
     with database_engine.connect() as connection:
         rows = connection.execute(
             text(
@@ -127,9 +124,7 @@ def test_semantic_search_writes_one_surface_row(database_engine: Engine) -> None
 def test_bm25_search_writes_zero_surface_rows(database_engine: Engine) -> None:
     """BM25 does not call the provider and writes no surface receipt."""
     _bootstrap(database_engine)
-    recorder = SqlSurfaceCostRecorder(
-        engine=database_engine, deployment_id=_DEPLOYMENT_ID
-    )
+    recorder = SqlSurfaceCostRecorder(engine=database_engine)
     query_engine = QueryEngine(
         engine=database_engine,
         search_index=cast(P1SearchPort, _NullSearchIndex()),
@@ -137,9 +132,7 @@ def test_bm25_search_writes_zero_surface_rows(database_engine: Engine) -> None:
         embedding_model="toy",
         surface_cost=recorder,
     )
-    query_engine.search_claims(
-        deployment_id=_DEPLOYMENT_ID, query="hello world", channel="bm25"
-    )
+    query_engine.search_claims(query="hello world", channel="bm25")
     with database_engine.connect() as connection:
         count = connection.execute(
             text("SELECT count(*) FROM surface_cost_ledger")
@@ -159,9 +152,7 @@ def test_combined_operation_embeds_and_bills_once_per_request(
             search_index=cast(P1SearchPort, _NullSearchIndex()),
             model_provider=provider,
             embedding_model="toy",
-            surface_cost=SqlSurfaceCostRecorder(
-                engine=database_engine, deployment_id=_DEPLOYMENT_ID
-            ),
+            surface_cost=SqlSurfaceCostRecorder(engine=database_engine),
         )
     )
     operation = next(
@@ -169,9 +160,7 @@ def test_combined_operation_embeds_and_bills_once_per_request(
     )
     for _ in range(2):
         executor.execute(
-            deployment_id=_DEPLOYMENT_ID,
-            operation=operation,
-            arguments={"query": "one shared question"},
+            operation=operation, arguments={"query": "one shared question"}
         )
     assert provider.embedded_texts == ["one shared question", "one shared question"]
     with database_engine.connect() as connection:
@@ -189,10 +178,7 @@ def test_operational_profile_meter_writes_an_allowlisted_surface_receipt(
     """Setup/review/recovery embeddings cannot disappear between ledgers."""
     _bootstrap(database_engine)
     meter = SurfaceCostMeter(
-        recorder=SqlSurfaceCostRecorder(
-            engine=database_engine, deployment_id=_DEPLOYMENT_ID
-        ),
-        deployment_id=_DEPLOYMENT_ID,
+        recorder=SqlSurfaceCostRecorder(engine=database_engine),
         call_site=SurfaceCallSite.PROFILE_BACKFILL,
     )
     with open_surface_scope(surface=SurfaceCostKind.OPERATION):
@@ -226,9 +212,7 @@ def test_operational_profile_meter_writes_an_allowlisted_surface_receipt(
 def test_tiny_embed_cost_survives_numeric_scale(database_engine: Engine) -> None:
     """Surface amounts keep sub-microdollar precision."""
     _bootstrap(database_engine)
-    recorder = SqlSurfaceCostRecorder(
-        engine=database_engine, deployment_id=_DEPLOYMENT_ID
-    )
+    recorder = SqlSurfaceCostRecorder(engine=database_engine)
     provider = FakeModelProvider(generate_payloads={})
     original = provider.embed
 
@@ -250,9 +234,7 @@ def test_tiny_embed_cost_survives_numeric_scale(database_engine: Engine) -> None
         embedding_model="toy",
         surface_cost=recorder,
     )
-    query_engine.search_claims(
-        deployment_id=_DEPLOYMENT_ID, query="tiny", channel="semantic"
-    )
+    query_engine.search_claims(query="tiny", channel="semantic")
     with database_engine.connect() as connection:
         cost = connection.execute(
             text("SELECT cost_usd FROM surface_cost_ledger")
@@ -265,9 +247,7 @@ def test_request_ids_are_stable_across_unused_synthetic(
 ) -> None:
     """Two searches get two request ids (one scope per public call)."""
     _bootstrap(database_engine)
-    recorder = SqlSurfaceCostRecorder(
-        engine=database_engine, deployment_id=_DEPLOYMENT_ID
-    )
+    recorder = SqlSurfaceCostRecorder(engine=database_engine)
     query_engine = QueryEngine(
         engine=database_engine,
         search_index=cast(P1SearchPort, _NullSearchIndex()),
@@ -275,12 +255,8 @@ def test_request_ids_are_stable_across_unused_synthetic(
         embedding_model="toy",
         surface_cost=recorder,
     )
-    query_engine.search_claims(
-        deployment_id=_DEPLOYMENT_ID, query="one", channel="semantic"
-    )
-    query_engine.search_claims(
-        deployment_id=_DEPLOYMENT_ID, query="two", channel="semantic"
-    )
+    query_engine.search_claims(query="one", channel="semantic")
+    query_engine.search_claims(query="two", channel="semantic")
     with database_engine.connect() as connection:
         ids = {
             row[0]

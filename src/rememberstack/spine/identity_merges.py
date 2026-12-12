@@ -42,7 +42,6 @@ _logger = logging.getLogger(__name__)
 def apply_merge(
     *,
     connection: Connection,
-    deployment_id: UUID,
     survivor_id: UUID,
     absorbed_id: UUID,
     trigger_lemmas: list[str],
@@ -57,12 +56,9 @@ def apply_merge(
     decisions (``decided_by = human``) — one mechanism, one audit shape. Returns the merge id, or None if nothing
     was redirected.
     """
-    connection.execute(
-        LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
-    )
+    connection.execute(LOCK_IDENTITY_EXCLUSIVE, {"key": "identity-epoch"})
     survivor_root = connection.execute(
-        _SELECT_SURVIVOR_ROOT,
-        {"deployment_id": deployment_id, "entity_id": survivor_id},
+        _SELECT_SURVIVOR_ROOT, {"entity_id": survivor_id}
     ).scalar_one_or_none()
     if survivor_root is None:
         raise MergeApplicationError(
@@ -70,8 +66,7 @@ def apply_merge(
         )
     survivor_id = UUID(str(survivor_root))
     absorbed = connection.execute(
-        _SELECT_ENTITY_ROOT_AND_STATUS,
-        {"deployment_id": deployment_id, "entity_id": absorbed_id},
+        _SELECT_ENTITY_ROOT_AND_STATUS, {"entity_id": absorbed_id}
     ).one_or_none()
     if absorbed is None:
         raise MergeApplicationError(f"merge target {absorbed_id} does not exist")
@@ -85,22 +80,12 @@ def apply_merge(
     # Both rows this merge updates, in ascending id order before either
     # update (D166 §12): a batch's verdict apply holds FOR SHARE on roots in
     # the same order, so the two can wait for each other but never in a cycle.
-    connection.execute(
-        LOCK_MERGE_ENTITIES,
-        {"deployment_id": deployment_id, "entity_ids": [survivor_id, absorbed_id]},
-    )
+    connection.execute(LOCK_MERGE_ENTITIES, {"entity_ids": [survivor_id, absorbed_id]})
     snapshot = _membership_snapshot(
-        connection=connection,
-        deployment_id=deployment_id,
-        entity_ids=(survivor_id, absorbed_id),
+        connection=connection, entity_ids=(survivor_id, absorbed_id)
     )
     redirected = connection.execute(
-        _REDIRECT_ABSORBED,
-        {
-            "deployment_id": deployment_id,
-            "entity_id": absorbed_id,
-            "survivor_id": survivor_id,
-        },
+        _REDIRECT_ABSORBED, {"entity_id": absorbed_id, "survivor_id": survivor_id}
     ).rowcount
     if redirected != 1:
         return None
@@ -109,7 +94,6 @@ def apply_merge(
         _INSERT_MERGE_EVENT,
         {
             "merge_id": merge_id,
-            "deployment_id": deployment_id,
             "survivor_id": survivor_id,
             "absorbed_id": absorbed_id,
             "trigger_lemmas": trigger_lemmas,
@@ -125,10 +109,7 @@ def apply_merge(
     # heal step (D166 §4.2 step 2) sees an unprofiled root and rebuilds it,
     # instead of reusing pre-merge verdicts against a stale profile hash. A
     # merged row keeps no profile (D166 §13), so the absorbed row's goes too.
-    connection.execute(
-        _CLEAR_PROFILES,
-        {"deployment_id": deployment_id, "entity_ids": [survivor_id, absorbed_id]},
-    )
+    connection.execute(_CLEAR_PROFILES, {"entity_ids": [survivor_id, absorbed_id]})
     return merge_id
 
 
@@ -159,7 +140,8 @@ def unmerge(
     no longer ends in an active root, is refused. The reversal also writes
     the explicit ``(survivor, absorbed)`` cannot-link, so the job does not
     re-merge what the caller undid. After commit the affected roots are
-    refreshed with the base refresher.
+    refreshed with the base refresher. ``deployment_id`` only derives the
+    identity-check slot the reversal queues.
     """
     # READ COMMITTED whatever the engine's default: a retry that waited on the
     # epoch must read the reversal the first call committed, not fail with a
@@ -168,11 +150,9 @@ def unmerge(
         isolation_level="READ COMMITTED"
     ).begin() as connection:
         connection.execute(  # exclusive: no merge or decision interleaves
-            LOCK_IDENTITY_EXCLUSIVE, {"key": f"{deployment_id}:identity-epoch"}
+            LOCK_IDENTITY_EXCLUSIVE, {"key": "identity-epoch"}
         )
-        event = _lock_merge_event(
-            connection=connection, deployment_id=deployment_id, merge_id=merge_id
-        )
+        event = _lock_merge_event(connection=connection, merge_id=merge_id)
         if event is None:
             raise UnmergeError(
                 f"merge event {merge_id} does not exist", code="unknown_merge"
@@ -200,9 +180,7 @@ def unmerge(
     return result
 
 
-def _lock_merge_event(
-    *, connection: Connection, deployment_id: UUID, merge_id: UUID
-) -> RowMapping | None:
+def _lock_merge_event(*, connection: Connection, merge_id: UUID) -> RowMapping | None:
     """Lock one merge event ``FOR UPDATE`` and report whether it is a reversal.
 
     A row is a reversal when another row's ``reversed_by`` names it (D166
@@ -210,9 +188,7 @@ def _lock_merge_event(
     Callers hold the identity epoch exclusive (§12 lock order).
     """
     return (
-        connection.execute(
-            _SELECT_MERGE_LOCKED, {"deployment_id": deployment_id, "merge_id": merge_id}
-        )
+        connection.execute(_SELECT_MERGE_LOCKED, {"merge_id": merge_id})
         .mappings()
         .one_or_none()
     )
@@ -237,8 +213,7 @@ def _reverse_merge(
     survivor_id = UUID(str(event["survivor_id"]))
     absorbed_id = UUID(str(event["absorbed_id"]))
     absorbed = connection.execute(
-        _SELECT_ENTITY_REDIRECT,
-        {"deployment_id": deployment_id, "entity_id": absorbed_id},
+        _SELECT_ENTITY_REDIRECT, {"entity_id": absorbed_id}
     ).one_or_none()
     if absorbed is None or (str(absorbed[0]), absorbed[1]) != ("merged", survivor_id):
         raise UnmergeError(
@@ -247,8 +222,7 @@ def _reverse_merge(
             code="absorbed_not_merged_into_survivor",
         )
     live_root = connection.execute(
-        _SELECT_SURVIVOR_ROOT,
-        {"deployment_id": deployment_id, "entity_id": survivor_id},
+        _SELECT_SURVIVOR_ROOT, {"entity_id": survivor_id}
     ).scalar_one_or_none()
     if live_root is None:
         raise UnmergeError(
@@ -258,19 +232,10 @@ def _reverse_merge(
         )
     live_root = UUID(str(live_root))
     connection.execute(
-        LOCK_MERGE_ENTITIES,
-        {
-            "deployment_id": deployment_id,
-            "entity_ids": [survivor_id, absorbed_id, live_root],
-        },
+        LOCK_MERGE_ENTITIES, {"entity_ids": [survivor_id, absorbed_id, live_root]}
     )
     restored = connection.execute(
-        _RESTORE_ABSORBED,
-        {
-            "deployment_id": deployment_id,
-            "entity_id": absorbed_id,
-            "survivor_id": survivor_id,
-        },
+        _RESTORE_ABSORBED, {"entity_id": absorbed_id, "survivor_id": survivor_id}
     ).rowcount
     if restored != 1:
         raise UnmergeError(
@@ -286,7 +251,6 @@ def _reverse_merge(
     for mention_id in mentions:
         _restore_mention_decision(
             connection=connection,
-            deployment_id=deployment_id,
             mention_id=UUID(str(mention_id)),
             entity_id=absorbed_id,
         )
@@ -295,7 +259,6 @@ def _reverse_merge(
         _INSERT_MERGE_EVENT,
         {
             "merge_id": reversal_id,
-            "deployment_id": deployment_id,
             "survivor_id": absorbed_id,
             "absorbed_id": survivor_id,
             "trigger_lemmas": [],
@@ -315,17 +278,13 @@ def _reverse_merge(
         )
     upsert_explicit_cannot_link_on(
         connection=connection,
-        deployment_id=deployment_id,
         entity_a=survivor_id,
         entity_b=absorbed_id,
         reason=f"explicit:unmerge:{merge_id}",
     )
     # Both roots' profiles no longer describe their closures; the restored
     # entity may still hold a stale member-local profile (D166 §13).
-    connection.execute(
-        _CLEAR_PROFILES,
-        {"deployment_id": deployment_id, "entity_ids": [live_root, absorbed_id]},
-    )
+    connection.execute(_CLEAR_PROFILES, {"entity_ids": [live_root, absorbed_id]})
     request_identity_checks_on(
         connection=connection,
         deployment_id=deployment_id,
@@ -333,9 +292,7 @@ def _reverse_merge(
         interval_s=identity_interval_s,
     )
     targets = profile_refresh_targets(
-        connection=connection,
-        deployment_id=deployment_id,
-        entity_ids=(live_root, survivor_id, absorbed_id),
+        connection=connection, entity_ids=(live_root, survivor_id, absorbed_id)
     )
     return (
         UnmergeResult(
@@ -348,12 +305,7 @@ def _reverse_merge(
 
 
 def upsert_explicit_cannot_link_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    entity_a: UUID,
-    entity_b: UUID,
-    reason: str,
+    *, connection: Connection, entity_a: UUID, entity_b: UUID, reason: str
 ) -> None:
     """Write an effective explicit cannot-link, unconditionally (D166 §8.4).
 
@@ -363,8 +315,7 @@ def upsert_explicit_cannot_link_on(
     """
     low, high = canonical_pair(entity_a, entity_b)
     connection.execute(
-        _UPSERT_EXPLICIT_CANNOT_LINK,
-        {"deployment_id": deployment_id, "low": low, "high": high, "reason": reason},
+        _UPSERT_EXPLICIT_CANNOT_LINK, {"low": low, "high": high, "reason": reason}
     )
 
 
@@ -409,14 +360,11 @@ def _existing_reversal(*, event: RowMapping) -> UnmergeResult:
 
 
 def _restore_mention_decision(
-    *, connection: Connection, deployment_id: UUID, mention_id: UUID, entity_id: UUID
+    *, connection: Connection, mention_id: UUID, entity_id: UUID
 ) -> None:
     """Re-point one mention to its pre-merge entity, superseding (D17)."""
     live = (
-        connection.execute(
-            _LIVE_DECISION_FOR_MENTION,
-            {"deployment_id": deployment_id, "mention_id": mention_id},
-        )
+        connection.execute(_LIVE_DECISION_FOR_MENTION, {"mention_id": mention_id})
         .mappings()
         .one_or_none()
     )
@@ -428,7 +376,6 @@ def _restore_mention_decision(
         _INSERT_RESTORE_DECISION,
         {
             "decision_id": restored_id,
-            "deployment_id": deployment_id,
             "mention_id": mention_id,
             "entity_id": entity_id,
             "resolver_version": str(live["resolver_version"]),
@@ -449,12 +396,11 @@ def _restore_mention_decision(
 
 
 def _membership_snapshot(
-    *, connection: Connection, deployment_id: UUID, entity_ids: tuple[UUID, ...]
+    *, connection: Connection, entity_ids: tuple[UUID, ...]
 ) -> dict[str, object]:
     """The before picture: which mentions belong to which entity (D21)."""
     rows = connection.execute(
-        _SNAPSHOT_MEMBERSHIP,
-        {"deployment_id": deployment_id, "entity_ids": list(entity_ids)},
+        _SNAPSHOT_MEMBERSHIP, {"entity_ids": list(entity_ids)}
     ).all()
     snapshot: dict[str, list[str]] = {str(e): [] for e in entity_ids}
     for entity_id, mention_id in rows:
@@ -473,24 +419,21 @@ GATHER_NEIGHBORHOOD_MANY = text(
                similarity(aliases.normalized_lemma, input_lemmas.lemma) AS similarity
         FROM input_lemmas
         JOIN aliases
-          ON aliases.deployment_id = :deployment_id
-         AND aliases.normalized_lemma % input_lemmas.lemma
+          ON aliases.normalized_lemma % input_lemmas.lemma
          AND similarity(aliases.normalized_lemma, input_lemmas.lemma) >= 0.3
         UNION
         SELECT input_lemmas.lemma, aliases.entity_id,
                similarity(aliases.normalized_lemma, input_lemmas.lemma) AS similarity
         FROM input_lemmas
         JOIN aliases
-          ON aliases.deployment_id = :deployment_id
-         AND daitch_mokotoff(aliases.normalized_lemma)
+          ON daitch_mokotoff(aliases.normalized_lemma)
              && daitch_mokotoff(input_lemmas.lemma)
     ), reached AS MATERIALIZED (
         SELECT matched.lemma, entities.entity_id, entities.status,
                entities.merged_into, max(matched.similarity) AS similarity
         FROM matched
         JOIN entities
-          ON entities.deployment_id = :deployment_id
-         AND entities.entity_id = matched.entity_id
+          ON entities.entity_id = matched.entity_id
         WHERE entities.status IN ('active', 'merged')
           -- Probe the primary key with the matched ids, never scan entities.
           AND entities.entity_id = ANY(ARRAY(SELECT entity_id FROM matched))
@@ -505,8 +448,7 @@ GATHER_NEIGHBORHOOD_MANY = text(
                parent.merged_into, up.path || parent.entity_id
         FROM up
         JOIN entities parent
-          ON parent.deployment_id = :deployment_id
-         AND parent.entity_id = up.merged_into
+          ON parent.entity_id = up.merged_into
         WHERE up.status = 'merged'
           AND NOT parent.entity_id = ANY(up.path)
     )
@@ -540,15 +482,13 @@ _SELECT_SURVIVOR_ROOT = text(
       SELECT entity.entity_id, entity.status, entity.merged_into,
              ARRAY[entity.entity_id]
       FROM entities entity
-      WHERE entity.deployment_id = :deployment_id
-        AND entity.entity_id = :entity_id
+      WHERE entity.entity_id = :entity_id
       UNION ALL
       SELECT parent.entity_id, parent.status, parent.merged_into,
              up.path || parent.entity_id
       FROM up
       JOIN entities parent
-        ON parent.deployment_id = :deployment_id
-       AND parent.entity_id = up.merged_into
+        ON parent.entity_id = up.merged_into
       WHERE up.status = 'merged'
         AND NOT parent.entity_id = ANY(up.path)
     )
@@ -563,15 +503,13 @@ _SELECT_ENTITY_ROOT_AND_STATUS = text(
       SELECT entity.entity_id, entity.status, entity.merged_into,
              entity.status, ARRAY[entity.entity_id]
       FROM entities entity
-      WHERE entity.deployment_id = :deployment_id
-        AND entity.entity_id = :entity_id
+      WHERE entity.entity_id = :entity_id
       UNION ALL
       SELECT parent.entity_id, parent.status, parent.merged_into,
              up.origin_status, up.path || parent.entity_id
       FROM up
       JOIN entities parent
-        ON parent.deployment_id = :deployment_id
-       AND parent.entity_id = up.merged_into
+        ON parent.entity_id = up.merged_into
       WHERE up.status = 'merged'
         AND NOT parent.entity_id = ANY(up.path)
     )
@@ -584,8 +522,7 @@ LOCK_MERGE_ENTITIES = text(
     """
     SELECT entity_id, status::text AS status, embedding_text_hash, created_at
     FROM entities
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+    WHERE entity_id = ANY(CAST(:entity_ids AS uuid[]))
     ORDER BY entity_id
     FOR NO KEY UPDATE
     """
@@ -610,13 +547,11 @@ BLAST_RADIUS_CTES = """
       FROM (
         SELECT subject_entity_id AS endpoint_id
         FROM rememberstack_graph_internal.relations_current
-        WHERE deployment_id = :deployment_id
-          AND subject_entity_id = ANY(ARRAY(SELECT entity_id FROM blast_ids))
+        WHERE subject_entity_id = ANY(ARRAY(SELECT entity_id FROM blast_ids))
         UNION ALL
         SELECT object_entity_id AS endpoint_id
         FROM rememberstack_graph_internal.relations_current
-        WHERE deployment_id = :deployment_id
-          AND object_entity_id = ANY(ARRAY(SELECT entity_id FROM blast_ids))
+        WHERE object_entity_id = ANY(ARRAY(SELECT entity_id FROM blast_ids))
       ) AS endpoints
       GROUP BY endpoint_id
     ), blast_radius AS (
@@ -626,8 +561,7 @@ BLAST_RADIUS_CTES = """
              )::int AS radius
       FROM blast_members
       JOIN entities entity
-        ON entity.deployment_id = :deployment_id
-       AND entity.entity_id = blast_members.entity_id
+        ON entity.entity_id = blast_members.entity_id
       LEFT JOIN blast_adjacency
         ON blast_adjacency.endpoint_id = blast_members.entity_id
       GROUP BY blast_members.set_number
@@ -647,8 +581,7 @@ BLAST_RADIUS_MANY = text(
 _SNAPSHOT_MEMBERSHIP = text(
     """
     SELECT entity_id, mention_id FROM resolution_decisions
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(:entity_ids)
+    WHERE entity_id = ANY(:entity_ids)
       AND superseded_by IS NULL
     ORDER BY decided_at
     """
@@ -658,10 +591,10 @@ _SNAPSHOT_MEMBERSHIP = text(
 _INSERT_MERGE_EVENT = text(
     """
     INSERT INTO merge_events (
-        merge_id, deployment_id, survivor_id, absorbed_id, trigger_lemmas,
+        merge_id, survivor_id, absorbed_id, trigger_lemmas,
         evidence, blast_radius, pre_merge_membership_snapshot, decided_by
     ) VALUES (
-        :merge_id, :deployment_id, :survivor_id, :absorbed_id, :trigger_lemmas,
+        :merge_id, :survivor_id, :absorbed_id, :trigger_lemmas,
         :evidence, :blast_radius, :snapshot, :decided_by
     )
     """
@@ -674,8 +607,7 @@ _CLEAR_PROFILES = text(
     SET profile_summary = NULL, embedding = NULL, embedding_model = NULL,
         embedding_input_policy_version = NULL, embedding_text_hash = NULL,
         updated_at = now()
-    WHERE deployment_id = :deployment_id
-      AND entity_id = ANY(CAST(:entity_ids AS uuid[]))
+    WHERE entity_id = ANY(CAST(:entity_ids AS uuid[]))
       AND num_nonnulls(
         profile_summary, embedding, embedding_model,
         embedding_input_policy_version, embedding_text_hash
@@ -687,7 +619,7 @@ _REDIRECT_ABSORBED = text(
     """
     UPDATE entities
     SET status = 'merged', merged_into = :survivor_id, updated_at = now()
-    WHERE deployment_id = :deployment_id AND entity_id = :entity_id
+    WHERE entity_id = :entity_id
       AND status = 'active'
     """
 )
@@ -697,7 +629,7 @@ _RESTORE_ABSORBED = text(
     """
     UPDATE entities
     SET status = 'active', merged_into = NULL, updated_at = now()
-    WHERE deployment_id = :deployment_id AND entity_id = :entity_id
+    WHERE entity_id = :entity_id
       AND status = 'merged' AND merged_into = :survivor_id
     """
 )
@@ -706,7 +638,7 @@ _RESTORE_ABSORBED = text(
 _SELECT_ENTITY_REDIRECT = text(
     """
     SELECT status::text, merged_into FROM entities
-    WHERE deployment_id = :deployment_id AND entity_id = :entity_id
+    WHERE entity_id = :entity_id
     """
 )
 
@@ -727,10 +659,9 @@ _SELECT_MERGE_LOCKED = text(
            EXISTS (
              SELECT 1 FROM merge_events forward
              WHERE forward.reversed_by = event.merge_id
-               AND forward.deployment_id = event.deployment_id
            ) AS is_reversal
     FROM merge_events event
-    WHERE event.deployment_id = :deployment_id AND event.merge_id = :merge_id
+    WHERE event.merge_id = :merge_id
     FOR UPDATE OF event
     """
 )
@@ -744,12 +675,11 @@ A reversal is a row another row's ``reversed_by`` names, probed through
 _UPSERT_EXPLICIT_CANNOT_LINK = text(
     """
     INSERT INTO resolution_exclusions (
-        deployment_id, entity_id_low, entity_id_high, reason, created_by,
-        basis, is_effective
+        entity_id_low, entity_id_high, reason, created_by, basis, is_effective
     ) VALUES (
-        :deployment_id, :low, :high, :reason, 'human', 'human', true
+        :low, :high, :reason, 'human', 'human', true
     )
-    ON CONFLICT (deployment_id, entity_id_low, entity_id_high) DO UPDATE SET
+    ON CONFLICT (entity_id_low, entity_id_high) DO UPDATE SET
         reason = EXCLUDED.reason,
         created_by = 'human',
         basis = 'human',
@@ -769,10 +699,8 @@ _LIVE_DECISION_FOR_MENTION = text(
            mention.doc_id, mention.canonical_name_form, mention.surface_form
     FROM resolution_decisions decision
     JOIN mentions mention
-      ON mention.deployment_id = decision.deployment_id
-     AND mention.mention_id = decision.mention_id
-    WHERE decision.deployment_id = :deployment_id
-      AND decision.mention_id = :mention_id
+      ON mention.mention_id = decision.mention_id
+    WHERE decision.mention_id = :mention_id
       AND decision.superseded_by IS NULL
     ORDER BY decision.decided_at DESC
     LIMIT 1
@@ -783,10 +711,10 @@ _LIVE_DECISION_FOR_MENTION = text(
 _INSERT_RESTORE_DECISION = text(
     """
     INSERT INTO resolution_decisions (
-        decision_id, deployment_id, mention_id, entity_id, method,
+        decision_id, mention_id, entity_id, method,
         confidence, is_new_entity, features, resolver_version, decided_by
     ) VALUES (
-        :decision_id, :deployment_id, :mention_id, :entity_id, 'human',
+        :decision_id, :mention_id, :entity_id, 'human',
         1.0, false, :features, :resolver_version, 'human'
     )
     """

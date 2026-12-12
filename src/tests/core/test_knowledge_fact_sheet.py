@@ -15,7 +15,6 @@ from rememberstack.model import KnowledgeFactSheetSnapshot
 from rememberstack.model import KnowledgeInputSnapshot
 
 _ARTIFACT_ID = UUID("63000000-0000-0000-0000-000000000001")
-_DEPLOYMENT_ID = UUID("63000000-0000-0000-0000-000000000002")
 _GROUP_ID = UUID("63000000-0000-0000-0000-000000000003")
 _AS_OF = datetime(2026, 7, 20, 12, tzinfo=UTC)
 _COMPILED_AT = datetime(2026, 7, 20, 12, 5, tzinfo=UTC)
@@ -121,7 +120,6 @@ def _snapshot() -> tuple[
     return (
         KnowledgeFactSheetSnapshot(
             artifact_id=_ARTIFACT_ID,
-            deployment_id=_DEPLOYMENT_ID,
             evidence_as_of=_AS_OF,
             input_snapshot=KnowledgeInputSnapshot(
                 facts=fingerprints, writer_version="fact-sheet-test"

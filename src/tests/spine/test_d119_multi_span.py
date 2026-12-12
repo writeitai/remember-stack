@@ -20,7 +20,6 @@ from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
 
 _ROOT = Path(__file__).resolve().parents[3]
-_DEPLOYMENT_ID = UUID("11900000-0000-0000-0000-000000000001")
 _DOC_ID = UUID("11900000-0000-0000-0000-000000000002")
 
 
@@ -58,7 +57,6 @@ def _claim(*, chunk_id: UUID, source_span: str, char_start: int) -> ClaimRecord:
     secondary = EvidenceSpan(char_start=end + 1, char_end=end + 6)
     return ClaimRecord(
         claim_id=uuid4(),
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=_DOC_ID,
         chunk_id=chunk_id,
         section_id=None,
@@ -150,9 +148,8 @@ def test_chunk_claims_check_rejects_missing_endpoints(database_engine: Engine) -
         with database_engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO chunk_claims ("
-                    " deployment_id, chunk_id, claim_id, evidence_spans)"
-                    " VALUES (:d, :chunk, :claim, '[{}]'::jsonb)"
+                    "INSERT INTO chunk_claims (chunk_id, claim_id, evidence_spans)"
+                    " VALUES (:chunk, :claim, '[{}]'::jsonb)"
                 ),
-                {"d": _DEPLOYMENT_ID, "chunk": uuid4(), "claim": claim.claim_id},
+                {"chunk": uuid4(), "claim": claim.claim_id},
             )

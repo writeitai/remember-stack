@@ -5,10 +5,12 @@ from typing import Self
 from uuid import UUID
 
 import sqlalchemy
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from rememberstack.adapters.selfhost import SelfHostTaskQueue
 from rememberstack.model import DeadLetterReplayResult
+from rememberstack.model import DeploymentConflictError
 from rememberstack.model import OperationalReport
 from rememberstack.model import ProcessingLane
 from rememberstack.spine import OperationalCatalog
@@ -39,15 +41,29 @@ class SelfHostOperations:
         """Dispose the command-owned connection pool."""
         self._engine.dispose()
 
-    def inspect(self, *, deployment_id: UUID) -> OperationalReport:
+    def deployment_id(self) -> UUID:
+        """The deployment this database serves: its one ``deployments`` row."""
+        with self._engine.connect() as connection:
+            stored = (
+                connection.execute(text("SELECT deployment_id FROM deployments"))
+                .scalars()
+                .all()
+            )
+        if len(stored) != 1:
+            raise DeploymentConflictError(
+                f"this database must hold one deployment, found {len(stored)}"
+            )
+        return stored[0]
+
+    def inspect(self) -> OperationalReport:
         """Build one bounded typed report."""
         return OperationalCatalog(
             engine=self._engine,
             settings=OperationalSettings(),
             identity_settings=IdentityConvergenceSettings.model_validate({}),
-        ).inspect(deployment_id=deployment_id)
+        ).inspect()
 
-    def resume_no_route(self, *, deployment_id: UUID) -> tuple[UUID, ...]:
+    def resume_no_route(self) -> tuple[UUID, ...]:
         """Release parked conversions covered by validated local routes (D117)."""
         from rememberstack.adapters.converters import build_conversion_routes
         from rememberstack.profiles.selfhost import SelfHostSettings
@@ -56,24 +72,19 @@ class SelfHostOperations:
         routes = build_conversion_routes(route_names=settings.conversion_routes)
         return WorkLedger(
             engine=self._engine, settings=WorkLedgerSettings()
-        ).resume_no_route(deployment_id=deployment_id, routable_mimes=frozenset(routes))
+        ).resume_no_route(routable_mimes=frozenset(routes))
 
-    def forget_reapply(self, *, deployment_id: UUID) -> tuple[UUID, ...]:
+    def forget_reapply(self) -> tuple[UUID, ...]:
         """Re-run every forget record's sweeps after a restore (D159 §3.8)."""
         from rememberstack.spine import ForgetCatalog
         from rememberstack.workers import ForgetService
 
         return ForgetService(
             engine=self._engine, catalog=ForgetCatalog(engine=self._engine)
-        ).reapply(deployment_id=deployment_id)
+        ).reapply()
 
     def converge_identities(
-        self,
-        *,
-        deployment_id: UUID,
-        until_settled: bool,
-        retry_parked: bool,
-        max_wait_s: float,
+        self, *, until_settled: bool, retry_parked: bool, max_wait_s: float
     ) -> IdentitySettleResult:
         """Run identity convergence in-process (D166 §10).
 
@@ -81,7 +92,9 @@ class SelfHostOperations:
         client and records every provider call on the operational
         surface-cost ledger, like the setup profile backfill. The stored
         facts-layer gate is checked first, so a held deployment is refused
-        before any profile or Jev client is composed.
+        before any profile or Jev client is composed. The deployment is the
+        one this container's settings name (its ID seeds the convergence slot
+        targets), and the profile checks that the database holds it.
         """
         from rememberstack.profiles.selfhost import EngineSettings
         from rememberstack.profiles.selfhost import SelfHostProfile
@@ -91,7 +104,9 @@ class SelfHostOperations:
             IdentityConvergenceHeldError,
         )
 
-        if identity_convergence_held(engine=self._engine, deployment_id=deployment_id):
+        settings = EngineSettings.from_env()
+        deployment_id = settings.deployment.deployment_id
+        if identity_convergence_held(engine=self._engine):
             raise IdentityConvergenceHeldError(deployment_id=deployment_id)
         from rememberstack.spine.surface_cost import open_surface_scope
         from rememberstack.spine.surface_cost import SqlSurfaceCostRecorder
@@ -99,19 +114,11 @@ class SelfHostOperations:
         from rememberstack.spine.surface_cost import SurfaceCostKind
         from rememberstack.spine.surface_cost import SurfaceCostMeter
 
-        settings = EngineSettings.from_env()
-        if settings.deployment.deployment_id != deployment_id:
-            raise ValueError(
-                f"this container serves deployment {settings.deployment.deployment_id},"
-                f" not {deployment_id}"
-            )
         profile = SelfHostProfile.from_settings(settings)
         try:
+            profile.check_deployment()
             meter = SurfaceCostMeter(
-                recorder=SqlSurfaceCostRecorder(
-                    engine=self._engine, deployment_id=deployment_id
-                ),
-                deployment_id=deployment_id,
+                recorder=SqlSurfaceCostRecorder(engine=self._engine),
                 call_site=SurfaceCallSite.IDENTITY_CONVERGENCE,
             )
             with open_surface_scope(surface=SurfaceCostKind.OPERATION):
@@ -129,7 +136,6 @@ class SelfHostOperations:
     def replay(
         self,
         *,
-        deployment_id: UUID,
         processing_id: UUID,
         attempt_allowance: int,
         lane: ProcessingLane | None,
@@ -140,7 +146,6 @@ class SelfHostOperations:
         return DeadLetterReplayer(
             ledger=ledger, queue=SelfHostTaskQueue(ledger=ledger)
         ).replay(
-            deployment_id=deployment_id,
             processing_id=processing_id,
             attempt_allowance=attempt_allowance,
             lane=lane,

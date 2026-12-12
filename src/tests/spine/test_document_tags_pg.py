@@ -98,8 +98,7 @@ class _Rig:
 
     def create(self, name: str, description: str = "") -> UUID:
         return self.tags.create_tag(
-            deployment_id=_DEPLOYMENT_ID,
-            request=TagCreate(name=name, description=description or name),
+            request=TagCreate(name=name, description=description or name)
         ).tag_id
 
     def upload(
@@ -142,9 +141,7 @@ class _Rig:
 
     def update(self, doc_id: UUID, **change: object) -> tuple[str, ...]:
         return self.tags.update_document_tags(
-            deployment_id=_DEPLOYMENT_ID,
-            doc_id=doc_id,
-            request=DocumentTagsUpdate.model_validate(change),
+            doc_id=doc_id, request=DocumentTagsUpdate.model_validate(change)
         ).tags
 
     def document_tags(self, doc_id: UUID) -> tuple[str, ...]:
@@ -168,7 +165,17 @@ class _Rig:
 def rig(database_engine: Engine, tmp_path: Path) -> _Rig:
     """A fresh deployment with an empty registry per proof."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments, tags CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+                " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+                " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+                " WHERE d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables} CASCADE"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -196,7 +203,7 @@ def test_registry_keeps_declared_spelling_and_refuses_case_duplicates(
         rig.create("project:AUTOBOARD")
     assert refused.value.code == "conflict"
 
-    listed = rig.tags.list_tags(deployment_id=_DEPLOYMENT_ID).tags
+    listed = rig.tags.list_tags().tags
     assert [tag.name for tag in listed] == ["kind:decision", "Project:Autoboard"]
     assert set(listed[0].model_dump()) == {
         "tag_id",
@@ -205,8 +212,8 @@ def test_registry_keeps_declared_spelling_and_refuses_case_duplicates(
         "created_at",
         "updated_at",
     }
-    by_name = rig.tags.list_tags(deployment_id=_DEPLOYMENT_ID, query="AUTOBOARD")
-    by_description = rig.tags.list_tags(deployment_id=_DEPLOYMENT_ID, query="record")
+    by_name = rig.tags.list_tags(query="AUTOBOARD")
+    by_description = rig.tags.list_tags(query="record")
     assert [tag.name for tag in by_name.tags] == ["Project:Autoboard"]
     assert [tag.name for tag in by_description.tags] == ["kind:decision"]
 
@@ -240,18 +247,18 @@ def test_the_database_refuses_case_duplicates_and_long_descriptions(rig: _Rig) -
     with pytest.raises(IntegrityError), rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO tags (deployment_id, tag_id, name, description)"
-                " VALUES (:d, :t, 'PROJECT:A', '')"
+                "INSERT INTO tags (tag_id, name, description)"
+                " VALUES (:t, 'PROJECT:A', '')"
             ),
-            {"d": _DEPLOYMENT_ID, "t": uuid4()},
+            {"t": uuid4()},
         )
     with pytest.raises(IntegrityError), rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO tags (deployment_id, tag_id, name, description)"
-                " VALUES (:d, :t, 'project:b', repeat('x', 2001))"
+                "INSERT INTO tags (tag_id, name, description)"
+                " VALUES (:t, 'project:b', repeat('x', 2001))"
             ),
-            {"d": _DEPLOYMENT_ID, "t": uuid4()},
+            {"t": uuid4()},
         )
 
 
@@ -261,9 +268,7 @@ def test_rename_keeps_assignments_and_the_old_name_stops_resolving(rig: _Rig) ->
     doc = rig.upload(body="Board.", tags=("project:autoboard",))
 
     renamed = rig.tags.update_tag(
-        deployment_id=_DEPLOYMENT_ID,
-        tag="PROJECT:AUTOBOARD",
-        request=TagUpdate(name="project:board"),
+        tag="PROJECT:AUTOBOARD", request=TagUpdate(name="project:board")
     )
     assert (renamed.tag_id, renamed.name) == (tag_id, "project:board")
     assert renamed.description == "project:autoboard"
@@ -274,24 +279,14 @@ def test_rename_keeps_assignments_and_the_old_name_stops_resolving(rig: _Rig) ->
     assert unknown.value.tags == ("project:autoboard",)
 
     described = rig.tags.update_tag(
-        deployment_id=_DEPLOYMENT_ID,
-        tag=str(tag_id),
-        request=TagUpdate(description="The board."),
+        tag=str(tag_id), request=TagUpdate(description="The board.")
     )
     assert (described.name, described.description) == ("project:board", "The board.")
     rig.create("kind:x")
     with pytest.raises(TagConflictError):
-        rig.tags.update_tag(
-            deployment_id=_DEPLOYMENT_ID,
-            tag="project:board",
-            request=TagUpdate(name="KIND:X"),
-        )
+        rig.tags.update_tag(tag="project:board", request=TagUpdate(name="KIND:X"))
     with pytest.raises(UnknownTagError) as missing:
-        rig.tags.update_tag(
-            deployment_id=_DEPLOYMENT_ID,
-            tag=str(uuid4()),
-            request=TagUpdate(description="nobody"),
-        )
+        rig.tags.update_tag(tag=str(uuid4()), request=TagUpdate(description="nobody"))
     assert missing.value.status_code == 404
 
 
@@ -302,14 +297,14 @@ def test_delete_removes_the_tag_and_every_assignment(rig: _Rig) -> None:
     first = rig.upload(body="One.", tags=("project:a", "project:b"))
     second = rig.upload(body="Two.", tags=("project:a",))
 
-    deleted = rig.tags.delete_tag(deployment_id=_DEPLOYMENT_ID, tag="project:a")
+    deleted = rig.tags.delete_tag(tag="project:a")
 
     assert deleted.name == "project:a"
     assert rig.document_tags(first.doc_id) == ("project:b",)
     assert rig.document_tags(second.doc_id) == ()
     assert rig.count("SELECT count(*) FROM document_tags") == 1
     with pytest.raises(UnknownTagError):
-        rig.tags.delete_tag(deployment_id=_DEPLOYMENT_ID, tag="project:a")
+        rig.tags.delete_tag(tag="project:a")
 
 
 def test_deployment_tag_limit_is_enforced_on_create(rig: _Rig) -> None:
@@ -317,11 +312,11 @@ def test_deployment_tag_limit_is_enforced_on_create(rig: _Rig) -> None:
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO tags (deployment_id, tag_id, name, description)"
-                " SELECT :d, gen_random_uuid(), 'bulk:' || n, ''"
+                "INSERT INTO tags (tag_id, name, description)"
+                " SELECT gen_random_uuid(), 'bulk:' || n, ''"
                 " FROM generate_series(1, :limit) AS n"
             ),
-            {"d": _DEPLOYMENT_ID, "limit": TAGS_PER_DEPLOYMENT_MAX},
+            {"limit": TAGS_PER_DEPLOYMENT_MAX},
         )
     with pytest.raises(TagLimitError):
         rig.create("one:more")
@@ -549,7 +544,7 @@ def test_a_tag_deleted_after_the_precheck_records_nothing_and_retries_cleanly(
     before = _raw_objects(rig)
 
     def delete_tag() -> None:
-        rig.tags.delete_tag(deployment_id=_DEPLOYMENT_ID, tag="project:a")
+        rig.tags.delete_tag(tag="project:a")
 
     ingestor = _racing_ingestor(rig, delete_tag)
     upload = DocumentUpload(
@@ -589,11 +584,7 @@ def test_a_tag_deleted_after_the_precheck_records_nothing_and_retries_cleanly(
             sync_cycle_id=None,
         )
     assert again.created
-    run_discards(
-        engine=rig.engine,
-        raw_store=LocalFSObjectStore(root=rig.raw_root),
-        deployment_id=_DEPLOYMENT_ID,
-    )
+    run_discards(engine=rig.engine, raw_store=LocalFSObjectStore(root=rig.raw_root))
     stored = _raw_objects(rig) - before
     assert len(stored) == 1
     with rig.engine.connect() as connection:
@@ -645,19 +636,17 @@ def test_a_tag_named_like_a_deleted_tags_id_is_never_addressed_by_that_id(
     impostor = rig.create(str(first))
     doc = rig.observe(body="Kept.", tags=(str(impostor),))
 
-    rig.tags.delete_tag(deployment_id=_DEPLOYMENT_ID, tag=str(first))
+    rig.tags.delete_tag(tag=str(first))
     for attempt in (
-        lambda: rig.tags.delete_tag(deployment_id=_DEPLOYMENT_ID, tag=str(first)),
+        lambda: rig.tags.delete_tag(tag=str(first)),
         lambda: rig.tags.update_tag(
-            deployment_id=_DEPLOYMENT_ID,
-            tag=str(first),
-            request=TagUpdate(description="hijacked"),
+            tag=str(first), request=TagUpdate(description="hijacked")
         ),
     ):
         with pytest.raises(UnknownTagError) as missing:
             attempt()
         assert missing.value.status_code == 404
-    survivor = rig.tags.list_tags(deployment_id=_DEPLOYMENT_ID).tags
+    survivor = rig.tags.list_tags().tags
     assert [(tag.tag_id, tag.description) for tag in survivor] == [
         (impostor, str(first))
     ]
@@ -672,18 +661,13 @@ def test_a_tag_resolved_for_an_assignment_cannot_be_deleted_underneath_it(
     doc = rig.observe(body="Assigned.")
     with rig.engine.connect() as assigning:
         transaction = assigning.begin()
-        resolved = resolve_tags_on(
-            connection=assigning, deployment_id=_DEPLOYMENT_ID, tags=("project:a",)
-        )
+        resolved = resolve_tags_on(connection=assigning, tags=("project:a",))
         with ThreadPoolExecutor(max_workers=1) as pool:
-            deleting = pool.submit(
-                rig.tags.delete_tag, deployment_id=_DEPLOYMENT_ID, tag=str(tag_id)
-            )
+            deleting = pool.submit(rig.tags.delete_tag, tag=str(tag_id))
             with pytest.raises(TimeoutError):
                 deleting.result(timeout=1)  # held by the share lock
             add_document_tags_on(
                 connection=assigning,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=doc.doc_id,
                 tag_ids=tuple(resolved.values()),
             )
@@ -725,7 +709,6 @@ def test_concurrent_name_addressed_mutations_do_not_deadlock(rig: _Rig) -> None:
             writers = [
                 pool.submit(
                     rig.tags.update_tag,
-                    deployment_id=_DEPLOYMENT_ID,
                     tag="PROJECT:A",
                     request=TagUpdate(description=f"writer {index}"),
                 )

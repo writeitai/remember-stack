@@ -8688,8 +8688,8 @@ curl -fsS "$REMEMBER_API_URL/query/sql" \
   paste values into the SQL text.
 - Cast a parameter when its type matters: `$1::uuid`, `$2::timestamptz`.
 - `~~*` is `ILIKE`; either spelling works.
-- Every view is already scoped to your deployment. You do not filter on
-  `deployment_id`.
+- Every view holds only your deployment's memory. There is no deployment
+  column to filter on.
 
 `open_query(sql, *, parameters=(), max_rows=None)` returns a
 `QueryResultDict`: a dict of the full result with `.rows`, `.columns` and
@@ -8822,9 +8822,9 @@ Functions go in `FROM`, like a table:
 | `fetch_chunk_bodies(chunk_ids)` | the text of up to 50 chunks |
 | `facts_as_of(valid_at, believed_at, max_rows)` | facts as held at one world time and one belief time |
 | `canonical_bounds(valid_from, valid_until, valid_precision)` | a claim's time window made comparable |
-| `graph_neighborhood(deployment_id, entity_id, …)` | relations within N hops |
-| `graph_path(deployment_id, from_entity_id, to_entity_id, …)` | shortest routes between two entities |
-| `graph_citation_path(deployment_id, from_doc_id, to_doc_id, …)` | citation routes between two documents |
+| `graph_neighborhood(entity_id, …)` | relations within N hops |
+| `graph_path(from_entity_id, to_entity_id, …)` | shortest routes between two entities |
+| `graph_citation_path(from_doc_id, to_doc_id, …)` | citation routes between two documents |
 
 A statement may call at most 3 functions of each category (search, graph,
 body fetch, time). Search functions nominate candidates from the index; the database
@@ -8872,39 +8872,34 @@ curl -fsS "$REMEMBER_API_URL/query/sql" \
   -d '{"sql": "SELECT s.rank, c.claim_text, c.source_handle, c.asserted_at FROM semantic_claims($1, 20) AS s JOIN claims_live AS c ON c.claim_id = s.claim_id ORDER BY s.rank LIMIT 20", "parameters": ["why did the billing migration slip"]}'
 ```
 
-The graph functions take your deployment ID as their first argument. Every
-result carries it. In the CLI and curl examples, replace the two example
-UUIDs with the returned deployment ID and the entity ID for John. In
-the SDK examples, use the `john_id` or `johnId` from
+The graph functions start from an entity or document ID. In the CLI and
+curl examples, replace the example UUID with the entity ID for John. In the
+SDK examples, use the `john_id` or `johnId` from
 [Anchor on entities](https://remember.dev/docs/guides/agent-context#anchor-on-entities).
 
 **CLI**
 
 ```bash
-remember query sql 'SELECT count(*) FROM documents_live'
-
-remember query sql 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops' \
-  --parameters '["12f27cf7-3145-454a-82fb-87ea64dd8912", "0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]'
+remember query sql 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, 2) ORDER BY hops' \
+  --parameters '["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]'
 ```
 
 **Python SDK**
 
 ```python
-deployment_id = client.open_query("SELECT count(*) FROM documents_live")["deployment_id"]
 neighbours = client.open_query(
-    "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2)"
+    "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, 2)"
     " ORDER BY hops",
-    parameters=[deployment_id, str(john_id)],
+    parameters=[str(john_id)],
 )
 ```
 
 **TypeScript SDK**
 
 ```typescript
-const { deployment_id } = await client.openQuery({ sql: 'SELECT count(*) FROM documents_live' });
 const neighbours = await client.openQuery({
-  sql: 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops',
-  parameters: [deployment_id, johnId],
+  sql: 'SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, 2) ORDER BY hops',
+  parameters: [johnId],
 });
 ```
 
@@ -8914,12 +8909,7 @@ const neighbours = await client.openQuery({
 curl -fsS "$REMEMBER_API_URL/query/sql" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"sql": "SELECT count(*) FROM documents_live"}'
-
-curl -fsS "$REMEMBER_API_URL/query/sql" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"sql": "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, $2::uuid, 2) ORDER BY hops", "parameters": ["12f27cf7-3145-454a-82fb-87ea64dd8912", "0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]}'
+  -d '{"sql": "SELECT hops, relation_ids, node_ids FROM graph_neighborhood($1::uuid, 2) ORDER BY hops", "parameters": ["0b6f2d8e-5c1a-4e3b-9d7f-1a2b3c4d5e6f"]}'
 ```
 
 The full argument lists are in [Query space
@@ -9181,15 +9171,12 @@ are ISO 8601 timestamps with a time zone.
 | `identity_as_of` | How an entity's identity was decided, up to an instant. | entity ID, instant | 100 |
 | `entity_timeline` | An entity's facts counted per day. | entity ID | 200 |
 | `explain` | Why a fact is held: history, evidence, documents. | fact ID | 100 |
-| `multi_hop_context` | Claims along a route between two entities that match a search. | deployment ID, from entity ID, to entity ID, search text | 100 |
+| `multi_hop_context` | Claims along a route between two entities that match a search. | from entity ID, to entity ID, search text | 100 |
 | `changed_since` | What the memory learned after an instant. | instant | 100 |
-| `graph_neighborhood` | Relations within two hops of an entity. | deployment ID, entity ID | graph budget |
-| `graph_path` | Routes of up to four hops between two entities. | deployment ID, from entity ID, to entity ID | graph budget |
-| `graph_citation_path` | Citation routes of up to six hops between two documents. | deployment ID, from document ID, to document ID | graph budget |
+| `graph_neighborhood` | Relations within two hops of an entity. | entity ID | graph budget |
+| `graph_path` | Routes of up to four hops between two entities. | from entity ID, to entity ID | graph budget |
+| `graph_citation_path` | Citation routes of up to six hops between two documents. | from document ID, to document ID | graph budget |
 | `facts_by_tag` | Current facts supported by documents that carry a [tag](https://remember.dev/docs/guides/tag-documents), with how many of those documents support each. | tag name (any letter case) | 50 |
-
-The graph queries take your deployment ID first. It is in every ingest
-result (`deployment_id`) and every SQL result.
 
 ## Look at one
 
@@ -11838,17 +11825,16 @@ checks the budget for that stage and lane. If the window's spend has
 reached the ceiling, the item is parked until the window ends, and the
 worker moves on. Nothing is dropped.
 
-`REMEMBERSTACK_WORK_BUDGETS` is a JSON list; each entry names the
-deployment, the stage, the lane (`steady` or `backfill`), the window in
-seconds, and the ceiling:
+`REMEMBERSTACK_WORK_BUDGETS` is a JSON list; each entry names the stage,
+the lane (`steady` or `backfill`), the window in seconds, and the ceiling:
 
 ```bash
 # .env
-REMEMBERSTACK_WORK_BUDGETS=[{"deployment_id":"<your deployment id>","stage":"extract_claims","lane":"steady","window_seconds":86400,"ceiling_usd":"5.00"},{"deployment_id":"<your deployment id>","stage":"normalize_relations","lane":"steady","window_seconds":86400,"ceiling_usd":"5.00"}]
+REMEMBERSTACK_WORK_BUDGETS=[{"stage":"extract_claims","lane":"steady","window_seconds":86400,"ceiling_usd":"5.00"},{"stage":"normalize_relations","lane":"steady","window_seconds":86400,"ceiling_usd":"5.00"}]
 ```
 
-Only one budget may exist per deployment, stage and lane. Stages without a
-budget are not capped.
+Only one budget may exist per stage and lane. Stages without a budget are
+not capped.
 
 Put it in `.env` and run `docker compose up -d`; the workers enforce it.
 
@@ -18084,9 +18070,7 @@ Run one read-only SQL statement.
 | `max_rows` | integer | no | 200 | 0 to 1,000; larger values are rejected with `422`. `0` returns no rows. |
 
 Unknown fields are rejected. Cast parameters in the SQL when the type matters
-(`$1::uuid`, `$2::timestamptz`). Graph functions must take `$1` as their first
-argument, and `$1` must be this deployment's id; the `deployment_id` field of
-any earlier `QueryResult` or `IngestedVersion` gives it to you.
+(`$1::uuid`, `$2::timestamptz`).
 
 ### Response
 
@@ -18099,7 +18083,7 @@ any earlier `QueryResult` or `IngestedVersion` gives it to you.
   "grade": "exploratory_tabular",
   "request_id": "2b0f…",
   "deployment_id": "5d0c7a52-3b1e-4f55-9a8e-0e6c1f2b7a10",
-  "surface_manifest_hash": "66492cd2cf2e3ae165234ed9395c3b64f303da713987f50acae6887662365c5b",
+  "surface_manifest_hash": "cea62f70f0a087118ec0c15c08e3e99afe265aae33017d2170630b85bf2fd475",
   "query_space_schema": "memory_v1",
   "query_hash": "91c4…",
   "query_language": "sql",
@@ -20657,7 +20641,7 @@ RememberStack has two deliberately separate truth layers. Claims are immutable s
 | Schema | `memory_v1` |
 | Schema major version | `1` |
 | Manifest contract | `memory_v1.manifest/2` |
-| Surface manifest hash (this release) | `66492cd2cf2e3ae165234ed9395c3b64f303da713987f50acae6887662365c5b` |
+| Surface manifest hash (this release) | `cea62f70f0a087118ec0c15c08e3e99afe265aae33017d2170630b85bf2fd475` |
 | PostgreSQL major | 18 |
 
 The query space is described by a manifest checked into the engine. Its hash
@@ -21032,7 +21016,6 @@ result. This function does not reconstruct earlier fact-window revisions.
 
 | Column | Type |
 |---|---|
-| `deployment_id` | uuid |
 | `fact_kind` | text |
 | `fact_id` | uuid |
 | `subject_entity_id` | uuid |
@@ -21078,7 +21061,7 @@ same bounds.
 ### graph_neighborhood
 
 ```sql
-graph_neighborhood(deployment_id uuid, start_entity_id uuid
+graph_neighborhood(start_entity_id uuid
   [, max_depth integer [, predicates text[] [, valid_at timestamptz [, believed_at timestamptz
   [, max_results integer [, expansion_budget integer [, frontier_budget integer [, time_budget_ms integer]]]]]]]])
 ```
@@ -21117,9 +21100,9 @@ Category: graph.
 ### graph_path
 
 ```sql
-graph_path(deployment_id uuid, from_entity_id uuid, to_entity_id uuid
+graph_path(from_entity_id uuid, to_entity_id uuid
   [, max_depth integer [, predicates text[] [, valid_at timestamptz [, believed_at timestamptz
-  [, max_results integer [, expansion_budget integer [, frontier_budget integer [, time_budget_ms integer]]]]]]]])
+  [, max_paths integer [, expansion_budget integer [, frontier_budget integer [, time_budget_ms integer]]]]]]]])
 ```
 
 Equal-length shortest paths between two entities, and one terminal status
@@ -21128,13 +21111,13 @@ row. Same columns as `graph_neighborhood`. Category: graph.
 | Argument | Default | Range |
 |---|---|---|
 | `max_depth` | 4 | 1 to 6 |
-| `max_results` (paths) | 3 | 1 to 10 |
+| `max_paths` | 3 | 1 to 10 |
 | Budgets, clocks, predicates | as for `graph_neighborhood` | |
 
 ### graph_citation_path
 
 ```sql
-graph_citation_path(deployment_id uuid, from_doc_id uuid, to_doc_id uuid
+graph_citation_path(from_doc_id uuid, to_doc_id uuid
   [, max_depth integer [, max_paths integer [, expansion_budget integer [, frontier_budget integer [, time_budget_ms integer]]]]])
 ```
 
@@ -21166,9 +21149,6 @@ row. Category: graph.
 
 For all three graph functions:
 
-- the first argument must be the parameter `$1`, bound to this deployment's
-  id (`invalid_parameter` otherwise). Every `QueryResult` reports that id in
-  `deployment_id`;
 - the statement timeout is 5 seconds;
 - the terminal status row is removed from `rows` and reported in
   `graph_invocations`; a budget that was reached also appears in `warnings`
@@ -21176,7 +21156,7 @@ For all three graph functions:
 
 ```sql
 SELECT hops, relation_ids, node_ids
-FROM graph_neighborhood($1::uuid, $2::uuid, 2)
+FROM graph_neighborhood($1::uuid, 2)
 ORDER BY hops, relation_ids
 ```
 
@@ -21190,7 +21170,7 @@ themselves.
 ### versions_in_scope
 
 ```sql
-versions_in_scope(deployment_id uuid, mode text [, at timestamptz
+versions_in_scope(mode text [, at timestamptz
   [, range_start timestamptz [, range_end timestamptz [, evaluated_at timestamptz
   [, believed_at timestamptz [, doc_ids uuid[]]]]]]])
 ```
@@ -21220,7 +21200,7 @@ known at that instant, and `doc_ids` is required.
 
 ```sql
 SELECT doc_id, version_id, effective_from, effective_until
-FROM versions_in_scope($1::uuid, 'at', $2::timestamptz)
+FROM versions_in_scope('at', $1::timestamptz)
 ORDER BY doc_id, effective_from
 ```
 
@@ -21230,7 +21210,7 @@ to read the passages of the selected versions.
 ### effective_intervals
 
 ```sql
-effective_intervals(deployment_id uuid, doc_ids uuid[] [, believed_at timestamptz])
+effective_intervals(doc_ids uuid[] [, believed_at timestamptz])
 ```
 
 Every declared effective period of the given documents, with the end it
@@ -21251,7 +21231,7 @@ they were known at that instant. Category: time scope.
 ### fact_in_scope_support
 
 ```sql
-fact_in_scope_support(deployment_id uuid, fact_kind text, fact_id uuid, mode text
+fact_in_scope_support(fact_kind text, fact_id uuid, mode text
   [, at timestamptz [, range_start timestamptz [, range_end timestamptz
   [, evaluated_at timestamptz [, believed_at timestamptz]]]]]) → boolean
 ```
@@ -21266,15 +21246,14 @@ call it in a select list or a `WHERE` clause.
 ```sql
 SELECT fact_kind, fact_id, statement
 FROM facts_current AS f
-WHERE fact_in_scope_support(f.deployment_id, f.fact_kind, f.fact_id, 'current')
+WHERE fact_in_scope_support(f.fact_kind, f.fact_id, 'current')
 LIMIT 50
 ```
 
 ## Views
 
 The 29 views, with every column. Descriptions are the comments in the
-manifest, as `GET /query/space` returns them. Every view has a
-`deployment_id` column; a deployment only ever sees its own rows.
+manifest, as `GET /query/space` returns them.
 
 | View | Grain | Row key |
 |---|---|---|
@@ -21310,16 +21289,15 @@ manifest, as `GET /query/space` returns them. Every view has a
 
 ### changes_visible
 
-One row per externally visible change event, keyed by the synthetic pair (deployment_id, object_kind, event_id): every union arm names its own transition in object_kind and supplies an identifier from its own source table, so the underlying identifier spaces cannot collide. Each arm reads an already invariant-bearing relation or joins one, so a change event appears only while its object is still visible. THERE IS DELIBERATELY NO DELETION ARM: forgetting a lineage, tombstoning a version, or retiring a page removes the affected events instead of announcing the removal, and labels are drawn only from visible objects, so neither the event set nor the label text can become a side channel for what was forgotten. The occurrence clock is transaction time and never world validity, the feed is uncapped at the relation level so a caller bounds it with an ordinary predicate, and the view carries no counts and asserts no facts.
+One row per externally visible change event, keyed by the synthetic pair (object_kind, event_id): every union arm names its own transition in object_kind and supplies an identifier from its own source table, so the underlying identifier spaces cannot collide. Each arm reads an already invariant-bearing relation or joins one, so a change event appears only while its object is still visible. THERE IS DELIBERATELY NO DELETION ARM: forgetting a lineage, tombstoning a version, or retiring a page removes the affected events instead of announcing the removal, and labels are drawn only from visible objects, so neither the event set nor the label text can become a side channel for what was forgotten. The occurrence clock is transaction time and never world validity, the feed is uncapped at the relation level so a caller bounds it with an ordinary predicate, and the view carries no counts and asserts no facts.
 
 - **Grain:** one externally visible change event (`change_event_visible`)
-- **Row key:** `deployment_id`, `object_kind`, `event_id`
+- **Row key:** `object_kind`, `event_id`
 - **Clock semantics:** `transaction_time_event`
-- **Joins to:** `facts_visible_history` on `deployment_id`, `object_id`; `claims_visible_history` on `deployment_id`, `object_id`; `pages_live` on `deployment_id`, `object_id`
+- **Joins to:** `facts_visible_history` on `object_id`; `claims_visible_history` on `object_id`; `pages_live` on `object_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the change event. |
 | `object_kind` | text | no | Which kind of change event this is, naming both the changed object and the transition. Values: `relation_ingest`, `relation_invalidation`, `relation_supersession`, `observation_ingest`, `observation_invalidation`, `observation_supersession`, `claim_ingest`, `knowledge_page_compilation`. |
 | `event_id` | uuid | no | Identity of the event within its own source, unique together with object_kind. |
 | `object_id` | uuid | no | The object that changed, joinable to the relation named by object_kind. |
@@ -21328,16 +21306,15 @@ One row per externally visible change event, keyed by the synthetic pair (deploy
 
 ### chunks_all_versions_live
 
-One row per chunk coordinate in the current ready representation of any non-deleted ready version of a live lineage, keyed by (deployment_id, chunk_id) and joined to document_versions_visible on (deployment_id, version_id). It is the relation time-scoped reads select from through versions_in_scope, so it includes versions that are no longer, or not yet, the lineage's served version; chunks_live keeps meaning served-version chunks. Like chunks_live it is metadata only and carries no authoritative body column. Chunks of deleted versions, of non-ready readings and of forgotten lineages are absent, and a section_id is exposed only when that section belongs to the reading's current structure generation. The view carries no counts and no validity clocks.
+One row per chunk coordinate in the current ready representation of any non-deleted ready version of a live lineage, keyed by chunk_id and joined to document_versions_visible on version_id. It is the relation time-scoped reads select from through versions_in_scope, so it includes versions that are no longer, or not yet, the lineage's served version; chunks_live keeps meaning served-version chunks. Like chunks_live it is metadata only and carries no authoritative body column. Chunks of deleted versions, of non-ready readings and of forgotten lineages are absent, and a section_id is exposed only when that section belongs to the reading's current structure generation. The view carries no counts and no validity clocks.
 
 - **Grain:** one chunk coordinate in the current ready representation of any non-deleted ready version of a live lineage (`chunk_any_ready_version`)
-- **Row key:** `deployment_id`, `chunk_id`
+- **Row key:** `chunk_id`
 - **Clock semantics:** `none`
-- **Joins to:** `documents_live` on `deployment_id`, `doc_id`; `document_versions_visible` on `deployment_id`, `version_id`
+- **Joins to:** `documents_live` on `doc_id`; `document_versions_visible` on `version_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the chunk. |
 | `chunk_id` | uuid | no | Stable identity of this retrieval unit within its version's current reading. |
 | `doc_id` | uuid | no | The live lineage the chunk belongs to. |
 | `version_id` | uuid | no | The non-deleted ready version the chunk was cut from, which need not be the lineage's served version. |
@@ -21364,16 +21341,15 @@ One row per chunk coordinate in the current ready representation of any non-dele
 
 ### chunks_live
 
-One row per chunk coordinate in the current ready representation of a live lineage, keyed by (deployment_id, chunk_id) and joined to documents_live on (deployment_id, doc_id) and to sections_live on (deployment_id, section_id). This relation is metadata only and deliberately carries no authoritative body column: chunk text is returned solely by the confirmed body-fetch path, which re-verifies the coordinate and the content and embedding hashes before any bytes leave the system. Chunks of superseded versions, non-ready readings, and forgotten lineages are absent, and a section_id is exposed only when that section belongs to the representation's current structure generation. The location header is generated orientation text, never evidence; the view carries no counts and no validity clocks.
+One row per chunk coordinate in the current ready representation of a live lineage, keyed by chunk_id and joined to documents_live on doc_id and to sections_live on section_id. This relation is metadata only and deliberately carries no authoritative body column: chunk text is returned solely by the confirmed body-fetch path, which re-verifies the coordinate and the content and embedding hashes before any bytes leave the system. Chunks of superseded versions, non-ready readings, and forgotten lineages are absent, and a section_id is exposed only when that section belongs to the representation's current structure generation. The location header is generated orientation text, never evidence; the view carries no counts and no validity clocks.
 
 - **Grain:** one chunk coordinate in a current ready representation (`chunk_current_content`)
-- **Row key:** `deployment_id`, `chunk_id`
+- **Row key:** `chunk_id`
 - **Clock semantics:** `none`
-- **Joins to:** `documents_live` on `deployment_id`, `doc_id`; `document_versions_visible` on `deployment_id`, `version_id`; `sections_live` on `deployment_id`, `section_id`
+- **Joins to:** `documents_live` on `doc_id`; `document_versions_visible` on `version_id`; `sections_live` on `section_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the chunk. |
 | `chunk_id` | uuid | no | Stable identity of this retrieval unit within the current reading. |
 | `doc_id` | uuid | no | The live lineage the chunk belongs to. |
 | `version_id` | uuid | no | The lineage's current version the chunk was cut from. |
@@ -21400,16 +21376,15 @@ One row per chunk coordinate in the current ready representation of a live linea
 
 ### claim_occurrences_live
 
-One row per current claim occurrence, keyed by (deployment_id, claim_id, chunk_id, derivation_kind) with null derivation kinds treated as equal, and joined to claims_visible_history on (deployment_id, claim_id) and to chunks_live on (deployment_id, chunk_id). It is the explicit association answering which current chunk, version, representation, and section carry a claim, and evidence_spans is the complete body support for that occurrence. Repeated attachments collapse to the earliest, so attached_at is the first time the occurrence was recorded. Occurrences in superseded versions, non-ready readings, and forgotten lineages are absent. Claim char_start/char_end remain the immutable origin; they are not the complete evidence list. The view carries no counts and no validity clocks.
+One row per current claim occurrence, keyed by (claim_id, chunk_id, derivation_kind) with null derivation kinds treated as equal, and joined to claims_visible_history on claim_id and to chunks_live on chunk_id. It is the explicit association answering which current chunk, version, representation, and section carry a claim, and evidence_spans is the complete body support for that occurrence. Repeated attachments collapse to the earliest, so attached_at is the first time the occurrence was recorded. Occurrences in superseded versions, non-ready readings, and forgotten lineages are absent. Claim char_start/char_end remain the immutable origin; they are not the complete evidence list. The view carries no counts and no validity clocks.
 
 - **Grain:** one current claim occurrence (`claim_occurrence_current_content`)
-- **Row key:** `deployment_id`, `claim_id`, `chunk_id`, `derivation_kind`
+- **Row key:** `claim_id`, `chunk_id`, `derivation_kind`
 - **Clock semantics:** `none`
-- **Joins to:** `claims_visible_history` on `deployment_id`, `claim_id`; `chunks_live` on `deployment_id`, `chunk_id`
+- **Joins to:** `claims_visible_history` on `claim_id`; `chunks_live` on `chunk_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the occurrence. |
 | `claim_id` | uuid | no | The claim carried by this chunk occurrence. |
 | `chunk_id` | uuid | no | The current-content chunk that carries the claim. |
 | `derivation_kind` | text | yes | How this occurrence was derived from the source, such as passthrough, asr, or ocr; null when the reading recorded no label. |
@@ -21424,16 +21399,15 @@ One row per current claim occurrence, keyed by (deployment_id, claim_id, chunk_i
 
 ### claims_canonical
 
-One row per historically visible claim with surviving lineage, keyed by (deployment_id, claim_id), carrying the stored inclusive D41 window beside the half-open canonical bounds that every overlap predicate must use (D107 §5). canon_start is inclusive and canon_end exclusive; both are null when precision is unknown, and canon_end is also null for an open window. Overlap is a.start < b.end AND b.start < a.end with a null end as unbounded. This relation is IMMUTABLE SOURCE TESTIMONY: it never answers what currently holds. Claims of forgotten lineages and tombstoned versions are absent.
+One row per historically visible claim with surviving lineage, keyed by claim_id, carrying the stored inclusive D41 window beside the half-open canonical bounds that every overlap predicate must use (D107 §5). canon_start is inclusive and canon_end exclusive; both are null when precision is unknown, and canon_end is also null for an open window. Overlap is a.start < b.end AND b.start < a.end with a null end as unbounded. This relation is IMMUTABLE SOURCE TESTIMONY: it never answers what currently holds. Claims of forgotten lineages and tombstoned versions are absent.
 
 - **Grain:** one historically visible claim with surviving lineage and its half-open canonical window (`claim_visible_history_canonical`)
-- **Row key:** `deployment_id`, `claim_id`
+- **Row key:** `claim_id`
 - **Clock semantics:** `claim_validity_immutable`
-- **Joins to:** `documents_live` on `deployment_id`, `doc_id`; `document_versions_visible` on `deployment_id`, `version_id`
+- **Joins to:** `documents_live` on `doc_id`; `document_versions_visible` on `version_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the claim. |
 | `claim_id` | uuid | no | Stable identity of this immutable claim. |
 | `doc_id` | uuid | no | The live lineage that asserted the claim. |
 | `version_id` | uuid | no | The non-tombstoned version the claim was extracted from. |
@@ -21463,16 +21437,15 @@ One row per historically visible claim with surviving lineage, keyed by (deploym
 
 ### claims_live
 
-One row per current-testimony claim, keyed by (deployment_id, claim_id): the subset of claims_visible_history whose D54 currency flag is still set. Like every claim relation this is IMMUTABLE SOURCE TESTIMONY, and "live" here means current transcription of a live source, never current truth: a claim in this relation can be contradicted by the adjudicated worldview, and querying its validity window to answer what holds now is the wrong query — start from facts_current and follow fact_claim_evidence_live back to here. The stored claim_valid_* window is inclusive D41 storage; world-time overlap belongs on claims_canonical. Claims of forgotten lineages and tombstoned versions are absent, and this relation is the sole claim input to the D54 counting path. The view carries no counts.
+One row per current-testimony claim, keyed by claim_id: the subset of claims_visible_history whose D54 currency flag is still set. Like every claim relation this is IMMUTABLE SOURCE TESTIMONY, and "live" here means current transcription of a live source, never current truth: a claim in this relation can be contradicted by the adjudicated worldview, and querying its validity window to answer what holds now is the wrong query — start from facts_current and follow fact_claim_evidence_live back to here. The stored claim_valid_* window is inclusive D41 storage; world-time overlap belongs on claims_canonical. Claims of forgotten lineages and tombstoned versions are absent, and this relation is the sole claim input to the D54 counting path. The view carries no counts.
 
 - **Grain:** one current-testimony claim (`claim_current_testimony`)
-- **Row key:** `deployment_id`, `claim_id`
+- **Row key:** `claim_id`
 - **Clock semantics:** `claim_validity_immutable`
-- **Joins to:** `documents_live` on `deployment_id`, `doc_id`; `document_versions_visible` on `deployment_id`, `version_id`
+- **Joins to:** `documents_live` on `doc_id`; `document_versions_visible` on `version_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the claim. |
 | `claim_id` | uuid | no | Stable identity of this immutable claim. |
 | `doc_id` | uuid | no | The live lineage that asserted the claim. |
 | `version_id` | uuid | no | The non-tombstoned version the claim was extracted from. |
@@ -21499,16 +21472,15 @@ One row per current-testimony claim, keyed by (deployment_id, claim_id): the sub
 
 ### claims_visible_history
 
-One row per claim whose source lineage is live and whose source version is not tombstoned, keyed by (deployment_id, claim_id) and joined to documents_live on (deployment_id, doc_id) and to document_versions_visible on (deployment_id, version_id). This relation is IMMUTABLE SOURCE TESTIMONY and never answers what currently holds: claim_valid_from and claim_valid_until are the inclusive stored D41 window (an instant has equal endpoints). World-time overlap MUST use claims_canonical.canon_start / canon_end, which are the half-open canonical bounds; filtering these raw columns as a current-truth or overlap predicate is the wrong query — use facts_current for what holds now, and claims_canonical for as-of testimony. A null claim_valid_from means unbounded-before or unknown and a null claim_valid_until means open-per-source or unknown, disambiguated by claim_valid_precision. Claims of forgotten lineages and tombstoned versions are absent; is_current_testimony is D54 bookkeeping and never validity. The view carries no counts.
+One row per claim whose source lineage is live and whose source version is not tombstoned, keyed by claim_id and joined to documents_live on doc_id and to document_versions_visible on version_id. This relation is IMMUTABLE SOURCE TESTIMONY and never answers what currently holds: claim_valid_from and claim_valid_until are the inclusive stored D41 window (an instant has equal endpoints). World-time overlap MUST use claims_canonical.canon_start / canon_end, which are the half-open canonical bounds; filtering these raw columns as a current-truth or overlap predicate is the wrong query — use facts_current for what holds now, and claims_canonical for as-of testimony. A null claim_valid_from means unbounded-before or unknown and a null claim_valid_until means open-per-source or unknown, disambiguated by claim_valid_precision. Claims of forgotten lineages and tombstoned versions are absent; is_current_testimony is D54 bookkeeping and never validity. The view carries no counts.
 
 - **Grain:** one historically visible claim with surviving lineage (`claim_visible_history`)
-- **Row key:** `deployment_id`, `claim_id`
+- **Row key:** `claim_id`
 - **Clock semantics:** `claim_validity_immutable`
-- **Joins to:** `documents_live` on `deployment_id`, `doc_id`; `document_versions_visible` on `deployment_id`, `version_id`
+- **Joins to:** `documents_live` on `doc_id`; `document_versions_visible` on `version_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the claim. |
 | `claim_id` | uuid | no | Stable identity of this immutable claim. |
 | `doc_id` | uuid | no | The live lineage that asserted the claim. |
 | `version_id` | uuid | no | The non-tombstoned version the claim was extracted from. |
@@ -21536,16 +21508,15 @@ One row per claim whose source lineage is live and whose source version is not t
 
 ### contradiction_members_current
 
-One row per current member of a contradiction group, keyed by (deployment_id, contradiction_group, fact_kind, fact_id) and joined to facts_current on (deployment_id, fact_kind, fact_id). A contradiction group is the system declining to silently pick a winner, so both sides stand and are visible here with their own clocks, counts, and support state. Membership, clocks, and the shared evaluation instant are inherited unchanged from facts_current, including the half-open world-time interval and the surviving-provenance requirement. Because arbitrary SQL can still filter this relation down to one side, a result built from it carries no platform guarantee that co-members are complete: that guarantee belongs to the assured operations. The counts are exact counts of distinct current-testimony lineages, and support state is derived at read time.
+One row per current member of a contradiction group, keyed by (contradiction_group, fact_kind, fact_id) and joined to facts_current on (fact_kind, fact_id). A contradiction group is the system declining to silently pick a winner, so both sides stand and are visible here with their own clocks, counts, and support state. Membership, clocks, and the shared evaluation instant are inherited unchanged from facts_current, including the half-open world-time interval and the surviving-provenance requirement. Because arbitrary SQL can still filter this relation down to one side, a result built from it carries no platform guarantee that co-members are complete: that guarantee belongs to the assured operations. The counts are exact counts of distinct current-testimony lineages, and support state is derived at read time.
 
 - **Grain:** one current contradiction-group member (`contradiction_member_current`)
-- **Row key:** `deployment_id`, `contradiction_group`, `fact_kind`, `fact_id`
+- **Row key:** `contradiction_group`, `fact_kind`, `fact_id`
 - **Clock semantics:** `bitemporal_current_at_evaluated_at`
-- **Joins to:** `facts_current` on `deployment_id`, `fact_kind`, `fact_id`
+- **Joins to:** `facts_current` on `fact_kind`, `fact_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the fact. |
 | `contradiction_group` | uuid | no | The shared identifier binding the members of one unadjudicated contradiction. |
 | `fact_kind` | text | no | Which fact layer this member belongs to, either relation or observation. Values: `relation`, `observation`. |
 | `fact_id` | uuid | no | Stable identity of the member fact. |
@@ -21560,16 +21531,15 @@ One row per current member of a contradiction group, keyed by (deployment_id, co
 
 ### document_crossrefs_live
 
-One row per resolved reference made by a live source version to a live target lineage, keyed by (deployment_id, crossref_id) and joined to document_versions_visible on (deployment_id, from_version_id) and to documents_live on (deployment_id, to_doc_id). Only references of the active generation of their source version and origin appear, so a replaced reference set never shows through. An unresolved reference, a reference whose target was never ingested, and one whose source version or either lineage has been deleted or forgotten are absent rather than half-resolved, so this relation never reveals that a document once existed. The raw citation text and the target as named by the source are deliberately not exposed, because they are retained even after a target is forgotten; the bounded context is truncated to 500 characters. The creation clock is a processing instant, and the view carries no counts and asserts no facts.
+One row per resolved reference made by a live source version to a live target lineage, keyed by crossref_id and joined to document_versions_visible on from_version_id and to documents_live on to_doc_id. Only references of the active generation of their source version and origin appear, so a replaced reference set never shows through. An unresolved reference, a reference whose target was never ingested, and one whose source version or either lineage has been deleted or forgotten are absent rather than half-resolved, so this relation never reveals that a document once existed. The raw citation text and the target as named by the source are deliberately not exposed, because they are retained even after a target is forgotten; the bounded context is truncated to 500 characters. The creation clock is a processing instant, and the view carries no counts and asserts no facts.
 
 - **Grain:** one live, resolved reference made by a live source version (`document_crossref_live`)
-- **Row key:** `deployment_id`, `crossref_id`
+- **Row key:** `crossref_id`
 - **Clock semantics:** `none`
-- **Joins to:** `documents_live` on `deployment_id`, `from_doc_id`; `document_versions_visible` on `deployment_id`, `from_version_id`; `documents_live` on `deployment_id`, `to_doc_id`
+- **Joins to:** `documents_live` on `from_doc_id`; `document_versions_visible` on `from_version_id`; `documents_live` on `to_doc_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the reference. |
 | `crossref_id` | uuid | no | Stable identity of this reference made by one source version. |
 | `from_doc_id` | uuid | no | The live lineage whose version makes the reference. |
 | `to_doc_id` | uuid | no | The live lineage the reference resolves to. |
@@ -21587,16 +21557,15 @@ One row per resolved reference made by a live source version to a live target li
 
 ### document_effective_periods_live
 
-One row per currently known declared effective period, keyed by (deployment_id, period_id) and joined to document_versions_visible on (deployment_id, version_id). A period says when the publisher holds the version's text to be in force; it is declared by a caller and never inferred. The end is derived from the next declared start of a non-deleted version of the lineage when no end was declared, so declaring a new edition shortens its predecessor without a write to it. Retracted declarations, declarations of deleted versions and every declaration of a forgotten lineage are absent. The view carries no counts; fact validity windows are a separate clock.
+One row per currently known declared effective period, keyed by period_id and joined to document_versions_visible on version_id. A period says when the publisher holds the version's text to be in force; it is declared by a caller and never inferred. The end is derived from the next declared start of a non-deleted version of the lineage when no end was declared, so declaring a new edition shortens its predecessor without a write to it. Retracted declarations, declarations of deleted versions and every declaration of a forgotten lineage are absent. The view carries no counts; fact validity windows are a separate clock.
 
 - **Grain:** one currently known declared effective period (`document_effective_period_live`)
-- **Row key:** `deployment_id`, `period_id`
+- **Row key:** `period_id`
 - **Clock semantics:** `declared_effective_periods`
-- **Joins to:** `documents_live` on `deployment_id`, `doc_id`; `document_versions_visible` on `deployment_id`, `version_id`
+- **Joins to:** `documents_live` on `doc_id`; `document_versions_visible` on `version_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the declaration. |
 | `period_id` | uuid | no | Stable identity of this declared effective period. |
 | `doc_id` | uuid | no | The live lineage whose version the period belongs to. |
 | `version_id` | uuid | no | The non-deleted version declared in force, of any processing status. |
@@ -21607,16 +21576,15 @@ One row per currently known declared effective period, keyed by (deployment_id, 
 
 ### document_tags_live
 
-One row per tag assignment on a live document lineage, keyed by (deployment_id, doc_id, tag_id) and joined to documents_live on (deployment_id, doc_id) and to tags_current on (deployment_id, tag_id). Tags belong to the lineage, not to a version, so every version of the document carries them, and they are never part of what the memory extracts or believes: a chunk inherits its document's tags through doc_id, a claim through its occurrences, and a fact through its supporting claims in fact_claim_evidence_live. A deleted or forgotten lineage has no rows, and neither does a deleted tag. The view carries no counts.
+One row per tag assignment on a live document lineage, keyed by (doc_id, tag_id) and joined to documents_live on doc_id and to tags_current on tag_id. Tags belong to the lineage, not to a version, so every version of the document carries them, and they are never part of what the memory extracts or believes: a chunk inherits its document's tags through doc_id, a claim through its occurrences, and a fact through its supporting claims in fact_claim_evidence_live. A deleted or forgotten lineage has no rows, and neither does a deleted tag. The view carries no counts.
 
 - **Grain:** one tag assignment on a live document lineage (`document_tag_live`)
-- **Row key:** `deployment_id`, `doc_id`, `tag_id`
+- **Row key:** `doc_id`, `tag_id`
 - **Clock semantics:** `registry_maintenance_instants`
-- **Joins to:** `documents_live` on `deployment_id`, `doc_id`; `tags_current` on `deployment_id`, `tag_id`
+- **Joins to:** `documents_live` on `doc_id`; `tags_current` on `tag_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the assignment. |
 | `doc_id` | uuid | no | The live lineage carrying the tag, joinable to documents_live. |
 | `tag_id` | uuid | no | The registered tag assigned to the lineage, joinable to tags_current. |
 | `name` | text | no | The tag's current name, so a renamed tag shows its new name on every lineage that carries it. |
@@ -21624,16 +21592,15 @@ One row per tag assignment on a live document lineage, keyed by (deployment_id, 
 
 ### document_versions_visible
 
-One row per non-tombstoned version of a live document lineage, keyed by (deployment_id, version_id) and joined to documents_live on (deployment_id, doc_id). A tombstoned version and every version of a forgotten lineage are absent, which is why the whole schema authorizes version-derived rows through this relation rather than through document_versions directly. This is version history, not fact history: is_current_version says which snapshot the lineage currently points at, and no column here asserts what the system currently believes to be true. The view carries no counts.
+One row per non-tombstoned version of a live document lineage, keyed by version_id and joined to documents_live on doc_id. A tombstoned version and every version of a forgotten lineage are absent, which is why the whole schema authorizes version-derived rows through this relation rather than through document_versions directly. This is version history, not fact history: is_current_version says which snapshot the lineage currently points at, and no column here asserts what the system currently believes to be true. The view carries no counts.
 
 - **Grain:** one visible version of a live lineage (`document_version_visible`)
-- **Row key:** `deployment_id`, `version_id`
+- **Row key:** `version_id`
 - **Clock semantics:** `ingest_and_supersession_instants`
-- **Joins to:** `documents_live` on `deployment_id`, `doc_id`
+- **Joins to:** `documents_live` on `doc_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the version. |
 | `version_id` | uuid | no | Stable identity of this observed snapshot of the lineage. |
 | `doc_id` | uuid | no | The lineage this version belongs to, joinable to documents_live. |
 | `version_no` | integer | no | One-based ordinal of the version within its lineage. |
@@ -21650,15 +21617,14 @@ One row per non-tombstoned version of a live document lineage, keyed by (deploym
 
 ### documents_live
 
-One row per document lineage that has not been forgotten, keyed by (deployment_id, doc_id): the inventory. An [archived](https://remember.dev/docs/reference/http-api/ingest#post-documentsdoc_idarchive) lineage is listed with archived_at set; its claims are not current testimony, so every current-testimony relation leaves it out. A lineage hidden by forget is absent, and the current version and representation coordinates are produced only from a non-tombstoned version and a ready representation, so no column can name removed state. The two optional joins project coordinates of an already authorized lineage and admit no row of their own. This is a live-content relation, not a fact or evidence relation: title and source metadata are orientation, never asserted evidence, and the view carries no counts and no clock semantics beyond the observation instants it names.
+One row per document lineage that has not been forgotten, keyed by doc_id: the inventory. An [archived](https://remember.dev/docs/reference/http-api/ingest#post-documentsdoc_idarchive) lineage is listed with archived_at set; its claims are not current testimony, so every current-testimony relation leaves it out. A lineage hidden by forget is absent, and the current version and representation coordinates are produced only from a non-tombstoned version and a ready representation, so no column can name removed state. The two optional joins project coordinates of an already authorized lineage and admit no row of their own. This is a live-content relation, not a fact or evidence relation: title and source metadata are orientation, never asserted evidence, and the view carries no counts and no clock semantics beyond the observation instants it names.
 
 - **Grain:** one live document lineage (`document_lineage_live`)
-- **Row key:** `deployment_id`, `doc_id`
+- **Row key:** `doc_id`
 - **Clock semantics:** `source_observation_instants`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns this document lineage; every join to another memory_v1 relation carries it. |
 | `doc_id` | uuid | no | Stable lineage identity, unique within the deployment and never reused. |
 | `source_kind` | text | no | The connector family that produced the lineage, such as google_drive or upload. |
 | `source_ref` | text | yes | The connector-native stable identifier, null for one-shot sources that have none. |
@@ -21680,15 +21646,14 @@ One row per document lineage that has not been forgotten, keyed by (deployment_i
 
 ### entities_current
 
-One row per externally visible survivor entity, keyed by (deployment_id, entity_id). Membership requires SURVIVING PROVENANCE, which is an explicit association to at least one live document lineage: a mention of this survivor in any non-tombstoned version of a live lineage, or a live document-entity bridge. An entity whose every source has been forgotten is therefore absent rather than orphaned, and merged entities are absent because a merge redirects to a survivor instead of rewriting history. MEMBERSHIP AND THE COUNTS ANSWER DIFFERENT QUESTIONS, and the difference is deliberate: the two counts are exact over CURRENT content only — they equal this entity's rows in mentions_live and entity_document_mentions — so an entity whose only mention sits in a superseded version of a live lineage is published here with both counts at zero and has no row in entity_document_mentions at all. A zero count is not an absence of provenance. graph_degree is a deprecated compatibility scalar fixed at zero after D98 because current adjacency is computed from live PostgreSQL relations; profile_summary is orientation text, never evidence; and the clocks are registry maintenance instants that carry no world-validity meaning. After D96, entity_type and type_confidence are vacated (always NULL); identity is the entity_id.
+One row per externally visible survivor entity, keyed by entity_id. Membership requires SURVIVING PROVENANCE, which is an explicit association to at least one live document lineage: a mention of this survivor in any non-tombstoned version of a live lineage, or a live document-entity bridge. An entity whose every source has been forgotten is therefore absent rather than orphaned, and merged entities are absent because a merge redirects to a survivor instead of rewriting history. MEMBERSHIP AND THE COUNTS ANSWER DIFFERENT QUESTIONS, and the difference is deliberate: the two counts are exact over CURRENT content only — they equal this entity's rows in mentions_live and entity_document_mentions — so an entity whose only mention sits in a superseded version of a live lineage is published here with both counts at zero and has no row in entity_document_mentions at all. A zero count is not an absence of provenance. graph_degree is a deprecated compatibility scalar fixed at zero after D98 because current adjacency is computed from live PostgreSQL relations; profile_summary is orientation text, never evidence; and the clocks are registry maintenance instants that carry no world-validity meaning. After D96, entity_type and type_confidence are vacated (always NULL); identity is the entity_id.
 
 - **Grain:** one externally visible survivor entity (`entity_survivor_current`)
-- **Row key:** `deployment_id`, `entity_id`
+- **Row key:** `entity_id`
 - **Clock semantics:** `registry_maintenance_instants`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the entity. |
 | `entity_id` | uuid | no | Stable survivor identity, which is never reused and never rewritten by a merge. |
 | `entity_type` | text | yes | Vacated after D96: this compatibility output position always returns NULL because identity is the entity_id and no entity class is stored; use observation or profile fact text for kind-like retrieval. |
 | `canonical_name` | text | no | Preferred display name of the entity. |
@@ -21703,16 +21668,15 @@ One row per externally visible survivor entity, keyed by (deployment_id, entity_
 
 ### entity_aliases_current
 
-One row per current alias-to-survivor mapping, keyed by (deployment_id, alias_id) and joined to entities_current on (deployment_id, entity_id). Merge redirects are resolved, so an alias recorded against a since-merged entity now names the survivor while source_entity_id preserves where it was recorded. An alias whose survivor has no surviving provenance is absent, because membership is inherited from entities_current. The clocks are observation instants rather than validity, and the view carries no counts.
+One row per current alias-to-survivor mapping, keyed by alias_id and joined to entities_current on entity_id. Merge redirects are resolved, so an alias recorded against a since-merged entity now names the survivor while source_entity_id preserves where it was recorded. An alias whose survivor has no surviving provenance is absent, because membership is inherited from entities_current. The clocks are observation instants rather than validity, and the view carries no counts.
 
 - **Grain:** one current alias-to-survivor mapping (`entity_alias_current`)
-- **Row key:** `deployment_id`, `alias_id`
+- **Row key:** `alias_id`
 - **Clock semantics:** `observation_instants`
-- **Joins to:** `entities_current` on `deployment_id`, `entity_id`
+- **Joins to:** `entities_current` on `entity_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the alias. |
 | `alias_id` | uuid | no | Stable identity of this alias row. |
 | `source_entity_id` | uuid | no | The entity the alias was originally recorded against, which may since have been merged away. |
 | `entity_id` | uuid | no | The survivor entity the alias currently names, joinable to entities_current. |
@@ -21725,16 +21689,15 @@ One row per current alias-to-survivor mapping, keyed by (deployment_id, alias_id
 
 ### entity_document_mentions
 
-One row per survivor entity and live document lineage, keyed by (deployment_id, entity_id, doc_id) and joined to entities_current on (deployment_id, entity_id) and documents_live on (deployment_id, doc_id). The mention count is EXACT rather than sampled or capped, and it counts exactly the mentions this deployment can still show: one for every row of mentions_live in this lineage whose resolution names this survivor, and nothing else. Mentions of forgotten lineages, mentions of superseded versions and non-current readings, mentions with no chunk coordinate, mentions whose own lineage disagrees with their chunk's, and mentions whose resolution has been superseded are therefore counted nowhere — a mention of superseded content is not live content and is not counted. Merge redirects are resolved before counting, so a merged entity contributes to its survivor and never appears on its own. The clocks are mention-recording instants, not world-validity, and this relation carries no evidence and no fact semantics.
+One row per survivor entity and live document lineage, keyed by (entity_id, doc_id) and joined to entities_current on entity_id and documents_live on doc_id. The mention count is EXACT rather than sampled or capped, and it counts exactly the mentions this deployment can still show: one for every row of mentions_live in this lineage whose resolution names this survivor, and nothing else. Mentions of forgotten lineages, mentions of superseded versions and non-current readings, mentions with no chunk coordinate, mentions whose own lineage disagrees with their chunk's, and mentions whose resolution has been superseded are therefore counted nowhere — a mention of superseded content is not live content and is not counted. Merge redirects are resolved before counting, so a merged entity contributes to its survivor and never appears on its own. The clocks are mention-recording instants, not world-validity, and this relation carries no evidence and no fact semantics.
 
 - **Grain:** one survivor entity × live document (`entity_document_mention_live`)
-- **Row key:** `deployment_id`, `entity_id`, `doc_id`
+- **Row key:** `entity_id`, `doc_id`
 - **Clock semantics:** `mention_observation_instants`
-- **Joins to:** `entities_current` on `deployment_id`, `entity_id`; `documents_live` on `deployment_id`, `doc_id`
+- **Joins to:** `entities_current` on `entity_id`; `documents_live` on `doc_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns both the entity and the document. |
 | `entity_id` | uuid | no | The survivor entity, with merge redirects already resolved. |
 | `doc_id` | uuid | no | The live lineage the entity is mentioned in. |
 | `mention_count` | bigint | no | Exact count of the mentions of this survivor in this lineage's current content. |
@@ -21743,16 +21706,15 @@ One row per survivor entity and live document lineage, keyed by (deployment_id, 
 
 ### evidence_lineage
 
-One row per fact, current-testimony document lineage, and stance, keyed by (deployment_id, fact_kind, fact_id, doc_id, stance) and joined to the fact relations on (deployment_id, fact_kind, fact_id) and to documents_live on (deployment_id, doc_id). THIS RELATION IS THE SOLE PUBLIC INPUT FOR D54 EVIDENCE COUNTS: an evidence count is the number of rows here for a fact and stance, which is exactly the number of distinct current-testimony source lineages, so repeating an assertion inside one document and re-extracting the same document both leave every count unchanged while a genuinely independent second source moves it by one. claim_count is descriptive colour about how loudly one lineage says it and must never be summed into an evidence count. Evidence from forgotten lineages and from superseded testimony is absent. The assertion range is source-asserted event time, not fact validity.
+One row per fact, current-testimony document lineage, and stance, keyed by (fact_kind, fact_id, doc_id, stance) and joined to the fact relations on (fact_kind, fact_id) and to documents_live on doc_id. THIS RELATION IS THE SOLE PUBLIC INPUT FOR D54 EVIDENCE COUNTS: an evidence count is the number of rows here for a fact and stance, which is exactly the number of distinct current-testimony source lineages, so repeating an assertion inside one document and re-extracting the same document both leave every count unchanged while a genuinely independent second source moves it by one. claim_count is descriptive colour about how loudly one lineage says it and must never be summed into an evidence count. Evidence from forgotten lineages and from superseded testimony is absent. The assertion range is source-asserted event time, not fact validity.
 
 - **Grain:** one fact × current-testimony document lineage × stance (`evidence_lineage`)
-- **Row key:** `deployment_id`, `fact_kind`, `fact_id`, `doc_id`, `stance`
+- **Row key:** `fact_kind`, `fact_id`, `doc_id`, `stance`
 - **Clock semantics:** `assertion_event_range`
-- **Joins to:** `facts_visible_history` on `deployment_id`, `fact_kind`, `fact_id`; `documents_live` on `deployment_id`, `doc_id`; `claims_live` on `deployment_id`, `representative_claim_id`
+- **Joins to:** `facts_visible_history` on `fact_kind`, `fact_id`; `documents_live` on `doc_id`; `claims_live` on `representative_claim_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the evidence. |
 | `fact_kind` | text | no | Which fact layer the evidence points at, either relation or observation. Values: `relation`, `observation`. |
 | `fact_id` | uuid | no | The adjudicated fact this lineage supports or contradicts. |
 | `doc_id` | uuid | no | The live document lineage that is the counted unit of corroboration. |
@@ -21766,16 +21728,15 @@ One row per fact, current-testimony document lineage, and stance, keyed by (depl
 
 ### fact_claim_evidence_live
 
-One row per current claim-to-fact association, keyed by (deployment_id, fact_kind, fact_id, claim_id, stance) and joined to facts_current or facts_visible_history on (deployment_id, fact_kind, fact_id) and to claims_live on (deployment_id, claim_id). This is the AUDITABLE BRIDGE between the two truth layers: it records which immutable testimony supports or contradicts an adjudicated fact, and stance is exactly supports or contradicts. Only current testimony from live lineages appears, and an association whose denormalized lineage disagrees with its claim's lineage is treated as mismatched state and dropped rather than exposed. The claim-validity columns are the SOURCE's asserted interval, inclusive at both endpoints and never the fact's validity; a null endpoint is unbounded or unknown. The view carries no counts: aggregate evidence_lineage instead.
+One row per current claim-to-fact association, keyed by (fact_kind, fact_id, claim_id, stance) and joined to facts_current or facts_visible_history on (fact_kind, fact_id) and to claims_live on claim_id. This is the AUDITABLE BRIDGE between the two truth layers: it records which immutable testimony supports or contradicts an adjudicated fact, and stance is exactly supports or contradicts. Only current testimony from live lineages appears, and an association whose denormalized lineage disagrees with its claim's lineage is treated as mismatched state and dropped rather than exposed. The claim-validity columns are the SOURCE's asserted interval, inclusive at both endpoints and never the fact's validity; a null endpoint is unbounded or unknown. The view carries no counts: aggregate evidence_lineage instead.
 
 - **Grain:** one current claim-to-fact association (`fact_claim_evidence_live`)
-- **Row key:** `deployment_id`, `fact_kind`, `fact_id`, `claim_id`, `stance`
+- **Row key:** `fact_kind`, `fact_id`, `claim_id`, `stance`
 - **Clock semantics:** `claim_validity_immutable`
-- **Joins to:** `facts_visible_history` on `deployment_id`, `fact_kind`, `fact_id`; `claims_live` on `deployment_id`, `claim_id`; `documents_live` on `deployment_id`, `doc_id`
+- **Joins to:** `facts_visible_history` on `fact_kind`, `fact_id`; `claims_live` on `claim_id`; `documents_live` on `doc_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the association. |
 | `fact_kind` | text | no | Which fact layer the association points at, either relation or observation. Values: `relation`, `observation`. |
 | `fact_id` | uuid | no | The adjudicated fact this claim supports or contradicts. |
 | `claim_id` | uuid | no | The current-testimony claim on the other side of the bridge. |
@@ -21795,13 +21756,12 @@ One row per current claim-to-fact association, keyed by (deployment_id, fact_kin
 Confirmed facts holding at the single evaluated_at instant and still believed. Unknown or partial windows are excluded from this strict current view; inspect facts_visible_history for possible matches and historical achievements. A NULL end alone never establishes ongoing validity. Counts are distinct current testimony lineages.
 
 - **Grain:** one currently valid relation or observation (`fact_current`)
-- **Row key:** `deployment_id`, `fact_kind`, `fact_id`
+- **Row key:** `fact_kind`, `fact_id`
 - **Clock semantics:** `bitemporal_current_at_evaluated_at`
-- **Joins to:** `entities_current` on `deployment_id`, `subject_entity_id`; `entities_current` on `deployment_id`, `object_entity_id`; `fact_claim_evidence_live` on `deployment_id`, `fact_kind`, `fact_id`
+- **Joins to:** `entities_current` on `subject_entity_id`; `entities_current` on `object_entity_id`; `fact_claim_evidence_live` on `fact_kind`, `fact_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the fact. |
 | `fact_kind` | text | no | Which fact layer this row belongs to, either relation or observation. Values: `relation`, `observation`. |
 | `fact_id` | uuid | no | Stable identity of the adjudicated fact. |
 | `subject_entity_id` | uuid | no | Survivor identity of the subject entity, with merge redirects resolved. |
@@ -21825,13 +21785,12 @@ Confirmed facts holding at the single evaluated_at instant and still believed. U
 Historically visible adjudicated facts with one canonical world window and separate system timestamps. Membership requires surviving provenance. Unknown dates and partial windows are possible temporal matches, not proof of being current; open precision explicitly means ongoing. Completed windows remain believed history while invalidated_at is NULL. Evidence counts and support state are current testimony, not reconstructed historical counts.
 
 - **Grain:** one historically visible relation or observation (`fact_visible_history`)
-- **Row key:** `deployment_id`, `fact_kind`, `fact_id`
+- **Row key:** `fact_kind`, `fact_id`
 - **Clock semantics:** `bitemporal_raw`
-- **Joins to:** `entities_current` on `deployment_id`, `subject_entity_id`; `entities_current` on `deployment_id`, `object_entity_id`; `evidence_lineage` on `deployment_id`, `fact_kind`, `fact_id`
+- **Joins to:** `entities_current` on `subject_entity_id`; `entities_current` on `object_entity_id`; `evidence_lineage` on `fact_kind`, `fact_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the fact. |
 | `fact_kind` | text | no | Which fact layer this row belongs to, either relation or observation. Values: `relation`, `observation`. |
 | `fact_id` | uuid | no | Stable identity of the adjudicated fact. |
 | `subject_entity_id` | uuid | no | Survivor identity of the subject entity, with merge redirects resolved. |
@@ -21852,16 +21811,15 @@ Historically visible adjudicated facts with one canonical world window and separ
 
 ### graph_edges_current
 
-One row per current relation edge, keyed by (deployment_id, relation_id) and joined to entities_current on (deployment_id, subject_entity_id) and (deployment_id, object_entity_id). This is the LIVE graph surface, evaluated in PostgreSQL rather than read from a projection: it inherits the facts_current membership rule, the same half-open world-time interval, and the same shared evaluation instant, which is emitted on every row. Both endpoints are survivor identities and both are required to be visible entities, so an edge is dropped as a unit rather than dangling into an entity that has no surviving provenance. The counts are exact counts of distinct current-testimony lineages, and support state is derived at read time from the open review queue. Observations never project here, because they are entity-anchored facts rather than edges.
+One row per current relation edge, keyed by relation_id and joined to entities_current on subject_entity_id and object_entity_id. This is the LIVE graph surface, evaluated in PostgreSQL rather than read from a projection: it inherits the facts_current membership rule, the same half-open world-time interval, and the same shared evaluation instant, which is emitted on every row. Both endpoints are survivor identities and both are required to be visible entities, so an edge is dropped as a unit rather than dangling into an entity that has no surviving provenance. The counts are exact counts of distinct current-testimony lineages, and support state is derived at read time from the open review queue. Observations never project here, because they are entity-anchored facts rather than edges.
 
 - **Grain:** one current relation edge (`graph_edge_current`)
-- **Row key:** `deployment_id`, `relation_id`
+- **Row key:** `relation_id`
 - **Clock semantics:** `bitemporal_current_at_evaluated_at`
-- **Joins to:** `entities_current` on `deployment_id`, `subject_entity_id`; `entities_current` on `deployment_id`, `object_entity_id`
+- **Joins to:** `entities_current` on `subject_entity_id`; `entities_current` on `object_entity_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the edge. |
 | `relation_id` | uuid | no | Stable identity of the relation this edge projects. |
 | `subject_entity_id` | uuid | no | Survivor identity of the edge's source entity, guaranteed present in entities_current. |
 | `object_entity_id` | uuid | no | Survivor identity of the edge's target entity, guaranteed present in entities_current. |
@@ -21879,16 +21837,15 @@ One row per current relation edge, keyed by (deployment_id, relation_id) and joi
 
 ### graph_edges_visible_history
 
-One row per historically visible relation edge, keyed by (deployment_id, relation_id) and joined to entities_current on both endpoint columns. Membership requires surviving historical provenance and two visible survivor endpoints, so a relation whose sources have all been forgotten disappears and an edge is never left dangling. Both clocks are RAW: world time is half-open, transaction time is bounded by ingested_at and invalidated_at, a null endpoint is unbounded or unknown, and membership here is not a claim that the edge currently holds. The three columns suffixed _current are LIVE CURRENT-TESTIMONY VALUES READ NOW and never assert that those counts or that support state held at any historical instant; they come from evidence_lineage and from the open support_withdrawn review row respectively.
+One row per historically visible relation edge, keyed by relation_id and joined to entities_current on both endpoint columns. Membership requires surviving historical provenance and two visible survivor endpoints, so a relation whose sources have all been forgotten disappears and an edge is never left dangling. Both clocks are RAW: world time is half-open, transaction time is bounded by ingested_at and invalidated_at, a null endpoint is unbounded or unknown, and membership here is not a claim that the edge currently holds. The three columns suffixed _current are LIVE CURRENT-TESTIMONY VALUES READ NOW and never assert that those counts or that support state held at any historical instant; they come from evidence_lineage and from the open support_withdrawn review row respectively.
 
 - **Grain:** one historically visible relation edge (`graph_edge_visible_history`)
-- **Row key:** `deployment_id`, `relation_id`
+- **Row key:** `relation_id`
 - **Clock semantics:** `bitemporal_raw`
-- **Joins to:** `entities_current` on `deployment_id`, `subject_entity_id`; `entities_current` on `deployment_id`, `object_entity_id`
+- **Joins to:** `entities_current` on `subject_entity_id`; `entities_current` on `object_entity_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the edge. |
 | `relation_id` | uuid | no | Stable identity of the relation this edge projects. |
 | `subject_entity_id` | uuid | no | Survivor identity of the edge's source entity, guaranteed present in entities_current. |
 | `object_entity_id` | uuid | no | Survivor identity of the edge's target entity, guaranteed present in entities_current. |
@@ -21906,16 +21863,15 @@ One row per historically visible relation edge, keyed by (deployment_id, relatio
 
 ### identity_events_visible
 
-One row per visible identity event, keyed by the synthetic pair (deployment_id, object_kind, event_id): each union arm names its own log in object_kind and supplies that log's own identifier, so the two identifier spaces cannot collide. Resolution events carry a mention and an outcome of linked or new_entity; they appear only while that exact mention is present in mentions_live, which binds them to the current-content transcript and its complete visibility gate. Merge events carry a counterpart entity and an outcome of merge or unmerge, where a split is recorded as the un-merge that reversed a merge. Every event requires its survivor entity to pass the entities_current provenance gate. Decision clocks are transaction time and carry no world-validity meaning; the view carries no counts and asserts no facts.
+One row per visible identity event, keyed by the synthetic pair (object_kind, event_id): each union arm names its own log in object_kind and supplies that log's own identifier, so the two identifier spaces cannot collide. Resolution events carry a mention and an outcome of linked or new_entity; they appear only while that exact mention is present in mentions_live, which binds them to the current-content transcript and its complete visibility gate. Merge events carry a counterpart entity and an outcome of merge or unmerge, where a split is recorded as the un-merge that reversed a merge. Every event requires its survivor entity to pass the entities_current provenance gate. Decision clocks are transaction time and carry no world-validity meaning; the view carries no counts and asserts no facts.
 
 - **Grain:** one visible resolution/merge/split event (`identity_event_visible`)
-- **Row key:** `deployment_id`, `object_kind`, `event_id`
+- **Row key:** `object_kind`, `event_id`
 - **Clock semantics:** `transaction_time_event`
-- **Joins to:** `entities_current` on `deployment_id`, `entity_id`; `mentions_live` on `deployment_id`, `mention_id`
+- **Joins to:** `entities_current` on `entity_id`; `mentions_live` on `mention_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the event. |
 | `object_kind` | text | no | Which append-only log the event comes from, either resolution_decision or merge_event. Values: `resolution_decision`, `merge_event`. |
 | `event_id` | uuid | no | Identity of the event within its own log, unique together with object_kind. |
 | `entity_id` | uuid | no | The survivor entity the event is about, joinable to entities_current. |
@@ -21934,16 +21890,15 @@ convergence.
 
 ### mentions_live
 
-One row per mention occurring in current content, keyed by (deployment_id, mention_id) and joined to chunks_live on (deployment_id, chunk_id), documents_live on (deployment_id, doc_id), and entities_current on (deployment_id, resolved_entity_id). Membership binds every coordinate of the mention: the chunk must be a current-content chunk and the mention's own lineage must be that chunk's lineage, so mentions in superseded versions, in non-ready readings, in forgotten lineages, and mentions whose recorded lineage disagrees with their chunk's are all absent. Resolution is deliberately nullable and UNRESOLVED MENTIONS REMAIN VISIBLE: the five resolution columns are populated together or not at all, from the mention's single live, unsuperseded decision and only when the survivor that decision names passes the entities_current provenance gate, so a decision pointing at a retired, merged-away, or provenance-free identity leaves the whole resolution null rather than describing a decision whose subject this schema will not show. The claim coordinate is gated the same way and is null unless that claim is itself a visible claim of this lineage. Merge redirects are resolved before exposure. This relation is source transcript, not evidence and not fact; it carries no counts and no validity clocks. After D96, emitted_type and type_confidence are vacated compatibility positions that always return NULL.
+One row per mention occurring in current content, keyed by mention_id and joined to chunks_live on chunk_id, documents_live on doc_id, and entities_current on resolved_entity_id. Membership binds every coordinate of the mention: the chunk must be a current-content chunk and the mention's own lineage must be that chunk's lineage, so mentions in superseded versions, in non-ready readings, in forgotten lineages, and mentions whose recorded lineage disagrees with their chunk's are all absent. Resolution is deliberately nullable and UNRESOLVED MENTIONS REMAIN VISIBLE: the five resolution columns are populated together or not at all, from the mention's single live, unsuperseded decision and only when the survivor that decision names passes the entities_current provenance gate, so a decision pointing at a retired, merged-away, or provenance-free identity leaves the whole resolution null rather than describing a decision whose subject this schema will not show. The claim coordinate is gated the same way and is null unless that claim is itself a visible claim of this lineage. Merge redirects are resolved before exposure. This relation is source transcript, not evidence and not fact; it carries no counts and no validity clocks. After D96, emitted_type and type_confidence are vacated compatibility positions that always return NULL.
 
 - **Grain:** one mention in current content (`mention_current_content`)
-- **Row key:** `deployment_id`, `mention_id`
+- **Row key:** `mention_id`
 - **Clock semantics:** `none`
-- **Joins to:** `documents_live` on `deployment_id`, `doc_id`; `chunks_live` on `deployment_id`, `chunk_id`; `entities_current` on `deployment_id`, `resolved_entity_id`; `claims_visible_history` on `deployment_id`, `claim_id`
+- **Joins to:** `documents_live` on `doc_id`; `chunks_live` on `chunk_id`; `entities_current` on `resolved_entity_id`; `claims_visible_history` on `claim_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the mention. |
 | `mention_id` | uuid | no | Stable identity of this mention in the immutable mention transcript. |
 | `doc_id` | uuid | no | The live lineage the mention occurs in. |
 | `version_id` | uuid | no | The lineage's current version the mention occurs in. |
@@ -21968,16 +21923,15 @@ One row per mention occurring in current content, keyed by (deployment_id, menti
 
 ### page_evidence_visible
 
-One row per visible artifact-to-target citation, keyed by (deployment_id, artifact_id, role, target_kind, target_id) and joinable to pages_live on (deployment_id, artifact_id), documents_live on target_id for claim and document targets, and the fact relations on target_id for relation targets. EACH TARGET PASSES ITS OWN VISIBILITY GATE: a citation appears only while its cited lineage is live or its cited relation still has surviving provenance, so forgetting a source removes the link rather than leaving a reference to vanished content. The authoritative citation set is evaluated once and joined directly to non-tombstoned artifact status, which is exactly the membership rule pages_live applies, so a visible page always has at least one row here and a link never outlives the page that carries it. A claim citation is a stable coordinate on the asserting LINEAGE, and its chunk content hashes are exposed only as locators inside that already authorized lineage: the hash never authorizes a read and cannot be used to bypass the lineage gate. Because several chunk coordinates in one lineage collapse into one association, link_count reports exactly how many underlying links were collapsed. The view carries no clocks.
+One row per visible artifact-to-target citation, keyed by (artifact_id, role, target_kind, target_id) and joinable to pages_live on artifact_id, documents_live on target_id for claim and document targets, and the fact relations on target_id for relation targets. EACH TARGET PASSES ITS OWN VISIBILITY GATE: a citation appears only while its cited lineage is live or its cited relation still has surviving provenance, so forgetting a source removes the link rather than leaving a reference to vanished content. The authoritative citation set is evaluated once and joined directly to non-tombstoned artifact status, which is exactly the membership rule pages_live applies, so a visible page always has at least one row here and a link never outlives the page that carries it. A claim citation is a stable coordinate on the asserting LINEAGE, and its chunk content hashes are exposed only as locators inside that already authorized lineage: the hash never authorizes a read and cannot be used to bypass the lineage gate. Because several chunk coordinates in one lineage collapse into one association, link_count reports exactly how many underlying links were collapsed. The view carries no clocks.
 
 - **Grain:** one visible K artifact-to-target association (`k_artifact_evidence_visible`)
-- **Row key:** `deployment_id`, `artifact_id`, `role`, `target_kind`, `target_id`
+- **Row key:** `artifact_id`, `role`, `target_kind`, `target_id`
 - **Clock semantics:** `none`
-- **Joins to:** `pages_live` on `deployment_id`, `artifact_id`; `documents_live` on `deployment_id`, `target_id`; `facts_visible_history` on `deployment_id`, `target_id`
+- **Joins to:** `pages_live` on `artifact_id`; `documents_live` on `target_id`; `facts_visible_history` on `target_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the association. |
 | `artifact_id` | uuid | no | The visible knowledge artifact that carries the citation. |
 | `role` | text | no | What the citation does, one of supports, contradicts, or cites. Values: `supports`, `contradicts`, `cites`. |
 | `target_kind` | text | no | What is cited, one of claim, relation, or document. Values: `claim`, `relation`, `document`. |
@@ -21987,16 +21941,15 @@ One row per visible artifact-to-target citation, keyed by (deployment_id, artifa
 
 ### pages_live
 
-One row per visible knowledge artifact, keyed by (deployment_id, artifact_id) and joined to page_evidence_visible on the same pair. Membership is FAIL-CLOSED ON PROVENANCE as well as on status: an artifact appears only while it is not tombstoned AND at least one of its citations still points at a visible target, so a page whose every cited source has been forgotten leaves with them instead of surviving as compiled prose about content this deployment can no longer show. Both page kinds carry citations, so an artifact with none is anomalous rather than ordinary: it is absent here and counted in the operator quarantine report, where it can be recompiled or retired. A tombstoned parent, and a parent that is itself absent for either reason, is reported as null rather than dangling. Everything textual here is COMPILED ORIENTATION PROSE AT COMPILED GRAIN: page_summary is a writer's abstract of cited evidence and can never be promoted to a live fact, and the artifact body itself lives in the knowledge repository rather than in this schema. The review-flag count is exact over unprocessed flags, is_stale means the compiled page is known to lag its inputs, and last_compiled_at is a processing instant rather than a validity clock.
+One row per visible knowledge artifact, keyed by artifact_id and joined to page_evidence_visible on artifact_id. Membership is FAIL-CLOSED ON PROVENANCE as well as on status: an artifact appears only while it is not tombstoned AND at least one of its citations still points at a visible target, so a page whose every cited source has been forgotten leaves with them instead of surviving as compiled prose about content this deployment can no longer show. Both page kinds carry citations, so an artifact with none is anomalous rather than ordinary: it is absent here and counted in the operator quarantine report, where it can be recompiled or retired. A tombstoned parent, and a parent that is itself absent for either reason, is reported as null rather than dangling. Everything textual here is COMPILED ORIENTATION PROSE AT COMPILED GRAIN: page_summary is a writer's abstract of cited evidence and can never be promoted to a live fact, and the artifact body itself lives in the knowledge repository rather than in this schema. The review-flag count is exact over unprocessed flags, is_stale means the compiled page is known to lag its inputs, and last_compiled_at is a processing instant rather than a validity clock.
 
 - **Grain:** one visible K artifact (`k_artifact_compiled_grain`)
-- **Row key:** `deployment_id`, `artifact_id`
+- **Row key:** `artifact_id`
 - **Clock semantics:** `compilation_instants`
-- **Joins to:** `pages_live` on `deployment_id`, `parent_artifact_id`
+- **Joins to:** `pages_live` on `parent_artifact_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the artifact. |
 | `artifact_id` | uuid | no | Stable identity of this knowledge artifact. |
 | `layer` | text | no | Content tier of the artifact, one of K1, K2, or K3. Values: `K1`, `K2`, `K3`. |
 | `page_kind` | text | no | Ownership contract of the body, either compiled when machine-owned or authored when human-owned. Values: `compiled`, `authored`. |
@@ -22012,16 +21965,15 @@ One row per visible knowledge artifact, keyed by (deployment_id, artifact_id) an
 
 ### sections_live
 
-One row per section of the current ready representation of a live lineage, keyed by (deployment_id, section_id) and joined to documents_live on (deployment_id, doc_id). Sections of a superseded version, of a non-ready reading, of a superseded D79 structure generation, and of a forgotten lineage are all absent, so a node_path resolves to exactly one live tree. Character and block offsets are meaningful only against the named representation. The summary column is orientation text, not evidence, and the view carries no counts and no validity clocks.
+One row per section of the current ready representation of a live lineage, keyed by section_id and joined to documents_live on doc_id. Sections of a superseded version, of a non-ready reading, of a superseded D79 structure generation, and of a forgotten lineage are all absent, so a node_path resolves to exactly one live tree. Character and block offsets are meaningful only against the named representation. The summary column is orientation text, not evidence, and the view carries no counts and no validity clocks.
 
 - **Grain:** one section in a current ready representation (`section_current_content`)
-- **Row key:** `deployment_id`, `section_id`
+- **Row key:** `section_id`
 - **Clock semantics:** `none`
-- **Joins to:** `documents_live` on `deployment_id`, `doc_id`; `document_versions_visible` on `deployment_id`, `version_id`
+- **Joins to:** `documents_live` on `doc_id`; `document_versions_visible` on `version_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the section. |
 | `section_id` | uuid | no | Stable identity of this section node. |
 | `doc_id` | uuid | no | The live lineage the section belongs to. |
 | `version_id` | uuid | no | The lineage's current version, whose bytes this section indexes. |
@@ -22047,15 +21999,14 @@ One row per section of the current ready representation of a live lineage, keyed
 
 ### tags_current
 
-One row per registered document tag, keyed by (deployment_id, tag_id). A tag is a caller-declared label with a description, created before any document carries it; its name is unique within the deployment ignoring letter case and is matched that way, so compare names with lower() on both sides. A renamed tag shows only its current name, because there are no aliases, and a deleted tag is absent. Tags are the deployment's vocabulary rather than content from any source, so forgetting a document does not change this relation. The view carries no counts: join document_tags_live to count the live documents that carry a tag.
+One row per registered document tag, keyed by tag_id. A tag is a caller-declared label with a description, created before any document carries it; its name is unique within the deployment ignoring letter case and is matched that way, so compare names with lower() on both sides. A renamed tag shows only its current name, because there are no aliases, and a deleted tag is absent. Tags are the deployment's vocabulary rather than content from any source, so forgetting a document does not change this relation. The view carries no counts: join document_tags_live to count the live documents that carry a tag.
 
 - **Grain:** one registered document tag (`tag_registered`)
-- **Row key:** `deployment_id`, `tag_id`
+- **Row key:** `tag_id`
 - **Clock semantics:** `registry_maintenance_instants`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that registered the tag. |
 | `tag_id` | uuid | no | Stable identity of the tag; assignments point at it, so a rename changes no assignment. |
 | `name` | text | no | The tag's current name with the spelling it was declared with, unique within the deployment ignoring letter case. |
 | `description` | text | no | What the tag means and when to apply it, written by the caller for agents. |
@@ -22064,16 +22015,15 @@ One row per registered document tag, keyed by (deployment_id, tag_id). A tag is 
 
 ### testimony_currency_events_visible
 
-One row per visible D54 testimony-currency transition, keyed by (deployment_id, event_id) and joined to claims_visible_history on (deployment_id, claim_id) and to documents_live on (deployment_id, doc_id). A currency transition is BOOKKEEPING and never validity: nothing about the claim changes and no fact is adjudicated by it. Transitions of forgotten lineages and of claims whose source version is tombstoned are absent, and from_version_id is null rather than dangling whenever the superseded version is itself no longer visible, so this relation cannot be read as a tombstone side channel. The occurrence instant is transaction time; the view carries no counts and no world-validity clocks.
+One row per visible D54 testimony-currency transition, keyed by event_id and joined to claims_visible_history on claim_id and to documents_live on doc_id. A currency transition is BOOKKEEPING and never validity: nothing about the claim changes and no fact is adjudicated by it. Transitions of forgotten lineages and of claims whose source version is tombstoned are absent, and from_version_id is null rather than dangling whenever the superseded version is itself no longer visible, so this relation cannot be read as a tombstone side channel. The occurrence instant is transaction time; the view carries no counts and no world-validity clocks.
 
 - **Grain:** one visible D54 transition (`testimony_currency_event_visible`)
-- **Row key:** `deployment_id`, `event_id`
+- **Row key:** `event_id`
 - **Clock semantics:** `transaction_time_event`
-- **Joins to:** `documents_live` on `deployment_id`, `doc_id`; `claims_visible_history` on `deployment_id`, `claim_id`; `document_versions_visible` on `deployment_id`, `from_version_id`
+- **Joins to:** `documents_live` on `doc_id`; `claims_visible_history` on `claim_id`; `document_versions_visible` on `from_version_id`
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `deployment_id` | uuid | no | The deployment that owns the transition. |
 | `event_id` | uuid | no | Stable identity of this append-only transition record. |
 | `claim_id` | uuid | no | The claim whose testimony currency changed. |
 | `doc_id` | uuid | no | The live lineage whose basis change drove the transition. |
@@ -22111,11 +22061,11 @@ placeholders in the SQL, listed here. Run one with
 | `identity_as_of` | Bounded identity-event transcript as of one decision instant | `$1` entity id, `$2` instant (timestamp) | 100 |
 | `entity_timeline` | One entity's visible facts grouped by a disclosed time bucket (day) | `$1` entity id | 200 |
 | `explain` | Why the system holds a fact: history, live evidence, lineage, and source | `$1` fact id | 100 |
-| `multi_hop_context` | Evidence along a route between two entities, with semantic nominations | `$1` deployment id, `$2` from entity id, `$3` to entity id, `$4` query text | 100 |
+| `multi_hop_context` | Evidence along a route between two entities, with semantic nominations | `$1` from entity id, `$2` to entity id, `$3` query text | 100 |
 | `changed_since` | What the system learned after an instant | `$1` instant (timestamp) | 100 |
-| `graph_neighborhood` | Relations within N hops of an entity (2 hops) | `$1` deployment id, `$2` entity id | none |
-| `graph_path` | Routes between two entities, each returned whole (up to 4 hops) | `$1` deployment id, `$2` from entity id, `$3` to entity id | none |
-| `graph_citation_path` | Directed citation routes between two live documents (up to 6 hops) | `$1` deployment id, `$2` from document id, `$3` to document id | none |
+| `graph_neighborhood` | Relations within N hops of an entity (2 hops) | `$1` entity id | none |
+| `graph_path` | Routes between two entities, each returned whole (up to 4 hops) | `$1` from entity id, `$2` to entity id | none |
+| `graph_citation_path` | Directed citation routes between two live documents (up to 6 hops) | `$1` from document id, `$2` to document id | none |
 | `facts_by_tag` | Current facts supported by documents carrying a tag, by name: each fact with its `support_state`, `evidence_count` and how many of its supporting documents carry the tag (`tagged_documents`) | `$1` tag name, matched ignoring letter case | 50 |
 
 The `examples` namespace belongs to the platform: seeding refuses to
@@ -26336,7 +26286,7 @@ default; see [Processing layers](https://remember.dev/docs/concepts/pipeline#pro
 | `REMEMBERSTACK_WORK_RETRY_BACKOFF_BASE_S` | `2.0` | float | First retry delay; doubles per attempt. |
 | `REMEMBERSTACK_WORK_RETRY_BACKOFF_MAX_S` | `60.0` | float | Longest retry delay. |
 | `REMEMBERSTACK_WORK_LEASE_S` | `60.0` | float | How long a worker's hold on an item lasts without renewal. A running worker renews it every third of this; an item whose worker died is retried once it runs out ([Operating](https://remember.dev/docs/self-hosting/operating#retries-and-dead-letters)). |
-| `REMEMBERSTACK_WORK_BUDGETS` | `[]` | JSON list | Spend ceilings per deployment, stage and lane ([Operating](https://remember.dev/docs/self-hosting/operating#spend-budgets)). |
+| `REMEMBERSTACK_WORK_BUDGETS` | `[]` | JSON list | Spend ceilings per stage and lane ([Operating](https://remember.dev/docs/self-hosting/operating#spend-budgets)). |
 | `REMEMBERSTACK_E1_EMBED_BATCH_SIZE` | `64` | int 1–512 | Chunks per embedding request. |
 | `REMEMBERSTACK_E1_EMBED_REQUEST_TOKENS` | `16384` | int ≥ 1 | Total tokens per chunk embedding request, counted with the Qwen3 embedding tokenizer. A chunk larger than this is sent on its own. |
 | `REMEMBERSTACK_P1_EMBED_BATCH_SIZE` | `64` | int 1–1024 | Claims or facts per embedding request. |
@@ -26678,7 +26628,7 @@ an HTTP error at the status below, with
 | `function_not_allowed` | 422 | A function not on the allowlist (including `now()`), a qualified function outside `memory_v1`/`pg_catalog`, a table function, an XML expression or a session keyword. | Use an [allowed function](https://remember.dev/docs/reference/query-space#built-in-functions); pass times as parameters. |
 | `function_placement_not_allowed` | 422 | A public function outside a top-level `FROM` item, packed with others in `ROWS FROM`, or given a computed argument. | Follow the [placement rules](https://remember.dev/docs/reference/query-space#public-function-placement). |
 | `operator_not_allowed` | 422 | An operator or cast type outside the allowlist. | Use an allowed operator or cast. |
-| `invalid_parameter` | 422 | Wrong parameter count, non-contiguous placeholders, too many or too large parameters, SQL text over 65,536 bytes, a bad filter, `k` below 1, a graph function without `$1` as this deployment's id, or a graph call with only one clock. | Fix the parameters. |
+| `invalid_parameter` | 422 | Wrong parameter count, non-contiguous placeholders, too many or too large parameters, SQL text over 65,536 bytes, a bad filter, `k` below 1, or a graph call with only one clock. | Fix the parameters. |
 | `unbounded_recursion` | 422 | A recursive CTE that does not follow the template, or more than one. | Follow the [recursion template](https://remember.dev/docs/reference/query-space#recursion). |
 | `schema_version_mismatch` | 409 | The database's `memory_v1` views do not match the server's manifest. | An operator must finish the upgrade (migrations). |
 | `quota_exceeded` | 409 | More than 3 function calls of one category, the statement's 200-candidate search budget is spent, the per-minute statement-time budget is spent, or the operator has disabled SQL queries. | Simplify the statement or wait a minute. |
@@ -27290,8 +27240,7 @@ uv run python -m benchmarks.locomo ingest \
 
 # After processing has finished, settle identity convergence and record it,
 # with an identity snapshot taken just before and just after.
-uv run python -m benchmarks.locomo identity-report-sql \
-  --deployment "$REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID" > identity-report.sql
+uv run python -m benchmarks.locomo identity-report-sql > identity-report.sql
 snapshot() {
   docker compose exec -T postgres sh -c 'psql --username "$POSTGRES_USER" \
     --dbname "$POSTGRES_DB" --no-psqlrc --tuples-only --no-align --quiet \

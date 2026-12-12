@@ -104,6 +104,7 @@ from rememberstack.workers.p1 import P1_EMBED_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_CLAIMS_VERSION
 from rememberstack.workers.reconcile import RECONCILE_VERSION
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.t4_test_doubles import matching_systemone
 from tests.t4_test_doubles import T4_WIRE_MODEL
 from tests.workers.e3_test_doubles import matching_fact_systemone
@@ -223,24 +224,15 @@ def database_engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def fresh_deployment(database_engine: Engine) -> None:
-    """A fresh deployment and empty partitioned tables per proof."""
+    """A fresh deployment over empty data tables per proof."""
     _bootstrap(engine=database_engine)
 
 
 def _bootstrap(*, engine: Engine) -> None:
-    """Empty the partitioned tables and bootstrap the test deployment."""
-    database_engine = engine
-    with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
-        for table in (
-            "chunks",
-            "chunk_claims",
-            "claims",
-            "claim_extraction_decisions",
-            "processing_layer_gaps",
-        ):
-            connection.execute(text(f"TRUNCATE TABLE {table} CASCADE"))
-    DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
+    """Empty every data table and bootstrap the test deployment."""
+    with engine.begin() as connection:
+        truncate_data(connection=connection)
+    DeploymentBootstrapper(engine=engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
             slug="d143-test",
@@ -348,6 +340,7 @@ class _LayerRig:
                 router=ConversionRouter(
                     routes={"text/markdown": MarkdownPassthroughConverter()}
                 ),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -406,6 +399,7 @@ class _LayerRig:
                 model_provider=self.provider,
                 settings=E3Settings(),
                 chunker_version=generation,
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -417,6 +411,7 @@ class _LayerRig:
                 chunk_catalog=chunks,
                 claim_catalog=claims,
                 chunker_version=generation,
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -430,6 +425,7 @@ class _LayerRig:
                     engine=engine, model_provider=self.provider
                 ),
                 profile_refresher=profiles,
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -451,6 +447,7 @@ class _LayerRig:
                 model_provider=self.provider,
                 fact_index=p1,
                 settings=P1Settings(),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -460,6 +457,7 @@ class _LayerRig:
                 review_queue=ReviewQueue(engine=engine, profile_refresher=profiles),
                 profile_refresher=profiles,
                 chunker_version=generation,
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         self.worker = Worker(
@@ -470,6 +468,7 @@ class _LayerRig:
                 ),
             ),
             registry=registry,
+            deployment_id=_DEPLOYMENT_ID,
         )
         self.layers = ProcessingLayerCatalog(engine=engine)
         self.sync = SyncCatalog(engine=engine)
@@ -477,10 +476,8 @@ class _LayerRig:
 
     def configure(self, *, claims: bool, facts: bool) -> None:
         """What ``setup`` does: write the configuration, then seed."""
-        self.layers.reconcile_settings(
-            deployment_id=_DEPLOYMENT_ID, claims_enabled=claims, facts_enabled=facts
-        )
-        self.layers.seed(deployment_id=_DEPLOYMENT_ID, batch_size=10)
+        self.layers.reconcile_settings(claims_enabled=claims, facts_enabled=facts)
+        self.layers.seed(batch_size=10)
 
     def configure_all_on(self) -> None:
         """A configured all-on deployment (a row written by an earlier switch).
@@ -491,7 +488,7 @@ class _LayerRig:
         """
         self.configure(claims=True, facts=False)
         self.configure(claims=True, facts=True)
-        assert self.layers.configuration(deployment_id=_DEPLOYMENT_ID).configured
+        assert self.layers.configuration().configured
 
     def ingest(
         self,
@@ -542,9 +539,7 @@ class _LayerRig:
             progressed = False
             for stage in stages:
                 for lane in (ProcessingLane.STEADY, ProcessingLane.BACKFILL):
-                    outcome = self.worker.run_one(
-                        deployment_id=_DEPLOYMENT_ID, stage=stage, lane=lane
-                    ).outcome
+                    outcome = self.worker.run_one(stage=stage, lane=lane).outcome
                     if outcome is RunResultOutcome.NO_WORK:
                         continue
                     assert outcome in allowed, (stage, outcome)
@@ -575,9 +570,9 @@ class _LayerRig:
                 connection.execute(
                     text(
                         "SELECT count(*) FROM processing_state"
-                        " WHERE deployment_id = :d AND stage::text = ANY(:stages)"
+                        " WHERE stage::text = ANY(:stages)"
                     ),
-                    {"d": _DEPLOYMENT_ID, "stages": list(stages)},
+                    {"stages": list(stages)},
                 ).scalar_one()
             )
 
@@ -596,9 +591,7 @@ class _LayerRig:
             progressed = False
             for stage in stages:
                 for lane in (ProcessingLane.STEADY, ProcessingLane.BACKFILL):
-                    outcome = self.worker.run_one(
-                        deployment_id=_DEPLOYMENT_ID, stage=stage, lane=lane
-                    ).outcome
+                    outcome = self.worker.run_one(stage=stage, lane=lane).outcome
                     if outcome is RunResultOutcome.NO_WORK:
                         continue
                     assert outcome is RunResultOutcome.SUCCEEDED, (stage, outcome)
@@ -726,7 +719,6 @@ def _pipeline_ready(
 ) -> tuple[bool, tuple[str, ...]]:
     """Whether the version is pipeline-ready, and the stages readiness expects."""
     report = _readiness(engine=engine).inspect(
-        deployment_id=_DEPLOYMENT_ID,
         version_ids=(version_id,),
         require=ReadinessRequirements(
             pipeline=True, p1=False, live_graph=False, p3=False
@@ -819,7 +811,7 @@ def test_facts_off_is_ready_after_the_claims_reconcile_without_fact_work(
         )
         == RECONCILE_CLAIMS_VERSION
     )
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).facts == "disabled"
+    assert rig.layers.states().facts == "disabled"
 
 
 def test_claims_off_is_ready_after_embed_chunk(rig: _LayerRig) -> None:
@@ -891,9 +883,7 @@ def test_claims_backfill_pays_exactly_what_always_on_ingestion_pays(
     chunks_before = backfilled.scalar("SELECT count(*) FROM chunks")
     assert before["selection"] == 0 and before["claimify"] == 0
     backfilled.configure(claims=True, facts=False)
-    assert (
-        backfilled.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "backfilling"
-    )
+    assert backfilled.layers.states().claims == "backfilling"
     backfilled.drain()
     after = backfilled.calls()
 
@@ -903,7 +893,7 @@ def test_claims_backfill_pays_exactly_what_always_on_ingestion_pays(
     assert after["claimify"] == expected["claimify"]
     assert backfilled.scalar("SELECT count(*) FROM claims") == expected_claims
     assert backfilled.scalar("SELECT count(*) FROM chunk_claims") == expected_links
-    assert backfilled.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "enabled"
+    assert backfilled.layers.states().claims == "enabled"
     assert (
         backfilled.scalar(
             "SELECT count(*) FROM processing_state WHERE target_id = :v"
@@ -928,7 +918,7 @@ def test_a_version_ingested_during_a_backfill_waits_for_its_predecessor(
     )
     small_rig.drain()
     small_rig.layers.reconcile_settings(
-        deployment_id=_DEPLOYMENT_ID, claims_enabled=True, facts_enabled=False
+        claims_enabled=True, facts_enabled=False
     )  # switched on, not seeded yet: v1 still has an unentered gap
     second = small_rig.ingest(
         source_ref="docs/policy.md",
@@ -996,7 +986,7 @@ def test_living_backfill_processes_only_the_current_version(rig: _LayerRig) -> N
     assert ready  # discharged layers read skipped
     ready, _ = _pipeline_ready(engine=rig.engine, version_id=current)
     assert ready
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "enabled"
+    assert rig.layers.states().claims == "enabled"
 
 
 def test_facts_switched_on_later_builds_facts_and_runs_the_full_reconcile(
@@ -1014,7 +1004,7 @@ def test_facts_switched_on_later_builds_facts_and_runs_the_full_reconcile(
     rig.drain()
     assert rig.stage_rows(stages=_E3_STAGES) == 0
     rig.configure(claims=True, facts=True)
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).facts == "backfilling"
+    assert rig.layers.states().facts == "backfilling"
     ready, stages = _pipeline_ready(engine=rig.engine, version_id=version.version_id)
     assert not ready and len(stages) == 12
     rig.drain()
@@ -1032,7 +1022,7 @@ def test_facts_switched_on_later_builds_facts_and_runs_the_full_reconcile(
     )
     relations = rig.scalar("SELECT count(*) FROM relations")
     assert isinstance(relations, int) and relations >= 1
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).facts == "enabled"
+    assert rig.layers.states().facts == "enabled"
 
 
 def test_switching_facts_off_drains_entered_work_and_keeps_versions_ready(
@@ -1066,9 +1056,7 @@ def test_switching_facts_off_drains_entered_work_and_keeps_versions_ready(
         if rig.stage_rows(stages=("normalize_relations",)) > settled:
             break
         for stage in _STAGES[:6]:
-            rig.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
-            )
+            rig.worker.run_one(stage=stage, lane=ProcessingLane.STEADY)
     rig.configure(claims=True, facts=False)
     rig.drain()
     for version in (done, pending):
@@ -1090,7 +1078,7 @@ def test_switching_facts_off_drains_entered_work_and_keeps_versions_ready(
 
 def test_layer_states_and_profile_ids(rig: _LayerRig) -> None:
     """Configuration drives the derived states and the measured profile."""
-    configuration = rig.layers.configuration(deployment_id=_DEPLOYMENT_ID)
+    configuration = rig.layers.configuration()
     assert not configuration.configured
     assert configuration.processing_profile_id(cost_class="doc-text") == (
         "doc-text-standard-v1"
@@ -1099,7 +1087,7 @@ def test_layer_states_and_profile_ids(rig: _LayerRig) -> None:
         "doc-scan-standard-v1"
     )
     rig.configure(claims=True, facts=False)
-    configuration = rig.layers.configuration(deployment_id=_DEPLOYMENT_ID)
+    configuration = rig.layers.configuration()
     assert configuration.configured
     assert configuration.processing_profile_id(cost_class="doc-text") == (
         "doc-text-claims-v1"
@@ -1109,15 +1097,11 @@ def test_layer_states_and_profile_ids(rig: _LayerRig) -> None:
     )
     rig.configure(claims=False, facts=False)
     assert (
-        rig.layers.configuration(deployment_id=_DEPLOYMENT_ID).processing_profile_id(
-            cost_class="doc-text"
-        )
+        rig.layers.configuration().processing_profile_id(cost_class="doc-text")
         == "doc-text-sources-v1"
     )
     with pytest.raises(ValueError, match="FACTS_LAYER=true requires"):
-        rig.layers.reconcile_settings(
-            deployment_id=_DEPLOYMENT_ID, claims_enabled=False, facts_enabled=True
-        )
+        rig.layers.reconcile_settings(claims_enabled=False, facts_enabled=True)
 
 
 def _version_lanes(rig: _LayerRig, *, version_id: UUID, stage: str) -> set[str]:
@@ -1160,9 +1144,7 @@ def test_disabled_gaps_enter_on_backfill_and_deferred_gaps_on_steady(
         == "backfill"
     )
     # switched on, not seeded: v1 keeps its unentered backfill gap
-    rig.layers.reconcile_settings(
-        deployment_id=_DEPLOYMENT_ID, claims_enabled=True, facts_enabled=False
-    )
+    rig.layers.reconcile_settings(claims_enabled=True, facts_enabled=False)
     second = rig.ingest(
         source_ref="docs/policy.md",
         content=_document(edited=True),
@@ -1271,9 +1253,9 @@ def test_archiving_a_document_while_facts_are_off_closes_its_facts(
         )
         == gaps
     )
-    configuration = rig.layers.configuration(deployment_id=_DEPLOYMENT_ID)
+    configuration = rig.layers.configuration()
     assert configuration.claims_enabled and not configuration.facts_enabled
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).facts == "disabled"
+    assert rig.layers.states().facts == "disabled"
     assert rig.stage_rows(stages=_E3_STAGES) == e3_rows  # no fact work opened
     rig.configure(claims=True, facts=True)
     rig.drain()
@@ -1310,7 +1292,6 @@ def test_deleting_the_current_living_version_reopens_and_processes_its_predecess
         is True
     )
     report = _readiness(engine=rig.engine).inspect(
-        deployment_id=_DEPLOYMENT_ID,
         version_ids=(restored,),
         require=ReadinessRequirements(
             pipeline=True, p1=False, live_graph=False, p3=False
@@ -1323,7 +1304,7 @@ def test_deleting_the_current_living_version_reopens_and_processes_its_predecess
     chunk_rows = rig.scalar("SELECT count(*) FROM chunks")
     embedded_before = len(rig.provider.embedded_texts)
 
-    rig.deletion.delete_version(version_id=deleted)
+    rig.deletion.delete_version(version_id=deleted, deployment_id=_DEPLOYMENT_ID)
 
     # reopened (claims carries facts) and entered in the deletion's transaction
     with rig.engine.connect() as connection:
@@ -1366,7 +1347,6 @@ def test_deleting_the_current_living_version_reopens_and_processes_its_predecess
     ready, _ = _pipeline_ready(engine=rig.engine, version_id=restored)
     assert ready
     report = _readiness(engine=rig.engine).inspect(
-        deployment_id=_DEPLOYMENT_ID,
         version_ids=(restored,),
         require=ReadinessRequirements(
             pipeline=True, p1=False, live_graph=False, p3=False
@@ -1385,7 +1365,7 @@ def test_deleting_the_current_living_version_reopens_and_processes_its_predecess
         )
     new_embeddings = rig.provider.embedded_texts[embedded_before:]
     assert new_embeddings and set(new_embeddings) <= claim_texts
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "enabled"
+    assert rig.layers.states().claims == "enabled"
 
 
 @pytest.mark.parametrize("claims", [True, False], ids=["claims-on", "claims-off"])
@@ -1418,7 +1398,9 @@ def test_a_late_boundary_for_a_deleted_version_writes_no_gap(
         == "pending"
     )
     selection_before = rig.calls()["selection"]
-    rig.deletion.delete_version(version_id=late.version_id)
+    rig.deletion.delete_version(
+        version_id=late.version_id, deployment_id=_DEPLOYMENT_ID
+    )
     # with claims on the late version is entered as today, and its extraction
     # refuses to publish for a deleted version (D135) until it dead-letters
     rig.drain(tolerate_failures=claims)
@@ -1478,9 +1460,11 @@ def test_deleting_a_dead_lettered_head_advances_its_successor(rig: _LayerRig) ->
         )
     rig.drain()
     assert not _version_lanes(rig, version_id=second.version_id, stage="extract_claims")
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "backfilling"
+    assert rig.layers.states().claims == "backfilling"
 
-    rig.deletion.delete_version(version_id=first.version_id)
+    rig.deletion.delete_version(
+        version_id=first.version_id, deployment_id=_DEPLOYMENT_ID
+    )
     assert (
         rig.scalar(
             "SELECT entered_at IS NOT NULL FROM processing_layer_gaps"
@@ -1503,7 +1487,7 @@ def test_deleting_a_dead_lettered_head_advances_its_successor(rig: _LayerRig) ->
     )
     ready, _ = _pipeline_ready(engine=rig.engine, version_id=second.version_id)
     assert ready
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "enabled"
+    assert rig.layers.states().claims == "enabled"
 
 
 class _ApprovingReceipts(MeterReceiptPort):
@@ -1543,6 +1527,7 @@ class _Metered:
             engine=rig.engine,
             receipts=self.receipts,
             readiness=_readiness(engine=rig.engine),
+            deployment_id=_DEPLOYMENT_ID,
         )
         scope = ManagedMeterScope(
             org_id=UUID("a1430000-0000-0000-0000-000000000001"),
@@ -1567,19 +1552,19 @@ class _Metered:
                     routes={"text/markdown": MarkdownPassthroughConverter()}
                 ),
                 meter_scope=scope,
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         self._convert = Worker(
             ledger=WorkLedger(engine=rig.engine, settings=WorkLedgerSettings()),
             registry=registry,
+            deployment_id=_DEPLOYMENT_ID,
         )
 
     def approve(self) -> None:
         """Measure the waiting version in convert and let the meter approve it."""
         outcome = self._convert.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.CONVERT,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY
         ).outcome
         assert outcome is RunResultOutcome.ADMISSION_PARKED
         assert self.meter.drain_once().measurements_accepted == 1
@@ -1849,7 +1834,7 @@ def test_a_retained_claim_subset_runs_no_fact_work_before_its_facts_admission(
     )
     assert rig.stage_rows(stages=("label_relation",)) > 0
     assert rig.calls()["selection"] == selection_before  # nothing re-extracted
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).facts == "enabled"
+    assert rig.layers.states().facts == "enabled"
 
 
 def _v2_extraction_started(rig: _LayerRig, *, version_id: UUID) -> bool:
@@ -1915,7 +1900,7 @@ def _assert_drained_claims_tail(
             {"v": version_id},
         ).scalar_one()
     assert unembedded == 0
-    configuration = rig.layers.configuration(deployment_id=_DEPLOYMENT_ID)
+    configuration = rig.layers.configuration()
     assert not configuration.claims_enabled and not configuration.facts_enabled
 
 
@@ -1950,7 +1935,7 @@ def test_claims_switched_off_during_extraction_drain_through_the_claims_tail(
     assert isinstance(chunks, int)
     _assert_drained_claims_tail(rig, version=version, selection_calls=chunks)
     assert rig.stage_rows(stages=_E3_STAGES) == 0
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "disabled"
+    assert rig.layers.states().claims == "disabled"
 
 
 def test_a_tail_waiting_for_earlier_fact_work_drains_after_claims_are_switched_off(
@@ -2060,7 +2045,7 @@ def test_a_living_deletion_while_layers_are_off_reopens_the_restored_version_ato
 
     monkeypatch.setattr(rig.lifecycle, "stale_for_version_deletion", died)
     with pytest.raises(RuntimeError, match="died right after the repoint"):
-        rig.deletion.delete_version(version_id=deleted)
+        rig.deletion.delete_version(version_id=deleted, deployment_id=_DEPLOYMENT_ID)
     monkeypatch.undo()
 
     # the tombstone, the repoint and the gap wake-up committed together
@@ -2082,9 +2067,9 @@ def test_a_living_deletion_while_layers_are_off_reopens_the_restored_version_ato
         gap = rig.gap(version_id=restored, layer=layer)
         assert gap is not None, layer
         assert gap["discharged_at"] is None and gap["entered_at"] is None, layer
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "disabled"
+    assert rig.layers.states().claims == "disabled"
     # the operator re-runs the interrupted deletion; it finishes the cascade
-    rig.deletion.delete_version(version_id=deleted)
+    rig.deletion.delete_version(version_id=deleted, deployment_id=_DEPLOYMENT_ID)
     rig.drain(tolerate_failures=True)
     assert rig.stage_rows(stages=("extract_claims",)) == rig.scalar(
         "SELECT count(*) FROM chunks c WHERE c.version_id = :v",
@@ -2092,14 +2077,13 @@ def test_a_living_deletion_while_layers_are_off_reopens_the_restored_version_ato
     ), "nothing entered while the layers are off"
 
     rig.configure(claims=True, facts=True)  # setup: write, then seed
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "backfilling"
+    assert rig.layers.states().claims == "backfilling"
     rig.drain()
 
     assert rig.minted(version_id=restored) >= 1
     assert rig.gap(version_id=restored, layer="claims") is None
     assert rig.gap(version_id=restored, layer="facts") is None
     report = _readiness(engine=rig.engine).inspect(
-        deployment_id=_DEPLOYMENT_ID,
         version_ids=(restored,),
         require=ReadinessRequirements(
             pipeline=True, p1=False, live_graph=False, p3=False
@@ -2113,7 +2097,7 @@ def test_a_living_deletion_while_layers_are_off_reopens_the_restored_version_ato
     )
     assert rig.scalar("SELECT count(*) FROM chunks") == chunk_rows
     assert rig.calls()["chunk_embed"] == chunk_embeds
-    states = rig.layers.states(deployment_id=_DEPLOYMENT_ID)
+    states = rig.layers.states()
     assert (states.claims, states.facts) == ("enabled", "enabled")
 
 
@@ -2147,7 +2131,7 @@ def test_deleting_a_lineage_removes_its_gaps_in_the_tombstone_commit(
     assert rig.scalar("SELECT deleted_at IS NOT NULL FROM documents") is True
     assert rig.scalar("SELECT count(*) FROM processing_layer_gaps") == 0
     rig.configure(claims=True, facts=False)
-    assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "enabled"
+    assert rig.layers.states().claims == "enabled"
     rig.drain()
     assert rig.stage_rows(stages=("extract_claims",)) == 0
 
@@ -2350,8 +2334,7 @@ def _chunk_rows(rig: _LayerRig, *, version_id: UUID) -> list[dict[str, Any]]:
                     " c.text_origin_at AS text_origin, s.embedding_text_hash"
                     " AS embedding_input, s.search_text"
                     " FROM chunks c JOIN chunk_search s"
-                    "   ON s.deployment_id = c.deployment_id"
-                    "  AND s.chunk_id = c.chunk_id"
+                    "   ON s.chunk_id = c.chunk_id"
                     " WHERE c.version_id = :v ORDER BY c.ordinal"
                 ),
                 {"v": version_id},
@@ -2429,7 +2412,7 @@ def _rule4_trace(
                 split.append(len(rig.extraction_calls))
 
         rig.configure(claims=True, facts=False)
-        assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "backfilling"
+        assert rig.layers.states().claims == "backfilling"
         rig.drain(observe=observe)
         v1_calls = split[0]
         trace["backfill"] = {
@@ -2440,7 +2423,7 @@ def _rule4_trace(
             )
             == chunk_ids,
         }
-        assert rig.layers.states(deployment_id=_DEPLOYMENT_ID).claims == "enabled"
+        assert rig.layers.states().claims == "enabled"
     v1 = _chunk_rows(rig, version_id=first.version_id)
     v2 = _chunk_rows(rig, version_id=second.version_id)
     calls_v1 = rig.extraction_calls[:v1_calls]
@@ -2648,7 +2631,9 @@ def test_a_gap_reopened_between_readiness_and_the_gap_read_is_never_certified(
     def inspect_then_restore(**kwargs: object) -> object:
         report = inspect(**kwargs)  # type: ignore[arg-type]
         monkeypatch.setattr(metered.meter._readiness, "inspect", inspect)  # noqa: SLF001
-        rig.deletion.delete_version(version_id=second.version_id)
+        rig.deletion.delete_version(
+            version_id=second.version_id, deployment_id=_DEPLOYMENT_ID
+        )
         # v1 reaches its claims frontier; its claims reconcile stays pending
         rig.drain(
             stages=tuple(
@@ -2718,12 +2703,10 @@ def test_setup_does_not_sweep_the_gaps_of_disabled_layers(
         return real_advance(**kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(layers_module, "advance_on", counting_advance)
-    assert rig.layers.seed(deployment_id=_DEPLOYMENT_ID, batch_size=2) == 0
+    assert rig.layers.seed(batch_size=2) == 0
     assert advanced == []
-    rig.layers.reconcile_settings(
-        deployment_id=_DEPLOYMENT_ID, claims_enabled=True, facts_enabled=False
-    )
-    assert rig.layers.seed(deployment_id=_DEPLOYMENT_ID, batch_size=2) == 3
+    rig.layers.reconcile_settings(claims_enabled=True, facts_enabled=False)
+    assert rig.layers.seed(batch_size=2) == 3
     assert advanced == [ProcessingLayer.CLAIMS] * 3
 
 
@@ -2737,9 +2720,7 @@ _FILLER_SENTENCE = "The office plants are thriving this month."
 
 def _open_cycle(rig: _LayerRig) -> UUID:
     """One connector poll pass."""
-    return rig.sync.open_cycle(
-        deployment_id=_DEPLOYMENT_ID, source_kind="watched_directory"
-    )
+    return rig.sync.open_cycle(source_kind="watched_directory")
 
 
 def _cycle(rig: _LayerRig, *, cycle_id: UUID) -> dict[str, Any]:
@@ -2833,7 +2814,7 @@ class _FinalizerLoop:
 
     def __call__(self) -> None:
         """One finalizer pass."""
-        won = self._rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID)
+        won = self._rig.finalizer.finalize_ready()
         if self._cycle_id in won:
             self.finalized_when_done.append(self._done())
 
@@ -2857,7 +2838,7 @@ def test_a_removal_in_a_sources_only_cycle_closes_after_the_claims_backfill(
     )
     rig.sync.complete_cycle(cycle_id=c0, observed=1, failed=0)
     rig.drain()
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == (c0,)
+    assert rig.finalizer.finalize_ready() == (c0,)
     fact = _fact(rig)
     assert fact["evidence_count"] == 1 and not _closed(fact)
 
@@ -2875,7 +2856,7 @@ def test_a_removal_in_a_sources_only_cycle_closes_after_the_claims_backfill(
     gap = rig.gap(version_id=replacement.version_id, layer="claims")
     assert gap is not None and gap["entered_at"] is None
     # disabled layers never hold a cycle: the sources-only cycle finalizes
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == (c1,)
+    assert rig.finalizer.finalize_ready() == (c1,)
     assert _cycle(rig, cycle_id=c1)["layers_reopened_at"] is None
     fact = _fact(rig)
     assert fact["evidence_count"] == 1 and not _closed(fact)  # nothing retired
@@ -2885,7 +2866,7 @@ def test_a_removal_in_a_sources_only_cycle_closes_after_the_claims_backfill(
     reopened = _cycle(rig, cycle_id=c1)
     assert reopened["finalized_at"] is None
     assert reopened["layers_reopened_at"] is not None
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == ()
+    assert rig.finalizer.finalize_ready() == ()
 
     def claims_done() -> bool:
         return _reconciled(
@@ -2962,7 +2943,7 @@ def test_a_deferred_claims_boundary_holds_its_cycle(rig: _LayerRig) -> None:
         )
         == 0
     )
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == ()
+    assert rig.finalizer.finalize_ready() == ()
 
     def claims_done() -> bool:
         return _reconciled(
@@ -3023,7 +3004,7 @@ def _cross_lineage_move(
         )
     rig.sync.complete_cycle(cycle_id=c0, observed=2, failed=0)
     rig.drain()
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == (c0,)
+    assert rig.finalizer.finalize_ready() == (c0,)
     fact = _fact(rig)
     assert fact["evidence_count"] == 1 and not _closed(fact)
 
@@ -3102,7 +3083,7 @@ def test_a_cross_lineage_move_after_a_sources_only_cycle_is_a_support_swap(
     Claim reuse is lineage-scoped (D56), so B's support is its own claim,
     normalized by the facts layer: both layers are switched on together."""
     c1, left, arrived = _cross_lineage_move(rig)
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == (c1,)
+    assert rig.finalizer.finalize_ready() == (c1,)
     source_work = _source_work(rig)
 
     rig.configure(claims=True, facts=True)
@@ -3136,7 +3117,7 @@ def test_a_disabled_facts_layer_never_holds_a_cycle(rig: _LayerRig) -> None:
         assert _reconciled(
             rig, version_id=version.version_id, component=RECONCILE_CLAIMS_VERSION
         )
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == (cycle,)
+    assert rig.finalizer.finalize_ready() == (cycle,)
     assert _cycle(rig, cycle_id=cycle)["layers_reopened_at"] is None
 
 
@@ -3170,10 +3151,8 @@ def _layer_settings(rig: _LayerRig) -> tuple[bool, bool] | None:
     with rig.engine.connect() as connection:
         row = connection.execute(
             text(
-                "SELECT claims_enabled, facts_enabled"
-                " FROM deployment_processing_layers WHERE deployment_id = :d"
-            ),
-            {"d": _DEPLOYMENT_ID},
+                "SELECT claims_enabled, facts_enabled FROM deployment_processing_layers"
+            )
         ).one_or_none()
     return None if row is None else (bool(row[0]), bool(row[1]))
 
@@ -3208,8 +3187,8 @@ def test_a_candidate_selected_before_setup_is_rechecked_before_closing(
     select = rig.lifecycle.cycles_ready_to_finalize
     paused: list[tuple[tuple[UUID, int], ...]] = []
 
-    def select_then_switch_on(*, deployment_id: UUID) -> tuple[tuple[UUID, int], ...]:
-        candidates = select(deployment_id=deployment_id)
+    def select_then_switch_on() -> tuple[tuple[UUID, int], ...]:
+        candidates = select()
         assert [cycle for cycle, _ in candidates] == [c1]  # ready under layers off
         paused.append(candidates)
         rig.configure(claims=True, facts=True)  # what setup does
@@ -3223,13 +3202,13 @@ def test_a_candidate_selected_before_setup_is_rechecked_before_closing(
         fact = _fact(rig)
         assert fact["evidence_count"] == 0 and not _closed(fact)
         assert rig.minted(version_id=arrived.version_id) == 0  # B still pending
-        assert select(deployment_id=deployment_id) == ()
+        assert select() == ()
         return candidates
 
     monkeypatch.setattr(
         rig.lifecycle, "cycles_ready_to_finalize", select_then_switch_on
     )
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == ()
+    assert rig.finalizer.finalize_ready() == ()
     monkeypatch.undo()
     assert len(paused) == 1
     cycle = _cycle(rig, cycle_id=c1)
@@ -3262,12 +3241,10 @@ def test_setup_waits_for_a_claimed_finalization_to_commit(
         try:
             if not go.wait(timeout=_RACE_TIMEOUT_S):
                 raise AssertionError("the finalizer never reached its claim")
-            rig.layers.reconcile_settings(
-                deployment_id=_DEPLOYMENT_ID, claims_enabled=True, facts_enabled=True
-            )
+            rig.layers.reconcile_settings(claims_enabled=True, facts_enabled=True)
             # the configuration committed after the finalization did
             seen_by_setup.append(_cycle(rig, cycle_id=c1)["finalized_at"])
-            rig.layers.seed(deployment_id=_DEPLOYMENT_ID, batch_size=10)
+            rig.layers.seed(batch_size=10)
         except BaseException as error:  # reported by the main thread
             setup_errors.append(error)
 
@@ -3275,10 +3252,8 @@ def test_setup_waits_for_a_claimed_finalization_to_commit(
     claim = LifecycleCatalog.claim_ready_finalization
     claimed: list[UUID] = []
 
-    def claim_then_start_setup(
-        self: LifecycleCatalog, *, deployment_id: UUID, cycle_id: UUID
-    ) -> bool:
-        won = claim(self, deployment_id=deployment_id, cycle_id=cycle_id)
+    def claim_then_start_setup(self: LifecycleCatalog, *, cycle_id: UUID) -> bool:
+        won = claim(self, cycle_id=cycle_id)
         assert won and cycle_id == c1
         claimed.append(cycle_id)
         go.set()  # setup starts while the claim's transaction is still open
@@ -3295,10 +3270,8 @@ def test_setup_waits_for_a_claimed_finalization_to_commit(
     close_cycle = rig.finalizer._close_cycle  # pyright: ignore[reportPrivateUsage]
     during_closure: list[tuple[bool, tuple[bool, bool] | None]] = []
 
-    def close_while_setup_waits(
-        *, catalog: LifecycleCatalog, deployment_id: UUID, cycle_id: UUID
-    ) -> None:
-        close_cycle(catalog=catalog, deployment_id=deployment_id, cycle_id=cycle_id)
+    def close_while_setup_waits(*, catalog: LifecycleCatalog, cycle_id: UUID) -> None:
+        close_cycle(catalog=catalog, cycle_id=cycle_id)
         during_closure.append((_waiting_on_an_advisory_lock(rig), _layer_settings(rig)))
 
     monkeypatch.setattr(
@@ -3307,7 +3280,7 @@ def test_setup_waits_for_a_claimed_finalization_to_commit(
     monkeypatch.setattr(rig.finalizer, "_close_cycle", close_while_setup_waits)
     setup_thread.start()
     try:
-        assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == (c1,)
+        assert rig.finalizer.finalize_ready() == (c1,)
     finally:
         go.set()
         setup_thread.join(timeout=_RACE_TIMEOUT_S)
@@ -3348,7 +3321,7 @@ def test_an_unconfigured_deployment_finalizes_with_unchanged_results(
     )
     rig.sync.complete_cycle(cycle_id=c0, observed=1, failed=0)
     rig.drain()
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == (c0,)
+    assert rig.finalizer.finalize_ready() == (c0,)
     assert _fact(rig)["evidence_count"] == 1
 
     c1 = _open_cycle(rig)
@@ -3361,8 +3334,8 @@ def test_an_unconfigured_deployment_finalizes_with_unchanged_results(
     )
     rig.sync.complete_cycle(cycle_id=c1, observed=1, failed=0)
     rig.drain()
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == (c1,)
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == ()
+    assert rig.finalizer.finalize_ready() == (c1,)
+    assert rig.finalizer.finalize_ready() == ()
     assert _cycle(rig, cycle_id=c1)["finalized_at"] is not None
     fact = _fact(rig)
     assert fact["evidence_count"] == 0 and fact["invalidated_at"] is not None

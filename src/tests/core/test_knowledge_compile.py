@@ -17,8 +17,6 @@ from rememberstack.model import KnowledgeEvidenceRole
 from rememberstack.model import KnowledgeEvidenceTarget
 from rememberstack.model import KnowledgePageCompileOutput
 
-_DEPLOYMENT_ID = UUID("62000000-0000-0000-0000-000000000001")
-
 
 def _artifact(
     *,
@@ -31,7 +29,6 @@ def _artifact(
     """Build one compact scheduler node."""
     return KnowledgeCompileArtifact(
         artifact_id=uuid4(),
-        deployment_id=_DEPLOYMENT_ID,
         scope_id=scope_id,
         parent_artifact_id=parent_artifact_id,
         git_path=git_path,
@@ -50,7 +47,6 @@ def _output(
     return KnowledgePageCompileOutput(
         compilation=KnowledgeCompilationWrite(
             compilation_id=uuid4(),
-            deployment_id=artifact.deployment_id,
             artifact_id=artifact.artifact_id,
             inputs_hash="0" * 64,
             candidate_count=len(citations),

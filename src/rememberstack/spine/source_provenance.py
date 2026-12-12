@@ -42,11 +42,7 @@ class ClaimSource:
 
 
 def load_claim_sources(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    claim_ids: list[UUID],
-    for_identity: bool = False,
+    *, connection: Connection, claim_ids: list[UUID], for_identity: bool = False
 ) -> dict[UUID, ClaimSource]:
     """Resolve claim sources in one read, preserving lineage-only fact evidence."""
     if not claim_ids:
@@ -56,7 +52,6 @@ def load_claim_sources(
         for row in connection.execute(
             _CLAIM_SOURCES,
             {
-                "deployment_id": deployment_id,
                 "claim_ids": claim_ids,
                 "unarchived_only": for_identity,
                 "include_claim_text": for_identity,
@@ -68,7 +63,6 @@ def load_claim_sources(
 def recognition_sources(
     *,
     connection: Connection,
-    deployment_id: UUID,
     mention_claim_id: UUID,
     salient: Mapping[UUID, tuple[SalientFact, ...]],
 ) -> tuple[Provenance | None, dict[UUID, tuple[Provenance, ...]]]:
@@ -83,7 +77,6 @@ def recognition_sources(
     for row in connection.execute(
         _RECOGNITION_SOURCES,
         {
-            "deployment_id": deployment_id,
             "mention_claim_id": mention_claim_id,
             "entity_ids": [entity_id for entity_id, _, _, _ in facts],
             "ranks": [rank for _, rank, _, _ in facts],
@@ -174,37 +167,31 @@ ELIGIBLE_FACT_SUPPORT_SQL = """
         FROM relation_evidence evidence
         WHERE fact.kind = 'relation'
           AND evidence.relation_id = fact.fact_id
-          AND evidence.deployment_id = :deployment_id
           AND evidence.stance = 'supports'
         UNION ALL
         SELECT evidence.claim_id, evidence.doc_id
         FROM observation_evidence evidence
         WHERE fact.kind = 'observation'
           AND evidence.observation_id = fact.fact_id
-          AND evidence.deployment_id = :deployment_id
           AND evidence.stance = 'supports'
       ) AS support
       JOIN claims claim
-        ON claim.deployment_id = :deployment_id
-       AND claim.claim_id = support.claim_id
+        ON claim.claim_id = support.claim_id
        AND claim.doc_id = support.doc_id
        AND claim.is_current_testimony
       JOIN documents document
-        ON document.deployment_id = :deployment_id
-       AND document.doc_id = claim.doc_id
+        ON document.doc_id = claim.doc_id
        AND document.archived_at IS NULL
        AND document.deleted_at IS NULL
       WHERE EXISTS (
               SELECT 1 FROM memory_v1.claims_live live
-              WHERE live.deployment_id = claim.deployment_id
-                AND live.claim_id = claim.claim_id
+              WHERE live.claim_id = claim.claim_id
                 AND live.doc_id = claim.doc_id
               OFFSET 0
             )
          OR EXISTS (
               SELECT 1 FROM v_memory_claim_carried_periodised carried
-              WHERE carried.deployment_id = claim.deployment_id
-                AND carried.claim_id = claim.claim_id
+              WHERE carried.claim_id = claim.claim_id
                 AND carried.doc_id = claim.doc_id
               OFFSET 0
             )
@@ -216,46 +203,37 @@ _CARRIERS = """
              CASE WHEN :include_claim_text THEN claim.claim_text END AS claim_text,
              coalesce(origin.version_id, carried.version_id) AS version_id
       FROM (SELECT DISTINCT claim_id FROM requested) input
-      JOIN claims claim ON claim.deployment_id = :deployment_id
-                       AND claim.claim_id = input.claim_id
+      JOIN claims claim ON claim.claim_id = input.claim_id
                        AND (NOT :include_claim_text OR claim.is_current_testimony)
-      JOIN documents document ON document.deployment_id = claim.deployment_id
-                             AND document.doc_id = claim.doc_id
+      JOIN documents document ON document.doc_id = claim.doc_id
                              AND document.deleted_at IS NULL
                              AND (NOT :unarchived_only OR document.archived_at IS NULL)
       LEFT JOIN LATERAL (
         SELECT version.version_id
         FROM chunks chunk
         JOIN document_versions version
-          ON version.deployment_id = chunk.deployment_id
-         AND version.version_id = chunk.version_id
+          ON version.version_id = chunk.version_id
          AND version.doc_id = claim.doc_id
          AND version.current_representation_id = chunk.representation_id
          AND version.deleted_at IS NULL
         JOIN document_representations reading
-          ON reading.deployment_id = chunk.deployment_id
-         AND reading.representation_id = chunk.representation_id
+          ON reading.representation_id = chunk.representation_id
          AND reading.status = 'ready'
-        WHERE chunk.deployment_id = claim.deployment_id
-          AND chunk.chunk_id = claim.chunk_id
+        WHERE chunk.chunk_id = claim.chunk_id
       ) origin ON true
       LEFT JOIN LATERAL (
         SELECT version.version_id
         FROM chunk_claims occurrence
-        JOIN chunks chunk ON chunk.deployment_id = occurrence.deployment_id
-                         AND chunk.chunk_id = occurrence.chunk_id
+        JOIN chunks chunk ON chunk.chunk_id = occurrence.chunk_id
         JOIN document_versions version
-          ON version.deployment_id = chunk.deployment_id
-         AND version.version_id = chunk.version_id
+          ON version.version_id = chunk.version_id
          AND version.doc_id = claim.doc_id
          AND version.current_representation_id = chunk.representation_id
          AND version.deleted_at IS NULL
         JOIN document_representations reading
-          ON reading.deployment_id = chunk.deployment_id
-         AND reading.representation_id = chunk.representation_id
+          ON reading.representation_id = chunk.representation_id
          AND reading.status = 'ready'
         WHERE origin.version_id IS NULL
-          AND occurrence.deployment_id = claim.deployment_id
           AND occurrence.claim_id = claim.claim_id
         ORDER BY version.version_no DESC, version.version_id DESC
         LIMIT 1
@@ -270,15 +248,13 @@ _METADATA = rf"""
              ARRAY(
                SELECT tag.name
                FROM document_tags assignment
-               JOIN tags tag USING (deployment_id, tag_id)
-               WHERE assignment.deployment_id = :deployment_id
-                 AND assignment.doc_id = document.doc_id
+               JOIN tags tag USING (tag_id)
+               WHERE assignment.doc_id = document.doc_id
                ORDER BY lower(tag.name), tag.name
                LIMIT {TAG_LIMIT}
              ) AS tags
       FROM (SELECT DISTINCT doc_id FROM carriers) source
-      JOIN documents document ON document.deployment_id = :deployment_id
-                             AND document.doc_id = source.doc_id
+      JOIN documents document ON document.doc_id = source.doc_id
     ), versions AS MATERIALIZED (
       SELECT source.version_id, metadata.title AS version_title,
              metadata.source_path, metadata.file_name,
@@ -299,8 +275,7 @@ _METADATA = rf"""
                          U&'[\0001-\001F\007F-\009F]+', ' ', 'g'),
                          '^[[:space:]]+|[[:space:]]+$', '', 'g') AS address
                    FROM document_people
-                   WHERE deployment_id = :deployment_id
-                     AND version_id = source.version_id AND role = 'author'
+                   WHERE version_id = source.version_id AND role = 'author'
                  ) cleaned
                ) formatted
                WHERE author <> ''
@@ -309,8 +284,7 @@ _METADATA = rf"""
                LIMIT {AUTHOR_LIMIT}
              ) AS authors
       FROM (SELECT DISTINCT version_id FROM carriers WHERE version_id IS NOT NULL) source
-      LEFT JOIN document_metadata metadata ON metadata.deployment_id = :deployment_id
-                                          AND metadata.version_id = source.version_id
+      LEFT JOIN document_metadata metadata ON metadata.version_id = source.version_id
     )
     SELECT requested.*, carriers.doc_id, carriers.version_id, carriers.asserted_at,
            carriers.claim_text, lineages.source_kind, lineages.lineage_title,

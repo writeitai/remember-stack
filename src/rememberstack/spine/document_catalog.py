@@ -98,14 +98,14 @@ _REGISTRATION_REFUSALS = (
 class DocumentCatalog:
     """E0 row writes and stage loads over an explicitly composed engine."""
 
-    def processing_profile_id(self, *, deployment_id: UUID, cost_class: str) -> str:
+    def processing_profile_id(self, *, cost_class: str) -> str:
         """The managed-meter processing profile of the layers enabled now (D143)."""
         from rememberstack.spine.processing_layers import layer_configuration_on
 
         with self._engine.connect() as connection:
-            return layer_configuration_on(
-                connection=connection, deployment_id=deployment_id
-            ).processing_profile_id(cost_class=cost_class)
+            return layer_configuration_on(connection=connection).processing_profile_id(
+                cost_class=cost_class
+            )
 
     def __init__(self, *, engine: Engine) -> None:
         """Bind the catalog to the spine database."""
@@ -161,7 +161,11 @@ class DocumentCatalog:
         convert_component_version: str,
         lane: str,
     ) -> None:
-        """Record the version's one managed-meter measurement (idempotent)."""
+        """Record the version's one managed-meter measurement (idempotent).
+
+        ``deployment_id`` only derives the measurement's opaque lineage and
+        source-version identities; the row does not store it.
+        """
         with self._engine.begin() as connection:
             record_managed_measurement_on(
                 connection=connection,
@@ -176,6 +180,7 @@ class DocumentCatalog:
     def record_upload(
         self,
         *,
+        deployment_id: UUID,
         record: UploadRecord,
         convert_component_version: str,
         lane: ProcessingLane = ProcessingLane.STEADY,
@@ -220,6 +225,11 @@ class DocumentCatalog:
         MIME, and their parked conversions are released (D117) — otherwise a
         file first sent as ``application/octet-stream`` could never be fixed
         by re-sending it with its real type.
+
+        ``deployment_id`` is this deployment's own identity (from its
+        settings), never a row value: it derives the forget source-identity
+        hash and the discard item target, names the D140 belief guard a
+        declared period is stamped under, and is reported on the receipt.
         """
         refusal: Exception | None = None
         ingested: IngestedVersion | None = None
@@ -228,6 +238,7 @@ class DocumentCatalog:
             try:
                 ingested = self._record_upload_on(
                     connection=connection,
+                    deployment_id=deployment_id,
                     record=record,
                     convert_component_version=convert_component_version,
                     lane=lane,
@@ -242,7 +253,7 @@ class DocumentCatalog:
                     # (unless a content keeps the key), committed below.
                     record_discard_on(
                         connection=connection,
-                        deployment_id=record.deployment_id,
+                        deployment_id=deployment_id,
                         key=record.raw_uri,
                         content_hash=record.content_hash,
                     )
@@ -258,6 +269,7 @@ class DocumentCatalog:
         self,
         *,
         connection: Connection,
+        deployment_id: UUID,
         record: UploadRecord,
         convert_component_version: str,
         lane: ProcessingLane,
@@ -266,13 +278,15 @@ class DocumentCatalog:
         original_written: bool,
     ) -> IngestedVersion:
         """One registration inside the caller's transaction (see :meth:`record_upload`)."""
-        lineage = _lineage_locked(connection=connection, record=record)
+        lineage = _lineage_locked(
+            connection=connection, deployment_id=deployment_id, record=record
+        )
         # D159 §3.6: the re-ingest guard again, under the lineage row lock,
         # so a forget that committed while the bytes were written wins. A
         # deliberate re-add releases what it matched in this transaction.
         released = guard_forgotten_on(
             connection=connection,
-            deployment_id=record.deployment_id,
+            deployment_id=deployment_id,
             source_kind=record.source_kind,
             source_ref=record.source_ref,
             content_hash=record.content_hash,
@@ -280,7 +294,7 @@ class DocumentCatalog:
         )
         release_forgotten_on(
             connection=connection,
-            deployment_id=record.deployment_id,
+            deployment_id=deployment_id,
             forget_ids=released,
             source_kind=record.source_kind,
             source_ref=record.source_ref,
@@ -292,21 +306,14 @@ class DocumentCatalog:
         # nothing written the key is never kept (see below), so no check.
         discarded = False
         if original_written:
-            lock_raw_key_on(
-                connection=connection,
-                deployment_id=record.deployment_id,
-                key=record.raw_uri,
-            )
+            lock_raw_key_on(connection=connection, key=record.raw_uri)
             discarded = key_discarded_on(
-                connection=connection,
-                deployment_id=record.deployment_id,
-                key=record.raw_uri,
+                connection=connection, deployment_id=deployment_id, key=record.raw_uri
             )
         took_key = (
             connection.execute(
                 _INSERT_CONTENT_OBJECT,
                 {
-                    "deployment_id": record.deployment_id,
                     "content_hash": record.content_hash,
                     "mime": record.mime,
                     "byte_size": record.byte_size,
@@ -324,7 +331,7 @@ class DocumentCatalog:
             # discard item in this transaction (none if this key is kept).
             record_discard_on(
                 connection=connection,
-                deployment_id=record.deployment_id,
+                deployment_id=deployment_id,
                 key=record.raw_uri,
                 content_hash=record.content_hash,
             )
@@ -334,7 +341,6 @@ class DocumentCatalog:
             and connection.execute(
                 _ADOPT_ROUTABLE_MIME,
                 {
-                    "deployment_id": record.deployment_id,
                     "content_hash": record.content_hash,
                     "mime": record.mime,
                     "routable_mimes": list(routable_mimes),
@@ -344,27 +350,18 @@ class DocumentCatalog:
         ):
             refresh_family_on(
                 connection=connection,
-                deployment_id=record.deployment_id,
                 content_hash=record.content_hash,
                 mime=record.mime,
             )
             # The wake is a NOTIFY, delivered only when this commits.
             connection.execute(
-                _RELEASE_PARKED_CONVERSIONS,
-                {
-                    "deployment_id": record.deployment_id,
-                    "content_hash": record.content_hash,
-                },
+                _RELEASE_PARKED_CONVERSIONS, {"content_hash": record.content_hash}
             )
         # Otherwise content identity is first-write-wins. A later
         # declaration must not schedule against a different MIME than
         # convert_source uses.
         effective_mime = connection.execute(
-            _SELECT_CONTENT_MIME,
-            {
-                "deployment_id": record.deployment_id,
-                "content_hash": record.content_hash,
-            },
+            _SELECT_CONTENT_MIME, {"content_hash": record.content_hash}
         ).scalar_one()
         convert_defer_reason = (
             DeferReason.NO_ROUTE
@@ -372,10 +369,7 @@ class DocumentCatalog:
             else None
         )
         latest = (
-            connection.execute(
-                _SELECT_LATEST_VERSION,
-                {"deployment_id": record.deployment_id, "doc_id": doc_id},
-            )
+            connection.execute(_SELECT_LATEST_VERSION, {"doc_id": doc_id})
             .mappings()
             .one_or_none()
         )
@@ -388,7 +382,6 @@ class DocumentCatalog:
             # existing one is only an idempotent retry of the latest
             created = resolve_version_key_on(
                 connection=connection,
-                deployment_id=record.deployment_id,
                 doc_id=doc_id,
                 version_key=record.version_key,
                 content_hash=record.content_hash,
@@ -410,9 +403,7 @@ class DocumentCatalog:
             # D167 §3.1.2: the archive cleared the bindings; the retained
             # versions' testimony restores them, conflicts included, before
             # any new mention could anchor and replay past them.
-            rebuild_document_bindings_on(
-                connection=connection, deployment_id=record.deployment_id, doc_id=doc_id
-            )
+            rebuild_document_bindings_on(connection=connection, doc_id=doc_id)
         principal_id: UUID | None = None
         if created and record.ingested_by is not None:
             # Attribution is creation-scoped: only a NEW version records a
@@ -423,7 +414,6 @@ class DocumentCatalog:
                 _UPSERT_PRINCIPAL,
                 {
                     "principal_id": uuid4(),
-                    "deployment_id": record.deployment_id,
                     "kind": record.ingested_by.kind.value,
                     "external_ref": record.ingested_by.external_ref,
                 },
@@ -433,7 +423,6 @@ class DocumentCatalog:
                 _INSERT_VERSION,
                 {
                     "version_id": version_id,
-                    "deployment_id": record.deployment_id,
                     "doc_id": doc_id,
                     "content_hash": record.content_hash,
                     "source_modified_at": record.source_modified_at,
@@ -470,7 +459,6 @@ class DocumentCatalog:
             # the document must be findable by.
             observe_names_on(
                 connection=connection,
-                deployment_id=record.deployment_id,
                 version_id=version_id,
                 file_name=record.file_name,
                 title=record.declared_title,
@@ -482,7 +470,7 @@ class DocumentCatalog:
             # nothing derived text depends on
             declared = declare_at_ingest_on(
                 connection=connection,
-                deployment_id=record.deployment_id,
+                deployment_id=deployment_id,
                 doc_id=doc_id,
                 version_id=version_id,
                 versioning_mode=lineage["versioning_mode"],
@@ -497,7 +485,6 @@ class DocumentCatalog:
                 # claims' occurrences do not exist yet.
                 request_window_review_on(
                     connection=connection,
-                    deployment_id=record.deployment_id,
                     doc_id=doc_id,
                     reason="ingest_period_declared",
                 )
@@ -506,20 +493,14 @@ class DocumentCatalog:
             # a version is created; they enter no processing input.
             add_document_tags_on(
                 connection=connection,
-                deployment_id=record.deployment_id,
                 doc_id=doc_id,
                 tag_ids=tuple(
-                    resolve_tags_on(
-                        connection=connection,
-                        deployment_id=record.deployment_id,
-                        tags=record.tags,
-                    ).values()
+                    resolve_tags_on(connection=connection, tags=record.tags).values()
                 ),
             )
         convert = enqueue_on(
             connection=connection,
             work=EnqueueWork(
-                deployment_id=record.deployment_id,
                 # the idempotency key names the VERSION (D12/D55): a
                 # lineage's second version must never collide with the
                 # first version's completed work row
@@ -539,7 +520,7 @@ class DocumentCatalog:
             _CONVERT_PARKED_NO_ROUTE, {"processing_id": convert.processing_id}
         ).scalar_one()
         return IngestedVersion(
-            deployment_id=record.deployment_id,
+            deployment_id=deployment_id,
             doc_id=doc_id,
             version_id=version_id,
             content_hash=record.content_hash,
@@ -571,7 +552,6 @@ class DocumentCatalog:
                 connection.execute(
                     _SELECT_DOCUMENT,
                     {
-                        "deployment_id": record.deployment_id,
                         "source_kind": record.source_kind,
                         "source_ref": record.source_ref,
                     },
@@ -595,11 +575,7 @@ class DocumentCatalog:
                 return
             latest = (
                 connection.execute(
-                    _SELECT_LATEST_VERSION,
-                    {
-                        "deployment_id": record.deployment_id,
-                        "doc_id": lineage["doc_id"],
-                    },
+                    _SELECT_LATEST_VERSION, {"doc_id": lineage["doc_id"]}
                 )
                 .mappings()
                 .one_or_none()
@@ -607,7 +583,6 @@ class DocumentCatalog:
             if record.version_key is not None:
                 created = resolve_version_key_on(
                     connection=connection,
-                    deployment_id=record.deployment_id,
                     doc_id=lineage["doc_id"],
                     version_key=record.version_key,
                     content_hash=record.content_hash,
@@ -622,7 +597,6 @@ class DocumentCatalog:
             if record.effective_from is not None:
                 holder = period_holder_on(
                     connection=connection,
-                    deployment_id=record.deployment_id,
                     doc_id=lineage["doc_id"],
                     effective_from=record.effective_from,
                 )
@@ -634,9 +608,7 @@ class DocumentCatalog:
                         effective_from=record.effective_from, version_id=holder
                     )
 
-    def check_tags(
-        self, *, deployment_id: UUID, doc_id: UUID, tags: Sequence[str]
-    ) -> None:
+    def check_tags(self, *, doc_id: UUID, tags: Sequence[str]) -> None:
         """Refuse an ingest's tags before it stores anything (D156).
 
         Raises ``UnknownTagError`` naming every unregistered tag, and
@@ -647,18 +619,13 @@ class DocumentCatalog:
         with self._engine.connect() as connection:
             check_document_tags_on(
                 connection=connection,
-                deployment_id=deployment_id,
                 doc_id=doc_id,
                 tag_ids=tuple(
-                    resolve_tags_on(
-                        connection=connection, deployment_id=deployment_id, tags=tags
-                    ).values()
+                    resolve_tags_on(connection=connection, tags=tags).values()
                 ),
             )
 
-    def version_principal(
-        self, *, deployment_id: UUID, version_id: UUID
-    ) -> IngestPrincipal | None:
+    def version_principal(self, *, version_id: UUID) -> IngestPrincipal | None:
         """Return who created this version, or None when unattributed.
 
         Unattributed is the honest answer for versions ingested without a
@@ -669,8 +636,7 @@ class DocumentCatalog:
         with self._engine.connect() as connection:
             row = (
                 connection.execute(
-                    _SELECT_VERSION_PRINCIPAL,
-                    {"deployment_id": deployment_id, "version_id": version_id},
+                    _SELECT_VERSION_PRINCIPAL, {"version_id": version_id}
                 )
                 .mappings()
                 .one_or_none()
@@ -681,26 +647,28 @@ class DocumentCatalog:
             kind=IngestPrincipalKind(row["kind"]), external_ref=row["external_ref"]
         )
 
-    def raw_object_key(self, *, deployment_id: UUID, content_hash: str) -> str | None:
+    def raw_object_key(self, *, content_hash: str) -> str | None:
         """The raw object one content keeps, or None when none is kept.
 
-        Each content is stored once per deployment; this is the key a forget
-        purges for it. A content a forget retired keeps none.
+        Each content is stored once; this is the key a forget purges for it.
+        A content a forget retired keeps none.
         """
         with self._engine.connect() as connection:
             return connection.execute(
                 text(
                     "SELECT raw_uri FROM content_objects"
-                    " WHERE deployment_id = :deployment_id"
-                    " AND content_hash = :content_hash AND purged_at IS NULL"
+                    " WHERE content_hash = :content_hash AND purged_at IS NULL"
                 ),
-                {"deployment_id": deployment_id, "content_hash": content_hash},
+                {"content_hash": content_hash},
             ).scalar_one_or_none()
 
     def discarded_keys(
         self, *, deployment_id: UUID, keys: Sequence[str]
     ) -> frozenset[str]:
-        """Those of ``keys`` that have a D165 discard item, in any status."""
+        """Those of ``keys`` that have a D165 discard item, in any status.
+
+        ``deployment_id`` only derives each key's discard item target.
+        """
         with self._engine.connect() as connection:
             return frozenset(
                 key
@@ -718,7 +686,10 @@ class DocumentCatalog:
     def record_discard(
         self, *, deployment_id: UUID, key: str, content_hash: str
     ) -> bool:
-        """Commit a D165 discard item for ``key`` unless a content keeps it."""
+        """Commit a D165 discard item for ``key`` unless a content keeps it.
+
+        ``deployment_id`` only derives the item's target.
+        """
         with self._engine.begin() as connection:
             return record_discard_on(
                 connection=connection,
@@ -727,16 +698,16 @@ class DocumentCatalog:
                 content_hash=content_hash,
             )
 
-    def raw_object_registered(self, *, deployment_id: UUID, key: str) -> bool:
+    def raw_object_registered(self, *, key: str) -> bool:
         """Whether any content keeps ``key`` as its raw object."""
         with self._engine.connect() as connection:
             return bool(
                 connection.execute(
                     text(
                         "SELECT EXISTS (SELECT 1 FROM content_objects"
-                        " WHERE deployment_id = :deployment_id AND raw_uri = :key)"
+                        " WHERE raw_uri = :key)"
                     ),
-                    {"deployment_id": deployment_id, "key": key},
+                    {"key": key},
                 ).scalar_one()
             )
 
@@ -820,16 +791,11 @@ class DocumentCatalog:
                 )
             connection.execute(_INSERT_REPRESENTATION, record.model_dump(mode="json"))
             connection.execute(
-                _MARK_VERSION_STRUCTURING,
-                {
-                    "version_id": record.version_id,
-                    "deployment_id": record.deployment_id,
-                },
+                _MARK_VERSION_STRUCTURING, {"version_id": record.version_id}
             )
             if metadata is not None:
                 merge_converter_metadata_on(
                     connection=connection,
-                    deployment_id=record.deployment_id,
                     version_id=record.version_id,
                     metadata=metadata,
                     mapping_version=(
@@ -923,7 +889,6 @@ class DocumentCatalog:
         digest = str(generation_id).replace("-", "")
         self.record_section_tree(
             record=SectionTreeRecord(
-                deployment_id=record.deployment_id,
                 doc_id=record.doc_id,
                 version_id=record.version_id,
                 representation_id=record.representation_id,
@@ -1029,11 +994,7 @@ class DocumentCatalog:
         from rememberstack.spine.corpus_publication import document_on
 
         with self._engine.begin() as connection:
-            previous = document_on(
-                connection=connection,
-                deployment_id=record.deployment_id,
-                doc_id=record.doc_id,
-            )
+            previous = document_on(connection=connection, doc_id=record.doc_id)
             generation_payload = record.model_dump(mode="json")
             generation_payload["stats"] = json.dumps(
                 generation_payload["stats"],
@@ -1056,7 +1017,6 @@ class DocumentCatalog:
                         _INSERT_SECTION,
                         {
                             "section_id": uuid4(),
-                            "deployment_id": record.deployment_id,
                             "doc_id": record.doc_id,
                             "version_id": record.version_id,
                             "representation_id": record.representation_id,
@@ -1136,32 +1096,23 @@ class DocumentCatalog:
                 # processing are validated now that its structure exists
                 activate_extracted_on(
                     connection=connection,
-                    deployment_id=record.deployment_id,
                     version_id=record.version_id,
                     representation_id=record.representation_id,
                 )
                 enqueue_pending_supplied_on(
-                    connection=connection,
-                    deployment_id=record.deployment_id,
-                    version_id=record.version_id,
+                    connection=connection, version_id=record.version_id
                 )
-            current = document_on(
-                connection=connection,
-                deployment_id=record.deployment_id,
-                doc_id=record.doc_id,
-            )
+            current = document_on(connection=connection, doc_id=record.doc_id)
             if (desired_export_revision(previous) if previous else None) != (
                 desired_export_revision(current) if current else None
             ):
-                corpus_changed_on(
-                    connection=connection,
-                    deployment_id=record.deployment_id,
-                    doc_id=record.doc_id,
-                )
+                corpus_changed_on(connection=connection, doc_id=record.doc_id)
         return _persisted_tree(generation=generation, sections=persisted)
 
 
-def _lineage_locked(*, connection: Connection, record: UploadRecord) -> RowMapping:
+def _lineage_locked(
+    *, connection: Connection, deployment_id: UUID, record: UploadRecord
+) -> RowMapping:
     """Create or lock the upload's lineage row.
 
     Returns its ``doc_id`` and the ``title`` and ``versioning_mode`` in force.
@@ -1178,7 +1129,6 @@ def _lineage_locked(*, connection: Connection, record: UploadRecord) -> RowMappi
             _INSERT_DOCUMENT,
             {
                 "doc_id": record.doc_id,
-                "deployment_id": record.deployment_id,
                 "source_kind": record.source_kind,
                 "source_ref": record.source_ref,
                 "source_uri": record.source_uri,
@@ -1194,7 +1144,6 @@ def _lineage_locked(*, connection: Connection, record: UploadRecord) -> RowMappi
         # existed now point at it (one indexed update, first creation only)
         bind_pending_references_on(
             connection=connection,
-            deployment_id=record.deployment_id,
             doc_id=inserted["doc_id"],
             source_kind=record.source_kind,
             source_ref=record.source_ref,
@@ -1203,11 +1152,7 @@ def _lineage_locked(*, connection: Connection, record: UploadRecord) -> RowMappi
     lineage = (
         connection.execute(
             _SELECT_DOCUMENT_LOCKED,
-            {
-                "deployment_id": record.deployment_id,
-                "source_kind": record.source_kind,
-                "source_ref": record.source_ref,
-            },
+            {"source_kind": record.source_kind, "source_ref": record.source_ref},
         )
         .mappings()
         .one_or_none()
@@ -1217,7 +1162,7 @@ def _lineage_locked(*, connection: Connection, record: UploadRecord) -> RowMappi
         # erased it in between. Its record refuses this ingest (D159 §3.6).
         guard_forgotten_on(
             connection=connection,
-            deployment_id=record.deployment_id,
+            deployment_id=deployment_id,
             source_kind=record.source_kind,
             source_ref=record.source_ref,
             content_hash=record.content_hash,
@@ -1231,13 +1176,12 @@ def _lineage_locked(*, connection: Connection, record: UploadRecord) -> RowMappi
 _INSERT_DOCUMENT = text(
     """
     INSERT INTO documents (
-        doc_id, deployment_id, source_kind, source_ref, source_uri, title,
-        versioning_mode
+        doc_id, source_kind, source_ref, source_uri, title, versioning_mode
     ) VALUES (
-        :doc_id, :deployment_id, :source_kind, :source_ref, :source_uri, :title,
+        :doc_id, :source_kind, :source_ref, :source_uri, :title,
         CAST(:versioning_mode AS versioning_mode)
     )
-    ON CONFLICT (deployment_id, source_kind, source_ref) DO NOTHING
+    ON CONFLICT (source_kind, source_ref) DO NOTHING
     RETURNING doc_id, title, versioning_mode::text AS versioning_mode, archived_at
     """
 )
@@ -1246,9 +1190,7 @@ _SELECT_DOCUMENT = text(
     """
     SELECT doc_id, versioning_mode::text AS versioning_mode
     FROM documents
-    WHERE deployment_id = :deployment_id
-      AND source_kind = :source_kind
-      AND source_ref = :source_ref
+    WHERE source_kind = :source_kind AND source_ref = :source_ref
     """
 )
 
@@ -1256,9 +1198,7 @@ _SELECT_DOCUMENT_LOCKED = text(
     """
     SELECT doc_id, title, versioning_mode::text AS versioning_mode, archived_at
     FROM documents
-    WHERE deployment_id = :deployment_id
-      AND source_kind = :source_kind
-      AND source_ref = :source_ref
+    WHERE source_kind = :source_kind AND source_ref = :source_ref
     FOR UPDATE
     """
 )
@@ -1266,14 +1206,14 @@ _SELECT_DOCUMENT_LOCKED = text(
 _INSERT_CONTENT_OBJECT = text(
     """
     INSERT INTO content_objects (
-        deployment_id, content_hash, mime, byte_size, raw_uri
+        content_hash, mime, byte_size, raw_uri
     ) VALUES (
-        :deployment_id, :content_hash, :mime, :byte_size, :raw_uri
+        :content_hash, :mime, :byte_size, :raw_uri
     )
     -- D159: attaching locks an existing row (DO UPDATE locks it even when its
     -- condition is false), so a forget's sweep either saw this version or
     -- retired the row first; a retired row takes this ingest's own original.
-    ON CONFLICT (deployment_id, content_hash) DO UPDATE
+    ON CONFLICT (content_hash) DO UPDATE
     SET mime = EXCLUDED.mime, byte_size = EXCLUDED.byte_size,
         raw_uri = EXCLUDED.raw_uri, purged_at = NULL
     WHERE content_objects.purged_at IS NOT NULL
@@ -1284,7 +1224,7 @@ _INSERT_CONTENT_OBJECT = text(
 _ADOPT_ROUTABLE_MIME = text(
     """
     UPDATE content_objects SET mime = :mime
-    WHERE deployment_id = :deployment_id AND content_hash = :content_hash
+    WHERE content_hash = :content_hash
       AND purged_at IS NULL
       AND mime <> ALL(CAST(:routable_mimes AS text[]))
     """
@@ -1297,13 +1237,12 @@ _RELEASE_PARKED_CONVERSIONS = text(
         UPDATE processing_state p
         SET defer_reason = NULL, not_before = now()
         FROM document_versions v, documents d
-        WHERE p.deployment_id = :deployment_id
-          AND p.status = 'pending' AND p.stage = 'convert'
+        WHERE p.status = 'pending' AND p.stage = 'convert'
           AND p.target_kind = 'document_version'
           AND p.defer_reason::text = 'no_route'
-          AND v.deployment_id = p.deployment_id AND v.version_id = p.target_id
+          AND v.version_id = p.target_id
           AND v.content_hash = :content_hash AND v.deleted_at IS NULL
-          AND d.deployment_id = v.deployment_id AND d.doc_id = v.doc_id
+          AND d.doc_id = v.doc_id
           AND d.deleted_at IS NULL
         RETURNING p.processing_id
     )
@@ -1313,8 +1252,7 @@ _RELEASE_PARKED_CONVERSIONS = text(
 
 _SELECT_CONTENT_MIME = text(
     """
-    SELECT mime FROM content_objects
-    WHERE deployment_id = :deployment_id AND content_hash = :content_hash
+    SELECT mime FROM content_objects WHERE content_hash = :content_hash
     """
 )
 
@@ -1331,7 +1269,7 @@ _CONVERT_PARKED_NO_ROUTE = text(
 _SELECT_LATEST_VERSION = text(
     """
     SELECT version_id, content_hash, deleted_at, version_key FROM document_versions
-    WHERE deployment_id = :deployment_id AND doc_id = :doc_id
+    WHERE doc_id = :doc_id
     ORDER BY version_no DESC
     LIMIT 1
     """
@@ -1360,13 +1298,13 @@ _UNARCHIVE_LINEAGE = text(
 _INSERT_VERSION = text(
     """
     INSERT INTO document_versions (
-        version_id, deployment_id, doc_id, content_hash, version_no, status,
+        version_id, doc_id, content_hash, version_no, status,
         source_modified_at, source_version_ref, sync_cycle_id,
         ingested_by_principal_id, version_key, ingested_at
     ) VALUES (
-        :version_id, :deployment_id, :doc_id, :content_hash,
+        :version_id, :doc_id, :content_hash,
         (SELECT coalesce(max(version_no), 0) + 1 FROM document_versions
-         WHERE deployment_id = :deployment_id AND doc_id = :doc_id),
+         WHERE doc_id = :doc_id),
         CAST(:status AS document_status),
         :source_modified_at, :source_version_ref, :sync_cycle_id,
         :ingested_by_principal_id, :version_key,
@@ -1380,12 +1318,11 @@ _INSERT_VERSION = text(
 _UPSERT_PRINCIPAL = text(
     """
     INSERT INTO ingest_principals (
-        principal_id, deployment_id, kind, external_ref
+        principal_id, kind, external_ref
     ) VALUES (
-        :principal_id, :deployment_id, CAST(:kind AS ingest_principal_kind),
-        :external_ref
+        :principal_id, CAST(:kind AS ingest_principal_kind), :external_ref
     )
-    ON CONFLICT (deployment_id, kind, external_ref) DO UPDATE
+    ON CONFLICT (kind, external_ref) DO UPDATE
         SET last_seen_at = now()
     RETURNING principal_id
     """
@@ -1395,23 +1332,19 @@ _SELECT_VERSION_PRINCIPAL = text(
     """
     SELECT p.principal_id, p.kind::text AS kind, p.external_ref
     FROM document_versions AS v
-    JOIN ingest_principals AS p
-      ON p.deployment_id = v.deployment_id
-     AND p.principal_id = v.ingested_by_principal_id
-    WHERE v.deployment_id = :deployment_id AND v.version_id = :version_id
+    JOIN ingest_principals AS p ON p.principal_id = v.ingested_by_principal_id
+    WHERE v.version_id = :version_id
     """
 )
 
 _SELECT_CONVERT_SOURCE = text(
     """
-    SELECT v.deployment_id, v.doc_id, v.version_id, v.content_hash,
+    SELECT v.doc_id, v.version_id, v.content_hash,
            c.mime, c.byte_size, c.raw_uri, d.title, m.file_name, m.source_path
     FROM document_versions v
-    JOIN content_objects c
-      ON c.deployment_id = v.deployment_id AND c.content_hash = v.content_hash
+    JOIN content_objects c ON c.content_hash = v.content_hash
     JOIN documents d ON d.doc_id = v.doc_id
-    LEFT JOIN document_metadata m
-      ON m.deployment_id = v.deployment_id AND m.version_id = v.version_id
+    LEFT JOIN document_metadata m ON m.version_id = v.version_id
     WHERE v.version_id = :version_id
     """
 )
@@ -1419,12 +1352,12 @@ _SELECT_CONVERT_SOURCE = text(
 _INSERT_REPRESENTATION = text(
     """
     INSERT INTO document_representations (
-        representation_id, deployment_id, version_id, route,
+        representation_id, version_id, route,
         converter_name, converter_version, blockizer_version,
         markdown_uri, blocks_uri, conversion_uri, meta_uri,
         markdown_hash, manifest_hash, status
     ) VALUES (
-        :representation_id, :deployment_id, :version_id, :route,
+        :representation_id, :version_id, :route,
         :converter_name, :converter_version, :blockizer_version,
         :markdown_uri, :blocks_uri, :conversion_uri, :meta_uri,
         :markdown_hash, :manifest_hash, 'structuring'
@@ -1435,13 +1368,13 @@ _INSERT_REPRESENTATION = text(
 _MARK_VERSION_STRUCTURING = text(
     """
     UPDATE document_versions SET status = 'structuring'
-    WHERE version_id = :version_id AND deployment_id = :deployment_id
+    WHERE version_id = :version_id
     """
 )
 
 _SELECT_STRUCTURE_SOURCE = text(
     """
-    SELECT r.deployment_id, v.doc_id, r.version_id, r.representation_id,
+    SELECT v.doc_id, r.version_id, r.representation_id,
            r.blocks_uri, r.markdown_uri, r.conversion_uri, d.title, d.source_kind
     FROM document_representations r
     JOIN document_versions v ON v.version_id = r.version_id
@@ -1453,14 +1386,14 @@ _SELECT_STRUCTURE_SOURCE = text(
 _INSERT_SKELETON_CHECK = text(
     """
     INSERT INTO document_skeleton_checks (
-        check_id, processing_id, deployment_id, doc_id, version_id,
+        check_id, processing_id, doc_id, version_id,
         representation_id, candidate_skeleton_hash, stats_version, stats,
         sampled_input_hash, check_outcome, checker_component_version,
         checker_model, checker_model_hash, checker_prompt_hash,
         checker_schema_hash, provider_failure, tokens_in, tokens_out,
         cost_usd, latency_ms
     ) VALUES (
-        :check_id, :processing_id, :deployment_id, :doc_id, :version_id,
+        :check_id, :processing_id, :doc_id, :version_id,
         :representation_id, :candidate_skeleton_hash, :stats_version,
         CAST(:stats AS jsonb), :sampled_input_hash,
         CAST(:check_outcome AS skeleton_check_outcome),
@@ -1474,7 +1407,7 @@ _INSERT_SKELETON_CHECK = text(
 
 _SELECT_SKELETON_CHECKS = text(
     """
-    SELECT check_id, processing_id, deployment_id, doc_id, version_id,
+    SELECT check_id, processing_id, doc_id, version_id,
            representation_id, candidate_skeleton_hash, stats_version, stats,
            sampled_input_hash, check_outcome::text AS check_outcome,
            checker_component_version, checker_model, checker_model_hash,
@@ -1489,13 +1422,13 @@ _SELECT_SKELETON_CHECKS = text(
 _INSERT_STRUCTURE_GENERATION = text(
     """
     INSERT INTO document_structure_generations (
-        structure_generation_id, deployment_id, doc_id, version_id,
+        structure_generation_id, doc_id, version_id,
         representation_id, skeleton_version, skeleton_hash,
         skeleton_producer_family, skeleton_check_version, roles_version,
         summary_version, placement_version, selecting_check_id, route_tag,
         candidate_skeleton_hash, stats_version, stats, pageindex_uri
     ) VALUES (
-        :structure_generation_id, :deployment_id, :doc_id, :version_id,
+        :structure_generation_id, :doc_id, :version_id,
         :representation_id, :skeleton_version, :skeleton_hash,
         :skeleton_producer_family, :skeleton_check_version, :roles_version,
         :summary_version, :placement_version, :selecting_check_id,
@@ -1510,13 +1443,13 @@ _INSERT_STRUCTURE_GENERATION = text(
 _INSERT_SECTION = text(
     """
     INSERT INTO document_sections (
-        section_id, deployment_id, doc_id, version_id, representation_id,
+        section_id, doc_id, version_id, representation_id,
         structure_generation_id, parent_section_id, node_path, block_start, block_end,
         title, role, char_start, char_end, ordinal,
         heading_level, normalized_title, summary, placement_path, structurer_version,
         section_key, own_content_hash, subtree_content_hash
     ) VALUES (
-        :section_id, :deployment_id, :doc_id, :version_id, :representation_id,
+        :section_id, :doc_id, :version_id, :representation_id,
         :structure_generation_id, :parent_section_id, :node_path, :block_start, :block_end,
         :title, CAST(:role AS section_role), :char_start, :char_end, :ordinal,
         :heading_level, :normalized_title, :summary, :placement_path, :structurer_version,

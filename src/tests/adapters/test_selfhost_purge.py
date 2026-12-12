@@ -55,16 +55,12 @@ def test_local_suffix_erasure_repeats_and_reports_what_it_removed(
         hidden = ObjectKey(forgotten.path + "/metadata-only")
         store.write_bytes(key=hidden, content=b"private", storage_class="hot")
         store._path_for(key=hidden).unlink()  # noqa: SLF001
-        assert adapter.erase_document(
-            deployment_id=forgotten.deployment_id, doc_id=forgotten.doc_id
-        )
+        assert adapter.erase_document(doc_id=forgotten.doc_id)
         assert hidden not in set(store.iter_purge_keys())
         assert not list(store.iter_keys(prefix=forgotten.path))
         assert store.read_bytes(key=control_key) == b"untouched"
         assert forgotten.path in invalidated[-1]
-        assert not adapter.erase_document(
-            deployment_id=forgotten.deployment_id, doc_id=forgotten.doc_id
-        )
+        assert not adapter.erase_document(doc_id=forgotten.doc_id)
     assert forgotten.path not in caplog.text
     records = [
         record

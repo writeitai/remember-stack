@@ -69,7 +69,19 @@ def database_engine() -> Iterator[Engine]:
 def fresh_deployment(database_engine: Engine) -> None:
     """Empty search state and one bootstrapped deployment per proof."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        # No foreign key reaches deployments any more (D182): empty every
+        # table the schema owns, keeping the revision and extension tables.
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+                " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+                " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+                " WHERE d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables} CASCADE"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -81,9 +93,7 @@ def fresh_deployment(database_engine: Engine) -> None:
             corpusfs_bucket="mem://corpusfs",
         )
     )
-    PostgresP1Index(engine=database_engine, embedding_model=_MODEL).configure_channels(
-        deployment_id=_DEPLOYMENT_ID
-    )
+    PostgresP1Index(engine=database_engine, embedding_model=_MODEL).configure_channels()
 
 
 def _seed_chunks(
@@ -94,7 +104,6 @@ def _seed_chunks(
     with engine.begin() as connection:
         lineage = seed_live_document_lineage(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             chunk_ids=tuple(ids),
             label=f"d142-{uuid4()}",
             at=_NOW,
@@ -102,19 +111,19 @@ def _seed_chunks(
         # document filters match on D134 metadata, as for real documents
         connection.execute(
             text(
-                "INSERT INTO document_metadata (deployment_id, version_id, doc_id,"
+                "INSERT INTO document_metadata (version_id, doc_id,"
                 " family, metadata_mapping_version)"
-                " VALUES (:d, :v, :doc, 'markdown', 'test')"
+                " VALUES (:v, :doc, 'markdown', 'test')"
             ),
-            {"d": _DEPLOYMENT_ID, "v": lineage.version_id, "doc": lineage.doc_id},
+            {"v": lineage.version_id, "doc": lineage.doc_id},
         )
         for chunk_id, body in zip(ids, bodies, strict=True):
             connection.execute(
                 text(
-                    "INSERT INTO chunk_search (deployment_id, chunk_id, search_text)"
-                    " VALUES (:d, :c, :body)"
+                    "INSERT INTO chunk_search (chunk_id, search_text)"
+                    " VALUES (:c, :body)"
                 ),
-                {"d": _DEPLOYMENT_ID, "c": chunk_id, "body": body},
+                {"c": chunk_id, "body": body},
             )
     return lineage.doc_id, ids
 
@@ -124,7 +133,7 @@ def _oracle(
 ) -> list[tuple[str, float]]:
     """Canonical (standalone) BM25 over every eligible matching chunk."""
     restriction = (
-        " AND published.doc_id = ANY(CAST(:docs AS uuid[]))" if doc_ids else ""
+        " WHERE published.doc_id = ANY(CAST(:docs AS uuid[]))" if doc_ids else ""
     )
     with engine.connect() as connection:
         rows = connection.execute(
@@ -134,15 +143,10 @@ def _oracle(
                 "::double precision AS score"
                 " FROM chunk_search AS indexed"
                 " JOIN memory_v1.chunks_all_versions_live AS published"
-                "   ON published.deployment_id = indexed.deployment_id"
-                "  AND published.chunk_id = indexed.chunk_id"
-                f" WHERE indexed.deployment_id = :d{restriction}"
+                "   ON published.chunk_id = indexed.chunk_id"
+                f"{restriction}"
             ),
-            {
-                "q": query,
-                "d": _DEPLOYMENT_ID,
-                "docs": [str(doc) for doc in doc_ids or []],
-            },
+            {"q": query, "docs": [str(doc) for doc in doc_ids or []]},
         ).mappings()
         scored = [(str(row["item_id"]), float(row["score"])) for row in rows]
     matching = [item for item in scored if item[1] > 0]
@@ -176,10 +180,7 @@ def test_bm25_loop_equals_the_canonical_oracle(
     allowed = doc_ids[:2]  # ~1/6 of candidates are eligible
     for query in ("term3", "term7 term11", "term1 term2 term3"):
         result = index.search_chunks_lexical_scored(
-            deployment_id=str(_DEPLOYMENT_ID),
-            query=query,
-            k=10,
-            documents=DocumentSearchFilters(doc_ids=tuple(allowed)),
+            query=query, k=10, documents=DocumentSearchFilters(doc_ids=tuple(allowed))
         )
         expected = _oracle(database_engine, query, 10, allowed)
         assert [item.item_id for item in result] == [item for item, _ in expected]
@@ -198,14 +199,10 @@ def test_absent_and_empty_queries_return_no_lexical_rows(
     _seed_chunks(database_engine, ["alpha beta", "beta gamma", "gamma delta"])
     index = PostgresP1Index(engine=database_engine, embedding_model=_MODEL)
     for query in ("omega", "the and of"):
-        result = index.search_chunks_lexical_scored(
-            deployment_id=str(_DEPLOYMENT_ID), query=query, k=5
-        )
+        result = index.search_chunks_lexical_scored(query=query, k=5)
         assert tuple(result) == ()
         assert search_account(result).termination is P1Termination.EXHAUSTED
-    fewer = index.search_chunks_lexical_scored(
-        deployment_id=str(_DEPLOYMENT_ID), query="alpha", k=5
-    )
+    fewer = index.search_chunks_lexical_scored(query="alpha", k=5)
     assert len(fewer) == 1  # no zero-score tail
     assert all(item.score > 0 for item in fewer)
 
@@ -231,9 +228,7 @@ def test_reviewer_counterexample_returns_the_canonical_winner(
     _, ids = _seed_chunks(database_engine, bodies)
     index = PostgresP1Index(engine=database_engine, embedding_model=_MODEL)
     expected = _oracle(database_engine, "needle", 1)
-    result = index.search_chunks_lexical_scored(
-        deployment_id=str(_DEPLOYMENT_ID), query="needle", k=1
-    )
+    result = index.search_chunks_lexical_scored(query="needle", k=1)
     assert [item.item_id for item in result] == [expected[0][0]]
     assert expected[0][0] == str(ids[4])  # the 67-token document wins
 
@@ -250,9 +245,7 @@ def test_forty_and_forty_one_tokens_tie_and_order_by_stable_id(
     ]
     _seed_chunks(database_engine, bodies, chunk_ids=[small, large])
     index = PostgresP1Index(engine=database_engine, embedding_model=_MODEL)
-    result = index.search_chunks_lexical_scored(
-        deployment_id=str(_DEPLOYMENT_ID), query="token", k=1
-    )
+    result = index.search_chunks_lexical_scored(query="token", k=1)
     expected = _oracle(database_engine, "token", 2)
     assert expected[0][1] == expected[1][1]  # bitwise canonical tie
     assert [item.item_id for item in result] == [str(small)]
@@ -267,10 +260,9 @@ def test_work_budget_stop_is_disclosed(database_engine: Engine) -> None:
             "SELECT chunk_id::text AS item_id,"
             " -(search_text <@> to_bm25query(:query, 'ix_chunk_search_bm25'))"
             "::double precision AS score FROM chunk_search"
-            " WHERE deployment_id = :deployment_id"
             " ORDER BY search_text <@> to_bm25query(:query, 'ix_chunk_search_bm25')"
         ),
-        parameters={"query": "shared", "deployment_id": _DEPLOYMENT_ID},
+        parameters={"query": "shared"},
         expected_index="ix_chunk_search_bm25",
     )
     with database_engine.connect() as connection:
@@ -324,10 +316,7 @@ def test_semantic_loop_returns_eligible_neighbours_and_proves_exhaustion(
     index = PostgresP1Index(engine=database_engine, embedding_model=_MODEL)
     vector = tuple([1.0] + [0.0] * 1535)
     result = index.search_chunks_scored(
-        deployment_id=str(_DEPLOYMENT_ID),
-        vector=vector,
-        k=10,
-        documents=DocumentSearchFilters(doc_ids=(allowed_doc,)),
+        vector=vector, k=10, documents=DocumentSearchFilters(doc_ids=(allowed_doc,))
     )
     assert [item.item_id for item in result] == [str(item) for item in allowed]
     assert search_account(result).termination is P1Termination.EXHAUSTED
@@ -351,13 +340,9 @@ def test_imported_snapshot_hides_rows_committed_after_export(
         snapshot_id = exporter.execute(text("SELECT pg_export_snapshot()")).scalar_one()
         _seed_chunks(database_engine, ["late marker"])  # committed after export
         with index.imported_snapshot(snapshot_id=str(snapshot_id), deadline=1e18):
-            seen = index.search_chunks_lexical_scored(
-                deployment_id=str(_DEPLOYMENT_ID), query="marker", k=10
-            )
+            seen = index.search_chunks_lexical_scored(query="marker", k=10)
         assert len(seen) == 1
-        fresh = index.search_chunks_lexical_scored(
-            deployment_id=str(_DEPLOYMENT_ID), query="marker", k=10
-        )
+        fresh = index.search_chunks_lexical_scored(query="marker", k=10)
         assert len(fresh) == 2
     finally:
         exporter.rollback()
@@ -399,11 +384,11 @@ def test_scorer_bound_holds_for_spilled_and_memtable_rows(
                     "SELECT abs(bm25_get_current_score()) AS indexed,"
                     " -(search_text <@> to_bm25query(:q, 'ix_chunk_search_bm25'))"
                     "::double precision AS canonical"
-                    " FROM chunk_search WHERE deployment_id = :d"
+                    " FROM chunk_search"
                     " ORDER BY search_text <@> to_bm25query(:q, 'ix_chunk_search_bm25')"
                     " LIMIT 1000"
                 ),
-                {"q": query, "d": _DEPLOYMENT_ID},
+                {"q": query},
             ).all()
             epsilon = p1_ranked.score_epsilon(
                 p1_ranked.analyzed_terms(connection, query=query, text_config="simple")
@@ -435,7 +420,6 @@ def test_planner_controls_restore_the_callers_settings_across_prepared_runs(
     query = index._testimony_query(  # noqa: SLF001
         target="chunks",
         channel="bm25",
-        deployment_id=str(_DEPLOYMENT_ID),
         current_only=False,
         equality_filters=None,
         entity_ids=(),
@@ -478,7 +462,6 @@ def test_deadline_between_fetches_stops_with_a_disclosed_deadline(
     query = index._testimony_query(  # noqa: SLF001
         target="chunks",
         channel="bm25",
-        deployment_id=str(_DEPLOYMENT_ID),
         current_only=False,
         equality_filters=None,
         entity_ids=(),
@@ -584,7 +567,7 @@ def test_a_real_statement_timeout_is_a_typed_deadline_boundary(
             ),
         )
     envelope = _surface(database_engine, database_budget_seconds=1.0).search_chunks(
-        deployment_id=_DEPLOYMENT_ID, query="alpha", k=5, channel="bm25"
+        query="alpha", k=5, channel="bm25"
     )
     assert envelope.negative is not None
     assert envelope.negative.kind is NegativeKind.BOUNDARY
@@ -616,12 +599,8 @@ def test_fact_searches_inherit_the_operation_deadline(
     )
     deadline = monotonic() + 30.0
     with pool.snapshot(deadline=deadline):
-        index.search_entities_scored(
-            deployment_id=str(_DEPLOYMENT_ID), vector=_AXIS_VECTOR, k=3
-        )
-        index.search_facts_scored(
-            deployment_id=str(_DEPLOYMENT_ID), vector=_AXIS_VECTOR, k=3, kind=None
-        )
+        index.search_entities_scored(vector=_AXIS_VECTOR, k=3)
+        index.search_facts_scored(vector=_AXIS_VECTOR, k=3, kind=None)
     assert seen and all(value == deadline for value in seen)
 
 
@@ -641,34 +620,27 @@ def test_a_hub_of_absorbed_endpoints_is_too_broad(
         ):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                    " normalized_name, status, merged_into) VALUES (:e, :d, :n,"
+                    "INSERT INTO entities (entity_id, canonical_name,"
+                    " normalized_name, status, merged_into) VALUES (:e, :n,"
                     " lower(:n), CASE WHEN CAST(:m AS uuid) IS NULL THEN 'active'"
                     " ELSE 'merged' END::entity_status, :m)"
                 ),
-                {"e": entity_id, "d": _DEPLOYMENT_ID, "n": name, "m": merged_into},
+                {"e": entity_id, "n": name, "m": merged_into},
             )
         for _ in range(5):
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id,"
                     " normalizer_version, fact_label, ingested_at) VALUES"
-                    " (:r, :d, :s, 'works_for', :o, 'd142-test', 'hub', :at)"
+                    " (:r, :s, 'works_for', :o, 'd142-test', 'hub', :at)"
                 ),
-                {
-                    "r": uuid4(),
-                    "d": _DEPLOYMENT_ID,
-                    "s": absorbed,
-                    "o": other,
-                    "at": _NOW,
-                },
+                {"r": uuid4(), "s": absorbed, "o": other, "at": _NOW},
             )
     monkeypatch.setattr(p1_ranked, "ENTITY_WORK_BUDGET", 3)
     index = PostgresP1Index(engine=database_engine, embedding_model=_MODEL)
     with pytest.raises(P1EntityScopeTooBroadError):
         index.search_facts_scored(
-            deployment_id=str(_DEPLOYMENT_ID),
             vector=_AXIS_VECTOR,
             k=5,
             kind="relation",
@@ -688,7 +660,6 @@ def test_a_hub_of_absorbed_endpoints_is_too_broad(
         fact_read_pool=pool,
     )
     envelope = surface.facts_context(
-        deployment_id=_DEPLOYMENT_ID,
         query="who works for whom",
         entity_ids=(survivor,),
         predicate="works_for",

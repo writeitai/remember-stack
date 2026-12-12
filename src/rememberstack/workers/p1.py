@@ -135,7 +135,6 @@ class EmbedClaimsHandler:
                 rows=tuple(
                     P1ClaimRow(
                         claim_id=claim.claim_id,
-                        deployment_id=work.deployment_id,
                         doc_id=claim.doc_id,
                         chunk_id=claim.chunk_id,
                         text=claim.claim_text,
@@ -168,10 +167,16 @@ class LabelFactsHandler:
         model_provider: ModelProviderPort,
         fact_index: FactIndexPort,
         settings: P1Settings,
+        deployment_id: UUID,
         profile_refresher: ProfileRefresherPort | None = None,
     ) -> None:
-        """Bind the handler to the fact catalog, provider, and facts index."""
+        """Bind the handler to the fact catalog, provider, and facts index.
+
+        ``deployment_id`` keys the session-held fact-label locks and the
+        profile refresher's identity-check slots (D182 keeps both).
+        """
         self._facts = facts
+        self._deployment_id = deployment_id
         self._model_provider = model_provider
         self._fact_index = fact_index
         self._settings = settings
@@ -191,7 +196,7 @@ class LabelFactsHandler:
                     "application projection repair requires a profile refresher"
                 )
             relation_ids, observation_ids = self._facts.application_changes(
-                deployment_id=work.deployment_id, application_id=work.target_id
+                application_id=work.target_id
             )
             if not relation_ids and not observation_ids:
                 return HandlerOutcome()
@@ -215,16 +220,12 @@ class LabelFactsHandler:
         pending_relations = {
             row.relation_id
             for row in self._facts.relations_for_labeling(
-                deployment_id=work.deployment_id,
-                doc_id=doc_id,
-                label_version=FACT_LABEL_VERSION,
-                fact_ids=relation_ids,
+                doc_id=doc_id, label_version=FACT_LABEL_VERSION, fact_ids=relation_ids
             )
         }
         pending_relations.update(
             row.relation_id
             for row in self._facts.relations_for_embedding(
-                deployment_id=work.deployment_id,
                 doc_id=doc_id,
                 label_version=FACT_LABEL_VERSION,
                 embedding_model=self._settings.embedding_model,
@@ -234,7 +235,6 @@ class LabelFactsHandler:
         pending_observations = {
             row.observation_id
             for row in self._facts.observations_for_embedding(
-                deployment_id=work.deployment_id,
                 doc_id=doc_id,
                 embedding_model=self._settings.embedding_model,
                 fact_ids=observation_ids,
@@ -252,12 +252,11 @@ class LabelFactsHandler:
                 item for kind, item in batch if kind == "observation"
             )
             with self._facts.label_lock(
-                deployment_id=work.deployment_id,
+                deployment_id=self._deployment_id,
                 relation_ids=batch_relations,
                 observation_ids=batch_observations,
             ):
                 batch_relations, batch_observations = self._facts.projection_batch(
-                    deployment_id=work.deployment_id,
                     application_id=work.target_id
                     if work.target_kind is ProcessingTarget.FACT_APPLICATION
                     else None,
@@ -273,7 +272,6 @@ class LabelFactsHandler:
                     )
                     with custody:
                         self._project_batch(
-                            deployment_id=work.deployment_id,
                             relation_ids=batch_relations,
                             observation_ids=batch_observations,
                             meter=meter,
@@ -283,13 +281,13 @@ class LabelFactsHandler:
         if refresher is not None:
             if doc_id is not None:
                 relation_ids, observation_ids = self._facts.document_fact_ids(
-                    deployment_id=work.deployment_id, doc_id=doc_id
+                    doc_id=doc_id
                 )
             profile_call_key = f"profile:application:{work.target_id}"
             with operator_provider_work():
                 run_profile_refresh(
                     action=lambda: refresher.refresh_for_facts(
-                        deployment_id=work.deployment_id,
+                        deployment_id=self._deployment_id,
                         relation_ids=relation_ids,
                         observation_ids=observation_ids,
                         meter=meter,
@@ -306,7 +304,6 @@ class LabelFactsHandler:
     def _project_batch(
         self,
         *,
-        deployment_id: UUID,
         relation_ids: tuple[UUID, ...],
         observation_ids: tuple[UUID, ...],
         meter: CostMeterPort,
@@ -316,10 +313,7 @@ class LabelFactsHandler:
         label_generation = FACT_LABEL_VERSION
         # Phase L — deterministic labels, durable per relation.
         for relation in self._facts.relations_for_labeling(
-            deployment_id=deployment_id,
-            doc_id=None,
-            label_version=label_generation,
-            fact_ids=relation_ids,
+            doc_id=None, label_version=label_generation, fact_ids=relation_ids
         ):
             label = deterministic_fact_label(
                 subject=relation.subject_name,
@@ -342,7 +336,6 @@ class LabelFactsHandler:
         rows: list[P1FactRow] = [
             P1FactRow(
                 fact_id=relation.relation_id,
-                deployment_id=deployment_id,
                 kind="relation",
                 label=relation.fact_label,
                 status=relation.status,
@@ -354,7 +347,6 @@ class LabelFactsHandler:
                 vector=(0.0,),
             )
             for relation in self._facts.relations_for_embedding(
-                deployment_id=deployment_id,
                 doc_id=None,
                 label_version=label_generation,
                 fact_ids=relation_ids,
@@ -362,7 +354,6 @@ class LabelFactsHandler:
             )
         ]
         for observation in self._facts.observations_for_embedding(
-            deployment_id=deployment_id,
             doc_id=None,
             fact_ids=observation_ids,
             embedding_model=self._settings.embedding_model,
@@ -382,7 +373,6 @@ class LabelFactsHandler:
             rows.append(
                 P1FactRow(
                     fact_id=observation.observation_id,
-                    deployment_id=deployment_id,
                     kind="observation",
                     label=label,
                     status=observation.status,

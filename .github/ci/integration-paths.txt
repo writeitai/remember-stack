@@ -43,6 +43,7 @@ src/tests/spine/test_work_ledger.py
 src/tests/spine/test_storage_capture_guard_pg.py
 src/tests/spine/test_storage_capture_view_pg.py
 src/tests/spine/test_entity_survivors_pg.py
+src/tests/spine/test_entity_survivors_migration_pg.py
 src/tests/surfaces/test_cost_export.py
 src/tests/surfaces/test_envelope_contract.py
 src/tests/surfaces/test_graph_queries.py
@@ -116,3 +117,4 @@ src/tests/spine/test_d163_migrations_pg.py
 src/tests/spine/test_identity_convergence_pg.py
 src/tests/spine/test_d164_migrations_pg.py
 src/tests/spine/test_d165_migration_pg.py
+src/tests/spine/test_d182_drop_deployment_id_pg.py

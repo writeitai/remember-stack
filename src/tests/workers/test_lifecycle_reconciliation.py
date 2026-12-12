@@ -97,6 +97,7 @@ from rememberstack.workers import StructureHandler
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.t4_test_doubles import matching_systemone
 from tests.t4_test_doubles import T4_WIRE_MODEL
 from tests.workers.e3_test_doubles import matching_fact_systemone
@@ -123,26 +124,6 @@ _STAGES = (
     PipelineStage.LABEL_RELATION,
 )
 _TARGET_PATTERN = re.compile(r"TARGET CHUNK:\n(.+)")
-_TABLES = (
-    "chunks",
-    "chunk_claims",
-    "claims",
-    "claim_extraction_decisions",
-    "testimony_currency_events",
-    "mentions",
-    "resolution_decisions",
-    "relation_evidence",
-    "relation_adjudications",
-    "observation_evidence",
-    "observation_adjudications",
-    "observations",
-    "relations",
-    "aliases",
-    "review_queue",
-    "knowledge_refresh_queue",
-    "canary_cases",
-    "eval_runs",
-)
 
 
 def _canned(prompt: str, type_name: str) -> dict[str, object]:
@@ -223,9 +204,7 @@ def database_engine() -> Iterator[Engine]:
 def bootstrapped_deployment(database_engine: Engine) -> None:
     """A fresh deployment and empty lifecycle tables per proof."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
-        for table in _TABLES:
-            connection.execute(statement=text(f"TRUNCATE TABLE {table} CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -285,6 +264,7 @@ class _LifecycleRig:
                 router=ConversionRouter(
                     routes={"text/markdown": MarkdownPassthroughConverter()}
                 ),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -350,6 +330,7 @@ class _LifecycleRig:
                 model_provider=self.provider,
                 settings=E3Settings(),
                 chunker_version=chunker_version(params=_PARAMS),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -361,6 +342,7 @@ class _LifecycleRig:
                 chunk_catalog=chunk_catalog,
                 claim_catalog=claim_catalog,
                 chunker_version=chunker_version(params=_PARAMS),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -370,6 +352,7 @@ class _LifecycleRig:
                     engine=engine, model_provider=self.provider
                 ),
                 profile_refresher=self.profile_refresher,
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -391,12 +374,14 @@ class _LifecycleRig:
                 model_provider=self.provider,
                 fact_index=self.p1,
                 settings=P1Settings(),
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         self.reconcile_handler = ReconcileHandler(
             catalog=self.lifecycle,
             review_queue=self.review,
             profile_refresher=self.profile_refresher,
+            deployment_id=_DEPLOYMENT_ID,
         )
         registry.register(stage=PipelineStage.RECONCILE, handler=self.reconcile_handler)
         self.worker = Worker(
@@ -407,6 +392,7 @@ class _LifecycleRig:
                 ),
             ),
             registry=registry,
+            deployment_id=_DEPLOYMENT_ID,
         )
 
     def observe(
@@ -438,9 +424,7 @@ class _LifecycleRig:
             progressed = False
             for stage in _STAGES:
                 outcome = self.worker.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=stage,
-                    lane=ProcessingLane.STEADY,
+                    stage=stage, lane=ProcessingLane.STEADY
                 ).outcome
                 if outcome is not RunResultOutcome.NO_WORK:
                     progressed = True
@@ -534,7 +518,6 @@ def test_worked_example_edit_retracts_solely_supported_fact(rig: _LifecycleRig) 
     rig.reconcile_handler.handle(
         work=ClaimedWork(
             processing_id=replay,  # type: ignore[arg-type]
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=version_id,  # type: ignore[arg-type]
             stage=PipelineStage.RECONCILE,
@@ -589,7 +572,6 @@ def test_extractor_bump_without_rederivation_flags_support_withdrawn(
     rig.reconcile_handler.handle(
         work=ClaimedWork(
             processing_id=uuid4(),
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=ingested.version_id,
             stage=PipelineStage.RECONCILE,
@@ -633,20 +615,16 @@ def test_intra_cycle_move_is_a_support_swap_never_a_retract(rig: _LifecycleRig) 
     to document B. At finalization the fact stands on B's support — no
     closure, no retract-then-reassert flicker, no adjudication."""
     _anchor_identities(rig)
-    cycle_1 = rig.sync.open_cycle(
-        deployment_id=_DEPLOYMENT_ID, source_kind="watched_directory"
-    )
+    cycle_1 = rig.sync.open_cycle(source_kind="watched_directory")
     rig.observe(
         source_ref="move-a.md", content=f"{_FACT_SENTENCE}\n", sync_cycle_id=cycle_1
     )
     rig.sync.complete_cycle(cycle_id=cycle_1, observed=1, failed=0)
     rig.drain()
     assert rig.relation()["evidence_count"] == 1
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == (cycle_1,)
+    assert rig.finalizer.finalize_ready() == (cycle_1,)
 
-    cycle_2 = rig.sync.open_cycle(
-        deployment_id=_DEPLOYMENT_ID, source_kind="watched_directory"
-    )
+    cycle_2 = rig.sync.open_cycle(source_kind="watched_directory")
     rig.observe(  # the section LEAVES document A…
         source_ref="move-a.md", content=f"{_FILLER_SENTENCE}\n", sync_cycle_id=cycle_2
     )
@@ -658,7 +636,7 @@ def test_intra_cycle_move_is_a_support_swap_never_a_retract(rig: _LifecycleRig) 
 
     fact = rig.relation()
     assert fact["valid_until"] is None  # reconcile deferred to the barrier
-    finalized = rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID)
+    finalized = rig.finalizer.finalize_ready()
     assert finalized == (cycle_2,)
     fact = rig.relation()
     assert fact["evidence_count"] == 1  # B's lineage carries it now
@@ -796,7 +774,6 @@ def test_an_idle_source_archive_settles_at_its_cycle_and_not_later(
     )
     assert isinstance(filler, UUID)
     rig.lifecycle.apply_transitions(  # an extractor bump retired the last one
-        deployment_id=_DEPLOYMENT_ID,
         reconciliation_id=uuid4(),
         transitions=(
             CurrencyTransition(
@@ -824,19 +801,15 @@ def test_an_idle_source_archive_settles_at_its_cycle_and_not_later(
 def test_cycle_finalization_closes_a_genuinely_removed_fact(rig: _LifecycleRig) -> None:
     """The barrier's other outcome: the content left the source and nothing
     re-asserted it — finalization closes the fact, recorded and loud."""
-    cycle_1 = rig.sync.open_cycle(
-        deployment_id=_DEPLOYMENT_ID, source_kind="watched_directory"
-    )
+    cycle_1 = rig.sync.open_cycle(source_kind="watched_directory")
     rig.observe(
         source_ref="gone.md", content=f"{_FACT_SENTENCE}\n", sync_cycle_id=cycle_1
     )
     rig.sync.complete_cycle(cycle_id=cycle_1, observed=1, failed=0)
     rig.drain()
-    rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID)
+    rig.finalizer.finalize_ready()
 
-    cycle_2 = rig.sync.open_cycle(
-        deployment_id=_DEPLOYMENT_ID, source_kind="watched_directory"
-    )
+    cycle_2 = rig.sync.open_cycle(source_kind="watched_directory")
     rig.observe(
         source_ref="gone.md", content=f"{_FILLER_SENTENCE}\n", sync_cycle_id=cycle_2
     )
@@ -844,7 +817,7 @@ def test_cycle_finalization_closes_a_genuinely_removed_fact(rig: _LifecycleRig) 
     rig.drain()
     assert rig.relation()["valid_until"] is None  # deferred, not yet closed
 
-    rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID)
+    rig.finalizer.finalize_ready()
     fact = rig.relation()
     assert fact["evidence_count"] == 0
     assert fact["valid_until"] is None
@@ -915,7 +888,9 @@ def test_delete_version_repoints_and_scopes_the_cascade(rig: _LifecycleRig) -> N
     rig.drain()
     assert rig.relation()["evidence_count"] == 1  # snapshot: v1 stays current
 
-    rig.deletion.delete_version(version_id=second.version_id)
+    rig.deletion.delete_version(
+        deployment_id=_DEPLOYMENT_ID, version_id=second.version_id
+    )
     assert rig.relation()["evidence_count"] == 1  # untouched by v2's removal
     current = rig.scalar(
         "SELECT current_version_id FROM documents WHERE doc_id = :d", d=first.doc_id
@@ -984,7 +959,7 @@ def test_interrupted_reconcile_completes_on_retry(rig: _LifecycleRig) -> None:
             stage for stage in _STAGES if stage is not PipelineStage.RECONCILE
         ):
             outcome = rig.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
+                stage=stage, lane=ProcessingLane.STEADY
             ).outcome
             if outcome is not RunResultOutcome.NO_WORK:
                 progressed = True
@@ -998,21 +973,17 @@ def test_interrupted_reconcile_completes_on_retry(rig: _LifecycleRig) -> None:
     # simulate the crashed first attempt: the currency transaction landed…
     context = rig.lifecycle.reconciliation_context(version_id=second.version_id)
     stale = rig.lifecycle.stale_for_supersession(
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=context["doc_id"],  # type: ignore[arg-type]
         current_version_id=context["current_version_id"],  # type: ignore[arg-type]
     )
     assert stale
     rig.lifecycle.apply_transitions(
-        deployment_id=_DEPLOYMENT_ID,
         reconciliation_id=reconciliation_id,  # type: ignore[arg-type]
         transitions=stale,
     )
     # …and the process died. The queued stage now runs as the retry:
     outcome = rig.worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.RECONCILE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.RECONCILE, lane=ProcessingLane.STEADY
     ).outcome
     assert outcome is RunResultOutcome.SUCCEEDED
     fact = rig.relation()
@@ -1032,9 +1003,7 @@ def test_finalization_never_closes_a_flagged_fact(rig: _LifecycleRig) -> None:
     """Codex review: the barrier must not convert the transcription-only
     branch into a mechanical retraction — a fact under an open
     support_withdrawn flag is excluded from closure at finalization."""
-    cycle = rig.sync.open_cycle(
-        deployment_id=_DEPLOYMENT_ID, source_kind="watched_directory"
-    )
+    cycle = rig.sync.open_cycle(source_kind="watched_directory")
     ingested = rig.observe(
         source_ref="flagged.md", content=f"{_FACT_SENTENCE}\n", sync_cycle_id=cycle
     )
@@ -1051,7 +1020,6 @@ def test_finalization_never_closes_a_flagged_fact(rig: _LifecycleRig) -> None:
     rig.reconcile_handler.handle(
         work=ClaimedWork(
             processing_id=uuid4(),
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=ingested.version_id,
             stage=PipelineStage.RECONCILE,
@@ -1072,7 +1040,7 @@ def test_finalization_never_closes_a_flagged_fact(rig: _LifecycleRig) -> None:
         )
         == 1
     )
-    rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID)
+    rig.finalizer.finalize_ready()
     fact = rig.relation()
     assert fact["valid_until"] is None  # flagged, NOT mechanically closed
     assert fact["invalidated_at"] is None
@@ -1093,9 +1061,7 @@ def test_lifecycle_suite_passes_on_healthy_state_and_records_the_run(
     rig.observe(source_ref="ok.md", content=f"{_FACT_SENTENCE}\n")
     rig.drain()
     report = run_lifecycle_suite(
-        engine=rig.engine,
-        deployment_id=_DEPLOYMENT_ID,
-        component_version="reconcile-2026.07",
+        engine=rig.engine, component_version="reconcile-2026.07"
     )
     assert report.passed
     assert report.quiescent  # the chain is drained: full checks ran
@@ -1117,9 +1083,7 @@ def test_lifecycle_suite_catches_cache_and_count_corruption(rig: _LifecycleRig) 
             text("UPDATE relations SET evidence_count = 7")  # drifted cache
         )
     report = run_lifecycle_suite(
-        engine=rig.engine,
-        deployment_id=_DEPLOYMENT_ID,
-        component_version="reconcile-2026.07",
+        engine=rig.engine, component_version="reconcile-2026.07"
     )
     assert not report.passed
     assert "relation_counts_match_recompute" in report.violations
@@ -1143,7 +1107,6 @@ def test_restore_support_plants_a_canary_the_pack_rechecks(rig: _LifecycleRig) -
     rig.reconcile_handler.handle(
         work=ClaimedWork(
             processing_id=uuid4(),
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=ingested.version_id,
             stage=PipelineStage.RECONCILE,
@@ -1171,9 +1134,7 @@ def test_restore_support_plants_a_canary_the_pack_rechecks(rig: _LifecycleRig) -
     harness = EvalHarness(engine=rig.engine)
     register_lifecycle_evaluator(harness=harness, engine=rig.engine)
     healthy = harness.run_suite(
-        deployment_id=_DEPLOYMENT_ID,
-        suite=EvalSuite.LIFECYCLE,
-        component_version="e2-extract-NEXT",
+        suite=EvalSuite.LIFECYCLE, component_version="e2-extract-NEXT"
     )
     assert healthy.passed  # the restored claim is current: the guard holds
 
@@ -1184,12 +1145,12 @@ def test_restore_support_plants_a_canary_the_pack_rechecks(rig: _LifecycleRig) -
     with rig.engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+                "INSERT INTO claims (claim_id, doc_id, chunk_id,"
                 " section_id, claim_text, source_span, char_start, char_end,"
                 " added_context, is_attributed, anchor_ok,"
                 " window_membership_ok, entailment_self_verdict, kept_flagged,"
                 " extractor_version)"
-                " SELECT :new_id, deployment_id, doc_id, chunk_id, section_id,"
+                " SELECT :new_id, doc_id, chunk_id, section_id,"
                 " claim_text, source_span, char_start, char_end, added_context,"
                 " is_attributed, anchor_ok, window_membership_ok,"
                 " entailment_self_verdict, kept_flagged, 'e2-extract-NEXT'"
@@ -1199,9 +1160,9 @@ def test_restore_support_plants_a_canary_the_pack_rechecks(rig: _LifecycleRig) -
         )
         connection.execute(
             text(
-                "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                "INSERT INTO relation_evidence (relation_id,"
                 " claim_id, doc_id, stance, normalizer_version)"
-                " SELECT deployment_id, relation_id, :new_id, doc_id, stance,"
+                " SELECT relation_id, :new_id, doc_id, stance,"
                 " normalizer_version FROM relation_evidence"
                 " WHERE claim_id <> :new_id LIMIT 1"
             ),
@@ -1215,22 +1176,18 @@ def test_restore_support_plants_a_canary_the_pack_rechecks(rig: _LifecycleRig) -
             {"new_id": successor},
         )
     rederived = harness.run_suite(
-        deployment_id=_DEPLOYMENT_ID,
-        suite=EvalSuite.LIFECYCLE,
-        component_version="e2-extract-NEXT",
+        suite=EvalSuite.LIFECYCLE, component_version="e2-extract-NEXT"
     )
     assert rederived.passed  # the successor carries the fact: no false block
 
     with rig.engine.begin() as connection:  # a generation loses it again
         connection.execute(text("UPDATE claims SET is_current_testimony = false"))
     regressed = harness.run_suite(
-        deployment_id=_DEPLOYMENT_ID,
-        suite=EvalSuite.LIFECYCLE,
-        component_version="e2-extract-NEXT",
+        suite=EvalSuite.LIFECYCLE, component_version="e2-extract-NEXT"
     )
     assert not regressed.passed  # the canary blocks the regressing version
 
-    flag_rates = flag_rate_by_extractor(engine=rig.engine, deployment_id=_DEPLOYMENT_ID)
+    flag_rates = flag_rate_by_extractor(engine=rig.engine)
     assert flag_rates[E2_EXTRACTOR_VERSION]["flags_raised"] == 1.0
 
 
@@ -1244,18 +1201,14 @@ def test_no_route_holds_absence_retraction_until_explicit_source_deletion(
     ``admission`` is conversion parked for a metered deployment's approval
     (D150); it holds and releases the barrier exactly like ``no_route``.
     """
-    first_cycle = rig.sync.open_cycle(
-        deployment_id=_DEPLOYMENT_ID, source_kind="watched_directory"
-    )
+    first_cycle = rig.sync.open_cycle(source_kind="watched_directory")
     rig.observe(
         source_ref="gone.md", content=f"{_FACT_SENTENCE}\n", sync_cycle_id=first_cycle
     )
     rig.sync.complete_cycle(cycle_id=first_cycle, observed=1, failed=0)
     rig.drain()
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == (first_cycle,)
-    cycle = rig.sync.open_cycle(
-        deployment_id=_DEPLOYMENT_ID, source_kind="watched_directory"
-    )
+    assert rig.finalizer.finalize_ready() == (first_cycle,)
+    cycle = rig.sync.open_cycle(source_kind="watched_directory")
     rig.observe(
         source_ref="gone.md", content=f"{_FILLER_SENTENCE}\n", sync_cycle_id=cycle
     )
@@ -1284,7 +1237,7 @@ def test_no_route_holds_absence_retraction_until_explicit_source_deletion(
             )
     rig.sync.complete_cycle(cycle_id=cycle, observed=2, failed=0)
     rig.drain()
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == ()
+    assert rig.finalizer.finalize_ready() == ()
     assert rig.relation()["valid_until"] is None
     assert (
         rig.scalar(
@@ -1297,7 +1250,7 @@ def test_no_route_holds_absence_retraction_until_explicit_source_deletion(
         rig.lifecycle.delete_version(version_id=parked.version_id)
     else:
         _archive(rig, parked.doc_id)
-    assert rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID) == (cycle,)
+    assert rig.finalizer.finalize_ready() == (cycle,)
     assert rig.relation()["valid_until"] is None
     assert rig.relation()["invalidated_at"] is not None
 
@@ -1384,7 +1337,7 @@ def _drain_except_reconcile(rig: _LifecycleRig) -> None:
             stage for stage in _STAGES if stage is not PipelineStage.RECONCILE
         ):
             outcome = rig.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
+                stage=stage, lane=ProcessingLane.STEADY
             ).outcome
             if outcome is not RunResultOutcome.NO_WORK:
                 progressed = True
@@ -1398,7 +1351,7 @@ def _drain_only(rig: _LifecycleRig, stages: tuple[PipelineStage, ...]) -> None:
         progressed = False
         for stage in stages:
             outcome = rig.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
+                stage=stage, lane=ProcessingLane.STEADY
             ).outcome
             if outcome is not RunResultOutcome.NO_WORK:
                 progressed = True
@@ -1683,9 +1636,7 @@ def test_reconcile_retires_late_work_and_unarchive_repeats_it(
     assert archived.claims_retired == 1
 
     outcome = rig.worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.RECONCILE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.RECONCILE, lane=ProcessingLane.STEADY
     ).outcome
 
     assert outcome is RunResultOutcome.SUCCEEDED
@@ -1751,7 +1702,6 @@ def _withdraw_support(rig: _LifecycleRig, doc_id: UUID) -> tuple[UUID, UUID]:
     fact_id = rig.relation()["relation_id"]
     assert isinstance(fact_id, UUID)
     rig.lifecycle.apply_transitions(
-        deployment_id=_DEPLOYMENT_ID,
         reconciliation_id=uuid4(),
         transitions=(
             CurrencyTransition(
@@ -1765,7 +1715,6 @@ def _withdraw_support(rig: _LifecycleRig, doc_id: UUID) -> tuple[UUID, UUID]:
     )
     rig.lifecycle.recount(relation_ids=(fact_id,), observation_ids=())
     review_id = rig.review.flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
         fact_kind="relation",
         fact_id=fact_id,
         claim_id=claim_id,
@@ -2034,9 +1983,7 @@ def test_a_restore_verdict_racing_an_archive_cannot_revive_archived_testimony(
 
 def _cycle(rig: _LifecycleRig) -> UUID:
     """Open one watched-directory sync cycle."""
-    return rig.sync.open_cycle(
-        deployment_id=_DEPLOYMENT_ID, source_kind="watched_directory"
-    )
+    return rig.sync.open_cycle(source_kind="watched_directory")
 
 
 def _complete(rig: _LifecycleRig, cycle: UUID) -> None:
@@ -2044,17 +1991,14 @@ def _complete(rig: _LifecycleRig, cycle: UUID) -> None:
 
 
 def _finalize(rig: _LifecycleRig) -> None:
-    rig.finalizer.finalize_ready(deployment_id=_DEPLOYMENT_ID)
+    rig.finalizer.finalize_ready()
 
 
 def _delete_at_source(rig: _LifecycleRig, source_ref: str) -> None:
     """One sync cycle that observes the file deleted at its source."""
     cycle = _cycle(rig)
     rig.sync.observe_deletion(
-        deployment_id=_DEPLOYMENT_ID,
-        source_kind="watched_directory",
-        source_ref=source_ref,
-        cycle_id=cycle,
+        source_kind="watched_directory", source_ref=source_ref, cycle_id=cycle
     )
     _complete(rig, cycle)
 
@@ -2097,7 +2041,7 @@ def test_a_source_deletion_archives_and_the_finalizer_settles_it(
     _finalize(rig)
     assert _current_claims(rig, added.doc_id) == 0
     assert _open_works_for(rig) == 0
-    assert rig.lifecycle.pending_archives(deployment_id=_DEPLOYMENT_ID) == ()
+    assert rig.lifecycle.pending_archives() == ()
 
     back = _watched(rig, source_ref="watched.md", content=f"{_FACT_SENTENCE}\n")
     undo = _archiver(rig).unarchive_document(
@@ -2198,11 +2142,7 @@ def test_a_second_archive_between_a_regain_and_its_recount_stays_archived(
         rig.lifecycle, "stale_for_reextraction", archive_after_the_regain
     )
 
-    rig.worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.RECONCILE,
-        lane=ProcessingLane.STEADY,
-    )
+    rig.worker.run_one(stage=PipelineStage.RECONCILE, lane=ProcessingLane.STEADY)
 
     assert archived and archived[0].claims_retired >= 1
     assert _current_claims(rig, second.doc_id) == 0
@@ -2219,16 +2159,11 @@ def test_a_pending_source_archive_waits_for_its_cycle_at_reconcile(
     _drain_except_reconcile(rig)
     cycle = _cycle(rig)
     rig.sync.observe_deletion(
-        deployment_id=_DEPLOYMENT_ID,
-        source_kind="watched_directory",
-        source_ref="moving.md",
-        cycle_id=cycle,
+        source_kind="watched_directory", source_ref="moving.md", cycle_id=cycle
     )
 
     outcome = rig.worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.RECONCILE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.RECONCILE, lane=ProcessingLane.STEADY
     ).outcome
 
     assert outcome is RunResultOutcome.SUCCEEDED
@@ -2260,7 +2195,9 @@ def test_a_version_removed_while_archived_leaves_the_predecessor_to_unarchive(
     assert _open_works_for(rig) == 0
     _archive(rig, first.doc_id)
 
-    rig.deletion.delete_version(version_id=second.version_id)
+    rig.deletion.delete_version(
+        deployment_id=_DEPLOYMENT_ID, version_id=second.version_id
+    )
     assert (
         rig.scalar(
             "SELECT current_version_id FROM documents WHERE doc_id = :d", d=first.doc_id
@@ -2298,7 +2235,6 @@ def test_a_moot_review_no_longer_marks_a_shared_fact_withdrawn(
     from rememberstack.spine.retrieval_eligibility import fact_eligibility_ctes
 
     review_id = rig.review.flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
         fact_kind="relation",
         fact_id=fact_id,
         claim_id=claim_id,
@@ -2324,10 +2260,7 @@ def test_a_moot_review_no_longer_marks_a_shared_fact_withdrawn(
 
     def assert_states(expected: str) -> None:
         assert rig.scalar(state, f=fact_id) == expected
-        assert (
-            rig.scalar(native_state, f=fact_id, deployment_id=_DEPLOYMENT_ID)
-            == expected
-        )
+        assert rig.scalar(native_state, f=fact_id) == expected
 
     assert_states("withdrawn")
 
@@ -2357,10 +2290,7 @@ def test_an_earlier_cycle_leaves_a_pending_source_archive_to_its_own_cascade(
     _drain_only(rig, _STAGES[:4])  # through embedding, before extraction
     observing = _cycle(rig)
     rig.sync.observe_deletion(
-        deployment_id=_DEPLOYMENT_ID,
-        source_kind="watched_directory",
-        source_ref="early.md",
-        cycle_id=observing,
+        source_kind="watched_directory", source_ref="early.md", cycle_id=observing
     )
     rig.drain()  # claims publish retired; the fact applies with no support
     _finalize(rig)  # the ingest cycle only
@@ -2386,10 +2316,7 @@ def test_a_later_finalized_poll_settles_an_archive_an_abandoned_poll_left(
     _finalize(rig)
     abandoned = _cycle(rig)
     rig.sync.observe_deletion(
-        deployment_id=_DEPLOYMENT_ID,
-        source_kind="watched_directory",
-        source_ref="crash.md",
-        cycle_id=abandoned,
+        source_kind="watched_directory", source_ref="crash.md", cycle_id=abandoned
     )
     _finalize(rig)
     assert _current_claims(rig, added.doc_id) == 1  # still waiting
@@ -2428,7 +2355,6 @@ def test_removing_one_archived_carrier_leaves_the_review_to_the_other(
     fact_id = rig.relation()["relation_id"]
     assert isinstance(claim_id, UUID) and isinstance(fact_id, UUID)
     review_id = rig.review.flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
         fact_kind="relation",
         fact_id=fact_id,
         claim_id=claim_id,
@@ -2436,12 +2362,10 @@ def test_removing_one_archived_carrier_leaves_the_review_to_the_other(
     )
     _archive(rig, first.doc_id)
 
-    rig.deletion.delete_version(version_id=second.version_id)
-    rig.worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.RECONCILE,
-        lane=ProcessingLane.STEADY,
+    rig.deletion.delete_version(
+        deployment_id=_DEPLOYMENT_ID, version_id=second.version_id
     )
+    rig.worker.run_one(stage=PipelineStage.RECONCILE, lane=ProcessingLane.STEADY)
     _unarchive(rig, first.doc_id)
 
     status = "SELECT status::text FROM review_queue WHERE review_id = :r"
@@ -2474,7 +2398,6 @@ def test_removing_the_only_archived_carrier_answers_the_review(
     fact_id = rig.relation()["relation_id"]
     assert isinstance(claim_id, UUID) and isinstance(fact_id, UUID)
     review_id = rig.review.flag_support_withdrawn(
-        deployment_id=_DEPLOYMENT_ID,
         fact_kind="relation",
         fact_id=fact_id,
         claim_id=claim_id,
@@ -2482,7 +2405,9 @@ def test_removing_the_only_archived_carrier_answers_the_review(
     )
     _archive(rig, second.doc_id)
 
-    rig.deletion.delete_version(version_id=second.version_id)
+    rig.deletion.delete_version(
+        deployment_id=_DEPLOYMENT_ID, version_id=second.version_id
+    )
     _unarchive(rig, second.doc_id)
 
     status = "SELECT status::text FROM review_queue WHERE review_id = :r"

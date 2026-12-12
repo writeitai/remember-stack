@@ -38,8 +38,6 @@ class CrossrefHandler:
                 f"crossref work {work.processing_id} carries no 'generation_id'"
             )
         generation_id = UUID(value)
-        outcome = self._references.materialize_supplied(
-            deployment_id=work.deployment_id, generation_id=generation_id
-        )
+        outcome = self._references.materialize_supplied(generation_id=generation_id)
         logger.info("crossref generation %s: %s", generation_id, outcome)
         return HandlerOutcome()

@@ -57,7 +57,6 @@ class BackfillSeeder:
                 connection.execute(
                     _SELECT_CANDIDATES,
                     {
-                        "deployment_id": request.deployment_id,
                         "stage": request.stage.value,
                         "component_version": request.component_version,
                         "batch_size": self._settings.batch_size,
@@ -70,7 +69,6 @@ class BackfillSeeder:
                 enqueue_on(
                     connection=connection,
                     work=EnqueueWork(
-                        deployment_id=request.deployment_id,
                         target_kind=row["target_kind"],
                         target_id=row["target_id"],
                         stage=request.stage,
@@ -104,14 +102,12 @@ _SELECT_CANDIDATES = text(
                source.enqueued_at,
                source.processing_id
         FROM processing_state AS source
-        WHERE source.deployment_id = :deployment_id
-          AND source.stage = :stage
+        WHERE source.stage = :stage
           AND source.component_version <> :component_version
           AND NOT EXISTS (
               SELECT 1
               FROM processing_state AS seeded
-              WHERE seeded.deployment_id = source.deployment_id
-                AND seeded.target_kind = source.target_kind
+              WHERE seeded.target_kind = source.target_kind
                 AND seeded.target_id = source.target_id
                 AND seeded.stage = source.stage
                 AND seeded.component_version = :component_version

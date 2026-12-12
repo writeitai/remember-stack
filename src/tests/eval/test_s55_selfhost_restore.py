@@ -51,10 +51,9 @@ _UPLOAD_KEY = ObjectKey("uploads/abcdefghijklmnop")
 _OWN_KEY = ObjectKey(f"{_DOC_ID}/{_HASH}/original.txt")
 _CONTROL_KEY = ObjectKey("control/original.txt")
 _FORGOTTEN_DOCUMENT = document(doc_id=_DOC_ID, title=_TOKEN)
-_CONTROL_DOCUMENT = document(2, deployment_id=_DEPLOYMENT_ID, title=_CONTROL)
+_CONTROL_DOCUMENT = document(2, title=_CONTROL)
 _FORGET = Forget(
     forget_id=_FORGET_ID,
-    deployment_id=_DEPLOYMENT_ID,
     doc_id=_DOC_ID,
     version_ids=(),
     content_hashes=(_HASH,),
@@ -208,7 +207,6 @@ def _contains(*, root: Path, token: str) -> bool:
 def _work(*, sweep: int, first: bool) -> ClaimedWork:
     return ClaimedWork(
         processing_id=UUID(int=sweep),
-        deployment_id=_DEPLOYMENT_ID,
         target_kind=ProcessingTarget.FORGET,
         target_id=_FORGET_ID,
         stage=PipelineStage.FORGET,
@@ -248,6 +246,7 @@ def test_forget_reapply_erases_a_restored_store(tmp_path: Path) -> None:
             caches=_Sessions(root=mount_root),
         ),
         knowledge=_Knowledge(repository=repository),
+        deployment_id=_DEPLOYMENT_ID,
         quiet_period_s=0,
     )
 

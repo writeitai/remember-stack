@@ -17,7 +17,7 @@ Run against a deployment whose chunks carry vectors (a copy of a real one, or
 the D140 benchmark corpus seeded with ``--semantic-chunks``):
 
     REMEMBERSTACK_DATABASE_URL=... uv run python -m benchmarks.p1_ranked.recall \\
-        --deployment <uuid> --model <embedding model> --samples 200 --out recall.json
+        --model <embedding model> --samples 200 --out recall.json
 
 Exit status 0 pass, 1 fail, 2 inconclusive.
 """
@@ -50,17 +50,17 @@ REQUIRED_STRATA = ("unfiltered", "document_filter")
 
 
 def _sample_vectors(
-    pool: BoundedPostgresReadPool, *, deployment: UUID, samples: int, seed: int
+    pool: BoundedPostgresReadPool, *, samples: int, seed: int
 ) -> tuple[list[tuple[float, ...]], list[str]]:
     rng = random.Random(seed)
     with pool.connect(deadline=None) as connection:
         rows = connection.execute(
             text(
                 "SELECT chunk_id::text, embedding::text FROM chunk_search"
-                " WHERE deployment_id = :d AND embedding IS NOT NULL"
+                " WHERE embedding IS NOT NULL"
                 " ORDER BY md5(chunk_id::text || :seed) LIMIT :n"
             ),
-            {"d": deployment, "seed": str(seed), "n": samples},
+            {"seed": str(seed), "n": samples},
         ).all()
     vectors, sources = [], []
     for chunk_id, literal in rows:
@@ -76,7 +76,6 @@ def _exact(
     index: PostgresP1Index,
     pool: BoundedPostgresReadPool,
     *,
-    deployment: UUID,
     vector: tuple[float, ...],
     k: int,
     documents: DocumentSearchFilters | None,
@@ -85,7 +84,6 @@ def _exact(
     query = index._testimony_query(  # noqa: SLF001 -- the oracle must share it
         target="chunks",
         channel="semantic",
-        deployment_id=str(deployment),
         current_only=False,
         equality_filters=None,
         entity_ids=(),
@@ -113,7 +111,6 @@ def _exact(
 def run(
     engine: Engine,
     *,
-    deployment: UUID,
     model: str,
     samples: int,
     k: int,
@@ -127,9 +124,7 @@ def run(
     index = PostgresP1Index(engine=engine, embedding_model=model, read_pool=pool)
     report: dict[str, Any] = {"k": k, "seed": seed, "strata": {}}
     with pool.snapshot(deadline=monotonic() + 3600.0):
-        vectors, sources = _sample_vectors(
-            pool, deployment=deployment, samples=samples, seed=seed
-        )
+        vectors, sources = _sample_vectors(pool, samples=samples, seed=seed)
         report["samples"] = len(vectors)
         report["sample_sha256"] = hashlib.sha256(
             "\n".join(sources).encode()
@@ -139,10 +134,10 @@ def run(
                 UUID(str(row[0]))
                 for row in connection.execute(
                     text(
-                        "SELECT doc_id FROM documents WHERE deployment_id = :d"
+                        "SELECT doc_id FROM documents"
                         " ORDER BY md5(doc_id::text) LIMIT :n"
                     ),
-                    {"d": deployment, "n": document_filter_docs},
+                    {"n": document_filter_docs},
                 )
             )
         strata: dict[str, DocumentSearchFilters | None] = {
@@ -158,21 +153,11 @@ def run(
             recalls: list[float] = []
             paths: dict[str, int] = {}
             for vector in vectors:
-                exact = _exact(
-                    index,
-                    pool,
-                    deployment=deployment,
-                    vector=vector,
-                    k=k,
-                    documents=documents,
-                )
+                exact = _exact(index, pool, vector=vector, k=k, documents=documents)
                 if not exact:
                     continue
                 found = index.search_chunks_scored(
-                    deployment_id=str(deployment),
-                    vector=vector,
-                    k=k,
-                    documents=documents,
+                    vector=vector, k=k, documents=documents
                 )
                 account = search_account(found)
                 path = "hnsw_loop" if account.fetch_rounds else "exact_tier"
@@ -206,7 +191,6 @@ def run(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("--deployment", type=UUID, required=True)
     parser.add_argument("--model", required=True)
     parser.add_argument("--samples", type=int, default=200)
     parser.add_argument("--k", type=int, default=10)
@@ -222,7 +206,6 @@ def main() -> None:
     engine = create_engine(load_database_settings().database_url.get_secret_value())
     report = run(
         engine,
-        deployment=args.deployment,
         model=args.model,
         samples=args.samples,
         k=args.k,

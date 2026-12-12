@@ -336,7 +336,6 @@ class KnowledgeCompiledContentState(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     artifact_id: UUID
-    deployment_id: UUID
     git_path: str
     content_hash: str
 
@@ -346,7 +345,6 @@ class KnowledgePlanningSnapshot(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     scope_id: UUID | None = None
     artifacts: tuple[KnowledgePlannerArtifactState, ...]
     orphan_aggregates: tuple[KnowledgeOrphanAggregate, ...] = ()
@@ -360,7 +358,6 @@ class KnowledgePlanRunWrite(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     run_id: UUID
-    deployment_id: UUID
     scope_id: UUID | None = None
     run_kind: KnowledgePlanRunKind
     trigger: KnowledgePlanTrigger
@@ -420,7 +417,6 @@ class KnowledgeQuarantineRecord(BaseModel):
 
     quarantine_id: UUID
     decision_id: UUID
-    deployment_id: UUID
     artifact_id: UUID
     recorded_content_hash: str
     detected_content_hash: str

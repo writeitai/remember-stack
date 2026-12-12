@@ -169,7 +169,6 @@ def _sample_snapshot(*, with_candidate: bool = True) -> dict[str, Any]:
     ]
 
     return {
-        "deployment_id": str(uuid4()),
         "root": entity_id,
         "kind": "observation",
         "application_id": app_id,

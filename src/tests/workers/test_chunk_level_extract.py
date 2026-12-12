@@ -42,10 +42,9 @@ def _chunk(*, ordinal: int, version_id) -> ChunkForEmbedding:
     )
 
 
-def _source(*, deployment_id, version_id, representation_id) -> ChunkSource:
+def _source(*, version_id, representation_id) -> ChunkSource:
     """Minimal chunk source for fan-out tests."""
     return ChunkSource(
-        deployment_id=deployment_id,
         doc_id=uuid4(),
         version_id=version_id,
         representation_id=representation_id,
@@ -65,10 +64,8 @@ def test_extract_follow_up_fans_out_one_job_per_chunk() -> None:
     """Embed completion enqueues N chunk-targeted extract_claims rows."""
     version_id = uuid4()
     representation_id = uuid4()
-    deployment_id = uuid4()
     work = ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=deployment_id,
         target_kind=ProcessingTarget.DOCUMENT_VERSION,
         target_id=version_id,
         stage=PipelineStage.EMBED_CHUNK,
@@ -81,11 +78,7 @@ def test_extract_follow_up_fans_out_one_job_per_chunk() -> None:
             "representation_id": str(representation_id),
         },
     )
-    source = _source(
-        deployment_id=deployment_id,
-        version_id=version_id,
-        representation_id=representation_id,
-    )
+    source = _source(version_id=version_id, representation_id=representation_id)
     chunks = (
         _chunk(ordinal=0, version_id=version_id),
         _chunk(ordinal=1, version_id=version_id),
@@ -123,11 +116,9 @@ def test_advisory_lock_uses_one_postgres_bigint_signature() -> None:
 def test_extract_follow_up_zero_chunks_empty_obs_flush() -> None:
     """Empty representations skip claim normalize via durable D90 empty_complete."""
     version_id = uuid4()
-    deployment_id = uuid4()
     representation_id = uuid4()
     work = ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=deployment_id,
         target_kind=ProcessingTarget.DOCUMENT_VERSION,
         target_id=version_id,
         stage=PipelineStage.EMBED_CHUNK,
@@ -137,11 +128,7 @@ def test_extract_follow_up_zero_chunks_empty_obs_flush() -> None:
         attempt=1,
         payload={},
     )
-    source = _source(
-        deployment_id=deployment_id,
-        version_id=version_id,
-        representation_id=representation_id,
-    )
+    source = _source(version_id=version_id, representation_id=representation_id)
     outcome = _extract_follow_up(
         work=work, source=source, chunks=(), chunker_version="chunker-v"
     )

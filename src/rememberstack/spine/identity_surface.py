@@ -79,12 +79,7 @@ class IdentityAgentSurface:
             rows = (
                 connection.execute(
                     _PAGE,
-                    {
-                        "deployment_id": deployment_id,
-                        "limit": size + 1,
-                        "cursor_at": cursor_at,
-                        "cursor_id": cursor_id,
-                    },
+                    {"limit": size + 1, "cursor_at": cursor_at, "cursor_id": cursor_id},
                 )
                 .mappings()
                 .all()
@@ -116,7 +111,7 @@ class IdentityAgentSurface:
                 deployment_id=deployment_id,
                 merge_id=merge_id,
                 identity_interval_s=self._identity_interval_s,
-                meter=self._meter(deployment_id=deployment_id),
+                meter=self._meter(),
             )
         return IdentityUnmerge(
             reversal_id=result.reversal_id,
@@ -140,19 +135,16 @@ class IdentityAgentSurface:
                 entity_b=request.entity_b,
                 decision=request.decision,
                 identity_interval_s=self._identity_interval_s,
-                meter=self._meter(deployment_id=deployment_id),
+                meter=self._meter(),
             )
         return IdentityPairDecision(
             decision=result.decision, roots=result.roots, merge_id=result.merge_id
         )
 
-    def _meter(self, *, deployment_id: UUID) -> SurfaceCostMeter:
+    def _meter(self) -> SurfaceCostMeter:
         """The surface cost meter for the profile refresh after commit."""
         return SurfaceCostMeter(
-            recorder=SqlSurfaceCostRecorder(
-                engine=self._engine, deployment_id=deployment_id
-            ),
-            deployment_id=deployment_id,
+            recorder=SqlSurfaceCostRecorder(engine=self._engine),
             call_site=SurfaceCallSite.PROFILE_IDENTITY_DECISION,
         )
 
@@ -242,21 +234,13 @@ _PAGE = text(
            event.decided_by::text AS decided_by, event.decided_at, event.evidence,
            reversal.merge_id AS reversal_id, reversal.decided_at AS reversed_at
     FROM merge_events event
-    JOIN entities survivor
-      ON survivor.deployment_id = event.deployment_id
-     AND survivor.entity_id = event.survivor_id
-    JOIN entities absorbed
-      ON absorbed.deployment_id = event.deployment_id
-     AND absorbed.entity_id = event.absorbed_id
-    LEFT JOIN merge_events reversal
-      ON reversal.deployment_id = event.deployment_id
-     AND reversal.merge_id = event.reversed_by
-    WHERE event.deployment_id = :deployment_id
-      -- A forward merge event: no other row's reversed_by names it (D166 §8.4).
-      AND NOT EXISTS (
+    JOIN entities survivor ON survivor.entity_id = event.survivor_id
+    JOIN entities absorbed ON absorbed.entity_id = event.absorbed_id
+    LEFT JOIN merge_events reversal ON reversal.merge_id = event.reversed_by
+    -- A forward merge event: no other row's reversed_by names it (D166 §8.4).
+    WHERE NOT EXISTS (
         SELECT 1 FROM merge_events forward
         WHERE forward.reversed_by = event.merge_id
-          AND forward.deployment_id = event.deployment_id
       )
       AND (
         CAST(:cursor_at AS timestamptz) IS NULL

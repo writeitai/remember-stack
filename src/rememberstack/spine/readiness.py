@@ -114,12 +114,11 @@ class PipelineReadinessCatalog:
         self._graph_catalog_cache_seconds = 30.0
 
     def normalization_failed_on(
-        self, *, connection: Connection, deployment_id: UUID, version_id: UUID
+        self, *, connection: Connection, version_id: UUID
     ) -> bool:
         """Recheck a normalization failure with the claim attempts locked."""
         components = dict(self._expected)
         parameters = {
-            "deployment_id": deployment_id,
             "version_ids": (version_id,),
             "normalize_version": components[PipelineStage.NORMALIZE_RELATIONS],
             "chunker_version": packing_generation(params=ChunkerParams()),
@@ -139,7 +138,6 @@ class PipelineReadinessCatalog:
     def inspect(
         self,
         *,
-        deployment_id: UUID,
         version_ids: tuple[UUID, ...],
         require: ReadinessRequirements,
         layers: frozenset[ProcessingLayer] | None = None,
@@ -185,25 +183,19 @@ class PipelineReadinessCatalog:
             # D159: a forgotten version answers exactly as an unknown one.
             forgotten = set(
                 connection.execute(
-                    _FORGOTTEN_VERSIONS,
-                    {"deployment_id": deployment_id, "version_ids": list(version_ids)},
+                    _FORGOTTEN_VERSIONS, {"version_ids": list(version_ids)}
                 ).scalars()
             )
             lookup_ids = tuple(v for v in version_ids if v not in forgotten)
             pending_quotes = (
                 pending_processing_quotes_on(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    version_ids=lookup_ids,
+                    connection=connection, version_ids=lookup_ids
                 )
                 if include_pending_quote
                 else {}
             )
             rows = (
-                connection.execute(
-                    _VERSION_WORK,
-                    {"deployment_id": deployment_id, "version_ids": lookup_ids},
-                )
+                connection.execute(_VERSION_WORK, {"version_ids": lookup_ids})
                 .mappings()
                 .all()
             )
@@ -218,7 +210,6 @@ class PipelineReadinessCatalog:
                     connection.execute(
                         _EXTRACT_CHUNK_STATUS,
                         {
-                            "deployment_id": deployment_id,
                             "version_ids": lookup_ids,
                             "extractor_version": component_version,
                             "chunker_version": chunk_version,
@@ -238,7 +229,6 @@ class PipelineReadinessCatalog:
                     connection.execute(
                         _NORMALIZE_CLAIM_STATUS,
                         {
-                            "deployment_id": deployment_id,
                             "version_ids": lookup_ids,
                             "normalize_version": normalize_version,
                             "chunker_version": chunk_version,
@@ -254,7 +244,6 @@ class PipelineReadinessCatalog:
                     connection.execute(
                         _ENTITY_OBS_FLUSH_STATUS,
                         {
-                            "deployment_id": deployment_id,
                             "version_ids": lookup_ids,
                             "obs_flush_version": obs_flush_version,
                             "normalizer_version": normalize_version,
@@ -263,15 +252,11 @@ class PipelineReadinessCatalog:
                     .mappings()
                     .all()
                 )
-            configuration = layer_configuration_on(
-                connection=connection, deployment_id=deployment_id
-            )
+            configuration = layer_configuration_on(connection=connection)
             expected_layers = configuration.served if layers is None else layers
             projection_statuses = (
                 managed_projection_statuses_on(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    version_ids=lookup_ids,
+                    connection=connection, version_ids=lookup_ids
                 )
                 if ProcessingLayer.FACTS in expected_layers
                 else {}
@@ -279,15 +264,13 @@ class PipelineReadinessCatalog:
             awaiting_admission = {
                 (row["version_id"], ProcessingLayer(row["layer"]))
                 for row in connection.execute(
-                    _GAPS_AWAITING_ADMISSION,
-                    {"deployment_id": deployment_id, "version_ids": lookup_ids},
+                    _GAPS_AWAITING_ADMISSION, {"version_ids": lookup_ids}
                 ).mappings()
             }
             discharged = {
                 (UUID(str(row["version_id"])), ProcessingLayer(str(row["layer"])))
                 for row in connection.execute(
-                    _DISCHARGED_GAPS,
-                    {"deployment_id": deployment_id, "version_ids": lookup_ids},
+                    _DISCHARGED_GAPS, {"version_ids": lookup_ids}
                 ).mappings()
             }
             claims_reconcile_rows = (
@@ -296,7 +279,6 @@ class PipelineReadinessCatalog:
                 else connection.execute(
                     _CLAIMS_RECONCILE_WORK,
                     {
-                        "deployment_id": deployment_id,
                         "version_ids": lookup_ids,
                         "claims_version": RECONCILE_CLAIMS_VERSION,
                     },
@@ -304,13 +286,9 @@ class PipelineReadinessCatalog:
                 .mappings()
                 .all()
             )
-            p1_ready = bool(
-                connection.execute(
-                    _P1_READY, {"deployment_id": deployment_id}
-                ).scalar_one()
-            )
+            p1_ready = bool(connection.execute(_P1_READY).scalar_one())
             document_binding_generation = connection.execute(
-                _DOCUMENT_BINDING_GENERATION, {"deployment_id": deployment_id}
+                _DOCUMENT_BINDING_GENERATION
             ).scalar_one()
             verify_graph_catalog = (
                 self._graph_catalog_verified_at is None
@@ -319,13 +297,11 @@ class PipelineReadinessCatalog:
             )
             p3_ready, p3_reason, p3_revision = _corpus_readiness_on(
                 connection=connection,
-                deployment_id=deployment_id,
                 version_ids=version_ids,
                 policy=self._corpus_policy,
             )
             live_graph_ready, live_graph_reason = _live_graph_status(
                 connection=connection,
-                deployment_id=deployment_id,
                 checked_at=checked_at,
                 verify_catalog=verify_graph_catalog,
             )
@@ -527,19 +503,14 @@ class PipelineReadinessCatalog:
 
 
 def _corpus_readiness_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    version_ids: tuple[UUID, ...],
-    policy: CorpusPolicy,
+    *, connection: Connection, version_ids: tuple[UUID, ...], policy: CorpusPolicy
 ) -> tuple[bool, str, str | None]:
     """Per-selection success markers; unrelated publication proves nothing."""
     version_documents = dict(
         connection.execute(
             text("""SELECT version_id, doc_id FROM document_versions
-        WHERE deployment_id = :d AND version_id = ANY(CAST(:ids AS uuid[]))
-        AND deleted_at IS NULL"""),
-            {"d": deployment_id, "ids": list(version_ids)},
+        WHERE version_id = ANY(CAST(:ids AS uuid[])) AND deleted_at IS NULL"""),
+            {"ids": list(version_ids)},
         )
         .tuples()
         .all()
@@ -547,9 +518,7 @@ def _corpus_readiness_on(
     # Readiness accepts 1,000 versions. Keep this a bounded batch rather than
     # two round trips per version, within the same consistent authority cut.
     documents = served_corpus_documents_on(
-        connection=connection,
-        deployment_id=deployment_id,
-        doc_ids=tuple(set(version_documents.values())),
+        connection=connection, doc_ids=tuple(set(version_documents.values()))
     )
     revisions: list[str] = []
     for version_id in version_ids:
@@ -571,8 +540,7 @@ def _corpus_readiness_on(
 _FORGOTTEN_VERSIONS = text(
     """
     SELECT DISTINCT v FROM forgets, unnest(version_ids) v
-    WHERE deployment_id = :deployment_id
-      AND version_ids && CAST(:version_ids AS uuid[])
+    WHERE version_ids && CAST(:version_ids AS uuid[])
     """
 )
 
@@ -581,16 +549,15 @@ _VERSION_WORK = text(
     SELECT target_id, stage::text AS stage, component_version,
            status::text AS status, finished_at, defer_reason::text AS defer_reason
     FROM processing_state
-    WHERE deployment_id = :deployment_id
-      AND target_kind = 'document_version'
+    WHERE target_kind = 'document_version'
       AND target_id IN :version_ids
     """
 ).bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
 
 _GAPS_AWAITING_ADMISSION = text("""
     SELECT gap.version_id, gap.layer FROM processing_layer_gaps gap
-    JOIN managed_ingest_measurements measurement USING (deployment_id, version_id)
-    WHERE gap.deployment_id=:deployment_id AND gap.version_id IN :version_ids
+    JOIN managed_ingest_measurements measurement USING (version_id)
+    WHERE gap.version_id IN :version_ids
       AND gap.entered_at IS NULL AND gap.discharged_at IS NULL
       AND measurement.provider_cost_tariffs IS NOT NULL
       AND (measurement.processing_profile_id LIKE '%-sources-v1'
@@ -601,8 +568,7 @@ _DISCHARGED_GAPS = text(
     """
     SELECT version_id, layer
     FROM processing_layer_gaps
-    WHERE deployment_id = :deployment_id
-      AND version_id IN :version_ids
+    WHERE version_id IN :version_ids
       AND discharged_at IS NOT NULL
     """
 ).bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
@@ -612,8 +578,7 @@ _CLAIMS_RECONCILE_WORK = text(
     SELECT target_id, stage::text AS stage, component_version,
            status::text AS status, finished_at, defer_reason::text AS defer_reason
     FROM processing_state
-    WHERE deployment_id = :deployment_id
-      AND target_kind = 'document_version'
+    WHERE target_kind = 'document_version'
       AND target_id IN :version_ids
       AND stage = 'reconcile'
       AND component_version = :claims_version
@@ -624,8 +589,7 @@ _P1_READY = text(
     """
     SELECT count(*) = 7 AND coalesce(bool_and(ready), false)
     FROM p1_search_channels
-    WHERE deployment_id = :deployment_id
-      AND (target, channel) IN (
+    WHERE (target, channel) IN (
         ('chunks', 'semantic'),
         ('claims', 'semantic'),
         ('relations', 'semantic'),
@@ -641,7 +605,6 @@ _DOCUMENT_BINDING_GENERATION = text(
     """
     SELECT document_binding_generation
     FROM deployments
-    WHERE deployment_id = :deployment_id
     """
 )
 
@@ -650,12 +613,12 @@ _ABSENT_GRAPH_ANCHOR = text(
     SELECT NOT EXISTS (
              SELECT 1
              FROM memory_v1.entities_current
-             WHERE deployment_id = :deployment_id AND entity_id = :candidate_id
+             WHERE entity_id = :candidate_id
            )
        AND NOT EXISTS (
              SELECT 1
              FROM memory_v1.documents_live
-             WHERE deployment_id = :deployment_id AND doc_id = :candidate_id
+             WHERE doc_id = :candidate_id
            )
     """
 )
@@ -664,8 +627,7 @@ _NEIGHBORHOOD_HEALTH = text(
     """
     SELECT *
     FROM memory_v1.graph_neighborhood(
-      :deployment_id, :candidate_id, 1, NULL, :checked_at, :checked_at,
-      1, 8, 8, 1000
+      :candidate_id, 1, NULL, :checked_at, :checked_at, 1, 8, 8, 1000
     )
     """
 )
@@ -674,7 +636,7 @@ _PATH_HEALTH = text(
     """
     SELECT *
     FROM memory_v1.graph_path(
-      :deployment_id, :candidate_id, :candidate_id, 1, NULL,
+      :candidate_id, :candidate_id, 1, NULL,
       :checked_at, :checked_at, 1, 8, 8, 1000
     )
     """
@@ -684,7 +646,7 @@ _CITATION_PATH_HEALTH = text(
     """
     SELECT *
     FROM memory_v1.graph_citation_path(
-      :deployment_id, :candidate_id, :candidate_id, 1, 1, 8, 8, 1000
+      :candidate_id, :candidate_id, 1, 1, 8, 8, 1000
     )
     """
 )
@@ -704,11 +666,7 @@ def _catalog_problem_reason(problem: str) -> str:
 
 
 def _live_graph_status(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    checked_at: datetime,
-    verify_catalog: bool,
+    *, connection: Connection, checked_at: datetime, verify_catalog: bool
 ) -> tuple[bool, str]:
     """Prove catalog and bounded query health with a stable failure reason."""
     role_active = False
@@ -764,7 +722,6 @@ def _live_graph_status(
         for _attempt in range(2):
             candidate_id = uuid4()
             candidate_parameters: dict[str, object] = {
-                "deployment_id": deployment_id,
                 "candidate_id": candidate_id,
                 "checked_at": checked_at,
             }
@@ -915,14 +872,12 @@ _EXTRACT_CHUNK_STATUS = text(
           ON c.representation_id = r.representation_id
          AND c.chunker_version = :chunker_version
         LEFT JOIN processing_state p
-          ON p.deployment_id = :deployment_id
-         AND p.target_kind = 'chunk'
+          ON p.target_kind = 'chunk'
          AND p.target_id = c.chunk_id
          AND p.stage = :extraction_stage
          AND p.component_version = :extractor_version
         LEFT JOIN processing_state embed
-          ON embed.deployment_id = :deployment_id
-         AND embed.target_kind = 'document_version'
+          ON embed.target_kind = 'document_version'
          AND embed.target_id = v.version_id
          AND embed.stage = 'embed_chunk'
          AND embed.status = 'succeeded'
@@ -940,18 +895,16 @@ _NORMALIZE_CLAIM_WORK_SQL = """
     LEFT JOIN document_representations r
       ON r.representation_id = v.current_representation_id
     LEFT JOIN chunks c
-      ON c.deployment_id = v.deployment_id
-     AND c.representation_id = r.representation_id
+      ON c.representation_id = r.representation_id
      AND c.chunker_version = :chunker_version
     -- D56: occurrence map is chunk_claims; claims.chunk_id is origin only.
     LEFT JOIN chunk_claims cc
-      ON cc.deployment_id = c.deployment_id AND cc.chunk_id = c.chunk_id
+      ON cc.chunk_id = c.chunk_id
     LEFT JOIN claims cl
-      ON cl.deployment_id = cc.deployment_id AND cl.claim_id = cc.claim_id
+      ON cl.claim_id = cc.claim_id
      AND cl.extractor_version = :extractor_version
     LEFT JOIN processing_state p
-      ON p.deployment_id = v.deployment_id
-     AND p.target_kind = 'claim'
+      ON p.target_kind = 'claim'
      AND p.target_id = cl.claim_id
      AND p.stage = 'normalize_relations'
      AND p.component_version = :normalize_version
@@ -959,7 +912,7 @@ _NORMALIZE_CLAIM_WORK_SQL = """
 _LOCK_NORMALIZE_CLAIMS = text(f"""
     WITH expected AS MATERIALIZED (
         SELECT DISTINCT p.processing_id {_NORMALIZE_CLAIM_WORK_SQL}
-        WHERE v.deployment_id=:deployment_id AND v.version_id IN :version_ids
+        WHERE v.version_id IN :version_ids
           AND p.processing_id IS NOT NULL
     ), locked AS MATERIALIZED (
         SELECT work.processing_id FROM processing_state work JOIN expected USING (processing_id)
@@ -1008,13 +961,13 @@ _NORMALIZE_CLAIM_STATUS = text(
            ) AS finished_at
     {_NORMALIZE_CLAIM_WORK_SQL}
     LEFT JOIN managed_ingest_measurements mine
-      ON mine.deployment_id=v.deployment_id AND mine.version_id=v.version_id
+      ON mine.version_id=v.version_id
       AND mine.delivery_state='accepted' AND mine.provider_cost_tariffs IS NOT NULL
       AND mine.provider_cost_closed_at IS NULL
       AND CAST(mine.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
           > statement_timestamp()
     LEFT JOIN managed_ingest_measurements prior
-      ON prior.deployment_id=v.deployment_id AND prior.version_id<>v.version_id
+      ON prior.version_id<>v.version_id
       AND prior.version_id=CAST(p.payload->>'version_id' AS uuid)
       AND prior.provider_cost_tariffs IS NOT NULL
     -- A funded sibling can take over a terminal job after the earlier quote
@@ -1025,12 +978,11 @@ _NORMALIZE_CLAIM_STATUS = text(
                     THEN 'pending'::processing_status ELSE p.status END AS status
     ) effective
     LEFT JOIN processing_state embed
-      ON embed.deployment_id = :deployment_id
-     AND embed.target_kind = 'document_version'
+      ON embed.target_kind = 'document_version'
      AND embed.target_id = v.version_id
      AND embed.stage = 'embed_chunk'
      AND embed.status = 'succeeded'
-    WHERE v.deployment_id=:deployment_id AND v.version_id IN :version_ids
+    WHERE v.version_id IN :version_ids
     GROUP BY v.version_id
     ) derived
     """
@@ -1069,16 +1021,13 @@ _ENTITY_OBS_FLUSH_STATUS = text(
            COALESCE(max(s.completed_at), max(p.finished_at)) AS finished_at
     FROM document_versions v
     LEFT JOIN obs_flush_version_state s
-      ON s.deployment_id = :deployment_id
-     AND s.version_id = v.version_id
+      ON s.version_id = v.version_id
      AND s.normalizer_version = :normalizer_version
     LEFT JOIN obs_flush_entity_units u
-      ON u.deployment_id = :deployment_id
-     AND u.version_id = v.version_id
+      ON u.version_id = v.version_id
      AND u.normalizer_version = :normalizer_version
     LEFT JOIN processing_state p
-      ON p.deployment_id = u.deployment_id
-     AND p.target_kind = 'entity'
+      ON p.target_kind = 'entity'
      AND p.target_id = u.unit_id
      AND p.stage = 'adjudicate_observations'
      AND p.component_version = :obs_flush_version

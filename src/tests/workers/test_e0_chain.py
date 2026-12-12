@@ -83,6 +83,7 @@ from rememberstack.workers import SummarySettings
 from rememberstack.workers import UploadIngestor
 from rememberstack.workers import Worker
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 from tests.discards import discard_items
 from tests.discards import run_discards
 
@@ -121,9 +122,9 @@ def database_engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def bootstrapped_deployment(database_engine: Engine) -> None:
-    """Give every proof a fresh deployment (all E0 rows FK onto it)."""
+    """Give every proof a fresh deployment over empty data tables."""
     with database_engine.begin() as connection:
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -325,6 +326,7 @@ class _E0Rig:
                 raw_store=self.raw_store,
                 artifact_store=self.artifact_store,
                 router=router,
+                deployment_id=_DEPLOYMENT_ID,
             ),
         )
         registry.register(
@@ -333,13 +335,13 @@ class _E0Rig:
                 catalog=self.catalog, artifact_store=self.artifact_store
             ),
         )
-        self.worker = Worker(ledger=self.ledger, registry=registry)
+        self.worker = Worker(
+            ledger=self.ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+        )
 
     def run(self, *, stage: PipelineStage) -> RunResultOutcome:
         """Run at most one unit of the stage on the steady lane."""
-        return self.worker.run_one(
-            deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
-        ).outcome
+        return self.worker.run_one(stage=stage, lane=ProcessingLane.STEADY).outcome
 
     def row(self, *, sql: str, params: dict[str, object]) -> dict[str, object]:
         """Fetch exactly one row as a plain dict."""
@@ -434,17 +436,11 @@ def test_initial_bulk_ingest_can_enter_the_backfill_lane(rig: _E0Rig) -> None:
     )
 
     assert (
-        rig.ledger.claim_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.CONVERT,
-            lane=ProcessingLane.STEADY,
-        )
+        rig.ledger.claim_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY)
         is None
     )
     claimed = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.CONVERT,
-        lane=ProcessingLane.BACKFILL,
+        stage=PipelineStage.CONVERT, lane=ProcessingLane.BACKFILL
     )
     assert isinstance(claimed, ClaimedWork)
     assert claimed.target_id == ingested.version_id
@@ -762,15 +758,8 @@ def test_resuming_after_a_route_is_registered_releases_only_matching_backlog(
             filename="later.jpg", mime="image/jpeg", content=_JPEG_BYTES
         ),
     )
-    assert (
-        rig.ledger.resume_no_route(
-            deployment_id=_DEPLOYMENT_ID, routable_mimes=frozenset()
-        )
-        == ()
-    )
-    released = rig.ledger.resume_no_route(
-        deployment_id=_DEPLOYMENT_ID, routable_mimes={"text/plain"}
-    )
+    assert rig.ledger.resume_no_route(routable_mimes=frozenset()) == ()
+    released = rig.ledger.resume_no_route(routable_mimes={"text/plain"})
     assert len(released) == 1
     assert rig.run(stage=PipelineStage.CONVERT) is RunResultOutcome.SUCCEEDED
     assert rig.run(stage=PipelineStage.STRUCTURE) is RunResultOutcome.SUCCEEDED
@@ -784,12 +773,7 @@ def test_resuming_after_a_route_is_registered_releases_only_matching_backlog(
         params={"id": other.version_id},
     )
     assert work["defer_reason"] == "no_route" and work["attempts"] == 0
-    assert (
-        rig.ledger.resume_no_route(
-            deployment_id=_DEPLOYMENT_ID, routable_mimes={"text/plain"}
-        )
-        == ()
-    )
+    assert rig.ledger.resume_no_route(routable_mimes={"text/plain"}) == ()
 
 
 def test_routable_content_mime_is_first_write_wins(rig: _E0Rig) -> None:
@@ -1020,17 +1004,14 @@ def test_mime_replaced_mid_claim_is_not_stranded_as_no_route(rig: _E0Rig) -> Non
             raw_store=rig.raw_store,
             artifact_store=rig.artifact_store,
             router=_MimeSwapRouter(routes=routes, swap=resend_as_markdown),
+            deployment_id=_DEPLOYMENT_ID,
         ),
     )
     # The first claim reads the stale MIME and finds no route after the ingest
     # replaced it. It must return to the queue unparked, not strand.
-    stale = Worker(ledger=rig.ledger, registry=registry)
+    stale = Worker(ledger=rig.ledger, registry=registry, deployment_id=_DEPLOYMENT_ID)
     assert (
-        stale.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.CONVERT,
-            lane=ProcessingLane.STEADY,
-        ).outcome
+        stale.run_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY).outcome
         is RunResultOutcome.NO_ROUTE_PARKED
     )
     work = rig.row(
@@ -1066,12 +1047,9 @@ def test_retried_convert_replays_the_stored_representation(
         raw_store=rig.raw_store,
         artifact_store=rig.artifact_store,
         router=ConversionRouter(routes={"application/pdf": converter}),
-    )
-    work = rig.ledger.claim_one(
         deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.CONVERT,
-        lane=ProcessingLane.STEADY,
     )
+    work = rig.ledger.claim_one(stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY)
     assert isinstance(work, ClaimedWork)
     assert work.component_version == E0_CONVERT_VERSION
     assert work.attempt == 1
@@ -1088,7 +1066,6 @@ def test_retried_convert_replays_the_stored_representation(
         is not None
     )
     retry = rig.ledger.claim_one(
-        deployment_id=_DEPLOYMENT_ID,
         stage=PipelineStage.CONVERT,
         lane=ProcessingLane.STEADY,
         processing_id=work.processing_id,
@@ -1141,14 +1118,13 @@ def test_stale_structure_never_overwrites_the_live_representation(rig: _E0Rig) -
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, status)"
-                " VALUES (:rid, :dep, :vid, 'passthrough', 'structuring')"
+                " version_id, route, status)"
+                " VALUES (:rid, :vid, 'passthrough', 'structuring')"
             ),
-            {"rid": stale_rep, "dep": _DEPLOYMENT_ID, "vid": ingested.version_id},
+            {"rid": stale_rep, "vid": ingested.version_id},
         )
     rig.catalog.record_synthetic_root(
         record=SyntheticRootRecord(
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=ingested.doc_id,
             version_id=ingested.version_id,
             representation_id=stale_rep,
@@ -1229,7 +1205,7 @@ def _structure_worker(
             summary_settings=SummarySettings(model=summary_model),
         ),
     )
-    return Worker(ledger=rig.ledger, registry=registry)
+    return Worker(ledger=rig.ledger, registry=registry, deployment_id=_DEPLOYMENT_ID)
 
 
 def _structure_work(
@@ -1237,7 +1213,6 @@ def _structure_work(
 ) -> ClaimedWork:
     return ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=_DEPLOYMENT_ID,
         target_kind=ProcessingTarget.DOCUMENT_VERSION,
         target_id=version_id,
         stage=PipelineStage.STRUCTURE,
@@ -1278,9 +1253,7 @@ def test_full_structure_route_persists_summaries_and_root_placement(
     assert rig.run(stage=PipelineStage.CONVERT) is RunResultOutcome.SUCCEEDED
     worker = _structure_worker(rig, provider)
     outcome = worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.STRUCTURE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
     ).outcome
     assert outcome is RunResultOutcome.SUCCEEDED
 
@@ -1337,9 +1310,7 @@ def test_full_structure_route_persists_summaries_and_root_placement(
     # The live corpus selector reads this active generation's persisted facts.
     from rememberstack.spine.corpus_export import CorpusReaderCatalog
 
-    with CorpusReaderCatalog(engine=rig.engine).documents(
-        deployment_id=_DEPLOYMENT_ID
-    ) as documents:
+    with CorpusReaderCatalog(engine=rig.engine).documents() as documents:
         selected = list(documents)
     assert len(selected) == 1 and selected[0].doc_id == ingested.doc_id
     assert selected[0].root_summary == "A field report about erosion."
@@ -1367,9 +1338,7 @@ def test_failed_checker_is_explicit_and_fail_open_on_the_parser(rig: _E0Rig) -> 
     assert rig.run(stage=PipelineStage.CONVERT) is RunResultOutcome.SUCCEEDED
     worker = _structure_worker(rig, _DeadProvider())
     outcome = worker.run_one(
-        deployment_id=_DEPLOYMENT_ID,
-        stage=PipelineStage.STRUCTURE,
-        lane=ProcessingLane.STEADY,
+        stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
     ).outcome
     assert outcome is RunResultOutcome.SUCCEEDED
     section = rig.row(
@@ -1475,9 +1444,7 @@ def test_summary_cache_recomputes_only_edited_leaf_and_ancestors(rig: _E0Rig) ->
     assert rig.run(stage=PipelineStage.CONVERT) is RunResultOutcome.SUCCEEDED
     assert (
         worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.STRUCTURE,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
         ).outcome
         is RunResultOutcome.SUCCEEDED
     )
@@ -1507,9 +1474,7 @@ def test_summary_cache_recomputes_only_edited_leaf_and_ancestors(rig: _E0Rig) ->
     assert rig.run(stage=PipelineStage.CONVERT) is RunResultOutcome.SUCCEEDED
     assert (
         worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.STRUCTURE,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
         ).outcome
         is RunResultOutcome.SUCCEEDED
     )
@@ -1748,9 +1713,7 @@ def test_degraded_sidecar_repairs_only_failed_branch_and_ancestors(rig: _E0Rig) 
     )
     assert (
         first_worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.STRUCTURE,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
         ).outcome
         is RunResultOutcome.SUCCEEDED
     )
@@ -1901,9 +1864,7 @@ def test_summary_seat_swap_copies_skeleton_and_moves_pointer(
     )
     assert (
         first_worker.run_one(
-            deployment_id=_DEPLOYMENT_ID,
-            stage=PipelineStage.STRUCTURE,
-            lane=ProcessingLane.STEADY,
+            stage=PipelineStage.STRUCTURE, lane=ProcessingLane.STEADY
         ).outcome
         is RunResultOutcome.SUCCEEDED
     )
@@ -1931,7 +1892,6 @@ def test_summary_seat_swap_copies_skeleton_and_moves_pointer(
     ).handle(
         work=ClaimedWork(
             processing_id=uuid4(),
-            deployment_id=_DEPLOYMENT_ID,
             target_kind=ProcessingTarget.DOCUMENT_VERSION,
             target_id=ingested.version_id,
             stage=PipelineStage.STRUCTURE,
@@ -2094,7 +2054,6 @@ def test_retried_tree_write_returns_the_first_attempts_truth(rig: _E0Rig) -> Non
 
     def _record(title: str) -> SectionTreeRecord:
         return SectionTreeRecord(
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=ingested.doc_id,
             version_id=ingested.version_id,
             representation_id=representation_id,  # type: ignore[arg-type]
@@ -2176,17 +2135,12 @@ def test_resume_does_not_release_deleted_or_purged_sources(
     statements = {
         "version": "UPDATE document_versions SET deleted_at=now() WHERE version_id=:id",
         "lineage": "UPDATE documents SET deleted_at=now() WHERE doc_id=(SELECT doc_id FROM document_versions WHERE version_id=:id)",
-        "content": "UPDATE content_objects SET purged_at=now() WHERE (deployment_id,content_hash)=(SELECT deployment_id,content_hash FROM document_versions WHERE version_id=:id)",
+        "content": "UPDATE content_objects SET purged_at=now() WHERE content_hash=(SELECT content_hash FROM document_versions WHERE version_id=:id)",
     }
     with rig.engine.begin() as connection:
         connection.execute(text(statements[tombstone]), {"id": version.version_id})
     assert version.mime is not None
-    assert (
-        rig.ledger.resume_no_route(
-            deployment_id=_DEPLOYMENT_ID, routable_mimes={str(version.mime)}
-        )
-        == ()
-    )
+    assert rig.ledger.resume_no_route(routable_mimes={str(version.mime)}) == ()
     assert rig.run(stage=PipelineStage.CONVERT) is RunResultOutcome.NO_WORK
 
 
@@ -2367,9 +2321,9 @@ def test_a_redundant_copy_is_discarded_durably_and_never_fails_the_ingest(
     ]
 
     # The item's first attempt meets an outage and is retried later.
-    assert run_discards(
-        engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID
-    ) == [RunResultOutcome.RETRY_SCHEDULED]
+    assert run_discards(engine=database_engine, raw_store=raw) == [
+        RunResultOutcome.RETRY_SCHEDULED
+    ]
     with database_engine.begin() as connection:
         connection.execute(
             text(
@@ -2377,9 +2331,9 @@ def test_a_redundant_copy_is_discarded_durably_and_never_fails_the_ingest(
                 " WHERE stage = 'discard_object'"
             )
         )
-    assert run_discards(
-        engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID
-    ) == [RunResultOutcome.SUCCEEDED]
+    assert run_discards(engine=database_engine, raw_store=raw) == [
+        RunResultOutcome.SUCCEEDED
+    ]
     assert list(raw.iter_keys(prefix="")) == kept_keys
     assert raw.read_bytes(key=kept_keys[0]) == body
 
@@ -2455,9 +2409,9 @@ def test_a_refused_original_is_discarded_and_its_key_never_kept(
         ).scalar_one()
     assert kept != refused_key.root
     assert kept.startswith(f"{first.doc_id}/{second_hash}/")
-    assert run_discards(
-        engine=database_engine, raw_store=raw, deployment_id=_DEPLOYMENT_ID
-    ) == [RunResultOutcome.SUCCEEDED]
+    assert run_discards(engine=database_engine, raw_store=raw) == [
+        RunResultOutcome.SUCCEEDED
+    ]
     with pytest.raises(FileNotFoundError):
         raw.read_bytes(key=refused_key)
     assert raw.read_bytes(key=ObjectKey(kept)) == second_body

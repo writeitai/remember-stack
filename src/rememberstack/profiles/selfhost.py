@@ -58,6 +58,7 @@ from rememberstack.adapters.typesafe import TypeSafeSettings
 from rememberstack.core import STOCK_CONVERSION_ROUTE_NAMES
 from rememberstack.model import DeploymentBootstrapInput
 from rememberstack.model import DeploymentBuildInfo
+from rememberstack.model import DeploymentConflictError
 from rememberstack.model import DocumentArchive
 from rememberstack.model import DocumentUnarchive
 from rememberstack.model import EmbeddingRequest
@@ -859,14 +860,59 @@ def _query_role_connect_factory(
         tls["sslmode"] = sslmode
     if sslrootcert is not None:
         tls["sslrootcert"] = str(sslrootcert)
+    expected: list[tuple[object, ...]] = []
 
     def connect() -> psycopg.Connection:
-        """Open as the deployment query role with keyword connection args."""
-        return psycopg.connect(
+        """Open as the deployment query role on the main engine's database."""
+        connection = psycopg.connect(
             host=host, port=port, dbname=database, user=role, password=password, **tls
         )
+        try:
+            if not expected:
+                expected.append(_database_identity_of(engine=engine))
+            _require_same_database(connection=connection, expected=expected[0])
+        except BaseException:
+            connection.close()
+            raise
+        return connection
 
     return connect
+
+
+#: The cluster's system identifier and the database's OID: equal only when two
+#: connections reach the same database of the same cluster (or a physical
+#: replica of it). Readable by any role, so the query role needs no new grant.
+_DATABASE_IDENTITY = (
+    "SELECT (SELECT system_identifier FROM pg_control_system()),"
+    " (SELECT oid FROM pg_database WHERE datname = current_database())"
+)
+
+
+def _database_identity_of(*, engine: Engine) -> tuple[object, ...]:
+    """The main engine's cluster and database identity."""
+    with engine.connect() as connection:
+        return tuple(connection.exec_driver_sql(_DATABASE_IDENTITY).one())
+
+
+def _require_same_database(
+    *, connection: psycopg.Connection, expected: tuple[object, ...]
+) -> None:
+    """Refuse a query-role connection that reached another database (D182).
+
+    The ``memory_v1`` views carry no deployment ID, so a query-role route that
+    reached a same-named database on another cluster would serve another
+    deployment's rows. Every sandbox connection is checked before it runs SQL.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(_DATABASE_IDENTITY)
+        actual = cursor.fetchone()
+    connection.rollback()
+    if actual is None or tuple(actual) != expected:
+        raise DeploymentConflictError(
+            "the SQL sandbox's query-role connection reached another database or"
+            " cluster than the deployment's; check REMEMBERSTACK_SELFHOST_QUERY_ROLE_HOST"
+            " and _PORT"
+        )
 
 
 def selfhost_embed_query(
@@ -876,7 +922,6 @@ def selfhost_embed_query(
     query: str,
     embedder_generation: str | None = None,
     surface_cost: SqlSurfaceCostRecorder | None = None,
-    deployment_id: UUID | None = None,
 ) -> tuple[float, ...]:
     """Embed one query text with the same model the E1 path stamps.
 
@@ -901,24 +946,18 @@ def selfhost_embed_query(
             )
         )
     except ProviderCallError as error:
-        if (
-            error.usage is not None
-            and surface_cost is not None
-            and deployment_id is not None
-        ):
+        if error.usage is not None and surface_cost is not None:
             surface_cost.record(
                 usage=error.usage,
                 outcome=SurfaceCostOutcome.PROVIDER_ERROR,
                 call_site=SurfaceCallSite.OPEN_QUERY_SQL,
-                deployment_id=deployment_id,
             )
         raise
-    if surface_cost is not None and deployment_id is not None:
+    if surface_cost is not None:
         surface_cost.record(
             usage=response.usage,
             outcome=SurfaceCostOutcome.OK,
             call_site=SurfaceCallSite.OPEN_QUERY_SQL,
-            deployment_id=deployment_id,
         )
     return tuple(response.vectors[0])
 
@@ -1049,6 +1088,7 @@ class SelfHostProfile:
         """
         self._settings = settings
         self._engine = engine
+        self._deployment_checked = False
         self._identity_interval_s: float | None = None
         self._graph_engine = graph_engine or engine
         self._retrieval_engine = retrieval_engine or engine
@@ -1104,6 +1144,46 @@ class SelfHostProfile:
             openrouter=self._systemone_openrouter,
             backup_settings=self._systemone_backup_settings,
         )
+
+    def check_deployment(self) -> None:
+        """Refuse to serve a database that does not hold this deployment (D182).
+
+        Data rows carry no deployment ID, so nothing else would stop a context
+        handed another deployment's database from reading and writing that
+        deployment's data. The context therefore reads the ``deployments`` row
+        through each engine it holds (main, graph, retrieval) once, before it
+        serves its first API request or claims its first task, and raises
+        :class:`DeploymentConflictError` when the row is missing or names
+        another deployment. The SQL sandbox connects by name to the main
+        engine's database as that database's query role, and checks every
+        connection's cluster and database (:func:`_require_same_database`).
+        Success is remembered for the profile's life.
+        """
+        if self._deployment_checked:
+            return
+        expected = self._settings.deployment_id
+        engines = {
+            id(engine): engine
+            for engine in (self._engine, self._graph_engine, self._retrieval_engine)
+        }
+        for engine in engines.values():
+            with engine.connect() as connection:
+                stored = (
+                    connection.execute(text("SELECT deployment_id FROM deployments"))
+                    .scalars()
+                    .all()
+                )
+            if not stored:
+                raise DeploymentConflictError(
+                    f"this database holds no deployment; run setup for deployment"
+                    f" {expected} before serving it"
+                )
+            if list(stored) != [expected]:
+                raise DeploymentConflictError(
+                    f"this database holds deployment {stored[0]}, not {expected};"
+                    " the context is connected to another deployment's database"
+                )
+        self._deployment_checked = True
 
     def identity_convergence(self) -> "IdentityConvergence":
         """The D166 identity job over the primary Jev client only (§7.3).
@@ -1240,11 +1320,10 @@ class SelfHostProfile:
 
         catalog = ProcessingLayerCatalog(engine=self._engine)
         changes = catalog.reconcile_settings(
-            deployment_id=self._settings.deployment_id,
             claims_enabled=self._settings.claims_layer,
             facts_enabled=self._settings.facts_layer,
         )
-        gaps = catalog.gap_counts(deployment_id=self._settings.deployment_id)
+        gaps = catalog.gap_counts()
         for change in changes:
             _logger.info(
                 "processing_layers.changed layer=%s enabled=%s gaps=%s",
@@ -1252,10 +1331,7 @@ class SelfHostProfile:
                 change.enabled,
                 json.dumps(dict(gaps), sort_keys=True),
             )
-        catalog.seed(
-            deployment_id=self._settings.deployment_id,
-            batch_size=self._settings.layer_seed_batch_size,
-        )
+        catalog.seed(batch_size=self._settings.layer_seed_batch_size)
 
     def _bring_document_bindings_current(self) -> None:
         """Bring the bindings to ``document-t0-v2`` or fail setup (D167 §3.1.2).
@@ -1273,9 +1349,7 @@ class SelfHostProfile:
         )
 
         try:
-            DocumentBindingRebuilder(engine=self._engine).rebuild_if_needed(
-                deployment_id=self._settings.deployment_id
-            )
+            DocumentBindingRebuilder(engine=self._engine).rebuild_if_needed()
         except DocumentBindingRebuildError:
             _logger.exception(
                 "document binding rebuild failed; setup stops before any worker starts",
@@ -1302,8 +1376,7 @@ class SelfHostProfile:
                 raw_bucket=f"s3://{self._settings.raw_bucket_name}",
                 artifacts_bucket=f"s3://{self._settings.artifacts_bucket_name}",
                 corpusfs_bucket=f"s3://{self._settings.corpusfs_bucket_name}",
-            ),
-            sole_deployment=True,
+            )
         )
         self._reconcile_processing_layers()
         self._bring_document_bindings_current()
@@ -1317,7 +1390,7 @@ class SelfHostProfile:
         try:
             SectionIndexBackfill(
                 engine=self._engine, artifact_store=self._artifact_store
-            ).run(deployment_id=self._settings.deployment_id)
+            ).run()
         except Exception:  # noqa: BLE001 — setup completes; readers see not_indexed
             _logger.exception(
                 "section index backfill failed; rerun setup to resume",
@@ -1329,8 +1402,7 @@ class SelfHostProfile:
 
         p1_settings = P1Settings.model_validate({})
         seed_canonical_operations(
-            registry=AssuredOperationRegistry(engine=self._engine),
-            deployment_id=self._settings.deployment_id,
+            registry=AssuredOperationRegistry(engine=self._engine)
         )
         # Install the nineteen examples.* saved-query identities (idempotent).
         # Not an Alembic migration: deployment seed DML lives in setup/bootstrap.
@@ -1352,10 +1424,7 @@ class SelfHostProfile:
             raw = sa_connection.connection.dbapi_connection
             assert isinstance(raw, psycopg.Connection)
             publish_surface_hash(
-                connection=raw,
-                deployment_id=self._settings.deployment_id,
-                manifest_hash=manifest_hash,
-                actor="selfhost-setup",
+                connection=raw, manifest_hash=manifest_hash, actor="selfhost-setup"
             )
             seed_shipped_examples(
                 connection=raw,
@@ -1371,24 +1440,15 @@ class SelfHostProfile:
         p1_index = PostgresP1Index(
             engine=self._engine, embedding_model=p1_settings.embedding_model
         )
-        p1_index.require_stored_embedding_model(
-            deployment_id=self._settings.deployment_id
-        )
+        p1_index.require_stored_embedding_model()
         profile_meter = SurfaceCostMeter(
-            recorder=SqlSurfaceCostRecorder(
-                engine=self._engine, deployment_id=self._settings.deployment_id
-            ),
-            deployment_id=self._settings.deployment_id,
+            recorder=SqlSurfaceCostRecorder(engine=self._engine),
             call_site=SurfaceCallSite.PROFILE_BACKFILL,
         )
         # Publish unaffected channels first. The entity semantic channel stays
         # fail-closed until its policy-cut backfill completes successfully.
-        p1_index.configure_channels(
-            deployment_id=self._settings.deployment_id, include_entity=False
-        )
-        if p1_index.entity_profile_backfill_required(
-            deployment_id=self._settings.deployment_id
-        ):
+        p1_index.configure_channels(include_entity=False)
+        if p1_index.entity_profile_backfill_required():
             with open_surface_scope(surface=SurfaceCostKind.OPERATION):
                 EntityProfileRefresher(
                     engine=self._engine,
@@ -1398,9 +1458,7 @@ class SelfHostProfile:
                 ).backfill(
                     deployment_id=self._settings.deployment_id, meter=profile_meter
                 )
-        p1_index.configure_channels(
-            deployment_id=self._settings.deployment_id, include_entity=True
-        )
+        p1_index.configure_channels(include_entity=True)
         from rememberstack.spine.identity_convergence import (  # noqa: PLC0415
             IdentityConvergenceSettings,
         )
@@ -1494,6 +1552,9 @@ class SelfHostProfile:
         ``direct_admission``, ``spend_lease``) is empty; :meth:`api` fills it
         from settings, and a host sets its own, for example with
         ``dataclasses.replace(profile.api_deployment(), auth=...)``.
+        The first call checks that the context's database holds this
+        deployment (:meth:`check_deployment`), so no request is served from
+        another deployment's database.
         """
         from rememberstack.adapters.postgres_p1 import PostgresP1Index
         from rememberstack.profiles.selfhost_forget import SelfHostForgetRequests
@@ -1521,6 +1582,7 @@ class SelfHostProfile:
         from rememberstack.workers import P1Settings
         from rememberstack.workers.e0 import UploadIngestor
 
+        self.check_deployment()
         # D94 has one active vector space across every P1 target.
         p1_settings = P1Settings.model_validate({})
         embedding_model = p1_settings.embedding_model
@@ -1544,15 +1606,12 @@ class SelfHostProfile:
             sslmode=self._settings.query_role_sslmode,
             sslrootcert=self._settings.query_role_sslrootcert,
         )
-        surface_cost = SqlSurfaceCostRecorder(
-            engine=self._engine, deployment_id=self._settings.deployment_id
-        )
+        surface_cost = SqlSurfaceCostRecorder(engine=self._engine)
         embed_query = partial(
             selfhost_embed_query,
             model_provider=self._model_provider,
             embedding_model=embedding_model,
             surface_cost=surface_cost,
-            deployment_id=self._settings.deployment_id,
         )
 
         query_engine = QueryEngine(
@@ -1744,6 +1803,7 @@ class SelfHostProfile:
         )
         return ManagedMeterCatalog(
             engine=self._engine,
+            deployment_id=settings.deployment_id,
             receipts=receipts,
             deliver_provider_cost=lambda evidence: receipts.acknowledge_provider_cost(
                 evidence=evidence
@@ -1757,7 +1817,12 @@ class SelfHostProfile:
         )
 
     def run_meter_receipts(self, *, once: bool = False, limit: int = 100) -> None:
-        """Replay receipt outboxes continuously, or execute one bounded pass."""
+        """Replay receipt outboxes continuously, or execute one bounded pass.
+
+        The receipts name this context's deployment, so the context checks
+        first that its database holds it (:meth:`check_deployment`).
+        """
+        self.check_deployment()
         catalog = self.meter_catalog()
         while True:
             result = catalog.drain_once(limit=limit)
@@ -1775,16 +1840,20 @@ class SelfHostProfile:
             time.sleep(self._settings.meter_receipt_poll_s)
 
     def worker_loop(self, *, worker_class: str, concurrency: int) -> SelfHostWorkerLoop:
-        """Build one worker class's LISTEN/NOTIFY loop over all of its stages (D146)."""
+        """Build one worker class's LISTEN/NOTIFY loop over all of its stages (D146).
+
+        The context checks that its database holds this deployment first
+        (:meth:`check_deployment`).
+        """
         from rememberstack.adapters.selfhost import SelfHostWorkerLoop
         from rememberstack.adapters.selfhost import TokenBucket
         from rememberstack.spine import WorkLedger
 
+        self.check_deployment()
         stages = WORKER_CLASSES[worker_class]
         return SelfHostWorkerLoop(
             worker=self._worker(stages=stages),
             ledger=WorkLedger(engine=self._engine, settings=self._work_ledger_settings),
-            deployment_id=self._settings.deployment_id,
             stages=stages,
             bucket=TokenBucket(
                 rate_per_s=self._settings.worker_rate_per_s,
@@ -1800,12 +1869,14 @@ class SelfHostProfile:
     def run_task(self, *, processing_id: UUID) -> RunResult:
         """Claim and run one named task of this deployment, if it is due (D147).
 
-        The task's route is read from this deployment's database. A row that
-        is gone, not due, or already claimed elsewhere answers ``no_work``;
-        a row of another deployment is refused, because this context must
-        not run it. Work the task creates (its stage's successors) is
-        announced through the context's task queue once the task has
-        finished; see :mod:`rememberstack.spine.new_work`.
+        The context first checks, once, that its database holds this
+        deployment (:meth:`check_deployment`, D182), so a host that hands it
+        another deployment's database gets an error, not that deployment's
+        work. The task's route is then read from the database. A row that is
+        gone, not due, or already claimed elsewhere answers ``no_work``. Work
+        the task creates (its stage's successors) is announced through the
+        context's task queue once the task has finished; see
+        :mod:`rememberstack.spine.new_work`.
         """
         from rememberstack.model import RunResultOutcome
         from rememberstack.spine import WorkLedger
@@ -1813,25 +1884,18 @@ class SelfHostProfile:
         from rememberstack.spine.new_work import collect_new_work
         from rememberstack.workers import RunResult
 
+        self.check_deployment()
         ledger = WorkLedger(engine=self._engine, settings=self._work_ledger_settings)
         route = ledger.route_of(processing_id=processing_id)
         if route is None:
             return RunResult(processing_id=None, outcome=RunResultOutcome.NO_WORK)
-        if route.deployment_id != self._settings.deployment_id:
-            raise ValueError(
-                f"processing row {processing_id} belongs to deployment"
-                f" {route.deployment_id}, not {self._settings.deployment_id}"
-            )
         if route.stage not in _SUPPORTED_WORKER_STAGES:
             raise ValueError(
                 f"the self-host profile has no handler for stage {route.stage}"
             )
         with collect_new_work() as created:
             result = self._worker(stages=(route.stage,)).run_one(
-                deployment_id=route.deployment_id,
-                stage=route.stage,
-                lane=route.lane,
-                processing_id=processing_id,
+                stage=route.stage, lane=route.lane, processing_id=processing_id
             )
         announce_new_work(queue=self._queue(ledger=ledger), work=created)
         return result
@@ -1884,6 +1948,7 @@ class SelfHostProfile:
         return Worker(
             ledger=ledger,
             registry=registry,
+            deployment_id=self._settings.deployment_id,
             queue=self._queue(ledger=ledger),
             telemetry=telemetry,
             provider_dispatch=lambda work: dispatch_for_work(
@@ -1910,6 +1975,7 @@ class SelfHostProfile:
         from rememberstack.workers.corpus_publication import CorpusPublisher
 
         return CorpusPublisher(
+            deployment_id=self._settings.deployment_id,
             catalog=CorpusPublicationCatalog(engine=self._engine),
             readers=CorpusReaderCatalog(engine=self._engine),
             raw_store=self._raw_store,
@@ -1925,9 +1991,9 @@ class SelfHostProfile:
         from rememberstack.spine.stored_values import StoredValueReconciler
 
         with collect_new_work() as created:
-            StoredValueReconciler(engine=self._engine).schedule(
-                deployment_id=self._settings.deployment_id
-            )
+            StoredValueReconciler(
+                engine=self._engine, deployment_id=self._settings.deployment_id
+            ).schedule()
         announce_new_work(
             queue=self._queue(
                 ledger=WorkLedger(
@@ -1946,7 +2012,7 @@ class SelfHostProfile:
 
         catalog = CorpusPublicationCatalog(engine=self._engine)
         with collect_new_work() as created:
-            catalog.seed_current_policy(deployment_id=self._settings.deployment_id)
+            catalog.seed_current_policy()
             catalog.schedule_verification(
                 deployment_id=self._settings.deployment_id,
                 interval_s=self._settings.corpus_verify_interval_s,
@@ -1967,6 +2033,7 @@ class SelfHostProfile:
 
         return SelfHostForget.from_stores(
             engine=self._engine,
+            deployment_id=self._settings.deployment_id,
             model_provider=self._model_provider,
             embedding_model=P1Settings().embedding_model,
             identity_interval_s=self._identity_interval(),
@@ -1982,11 +2049,8 @@ class SelfHostProfile:
         """Reconcile the live P3 tree, verifying even matching publication markers."""
         if plane != "p3":
             raise ValueError(f"unknown projection plane {plane!r}")
-        return {
-            "p3": self.corpus_publisher().reconcile(
-                deployment_id=self._settings.deployment_id, verify=True
-            )
-        }
+        self.check_deployment()
+        return {"p3": self.corpus_publisher().reconcile(verify=True)}
 
     def _handler(self, *, stage: PipelineStage) -> StageHandler:
         """Compose the handler of one implemented stage."""
@@ -2007,13 +2071,18 @@ class SelfHostProfile:
         if stage is PipelineStage.CONVERGE_IDENTITIES:
             from rememberstack.workers import ConvergeIdentitiesHandler
 
-            return ConvergeIdentitiesHandler(build=self.identity_convergence)
+            return ConvergeIdentitiesHandler(
+                build=self.identity_convergence,
+                deployment_id=self._settings.deployment_id,
+            )
         if stage is PipelineStage.RECONCILE_STORED_VALUES:
             from rememberstack.spine.stored_values import StoredValueReconciler
             from rememberstack.workers.stored_values import ReconcileStoredValuesHandler
 
             return ReconcileStoredValuesHandler(
-                reconciler=StoredValueReconciler(engine=self._engine)
+                reconciler=StoredValueReconciler(
+                    engine=self._engine, deployment_id=self._settings.deployment_id
+                )
             )
         if stage is PipelineStage.DISCARD_OBJECT:
             from rememberstack.spine import DocumentCatalog
@@ -2080,6 +2149,7 @@ class SelfHostProfile:
         chunk_generation = chunker_version(params=params)
         if stage is PipelineStage.CONVERT:
             return ConvertHandler(
+                deployment_id=self._settings.deployment_id,
                 catalog=documents,
                 raw_store=self._raw_store,
                 artifact_store=self._artifact_store,
@@ -2166,6 +2236,7 @@ class SelfHostProfile:
                 ),
             )
             return NormalizeRelationsHandler(
+                deployment_id=self._settings.deployment_id,
                 claim_catalog=claims,
                 chunk_catalog=chunks,
                 registry=EntityRegistry(engine=self._engine),
@@ -2193,6 +2264,7 @@ class SelfHostProfile:
             )
         if stage is PipelineStage.ADJUDICATE_OBSERVATIONS:
             return AdjudicateObservationsHandler(
+                deployment_id=self._settings.deployment_id,
                 facts=facts,
                 observation_adjudicator=FactAdjudicator(
                     engine=self._engine,
@@ -2206,6 +2278,7 @@ class SelfHostProfile:
             )
         if stage is PipelineStage.ADJUDICATE_SUPERSESSION:
             return AdjudicateSupersessionHandler(
+                deployment_id=self._settings.deployment_id,
                 adjudicator=SupersessionAdjudicator(
                     engine=self._engine, model_provider=self._model_provider
                 ),
@@ -2226,6 +2299,7 @@ class SelfHostProfile:
             )
         if stage is PipelineStage.RECONCILE:
             return ReconcileHandler(
+                deployment_id=self._settings.deployment_id,
                 catalog=LifecycleCatalog(engine=self._engine),
                 review_queue=ReviewQueue(
                     engine=self._engine, profile_refresher=profile_refresher
@@ -2235,6 +2309,7 @@ class SelfHostProfile:
             )
         if stage is PipelineStage.LABEL_RELATION:
             return LabelFactsHandler(
+                deployment_id=self._settings.deployment_id,
                 facts=facts,
                 model_provider=self._model_provider,
                 fact_index=index,
@@ -2446,12 +2521,9 @@ class _SelfHostDocumentArchive:
             result = self._archiver.archive_document(
                 deployment_id=deployment_id,
                 doc_id=doc_id,
-                meter=self._meter(
-                    deployment_id=deployment_id,
-                    call_site=SurfaceCallSite.PROFILE_ARCHIVE,
-                ),
+                meter=self._meter(call_site=SurfaceCallSite.PROFILE_ARCHIVE),
             )
-            self._publish(deployment_id=deployment_id, doc_id=doc_id)
+            self._publish(doc_id=doc_id)
             return result
 
     def unarchive_document(
@@ -2462,36 +2534,25 @@ class _SelfHostDocumentArchive:
             result = self._archiver.unarchive_document(
                 deployment_id=deployment_id,
                 doc_id=doc_id,
-                meter=self._meter(
-                    deployment_id=deployment_id,
-                    call_site=SurfaceCallSite.PROFILE_UNARCHIVE,
-                ),
+                meter=self._meter(call_site=SurfaceCallSite.PROFILE_UNARCHIVE),
             )
-            self._publish(deployment_id=deployment_id, doc_id=doc_id)
+            self._publish(doc_id=doc_id)
             return result
 
-    def _meter(
-        self, *, deployment_id: UUID, call_site: SurfaceCallSite
-    ) -> SurfaceCostMeter:
+    def _meter(self, *, call_site: SurfaceCallSite) -> SurfaceCostMeter:
         """The surface cost meter for this call's profile refresh."""
         return SurfaceCostMeter(
-            recorder=SqlSurfaceCostRecorder(
-                engine=self._engine, deployment_id=deployment_id
-            ),
-            deployment_id=deployment_id,
-            call_site=call_site,
+            recorder=SqlSurfaceCostRecorder(engine=self._engine), call_site=call_site
         )
 
-    def _publish(self, *, deployment_id: UUID, doc_id: UUID) -> None:
+    def _publish(self, *, doc_id: UUID) -> None:
         """Bring the corpus filesystem in line before answering (D155).
 
         The transaction retained ordinary retry work, so a failure here leaves
         nothing stranded.
         """
         try:
-            published = self._publisher.publish_corpus(
-                deployment_id=deployment_id, doc_id=doc_id
-            )
+            published = self._publisher.publish_corpus(doc_id=doc_id)
         except ObjectStoreUnavailableError as error:  # error-contract: raised later
             # The in-process caller may log this traceback.
             failure = ObjectStoreUnavailableError(

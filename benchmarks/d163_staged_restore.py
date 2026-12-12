@@ -153,12 +153,11 @@ def _verify_pointers(connection: psycopg.Connection) -> None:
     for query in (
         """SELECT EXISTS (
         SELECT 1 FROM documents d LEFT JOIN document_versions v
-          ON (v.deployment_id,v.doc_id,v.version_id)=(d.deployment_id,d.doc_id,d.current_version_id)
+          ON (v.doc_id,v.version_id)=(d.doc_id,d.current_version_id)
         WHERE d.current_version_id IS NOT NULL AND v.version_id IS NULL)""",
         """SELECT EXISTS (
         SELECT 1 FROM document_versions v LEFT JOIN document_representations r
-          ON (r.deployment_id,r.version_id,r.representation_id)=
-             (v.deployment_id,v.version_id,v.current_representation_id)
+          ON (r.version_id,r.representation_id)=(v.version_id,v.current_representation_id)
         WHERE v.current_representation_id IS NOT NULL AND r.representation_id IS NULL)""",
     ):
         assert connection.execute(query).fetchone() == (False,)

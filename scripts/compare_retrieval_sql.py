@@ -29,8 +29,6 @@ def _parameters(*, values: dict[str, Any], vector: str) -> dict[str, Any]:
     for key, value in values.items():
         if key == "query_vector":
             result[key] = vector
-        elif key == "deployment_id":
-            result[key] = UUID(value)
         elif key.endswith("_ids"):
             result[key] = [UUID(item) for item in value]
         elif key in {"scope_lower", "scope_upper", "evaluated_at"}:
@@ -44,8 +42,7 @@ def _fact_fence(statement: str) -> str:
     """Keep fact authority identical but bind each lookup to its fact ID."""
     pattern = (
         r"JOIN memory_v1\.facts_visible_history AS fact\s+"
-        r"ON fact\.deployment_id = indexed\.deployment_id\s+"
-        r"AND fact\.fact_kind = '(relation|observation)'\s+"
+        r"ON fact\.fact_kind = '(relation|observation)'\s+"
         r"AND fact\.fact_id = indexed\.(relation_id|observation_id)"
     )
 
@@ -54,8 +51,7 @@ def _fact_fence(statement: str) -> str:
         kind, column = match.groups()
         return (
             "JOIN LATERAL (SELECT 1 FROM memory_v1.facts_visible_history AS eligible "
-            "WHERE eligible.deployment_id=indexed.deployment_id "
-            f"AND eligible.fact_kind='{kind}' AND eligible.fact_id=indexed.{column} "
+            f"WHERE eligible.fact_kind='{kind}' AND eligible.fact_id=indexed.{column} "
             "OFFSET 0) AS fact ON true"
         )
 
@@ -73,20 +69,17 @@ def _mention_fence(statement: str) -> str:
     replacement = """
         FROM mentions AS raw_mention
         CROSS JOIN LATERAL (
-            SELECT live.deployment_id, live.claim_id, live.resolved_entity_id
+            SELECT live.claim_id, live.resolved_entity_id
             FROM memory_v1.mentions_live AS live
-            WHERE live.deployment_id=raw_mention.deployment_id
-              AND live.mention_id=raw_mention.mention_id
+            WHERE live.mention_id=raw_mention.mention_id
               AND live.claim_id=c.claim_id
             OFFSET 0
         ) AS mention
     """
     rewritten = statement.replace(original, replacement)
     return rewritten.replace(
-        "WHERE mention.deployment_id = c.deployment_id",
-        "WHERE raw_mention.deployment_id = c.deployment_id "
-        "AND raw_mention.claim_id=c.claim_id "
-        "AND mention.deployment_id = c.deployment_id",
+        "WHERE mention.claim_id = c.claim_id",
+        "WHERE raw_mention.claim_id=c.claim_id AND mention.claim_id = c.claim_id",
     )
 
 
@@ -100,8 +93,7 @@ def _coverage_materialized(statement: str) -> str:
     pattern = (
         r"JOIN LATERAL \(\s*SELECT count\(DISTINCT mention.resolved_entity_id\)::integer AS coverage"
         r"\s+FROM memory_v1.mentions_live AS mention\s+"
-        r"WHERE mention.deployment_id = c.deployment_id\s+"
-        r"AND mention.claim_id = c.claim_id\s+"
+        r"WHERE mention.claim_id = c.claim_id\s+"
         r"AND mention.resolved_entity_id = ANY\(CAST\(%\(entity_ids\)s AS uuid\[\]\)\)"
         r"\s*\) AS scope ON scope.coverage > 0"
     )
@@ -118,14 +110,12 @@ def _coverage_materialized(statement: str) -> str:
         """
     WITH visible_scope AS MATERIALIZED (
         SELECT entity_id FROM memory_v1.entities_current
-        WHERE deployment_id=%(deployment_id)s
-          AND entity_id=ANY(CAST(%(entity_ids)s AS uuid[]))
+        WHERE entity_id=ANY(CAST(%(entity_ids)s AS uuid[]))
     ), candidate_coverage AS MATERIALIZED (
         SELECT mention.claim_id, count(DISTINCT scope.entity_id)::integer AS coverage
         FROM v_memory_mention_current_content AS mention
         JOIN visible_scope AS scope ON scope.entity_id=mention.survivor_entity_id
-        WHERE mention.deployment_id=%(deployment_id)s
-          AND mention.claim_id=ANY(%(claim_ids)s)
+        WHERE mention.claim_id=ANY(%(claim_ids)s)
         GROUP BY mention.claim_id
     )
     """

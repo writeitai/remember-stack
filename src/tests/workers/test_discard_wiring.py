@@ -130,11 +130,12 @@ def test_a_non_outage_discard_failure_keeps_only_its_class() -> None:
     registry = HandlerRegistry()
     registry.register(stage=PipelineStage.DISCARD_OBJECT, handler=cast(Any, _Denied()))
     ledger = _Ledger()
-    worker = Worker(ledger=cast(WorkLedger, ledger), registry=registry)
+    worker = Worker(
+        ledger=cast(WorkLedger, ledger), registry=registry, deployment_id=UUID(int=1)
+    )
     result = worker.run_claimed(
         claimed=ClaimedWork(
             processing_id=uuid4(),
-            deployment_id=UUID(int=1),
             target_kind=ProcessingTarget.RAW_OBJECT,
             target_id=uuid4(),
             stage=PipelineStage.DISCARD_OBJECT,
@@ -157,7 +158,7 @@ class _KeptCatalog:
     def __init__(self) -> None:
         self.cleared: list[UUID] = []
 
-    def raw_object_registered(self, *, deployment_id: UUID, key: str) -> bool:
+    def raw_object_registered(self, *, key: str) -> bool:
         return True
 
     def clear_discard_key(self, *, processing_id: UUID) -> None:
@@ -173,7 +174,6 @@ def test_a_kept_key_is_never_deleted_and_is_reported_without_the_key(
     handler = DiscardObjectHandler(catalog=cast(Any, catalog), raw_store=store)
     work = ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=UUID(int=1),
         target_kind=ProcessingTarget.RAW_OBJECT,
         target_id=uuid4(),
         stage=PipelineStage.DISCARD_OBJECT,
@@ -197,7 +197,7 @@ class _UnkeptCatalog:
     def __init__(self) -> None:
         self.cleared: list[UUID] = []
 
-    def raw_object_registered(self, *, deployment_id: UUID, key: str) -> bool:
+    def raw_object_registered(self, *, key: str) -> bool:
         return False
 
     def clear_discard_key(self, *, processing_id: UUID) -> None:
@@ -219,7 +219,6 @@ class _RefusingStore:
 def _discard_work(*, attempt: int) -> ClaimedWork:
     return ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=UUID(int=1),
         target_kind=ProcessingTarget.RAW_OBJECT,
         target_id=uuid4(),
         stage=PipelineStage.DISCARD_OBJECT,
@@ -278,7 +277,9 @@ def test_a_permanent_discard_failure_dead_letters_from_its_third_attempt(
     registry = HandlerRegistry()
     registry.register(stage=PipelineStage.DISCARD_OBJECT, handler=handler)
     ledger = _Ledger()
-    worker = Worker(ledger=cast(WorkLedger, ledger), registry=registry)
+    worker = Worker(
+        ledger=cast(WorkLedger, ledger), registry=registry, deployment_id=UUID(int=1)
+    )
     with caplog.at_level("WARNING", logger="rememberstack"):
         result = worker.run_claimed(
             claimed=_discard_work(attempt=attempt), started_ns=0
@@ -307,7 +308,9 @@ def test_an_outage_keeps_its_dependency_backoff_on_every_attempt(attempt: int) -
     registry = HandlerRegistry()
     registry.register(stage=PipelineStage.DISCARD_OBJECT, handler=handler)
     ledger = _Ledger()
-    worker = Worker(ledger=cast(WorkLedger, ledger), registry=registry)
+    worker = Worker(
+        ledger=cast(WorkLedger, ledger), registry=registry, deployment_id=UUID(int=1)
+    )
     result = worker.run_claimed(claimed=_discard_work(attempt=attempt), started_ns=0)
     assert result.outcome is RunResultOutcome.RETRY_SCHEDULED
     assert ledger.failed["retryable"] is True

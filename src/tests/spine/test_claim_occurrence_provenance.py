@@ -15,7 +15,6 @@ from rememberstack.model.conversion import ImageRegionLocator
 from rememberstack.model.conversion import NormalizedRegion
 from rememberstack.model.occurrence_provenance import OccurrenceProvenance
 from rememberstack.spine.claim_catalog import ClaimCatalog
-from tests.workers.test_reuse_lifecycle import _DEPLOYMENT_ID
 from tests.workers.test_reuse_lifecycle import _ReuseRig
 from tests.workers.test_reuse_lifecycle import (
     bootstrapped_deployment as bootstrapped_deployment,
@@ -33,9 +32,7 @@ def _pack_chunk(rig: _ReuseRig, *, content: str) -> tuple[UUID, UUID]:
     item = rig.observe(content=content)
     for stage in (PipelineStage.CONVERT, PipelineStage.STRUCTURE, PipelineStage.CHUNK):
         assert (
-            rig.worker.run_one(
-                deployment_id=_DEPLOYMENT_ID, stage=stage, lane=ProcessingLane.STEADY
-            ).outcome
+            rig.worker.run_one(stage=stage, lane=ProcessingLane.STEADY).outcome
             is RunResultOutcome.SUCCEEDED
         )
     with rig.engine.connect() as connection:
@@ -52,7 +49,6 @@ def _claim(
     """One accepted claim row for catalog insert proofs."""
     return ClaimRecord(
         claim_id=uuid4(),
-        deployment_id=_DEPLOYMENT_ID,
         doc_id=doc_id,
         chunk_id=chunk_id,
         section_id=None,
@@ -164,7 +160,6 @@ def test_reuse_writes_target_provenance_and_preserves_claim_identity(
     )
     remapped = (EvidenceSpan(char_start=4, char_end=4 + len("the red valve")),)
     attached = catalog.attach_reused_claims(
-        deployment_id=_DEPLOYMENT_ID,
         chunk_id=target_chunk,
         prior_chunk_id=prior_chunk,
         claimify_input_hash="valve-input",
@@ -174,7 +169,6 @@ def test_reuse_writes_target_provenance_and_preserves_claim_identity(
     assert attached == 1
     # Idempotent: a retry must not invent a second occurrence row.
     catalog.attach_reused_claims(
-        deployment_id=_DEPLOYMENT_ID,
         chunk_id=target_chunk,
         prior_chunk_id=prior_chunk,
         claimify_input_hash="valve-input",
@@ -244,7 +238,6 @@ def test_own_document_name_span_persists_and_survives_reuse(rig: _ReuseRig) -> N
         claims=(claim, plain), decisions=(), claimify_input_hash="document-name-input"
     )
     catalog.attach_reused_claims(
-        deployment_id=_DEPLOYMENT_ID,
         chunk_id=target_chunk,
         prior_chunk_id=prior_chunk,
         claimify_input_hash="document-name-input",

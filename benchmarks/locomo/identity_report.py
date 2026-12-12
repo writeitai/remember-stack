@@ -6,6 +6,8 @@ settle report. A snapshot (``model.IdentitySnapshot``) is one read-only SQL
 statement, run with ``psql`` inside the deployment's PostgreSQL container, that
 prints one JSON object:
 
+- ``deployment_id``: the deployment the database serves, from its
+  ``deployments`` row (D182: no other row carries it);
 - ``active_entities`` and ``merged_entities``;
 - ``recognition_basis``: recognition decisions by ``recognition_basis``;
 - ``merges``: every merge event, with both entities' canonical names;
@@ -24,8 +26,6 @@ show only in that call's latency.
 """
 
 from __future__ import annotations
-
-from uuid import UUID
 
 from sqlalchemy import bindparam
 from sqlalchemy import Float
@@ -47,33 +47,22 @@ def _guard_pairs(*, source: str) -> str:
                'guard_kind', pair.guard_kind, 'p_same', pair.p_same)
              ORDER BY pair.entity_id_low, pair.entity_id_high), '[]'::json)
       FROM ({source}) AS pair
-      JOIN entities low
-        ON low.deployment_id = :deployment_id
-       AND low.entity_id = pair.entity_id_low
-      JOIN entities high
-        ON high.deployment_id = :deployment_id
-       AND high.entity_id = pair.entity_id_high
+      JOIN entities low ON low.entity_id = pair.entity_id_low
+      JOIN entities high ON high.entity_id = pair.entity_id_high
     )"""
 
 
 _SNAPSHOT_SQL = f"""
 SELECT json_build_object(
-  'deployment_id', CAST(:deployment_id AS uuid),
-  'active_entities', (
-    SELECT count(*) FROM entities
-    WHERE deployment_id = :deployment_id AND status = 'active'
-  ),
-  'merged_entities', (
-    SELECT count(*) FROM entities
-    WHERE deployment_id = :deployment_id AND status = 'merged'
-  ),
+  'deployment_id', (SELECT deployment_id FROM deployments),
+  'active_entities', (SELECT count(*) FROM entities WHERE status = 'active'),
+  'merged_entities', (SELECT count(*) FROM entities WHERE status = 'merged'),
   'recognition_basis', (
     SELECT coalesce(json_object_agg(basis.basis, basis.decisions), '{{}}'::json)
     FROM (
       SELECT coalesce(features ->> 'recognition_basis', 'unrecorded') AS basis,
              count(*) AS decisions
       FROM resolution_decisions
-      WHERE deployment_id = :deployment_id
       GROUP BY 1
     ) AS basis
   ),
@@ -84,20 +73,15 @@ SELECT json_build_object(
              'decided_by', m.decided_by, 'reversed', m.reversed_by IS NOT NULL)
            ORDER BY m.decided_at, m.merge_id), '[]'::json)
     FROM merge_events m
-    JOIN entities survivor
-      ON survivor.deployment_id = m.deployment_id
-     AND survivor.entity_id = m.survivor_id
-    JOIN entities absorbed
-      ON absorbed.deployment_id = m.deployment_id
-     AND absorbed.entity_id = m.absorbed_id
-    WHERE m.deployment_id = :deployment_id
+    JOIN entities survivor ON survivor.entity_id = m.survivor_id
+    JOIN entities absorbed ON absorbed.entity_id = m.absorbed_id
   ),
   'guard_merged', {
     _guard_pairs(
         source=(
             "SELECT entity_id_low, entity_id_high, guard_kind, p_same"
             " FROM identity_pair_verdicts"
-            " WHERE deployment_id = :deployment_id AND outcome = 'guard_merged'"
+            " WHERE outcome = 'guard_merged'"
         )
     )
 },
@@ -122,7 +106,6 @@ SELECT json_build_object(
              percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)
                AS latency_ms_p95
       FROM cost_ledger
-      WHERE deployment_id = :deployment_id
       GROUP BY 2, 3
       UNION ALL
       SELECT 'surface', surface::text, call_site, count(*), 0,
@@ -130,7 +113,6 @@ SELECT json_build_object(
              percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms),
              percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)
       FROM surface_cost_ledger
-      WHERE deployment_id = :deployment_id
       GROUP BY 2, 3
     ) AS calls
   )
@@ -138,15 +120,16 @@ SELECT json_build_object(
 """
 
 
-def identity_report_sql(*, deployment_id: UUID) -> str:
-    """The snapshot statement for ``deployment_id``, with every value inlined.
+def identity_report_sql() -> str:
+    """The snapshot statement, with every value inlined.
 
-    The §8.3 query is bound to the protocol's pinned identity settings, so a
-    snapshot reads the refusals that are current under the protocol, not
-    under whatever the deployment was started with.
+    The database holds one deployment (D182), so the snapshot reads every row
+    and names the deployment from its ``deployments`` row. The §8.3 query is
+    bound to the protocol's pinned identity settings, so a snapshot reads the
+    refusals that are current under the protocol, not under whatever the
+    deployment was started with.
     """
     statement = text(_SNAPSHOT_SQL).bindparams(
-        bindparam("deployment_id", str(deployment_id), type_=String),
         bindparam("merge_threshold", IDENTITY_SETTINGS.merge_threshold, type_=Float),
         bindparam(
             "same_name_merge_threshold",

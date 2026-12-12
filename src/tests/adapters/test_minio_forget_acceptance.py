@@ -302,14 +302,18 @@ class _Stack:
                 raw_store=self.raw,
                 artifact_store=self.artifacts,
                 router=ConversionRouter(routes=_ROUTES),
+                deployment_id=_DEPLOYMENT_ID,
                 meter_scope=_SCOPE,
             ),
         )
-        self.converter = Worker(ledger=ledger, registry=registry)
+        self.converter = Worker(
+            ledger=ledger, registry=registry, deployment_id=_DEPLOYMENT_ID
+        )
         self.receipts = ControlledReceipts()
         self.readiness = ControlledReadiness()
         self.meter = ManagedMeterCatalog(
             engine=engine,
+            deployment_id=_DEPLOYMENT_ID,
             receipts=self.receipts,
             readiness=cast(PipelineReadinessCatalog, self.readiness),
         )
@@ -334,9 +338,7 @@ class _Stack:
         for _ in range(6):
             while (
                 self.converter.run_one(
-                    deployment_id=_DEPLOYMENT_ID,
-                    stage=PipelineStage.CONVERT,
-                    lane=ProcessingLane.STEADY,
+                    stage=PipelineStage.CONVERT, lane=ProcessingLane.STEADY
                 ).outcome
                 is not RunResultOutcome.NO_WORK
             ):
@@ -355,10 +357,10 @@ class _Stack:
     def settle(self, forget_id: UUID) -> None:
         """Run due work, sweeps included, until the forget completes."""
         catalog = ForgetCatalog(engine=self.engine)
-        record = catalog.record(deployment_id=_DEPLOYMENT_ID, forget_id=forget_id)
+        record = catalog.record(forget_id=forget_id)
         for _ in range(10):
             self.profile.worker_loop(worker_class="llm", concurrency=1).drain_due()
-            record = catalog.record(deployment_id=_DEPLOYMENT_ID, forget_id=forget_id)
+            record = catalog.record(forget_id=forget_id)
             if record.status is ForgetStatus.COMPLETE:
                 return
         raise AssertionError(f"forget {forget_id} never completed: {record}")
@@ -369,8 +371,7 @@ class _Stack:
             key = connection.execute(
                 text(
                     "SELECT o.raw_uri FROM document_versions v"
-                    " JOIN content_objects o ON o.deployment_id = v.deployment_id"
-                    "  AND o.content_hash = v.content_hash"
+                    " JOIN content_objects o ON o.content_hash = v.content_hash"
                     " WHERE v.doc_id = :doc AND o.purged_at IS NULL"
                 ),
                 {"doc": doc_id},
@@ -385,9 +386,24 @@ class _Stack:
         )
 
 
-def _bootstrap(engine: Engine, buckets: _Buckets) -> None:
+def truncate_data(engine: Engine) -> None:
+    """Empty every table; no foreign key reaches ``deployments`` (D182)."""
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+                " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+                " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+                " WHERE d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables} CASCADE"))
+
+
+def _bootstrap(engine: Engine, buckets: _Buckets) -> None:
+    truncate_data(engine)
     DeploymentBootstrapper(engine=engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,

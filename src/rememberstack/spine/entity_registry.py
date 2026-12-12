@@ -33,14 +33,14 @@ def normalized_lemma(*, surface: str) -> str:
 
 
 class EntityRegistry:
-    """Alias-registry resolution and mention/verdict writes for one deployment."""
+    """Alias-registry resolution and mention/verdict writes."""
 
     def __init__(self, *, engine: Engine) -> None:
         """Bind the registry to the spine database."""
         self._engine = engine
 
     def resolve_t0(
-        self, *, deployment_id: UUID, reference: EntityRef, claim: ClaimForNormalization
+        self, *, reference: EntityRef, claim: ClaimForNormalization
     ) -> ResolvedEntity:
         """Resolve one reference by exact lemma match, minting on a miss.
 
@@ -51,11 +51,9 @@ class EntityRegistry:
         with self._engine.begin() as connection:
             # serialize concurrent mints of one lemma (Codex review: without
             # this, two workers each mint an entity and facts never collapse):
-            connection.execute(_LOCK_LEMMA, {"key": f"{deployment_id}:lemma:{lemma}"})
+            connection.execute(_LOCK_LEMMA, {"key": f"lemma:{lemma}"})
             existing = (
-                connection.execute(
-                    _SELECT_BY_LEMMA, {"deployment_id": deployment_id, "lemma": lemma}
-                )
+                connection.execute(_SELECT_BY_LEMMA, {"lemma": lemma})
                 .mappings()
                 .one_or_none()
             )
@@ -66,7 +64,6 @@ class EntityRegistry:
                     _INSERT_ENTITY,
                     {
                         "entity_id": entity_id,
-                        "deployment_id": deployment_id,
                         "canonical_name": reference.name,
                         "normalized_name": lemma,
                     },
@@ -75,7 +72,6 @@ class EntityRegistry:
                     _INSERT_ALIAS,
                     {
                         "alias_id": uuid4(),
-                        "deployment_id": deployment_id,
                         "entity_id": entity_id,
                         "alias_text": reference.name,
                         "lemma": lemma,
@@ -86,7 +82,6 @@ class EntityRegistry:
                 _INSERT_MENTION,
                 {
                     "mention_id": mention_id,
-                    "deployment_id": deployment_id,
                     "surface_form": reference.name,
                     "lemma": lemma,
                     "canonical_name_form": reference.name,
@@ -99,7 +94,6 @@ class EntityRegistry:
                 _INSERT_DECISION,
                 {
                     "decision_id": uuid4(),
-                    "deployment_id": deployment_id,
                     "mention_id": mention_id,
                     "entity_id": entity_id,
                     "is_new_entity": created,
@@ -136,10 +130,8 @@ _LOCK_LEMMA = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 _SELECT_BY_LEMMA = text(
     """
     SELECT aliases.entity_id FROM aliases
-    JOIN entities ON entities.deployment_id = aliases.deployment_id
-                 AND entities.entity_id = aliases.entity_id
-    WHERE aliases.deployment_id = :deployment_id
-      AND aliases.normalized_lemma = :lemma
+    JOIN entities ON entities.entity_id = aliases.entity_id
+    WHERE aliases.normalized_lemma = :lemma
       AND entities.status = 'active'  -- merged/retired never become endpoints;
                                       -- redirect-following arrives with merges
     ORDER BY aliases.first_seen
@@ -150,9 +142,9 @@ _SELECT_BY_LEMMA = text(
 _INSERT_ENTITY = text(
     """
     INSERT INTO entities (
-        entity_id, deployment_id, canonical_name, normalized_name
+        entity_id, canonical_name, normalized_name
     ) VALUES (
-        :entity_id, :deployment_id, :canonical_name, :normalized_name
+        :entity_id, :canonical_name, :normalized_name
     )
     """
 )
@@ -160,9 +152,9 @@ _INSERT_ENTITY = text(
 _INSERT_ALIAS = text(
     """
     INSERT INTO aliases (
-        alias_id, deployment_id, entity_id, alias_text, normalized_lemma, provenance
+        alias_id, entity_id, alias_text, normalized_lemma, provenance
     ) VALUES (
-        :alias_id, :deployment_id, :entity_id, :alias_text, :lemma, 'llm_canonical'
+        :alias_id, :entity_id, :alias_text, :lemma, 'llm_canonical'
     )
     """
 )
@@ -170,10 +162,10 @@ _INSERT_ALIAS = text(
 _INSERT_MENTION = text(
     """
     INSERT INTO mentions (
-        mention_id, deployment_id, surface_form, normalized_lemma,
+        mention_id, surface_form, normalized_lemma,
         canonical_name_form, claim_id, chunk_id, doc_id
     ) VALUES (
-        :mention_id, :deployment_id, :surface_form, :lemma,
+        :mention_id, :surface_form, :lemma,
         :canonical_name_form, :claim_id, :chunk_id, :doc_id
     )
     """
@@ -182,10 +174,10 @@ _INSERT_MENTION = text(
 _INSERT_DECISION = text(
     """
     INSERT INTO resolution_decisions (
-        decision_id, deployment_id, mention_id, entity_id, method,
+        decision_id, mention_id, entity_id, method,
         confidence, is_new_entity, features, resolver_version
     ) VALUES (
-        :decision_id, :deployment_id, :mention_id, :entity_id, 'T0',
+        :decision_id, :mention_id, :entity_id, 'T0',
         1.0, :is_new_entity, :features, :resolver_version
     )
     """

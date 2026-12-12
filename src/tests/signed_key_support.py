@@ -33,16 +33,11 @@ class MemoryStateStore:
         self.row: tuple[int, dict[str, Any]] | None = None
         self.saves = 0
 
-    def load(self, *, deployment_id: UUID) -> Mapping[str, Any] | None:
+    def load(self) -> Mapping[str, Any] | None:
         return None if self.row is None else dict(self.row[1])
 
     def save(
-        self,
-        *,
-        deployment_id: UUID,
-        expected_seq: int | None,
-        seq: int,
-        document: Mapping[str, Any],
+        self, *, expected_seq: int | None, seq: int, document: Mapping[str, Any]
     ) -> bool:
         current = None if self.row is None else self.row[0]
         if current != expected_seq or (current is not None and current >= seq):

@@ -2094,15 +2094,19 @@ def _require_exact_live_ingests(
     expected_surface_manifest_hash: str,
     expected: tuple[IngestRecord, ...],
 ) -> UUID:
-    """Require live lineages and their visible versions to equal checkpoints."""
+    """Require live lineages and their visible versions to equal checkpoints.
+
+    Rows carry no deployment (D182); the response envelope's ``deployment_id``
+    names the deployment that answered, and it must be the one every
+    checkpointed ingest response named.
+    """
     try:
         result = QueryResult.model_validate(
             client.query_sql(
                 sql=(
-                    "SELECT d.deployment_id, d.source_ref, d.doc_id, v.version_id "
+                    "SELECT d.source_ref, d.doc_id, v.version_id "
                     "FROM documents_live AS d "
-                    "JOIN document_versions_visible AS v "
-                    "ON v.deployment_id = d.deployment_id AND v.doc_id = d.doc_id "
+                    "JOIN document_versions_visible AS v ON v.doc_id = d.doc_id "
                     "ORDER BY d.source_ref, d.doc_id, v.version_id"
                 ),
                 max_rows=len(expected) + 1,
@@ -2129,16 +2133,14 @@ def _require_exact_live_ingests(
         raise ExecutionGuardError(
             "deployment identity differs from checkpointed ingestion responses"
         )
-    actual: list[tuple[UUID, str, UUID, UUID]] = []
+    actual: list[tuple[str, UUID, UUID]] = []
     for row in rows:
-        if len(row) != 4 or not isinstance(row[1], str):
+        if len(row) != 3 or not isinstance(row[0], str):
             raise ExecutionGuardError(
                 "deployment returned an invalid live document attestation"
             )
         try:
-            actual.append(
-                (UUID(str(row[0])), row[1], UUID(str(row[2])), UUID(str(row[3])))
-            )
+            actual.append((row[0], UUID(str(row[1])), UUID(str(row[2]))))
         except (TypeError, ValueError) as error:
             raise ExecutionGuardError(
                 "deployment returned an invalid live document attestation"
@@ -2146,15 +2148,10 @@ def _require_exact_live_ingests(
     checkpointed = tuple(
         sorted(
             (
-                (
-                    record.deployment_id,
-                    record.source_ref,
-                    record.doc_id,
-                    record.version_id,
-                )
+                (record.source_ref, record.doc_id, record.version_id)
                 for record in expected
             ),
-            key=lambda item: (item[1], item[2]),
+            key=lambda item: (item[0], item[1]),
         )
     )
     if tuple(actual) != checkpointed:

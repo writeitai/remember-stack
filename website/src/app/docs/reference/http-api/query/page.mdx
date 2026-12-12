@@ -87,9 +87,7 @@ Run one read-only SQL statement.
 | `max_rows` | integer | no | 200 | 0 to 1,000; larger values are rejected with `422`. `0` returns no rows. |
 
 Unknown fields are rejected. Cast parameters in the SQL when the type matters
-(`$1::uuid`, `$2::timestamptz`). Graph functions must take `$1` as their first
-argument, and `$1` must be this deployment's id; the `deployment_id` field of
-any earlier `QueryResult` or `IngestedVersion` gives it to you.
+(`$1::uuid`, `$2::timestamptz`).
 
 ### Response
 
@@ -102,7 +100,7 @@ any earlier `QueryResult` or `IngestedVersion` gives it to you.
   "grade": "exploratory_tabular",
   "request_id": "2b0f…",
   "deployment_id": "5d0c7a52-3b1e-4f55-9a8e-0e6c1f2b7a10",
-  "surface_manifest_hash": "66492cd2cf2e3ae165234ed9395c3b64f303da713987f50acae6887662365c5b",
+  "surface_manifest_hash": "cea62f70f0a087118ec0c15c08e3e99afe265aae33017d2170630b85bf2fd475",
   "query_space_schema": "memory_v1",
   "query_hash": "91c4…",
   "query_language": "sql",

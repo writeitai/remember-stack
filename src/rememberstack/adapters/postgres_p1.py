@@ -79,28 +79,28 @@ class EmbeddingModelChangedError(RuntimeError):
 
 _OTHER_STORED_EMBEDDING_MODEL = text(
     """
-    SELECT EXISTS (SELECT 1 FROM chunk_search WHERE deployment_id = :deployment_id
-                    AND embedding_model < :embedding_model)
-        OR EXISTS (SELECT 1 FROM chunk_search WHERE deployment_id = :deployment_id
-                    AND embedding_model > :embedding_model)
-        OR EXISTS (SELECT 1 FROM claims WHERE deployment_id = :deployment_id
-                    AND embedding_model < :embedding_model)
-        OR EXISTS (SELECT 1 FROM claims WHERE deployment_id = :deployment_id
-                    AND embedding_model > :embedding_model)
-        OR EXISTS (SELECT 1 FROM relations WHERE deployment_id = :deployment_id
-                    AND embedding_model < :embedding_model)
-        OR EXISTS (SELECT 1 FROM relations WHERE deployment_id = :deployment_id
-                    AND embedding_model > :embedding_model)
-        OR EXISTS (SELECT 1 FROM observations WHERE deployment_id = :deployment_id
-                    AND embedding_model < :embedding_model)
-        OR EXISTS (SELECT 1 FROM observations WHERE deployment_id = :deployment_id
-                    AND embedding_model > :embedding_model)
+    SELECT EXISTS (SELECT 1 FROM chunk_search
+                    WHERE embedding_model < :embedding_model)
+        OR EXISTS (SELECT 1 FROM chunk_search
+                    WHERE embedding_model > :embedding_model)
+        OR EXISTS (SELECT 1 FROM claims
+                    WHERE embedding_model < :embedding_model)
+        OR EXISTS (SELECT 1 FROM claims
+                    WHERE embedding_model > :embedding_model)
+        OR EXISTS (SELECT 1 FROM relations
+                    WHERE embedding_model < :embedding_model)
+        OR EXISTS (SELECT 1 FROM relations
+                    WHERE embedding_model > :embedding_model)
+        OR EXISTS (SELECT 1 FROM observations
+                    WHERE embedding_model < :embedding_model)
+        OR EXISTS (SELECT 1 FROM observations
+                    WHERE embedding_model > :embedding_model)
     """
 )
 """Whether any stored chunk, claim or fact vector carries another model stamp.
 
 ``<`` and ``>`` rather than ``<>`` or ``IS DISTINCT FROM``: each is an
-index range scan on ``(deployment_id, embedding_model)`` that stops at the
+index range scan on ``embedding_model`` that stops at the
 first hit, and neither matches the NULL stamp of a row not embedded yet.
 """
 
@@ -108,13 +108,13 @@ first hit, and neither matches the NULL stamp of a row not embedded yet.
 _OTHER_STORED_EMBEDDING_MODEL_NAMES = text(
     """
     SELECT DISTINCT embedding_model FROM (
-      SELECT embedding_model FROM chunk_search WHERE deployment_id = :deployment_id
+      SELECT embedding_model FROM chunk_search
       UNION ALL
-      SELECT embedding_model FROM claims WHERE deployment_id = :deployment_id
+      SELECT embedding_model FROM claims
       UNION ALL
-      SELECT embedding_model FROM relations WHERE deployment_id = :deployment_id
+      SELECT embedding_model FROM relations
       UNION ALL
-      SELECT embedding_model FROM observations WHERE deployment_id = :deployment_id
+      SELECT embedding_model FROM observations
     ) AS stored
     WHERE embedding_model <> :embedding_model
     ORDER BY embedding_model
@@ -140,9 +140,7 @@ class PostgresP1Index:
         self._chunk_input_policy = chunk_input_policy
         self._read_pool = read_pool
 
-    def configure_channels(
-        self, *, deployment_id: UUID, include_entity: bool = True
-    ) -> None:
+    def configure_channels(self, *, include_entity: bool = True) -> None:
         """Publish D94 channels, optionally leaving entity semantics gated."""
         semantic = (
             ("chunks", self._chunk_input_policy),
@@ -153,7 +151,6 @@ class PostgresP1Index:
         )
         rows = [
             {
-                "deployment_id": deployment_id,
                 "target": target,
                 "channel": "semantic",
                 "embedding_model": self._embedding_model,
@@ -166,7 +163,6 @@ class PostgresP1Index:
         ]
         rows.extend(
             {
-                "deployment_id": deployment_id,
                 "target": target,
                 "channel": "bm25",
                 "embedding_model": None,
@@ -179,14 +175,14 @@ class PostgresP1Index:
         statement = text(
             """
             INSERT INTO p1_search_channels (
-              deployment_id, target, channel, embedding_model,
+              target, channel, embedding_model,
               embedding_dimension, embedding_input_policy_version,
               text_config, ready, updated_at
             ) VALUES (
-              :deployment_id, :target, :channel, :embedding_model,
+              :target, :channel, :embedding_model,
               :embedding_dimensions, :input_policy, :text_config, true, now()
             )
-            ON CONFLICT (deployment_id, target, channel) DO UPDATE SET
+            ON CONFLICT (target, channel) DO UPDATE SET
               embedding_model = EXCLUDED.embedding_model,
               embedding_dimension = EXCLUDED.embedding_dimension,
               embedding_input_policy_version =
@@ -199,7 +195,7 @@ class PostgresP1Index:
         with self._engine.begin() as connection:
             connection.execute(statement, rows)
 
-    def require_stored_embedding_model(self, *, deployment_id: UUID) -> None:
+    def require_stored_embedding_model(self) -> None:
         """Refuse a configured model that differs from any stored vector's stamp.
 
         Every chunk, claim and fact vector carries the model that made it.
@@ -207,10 +203,7 @@ class PostgresP1Index:
         configured model (``entity_profile_backfill_required``); the others
         have no rebuild. A deployment with no vectors may switch freely.
         """
-        parameters = {
-            "deployment_id": deployment_id,
-            "embedding_model": self._embedding_model,
-        }
+        parameters = {"embedding_model": self._embedding_model}
         with self._engine.connect() as connection:
             if not connection.execute(
                 _OTHER_STORED_EMBEDDING_MODEL, parameters
@@ -228,7 +221,7 @@ class PostgresP1Index:
             "stored model."
         )
 
-    def entity_profile_backfill_required(self, *, deployment_id: UUID) -> bool:
+    def entity_profile_backfill_required(self) -> bool:
         """Whether setup must repair profiles before publishing entity semantics."""
         with self._engine.connect() as connection:
             ready = connection.execute(
@@ -236,8 +229,7 @@ class PostgresP1Index:
                     """
                     SELECT count(*) = 1
                     FROM p1_search_channels
-                    WHERE deployment_id = :deployment_id
-                      AND target = 'entities' AND channel = 'semantic'
+                    WHERE target = 'entities' AND channel = 'semantic'
                       AND ready
                       AND embedding_model = :embedding_model
                       AND embedding_dimension = :embedding_dimension
@@ -245,7 +237,6 @@ class PostgresP1Index:
                     """
                 ),
                 {
-                    "deployment_id": deployment_id,
                     "embedding_model": self._embedding_model,
                     "embedding_dimension": P1_VECTOR_DIMENSIONS,
                     "input_policy": ENTITY_INPUT_POLICY,
@@ -263,18 +254,15 @@ class PostgresP1Index:
         statement = text(
             """
             INSERT INTO chunk_search (
-              deployment_id, chunk_id, search_text, embedding,
+              chunk_id, search_text, embedding,
               embedding_model, embedding_input_policy_version,
               embedding_text_hash
             )
-            SELECT :deployment_id, :chunk_id, :search_text,
+            SELECT :chunk_id, :search_text,
                    CAST(:embedding AS vector), :embedding_model,
                    :input_policy, :text_hash
-            WHERE EXISTS (
-              SELECT 1 FROM chunks
-              WHERE deployment_id = :deployment_id AND chunk_id = :chunk_id
-            )
-            ON CONFLICT (deployment_id, chunk_id) DO UPDATE SET
+            WHERE EXISTS (SELECT 1 FROM chunks WHERE chunk_id = :chunk_id)
+            ON CONFLICT (chunk_id) DO UPDATE SET
               search_text = EXCLUDED.search_text,
               embedding = EXCLUDED.embedding,
               embedding_model = EXCLUDED.embedding_model,
@@ -298,7 +286,6 @@ class PostgresP1Index:
                 result = connection.execute(
                     statement,
                     {
-                        "deployment_id": row.deployment_id,
                         "chunk_id": row.chunk_id,
                         "search_text": row.text,
                         "embedding": embedding,
@@ -315,7 +302,6 @@ class PostgresP1Index:
     def chunk_vectors(
         self,
         *,
-        deployment_id: str,
         chunk_ids: tuple[str, ...],
         policy_generation: str | None = None,
         embedder_generation: str | None = None,
@@ -327,15 +313,13 @@ class PostgresP1Index:
             """
             SELECT chunk_id::text AS item_id, embedding::text AS embedding
             FROM chunk_search
-            WHERE deployment_id = :deployment_id
-              AND embedding IS NOT NULL
+            WHERE embedding IS NOT NULL
               AND chunk_id = ANY(CAST(:ids AS uuid[]))
               AND (CAST(:policy AS text) IS NULL
                    OR embedding_input_policy_version = :policy)
               AND (CAST(:model AS text) IS NULL OR embedding_model = :model)
             """,
             {
-                "deployment_id": UUID(deployment_id),
                 "ids": _uuid_strings(chunk_ids),
                 "policy": policy_generation,
                 "model": embedder_generation,
@@ -348,7 +332,6 @@ class PostgresP1Index:
     def match_chunk_embeddings(
         self,
         *,
-        deployment_id: str,
         chunk_ids: tuple[str, ...],
         policy_generation: str,
         embedder_generation: str,
@@ -361,13 +344,11 @@ class PostgresP1Index:
             SELECT chunk_id::text AS item_id, embedding::text AS embedding,
                    embedding_text_hash
             FROM chunk_search
-            WHERE deployment_id = :deployment_id
-              AND chunk_id = ANY(CAST(:ids AS uuid[]))
+            WHERE chunk_id = ANY(CAST(:ids AS uuid[]))
               AND embedding_input_policy_version = :policy
               AND embedding_model = :model
             """,
             {
-                "deployment_id": UUID(deployment_id),
                 "ids": _uuid_strings(chunk_ids),
                 "policy": policy_generation,
                 "model": embedder_generation,
@@ -393,8 +374,7 @@ class PostgresP1Index:
               embedding_model = :model,
               embedding_input_policy_version = :policy,
               embedding_text_hash = :text_hash
-            WHERE deployment_id = :deployment_id
-              AND claim_id = :claim_id
+            WHERE claim_id = :claim_id
               AND claim_text = :claim_text
             """
         )
@@ -407,7 +387,6 @@ class PostgresP1Index:
                         "model": self._embedding_model,
                         "policy": CLAIM_INPUT_POLICY,
                         "text_hash": embedding_text_hash(row.text),
-                        "deployment_id": row.deployment_id,
                         "claim_id": row.claim_id,
                         "claim_text": row.text,
                     },
@@ -428,8 +407,7 @@ class PostgresP1Index:
                   embedding_input_policy_version = :policy,
                   embedding_text_hash = :text_hash,
                   updated_at = now()
-                WHERE deployment_id = :deployment_id
-                  AND relation_id = :fact_id AND fact_label = :label
+                WHERE relation_id = :fact_id AND fact_label = :label
                   AND valid_from IS NOT DISTINCT FROM CAST(:valid_from AS timestamptz)
                   AND valid_until IS NOT DISTINCT FROM CAST(:valid_until AS timestamptz)
                   AND valid_precision::text=:valid_precision
@@ -443,8 +421,7 @@ class PostgresP1Index:
                   embedding_input_policy_version = :policy,
                   embedding_text_hash = :text_hash,
                   updated_at = now()
-                WHERE deployment_id = :deployment_id
-                  AND observation_id = :fact_id
+                WHERE observation_id = :fact_id
                   AND coalesce(obs_label, statement) = :label
                   AND valid_from IS NOT DISTINCT FROM CAST(:valid_from AS timestamptz)
                   AND valid_until IS NOT DISTINCT FROM CAST(:valid_until AS timestamptz)
@@ -467,7 +444,6 @@ class PostgresP1Index:
                         "model": self._embedding_model,
                         "policy": FACT_INPUT_POLICY,
                         "text_hash": embedding_text_hash(row.label),
-                        "deployment_id": row.deployment_id,
                         "fact_id": row.fact_id,
                         "label": row.label,
                         "valid_from": row.valid_from,
@@ -481,31 +457,24 @@ class PostgresP1Index:
                     continue
 
     def claim_vectors(
-        self, *, deployment_id: str, claim_ids: tuple[str, ...]
+        self, *, claim_ids: tuple[str, ...]
     ) -> dict[str, tuple[float, ...]]:
         """Return claim vectors for one bounded authoritative ID set."""
         return self._natural_vectors(
-            table="claims",
-            id_column="claim_id",
-            deployment_id=deployment_id,
-            item_ids=claim_ids,
+            table="claims", id_column="claim_id", item_ids=claim_ids
         )
 
     def entity_vectors(
-        self, *, deployment_id: str, entity_ids: tuple[str, ...]
+        self, *, entity_ids: tuple[str, ...]
     ) -> dict[str, tuple[float, ...]]:
         """Return entity vectors for one bounded authoritative ID set."""
         return self._natural_vectors(
-            table="entities",
-            id_column="entity_id",
-            deployment_id=deployment_id,
-            item_ids=entity_ids,
+            table="entities", id_column="entity_id", item_ids=entity_ids
         )
 
     def search_claims(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         current_only: bool,
@@ -515,7 +484,6 @@ class PostgresP1Index:
         """Return authority-confirmed semantic claim IDs."""
         return _ids(
             self.search_claims_scored(
-                deployment_id=deployment_id,
                 vector=vector,
                 k=k,
                 current_only=current_only,
@@ -527,7 +495,6 @@ class PostgresP1Index:
     def search_claims_lexical(
         self,
         *,
-        deployment_id: str,
         query: str,
         k: int,
         current_only: bool,
@@ -537,7 +504,6 @@ class PostgresP1Index:
         """Return authority-confirmed BM25 claim IDs."""
         return _ids(
             self.search_claims_lexical_scored(
-                deployment_id=deployment_id,
                 query=query,
                 k=k,
                 current_only=current_only,
@@ -549,7 +515,6 @@ class PostgresP1Index:
     def search_chunks(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         policy_generation: str | None = None,
@@ -560,7 +525,6 @@ class PostgresP1Index:
         """Return authority-confirmed semantic chunk IDs."""
         return _ids(
             self.search_chunks_scored(
-                deployment_id=deployment_id,
                 vector=vector,
                 k=k,
                 policy_generation=policy_generation,
@@ -573,7 +537,6 @@ class PostgresP1Index:
     def search_chunks_lexical(
         self,
         *,
-        deployment_id: str,
         query: str,
         k: int,
         policy_generation: str | None = None,
@@ -584,7 +547,6 @@ class PostgresP1Index:
         """Return authority-confirmed BM25 chunk IDs."""
         return _ids(
             self.search_chunks_lexical_scored(
-                deployment_id=deployment_id,
                 query=query,
                 k=k,
                 policy_generation=policy_generation,
@@ -595,12 +557,11 @@ class PostgresP1Index:
         )
 
     def search_facts(
-        self, *, deployment_id: str, vector: tuple[float, ...], k: int, kind: str | None
+        self, *, vector: tuple[float, ...], k: int, kind: str | None
     ) -> P1SearchIds:
         """Return authority-confirmed current fact IDs."""
         return _ids(
             self.search_facts_scored(
-                deployment_id=deployment_id,
                 vector=vector,
                 k=k,
                 kind=kind,
@@ -612,7 +573,6 @@ class PostgresP1Index:
     def search_claims_scored(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         current_only: bool,
@@ -632,15 +592,11 @@ class PostgresP1Index:
         """
         _require_vector(vector)
         self._require_channel(
-            deployment_id=deployment_id,
-            target="claims",
-            channel="semantic",
-            policy=CLAIM_INPUT_POLICY,
+            target="claims", channel="semantic", policy=CLAIM_INPUT_POLICY
         )
         query = self._testimony_query(
             target="claims",
             channel="semantic",
-            deployment_id=deployment_id,
             current_only=current_only,
             equality_filters=equality_filters,
             entity_ids=entity_ids,
@@ -657,7 +613,6 @@ class PostgresP1Index:
     def search_claims_lexical_scored(
         self,
         *,
-        deployment_id: str,
         query: str,
         k: int,
         current_only: bool,
@@ -673,13 +628,10 @@ class PostgresP1Index:
         """
         if not current_only:
             raise ValueError("historical claim BM25 is not an admitted D94 channel")
-        self._require_channel(
-            deployment_id=deployment_id, target="claims", channel="bm25", policy=None
-        )
+        self._require_channel(target="claims", channel="bm25", policy=None)
         built = self._testimony_query(
             target="claims",
             channel="bm25",
-            deployment_id=deployment_id,
             current_only=True,
             equality_filters=equality_filters,
             entity_ids=entity_ids,
@@ -694,7 +646,6 @@ class PostgresP1Index:
     def search_chunks_scored(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         policy_generation: str | None = None,
@@ -715,16 +666,11 @@ class PostgresP1Index:
         policy = policy_generation or self._chunk_input_policy
         model = embedder_generation or self._embedding_model
         self._require_channel(
-            deployment_id=deployment_id,
-            target="chunks",
-            channel="semantic",
-            policy=policy,
-            model=model,
+            target="chunks", channel="semantic", policy=policy, model=model
         )
         query = self._testimony_query(
             target="chunks",
             channel="semantic",
-            deployment_id=deployment_id,
             current_only=True,
             equality_filters=equality_filters,
             entity_ids=entity_ids,
@@ -741,7 +687,6 @@ class PostgresP1Index:
     def search_chunks_lexical_scored(
         self,
         *,
-        deployment_id: str,
         query: str,
         k: int,
         policy_generation: str | None = None,
@@ -757,13 +702,10 @@ class PostgresP1Index:
         D142 §8.1: only positive matches are lexical results.
         """
         del policy_generation, embedder_generation
-        self._require_channel(
-            deployment_id=deployment_id, target="chunks", channel="bm25", policy=None
-        )
+        self._require_channel(target="chunks", channel="bm25", policy=None)
         built = self._testimony_query(
             target="chunks",
             channel="bm25",
-            deployment_id=deployment_id,
             current_only=True,
             equality_filters=equality_filters,
             entity_ids=entity_ids,
@@ -780,7 +722,6 @@ class PostgresP1Index:
         *,
         target: Literal["claims", "chunks"],
         channel: Literal["semantic", "bm25"],
-        deployment_id: str,
         current_only: bool,
         equality_filters: Mapping[str, str] | None,
         entity_ids: tuple[str, ...],
@@ -793,7 +734,7 @@ class PostgresP1Index:
     ) -> "_TestimonyQuery":
         """Build the eligibility relation and the index nomination for one search."""
         time = time or TextScope.of(time=None, evaluated_at=self._instant())
-        parameters: dict[str, Any] = {"deployment_id": UUID(deployment_id)}
+        parameters: dict[str, Any] = {}
         # D156 §4.6: a document filter's eligible set is enumerated from the
         # matching versions (chunks) or lineages (claims), then confirmed by
         # the full predicate; small sets are scored exactly (``_run_testimony``).
@@ -819,8 +760,7 @@ class PostgresP1Index:
             relation = (
                 "FROM claims AS indexed"
                 " JOIN memory_v1.documents_live AS document"
-                "   ON document.deployment_id = indexed.deployment_id"
-                "  AND document.doc_id = indexed.doc_id"
+                "   ON document.doc_id = indexed.doc_id"
             )
             if current_only:
                 predicates.append("indexed.is_current_testimony")
@@ -834,7 +774,7 @@ class PostgresP1Index:
             search_column = "claim_text"
             bm25_index = "ix_claims_current_bm25"
             hnsw_index = "ix_claims_current_embedding_hnsw"
-            partial = " AND is_current_testimony" if current_only else ""
+            partial = ["is_current_testimony"] if current_only else []
         else:
             id_column = "chunk_id"
             predicates, filter_parameters = _chunk_filters(equality_filters)
@@ -856,21 +796,18 @@ class PostgresP1Index:
             relation = (
                 "FROM chunk_search AS indexed"
                 " JOIN memory_v1.chunks_all_versions_live AS published"
-                "   ON published.deployment_id = indexed.deployment_id"
-                "  AND published.chunk_id = indexed.chunk_id"
+                "   ON published.chunk_id = indexed.chunk_id"
                 f" {scope_join}"
                 " JOIN memory_v1.documents_live AS document"
-                "   ON document.deployment_id = published.deployment_id"
-                "  AND document.doc_id = published.doc_id"
+                "   ON document.doc_id = published.doc_id"
                 " LEFT JOIN document_sections AS section"
-                "   ON section.deployment_id = published.deployment_id"
-                "  AND section.section_id = published.section_id"
+                "   ON section.section_id = published.section_id"
             )
             search_table = "chunk_search"
             search_column = "search_text"
             bm25_index = "ix_chunk_search_bm25"
             hnsw_index = "ix_chunk_search_embedding_hnsw"
-            partial = ""
+            partial = []
         # D159: an archived document's passages and claims are history.
         predicates.append(archived_hidden(filters=documents, document="document"))
         coverage_sql = None
@@ -903,9 +840,13 @@ class PostgresP1Index:
                 "vector_norm(indexed.embedding) > 0",
             ]
             score_sql = "1.0 - (indexed.embedding <=> CAST(:query_vector AS vector))"
-            attestation = (
-                "embedding IS NOT NULL AND embedding_model = :embedding_model"
-                " AND embedding_input_policy_version = :input_policy"
+            attestation = " AND ".join(
+                [
+                    "embedding IS NOT NULL",
+                    "embedding_model = :embedding_model",
+                    "embedding_input_policy_version = :input_policy",
+                    *partial,
+                ]
             )
             nomination = p1_ranked.NominationStatement(
                 channel="semantic",
@@ -913,14 +854,14 @@ class PostgresP1Index:
                     f"SELECT {id_column}::text AS item_id,"
                     " embedding <=> CAST(:query_vector AS vector) AS distance"
                     f" FROM {search_table}"
-                    f" WHERE deployment_id = :deployment_id AND {attestation}{partial}"
+                    f" WHERE {attestation}"
                     " ORDER BY embedding <=> CAST(:query_vector AS vector)"
                 ),
                 parameters=parameters,
                 expected_index=hnsw_index,
                 count_sql=(
                     f"SELECT count(*) FROM {search_table}"
-                    f" WHERE deployment_id = :deployment_id AND {attestation}{partial}"
+                    f" WHERE {attestation}"
                     # HNSW (cosine) does not index zero vectors; legacy rows
                     # written before validation must not count as reachable.
                     " AND vector_norm(embedding) > 0"
@@ -940,15 +881,13 @@ class PostgresP1Index:
                     f" -({search_column} <@> to_bm25query(:query, '{bm25_index}'))"
                     "::double precision AS score"
                     f" FROM {search_table}"
-                    f" WHERE deployment_id = :deployment_id{partial}"
-                    f" ORDER BY {search_column} <@> to_bm25query(:query, '{bm25_index}')"
+                    + (f" WHERE {' AND '.join(partial)}" if partial else "")
+                    + f" ORDER BY {search_column} <@> to_bm25query(:query, '{bm25_index}')"
                 ),
                 parameters=parameters,
                 expected_index=bm25_index,
             )
-        where = "WHERE indexed.deployment_id = :deployment_id " + " ".join(
-            f"AND {item}" for item in predicates
-        )
+        where = "WHERE " + " AND ".join(predicates)
         # The probe reads each matching version's (lineage's) rows through a
         # LATERAL subquery; ``OFFSET 0`` keeps the planner from flattening it
         # and starting from every row instead (6 s against 83 ms at 3M chunks).
@@ -1116,7 +1055,6 @@ class PostgresP1Index:
     def nominate_testimony_scored(
         self,
         *,
-        deployment_id: str,
         grain: Literal["claim", "chunk"],
         channel: Literal["semantic", "bm25"],
         k: int,
@@ -1177,22 +1115,19 @@ class PostgresP1Index:
                 selected = (
                     f"({selected} OR EXISTS (SELECT 1 FROM chunk_claims AS pending_occ"
                     " JOIN chunks AS pending_chunk"
-                    "   ON pending_chunk.deployment_id = pending_occ.deployment_id"
-                    "  AND pending_chunk.chunk_id = pending_occ.chunk_id"
+                    "   ON pending_chunk.chunk_id = pending_occ.chunk_id"
                     " JOIN document_versions AS pending_version"
-                    "   ON pending_version.deployment_id = pending_chunk.deployment_id"
-                    "  AND pending_version.version_id = pending_chunk.version_id"
+                    "   ON pending_version.version_id = pending_chunk.version_id"
                     "  AND pending_version.current_representation_id"
                     "      = pending_chunk.representation_id"
-                    " WHERE pending_occ.deployment_id = indexed.deployment_id"
-                    " AND pending_occ.claim_id = indexed.claim_id"
+                    " WHERE pending_occ.claim_id = indexed.claim_id"
                     f" AND {_PENDING_READABLE.format(version='pending_chunk.version_id')}"
                     f"{pending_match}))"
                 )
             # D159: a source archive's claims stay current until its cycle
             # settles; they are still hidden unless asked for.
             current_predicate = (
-                "AND indexed.is_current_testimony AND "
+                "indexed.is_current_testimony AND "
                 + selected
                 + " AND "
                 + archived_lineage_hidden(filters=documents, doc="indexed.doc_id")
@@ -1215,14 +1150,12 @@ class PostgresP1Index:
                 )
                 chunk_match = f" AND {chunk_version_sql}"
             current_predicate = (
-                "AND EXISTS (SELECT 1 FROM chunks AS candidate"
+                "EXISTS (SELECT 1 FROM chunks AS candidate"
                 " JOIN document_versions AS candidate_version"
-                "   ON candidate_version.deployment_id = candidate.deployment_id"
-                "  AND candidate_version.version_id = candidate.version_id"
+                "   ON candidate_version.version_id = candidate.version_id"
                 "  AND candidate_version.current_representation_id"
                 "      = candidate.representation_id"
-                " WHERE candidate.deployment_id = indexed.deployment_id"
-                " AND candidate.chunk_id = indexed.chunk_id"
+                " WHERE candidate.chunk_id = indexed.chunk_id"
                 f" AND ({version_selected(version='candidate.version_id')}"
                 + (
                     ""
@@ -1236,7 +1169,6 @@ class PostgresP1Index:
             raise ValueError(f"unknown testimony grain {grain!r}")
 
         parameters: dict[str, object] = {
-            "deployment_id": UUID(deployment_id),
             "entity_ids": _uuid_strings(entity_ids),
             "pending_doc_ids": _uuid_strings(pending_doc_ids or ()),
             "limit": k,
@@ -1250,7 +1182,6 @@ class PostgresP1Index:
                 raise ValueError("semantic testimony nomination requires a vector")
             _require_vector(vector)
             self._require_channel(
-                deployment_id=deployment_id,
                 target=target,
                 channel="semantic",
                 policy=policy,
@@ -1272,9 +1203,7 @@ class PostgresP1Index:
         elif channel == "bm25":
             if query is None:
                 raise ValueError("BM25 testimony nomination requires a query")
-            self._require_channel(
-                deployment_id=deployment_id, target=target, channel="bm25", policy=None
-            )
+            self._require_channel(target=target, channel="bm25", policy=None)
             # D142 §8.1: only positive matches are lexical results (the
             # shared tiers apply it to exact scoring and the loop alike).
             search_predicate = ""
@@ -1292,7 +1221,6 @@ class PostgresP1Index:
         base = self._testimony_query(
             target=target,
             channel=channel,
-            deployment_id=deployment_id,
             current_only=grain == "claim",
             equality_filters=None,
             entity_ids=entity_ids,
@@ -1307,10 +1235,7 @@ class PostgresP1Index:
         scoped_query = replace(
             base,
             relation=f"FROM {table} AS indexed",
-            where=(
-                "WHERE indexed.deployment_id = :deployment_id"
-                f" {current_predicate} {attestation}"
-            ),
+            where=f"WHERE {current_predicate} {attestation}",
             parameters={**base.parameters, **parameters},
             coverage_sql=(
                 f"{scope_ctes} SELECT item_id::text AS item_id, coverage FROM scope_coverage"
@@ -1325,7 +1250,6 @@ class PostgresP1Index:
     def chunk_texts(
         self,
         *,
-        deployment_id: str,
         chunk_ids: tuple[str, ...],
         policy_generation: str | None = None,
         embedder_generation: str | None = None,
@@ -1339,13 +1263,10 @@ class PostgresP1Index:
                    section.role::text AS section_role
             FROM chunk_search AS indexed
             JOIN memory_v1.chunks_all_versions_live AS published
-              ON published.deployment_id = indexed.deployment_id
-             AND published.chunk_id = indexed.chunk_id
+              ON published.chunk_id = indexed.chunk_id
             LEFT JOIN document_sections AS section
-              ON section.deployment_id = published.deployment_id
-             AND section.section_id = published.section_id
-            WHERE indexed.deployment_id = :deployment_id
-              AND indexed.chunk_id = ANY(CAST(:ids AS uuid[]))
+              ON section.section_id = published.section_id
+            WHERE indexed.chunk_id = ANY(CAST(:ids AS uuid[]))
               -- Lexical-only cards carry their body attestation on the chunk.
               AND (indexed.embedding IS NOT NULL OR published.embedding_text_hash IS NOT NULL)
               AND (CAST(:policy AS text) IS NULL OR COALESCE(
@@ -1355,7 +1276,6 @@ class PostgresP1Index:
                    indexed.embedding_model, published.embedder_generation) = :model)
             """,
             {
-                "deployment_id": UUID(deployment_id),
                 "ids": _uuid_strings(chunk_ids),
                 "policy": policy_generation,
                 "model": embedder_generation,
@@ -1368,7 +1288,6 @@ class PostgresP1Index:
     def search_facts_scored(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         kind: str | None,
@@ -1405,7 +1324,6 @@ class PostgresP1Index:
         )
         for target in required:
             self._require_channel(
-                deployment_id=deployment_id,
                 target=target,
                 channel="semantic",
                 policy=FACT_INPUT_POLICY,
@@ -1428,7 +1346,6 @@ class PostgresP1Index:
             )
         parameters.update(
             {
-                "deployment_id": UUID(deployment_id),
                 "embedding_model": self._embedding_model,
                 "input_policy": FACT_INPUT_POLICY,
                 "query_vector": _vector_literal(vector),
@@ -1517,8 +1434,7 @@ class PostgresP1Index:
                         {coverage_select}
                         indexed.embedding <=> CAST(:query_vector AS vector) AS distance
                  {_fact_indexed_relation(fact_kind=fact_kind)}
-                 WHERE indexed.deployment_id = :deployment_id
-                   AND indexed.embedding IS NOT NULL
+                 WHERE indexed.embedding IS NOT NULL
                    AND vector_norm(indexed.embedding) > 0
                    AND indexed.embedding_model = :embedding_model
                    AND indexed.embedding_input_policy_version = :input_policy
@@ -1581,8 +1497,7 @@ class PostgresP1Index:
         branches = [
             f"(SELECT '{kind}'::text AS fact_kind, support.{column}::text AS fact_id"
             f" FROM {table} AS support"
-            " WHERE support.deployment_id = :deployment_id"
-            "   AND support.claim_id = supporting.claim_id"
+            " WHERE support.claim_id = supporting.claim_id"
             "   AND support.stance = 'supports' OFFSET 0)"
             for target, table, kind, column in (
                 ("relations", "relation_evidence", "relation", "relation_id"),
@@ -1601,8 +1516,7 @@ class PostgresP1Index:
             "WITH supports AS MATERIALIZED ("
             f"SELECT support.fact_kind, support.fact_id FROM ({lineages_sql}) AS matching"
             " CROSS JOIN LATERAL (SELECT claim.claim_id FROM claims AS claim"
-            " WHERE claim.deployment_id = :deployment_id"
-            " AND claim.doc_id = matching.doc_id OFFSET 0) AS supporting"
+            " WHERE claim.doc_id = matching.doc_id OFFSET 0) AS supporting"
             f" CROSS JOIN LATERAL ({' UNION ALL '.join(branches)}) AS support"
             " LIMIT :read_limit)"
             " SELECT keys.fact_kind, keys.fact_id,"
@@ -1643,7 +1557,7 @@ class PostgresP1Index:
             )
             rows = self._engine_rows(
                 f"{scope_sql}SELECT count(*) AS n FROM (SELECT 1 FROM {table} AS indexed"
-                f" WHERE indexed.deployment_id = :deployment_id AND ({endpoints})"
+                f" WHERE {endpoints}"
                 " LIMIT :entity_budget) AS bounded",
                 {**parameters, "entity_budget": remaining},
                 deadline=deadline,
@@ -1692,8 +1606,7 @@ class PostgresP1Index:
                 confirm_sql = (
                     f"WITH {eligibility} SELECT indexed.{id_column}::text AS item_id"
                     f" {_fact_indexed_relation(fact_kind=fact_kind)}"
-                    f" WHERE indexed.deployment_id = :deployment_id"
-                    f" {predicates} AND {gate}"
+                    f" WHERE {gate} {predicates}"
                 )
 
                 def confirm(
@@ -1714,14 +1627,14 @@ class PostgresP1Index:
                         f"SELECT {id_column}::text AS item_id,"
                         " embedding <=> CAST(:query_vector AS vector) AS distance"
                         f" FROM {table}"
-                        f" WHERE deployment_id = :deployment_id AND {attestation}"
+                        f" WHERE {attestation}"
                         " ORDER BY embedding <=> CAST(:query_vector AS vector)"
                     ),
                     parameters=parameters,
                     expected_index=f"ix_{table}_embedding_hnsw",
                     count_sql=(
                         f"SELECT count(*) FROM {table}"
-                        f" WHERE deployment_id = :deployment_id AND {attestation}"
+                        f" WHERE {attestation}"
                         # HNSW (cosine) does not index zero vectors; legacy rows
                         # written before validation must not count as reachable.
                         " AND vector_norm(embedding) > 0"
@@ -1746,7 +1659,6 @@ class PostgresP1Index:
     def nominate_facts_scored(
         self,
         *,
-        deployment_id: str,
         vector: tuple[float, ...],
         k: int,
         kind: str | None,
@@ -1774,7 +1686,6 @@ class PostgresP1Index:
         )
         for target in required:
             self._require_channel(
-                deployment_id=deployment_id,
                 target=target,
                 channel="semantic",
                 policy=FACT_INPUT_POLICY,
@@ -1794,7 +1705,6 @@ class PostgresP1Index:
             )
         parameters.update(
             {
-                "deployment_id": UUID(deployment_id),
                 "embedding_model": self._embedding_model,
                 "input_policy": FACT_INPUT_POLICY,
                 "query_vector": _vector_literal(vector),
@@ -1891,8 +1801,7 @@ class PostgresP1Index:
                         indexed.embedding <=> CAST(:query_vector AS vector) AS distance
                  {_fact_indexed_relation(fact_kind=fact_kind)}
                  {scope_join}
-                 WHERE indexed.deployment_id = :deployment_id
-                   AND indexed.embedding IS NOT NULL
+                 WHERE indexed.embedding IS NOT NULL
                    AND vector_norm(indexed.embedding) > 0
                    AND indexed.embedding_model = :embedding_model
                    AND indexed.embedding_input_policy_version = :input_policy
@@ -1924,7 +1833,7 @@ class PostgresP1Index:
             k=k,
         )
 
-    def entity_semantic_ready(self, *, deployment_id: str) -> bool:
+    def entity_semantic_ready(self) -> bool:
         """Whether entity profile search is published for this deployment.
 
         Callers that embed a query string check this first so an unpublished
@@ -1932,10 +1841,7 @@ class PostgresP1Index:
         """
         try:
             self._require_channel(
-                deployment_id=deployment_id,
-                target="entities",
-                channel="semantic",
-                policy=ENTITY_INPUT_POLICY,
+                target="entities", channel="semantic", policy=ENTITY_INPUT_POLICY
             )
         except (  # error-contract: expected unavailable result from a readiness probe
             P1SearchUnavailableError
@@ -1944,12 +1850,7 @@ class PostgresP1Index:
         return True
 
     def search_entities_scored(
-        self,
-        *,
-        deployment_id: str,
-        vector: tuple[float, ...],
-        k: int,
-        deadline: float | None = None,
+        self, *, vector: tuple[float, ...], k: int, deadline: float | None = None
     ) -> P1SearchResult:
         """Rank live entity profiles without an entity-class filter (D96).
 
@@ -1959,14 +1860,12 @@ class PostgresP1Index:
         deadline = self._deadline(deadline)
         _require_vector(vector)
         self._require_channel(
-            deployment_id=deployment_id,
             target="entities",
             channel="semantic",
             policy=ENTITY_INPUT_POLICY,
             deadline=deadline,
         )
         parameters = {
-            "deployment_id": UUID(deployment_id),
             "embedding_model": self._embedding_model,
             "input_policy": ENTITY_INPUT_POLICY,
             "query_vector": _vector_literal(vector),
@@ -1980,14 +1879,14 @@ class PostgresP1Index:
             sql=(
                 "SELECT entity_id::text AS item_id,"
                 " embedding <=> CAST(:query_vector AS vector) AS distance"
-                f" FROM entities WHERE deployment_id = :deployment_id AND {attestation}"
+                f" FROM entities WHERE {attestation}"
                 " ORDER BY embedding <=> CAST(:query_vector AS vector)"
             ),
             parameters=parameters,
             expected_index="ix_entities_embedding_hnsw",
             count_sql=(
                 "SELECT count(*) FROM entities"
-                f" WHERE deployment_id = :deployment_id AND {attestation}"
+                f" WHERE {attestation}"
                 # HNSW (cosine) does not index zero vectors; legacy rows
                 # written before validation must not count as reachable.
                 " AND vector_norm(embedding) > 0"
@@ -1998,8 +1897,7 @@ class PostgresP1Index:
             rows = conn.execute(
                 text(
                     _confirm_by_candidate(
-                        "FROM memory_v1.entities_current AS published"
-                        " WHERE published.deployment_id = :deployment_id",
+                        "FROM memory_v1.entities_current AS published WHERE TRUE",
                         "published.entity_id",
                     )
                 ),
@@ -2018,12 +1916,7 @@ class PostgresP1Index:
         return p1_ranked.as_result(candidates, account=account, channel="semantic")
 
     def _natural_vectors(
-        self,
-        *,
-        table: str,
-        id_column: str,
-        deployment_id: str,
-        item_ids: tuple[str, ...],
+        self, *, table: str, id_column: str, item_ids: tuple[str, ...]
     ) -> dict[str, tuple[float, ...]]:
         """Read vector text from one fixed natural target table."""
         if not item_ids:
@@ -2034,10 +1927,7 @@ class PostgresP1Index:
         }:
             raise ValueError("unsupported natural P1 vector target")
         generation_sql = ""
-        parameters: dict[str, object] = {
-            "deployment_id": UUID(deployment_id),
-            "ids": _uuid_strings(item_ids),
-        }
+        parameters: dict[str, object] = {"ids": _uuid_strings(item_ids)}
         if table == "entities":
             generation_sql = (
                 " AND embedding_model = :embedding_model"
@@ -2053,8 +1943,7 @@ class PostgresP1Index:
             f"""
             SELECT {id_column}::text AS item_id, embedding::text AS embedding
             FROM {table}
-            WHERE deployment_id = :deployment_id
-              AND {id_column} = ANY(CAST(:ids AS uuid[]))
+            WHERE {id_column} = ANY(CAST(:ids AS uuid[]))
               AND embedding IS NOT NULL
               {generation_sql}
             """,
@@ -2067,7 +1956,6 @@ class PostgresP1Index:
     def _require_channel(
         self,
         *,
-        deployment_id: str,
         target: str,
         channel: str,
         policy: str | None,
@@ -2083,8 +1971,7 @@ class PostgresP1Index:
                     """
                     SELECT EXISTS (
                       SELECT 1 FROM p1_search_channels
-                      WHERE deployment_id = :deployment_id
-                        AND target = :target AND channel = :channel AND ready
+                      WHERE target = :target AND channel = :channel AND ready
                         AND (
                           (:channel = 'semantic'
                            AND embedding_model = :embedding_model
@@ -2102,7 +1989,6 @@ class PostgresP1Index:
                     """
                 ),
                 {
-                    "deployment_id": UUID(deployment_id),
                     "target": target,
                     "channel": channel,
                     "embedding_model": expected_model,
@@ -2215,8 +2101,7 @@ def _add_claim_scope(
     scope = time or TextScope.of(time=None, evaluated_at=datetime.now(UTC))
     current_testimony = (
         f"EXISTS (SELECT 1 FROM {published} AS published"
-        " WHERE published.deployment_id = indexed.deployment_id"
-        " AND published.claim_id = indexed.claim_id)"
+        " WHERE published.claim_id = indexed.claim_id)"
     )
     if documents is None or is_empty(documents):
         predicates.append(
@@ -2241,8 +2126,7 @@ def _add_claim_scope(
 
 _PENDING_READABLE = (
     "EXISTS (SELECT 1 FROM public.document_version_scope AS pending_scope"
-    " WHERE pending_scope.deployment_id = :deployment_id"
-    " AND pending_scope.version_id = {version}"
+    " WHERE pending_scope.version_id = {version}"
     " AND pending_scope.selectable"
     " AND pending_scope.doc_id = ANY(CAST(:pending_doc_ids AS uuid[])))"
 )
@@ -2257,15 +2141,14 @@ def _chunk_scope_join(*, time: TextScope | None, parameters: dict[str, Any]) -> 
     projection rather than a per-chunk ``EXISTS`` probe, so a plan that starts
     from the documents can start from the selected versions (one per lineage
     for ``current``, as the served-version statement did) instead of every
-    version's chunks. ``(deployment_id, version_id)`` is the projection's
-    primary key, so the join never multiplies rows.
+    version's chunks. ``version_id`` is the projection's primary key, so the
+    join never multiplies rows.
     """
     scope = time or TextScope.of(time=None, evaluated_at=datetime.now(UTC))
     parameters.update(scope.parameters())
     return (
         "JOIN public.document_version_scope AS scope_row"
-        " ON scope_row.deployment_id = published.deployment_id"
-        " AND scope_row.version_id = published.version_id"
+        " ON scope_row.version_id = published.version_id"
         " AND scope_row.selectable"
         f" AND scope_row.in_force && {WINDOW_SQL}"
     )
@@ -2552,16 +2435,17 @@ def _pushdown(
     each streamed row, so the cursor, the work budget and confirmation see
     eligible rows only. Confirmation still applies every predicate.
     """
-    membership = f" AND {id_column} = ANY(CAST(:eligible_ids AS uuid[]))"
+    membership = f"{id_column} = ANY(CAST(:eligible_ids AS uuid[]))"
     head, order = statement.sql.split(" ORDER BY ", 1)
+    keyword = " AND " if " WHERE " in head else " WHERE "
     return replace(
         statement,
-        sql=f"{head}{membership} ORDER BY {order}",
+        sql=f"{head}{keyword}{membership} ORDER BY {order}",
         parameters={**statement.parameters, "eligible_ids": list(eligible)},
         # an HNSW exhaustion proof counts the filtered searchable rows
         count_sql=None
         if statement.count_sql is None
-        else statement.count_sql + membership,
+        else f"{statement.count_sql} AND {membership}",
     )
 
 
@@ -2619,8 +2503,7 @@ def _fact_indexed_relation(*, fact_kind: str) -> str:
     return (
         "FROM eligible_facts AS fact CROSS JOIN LATERAL ("
         f" SELECT indexed.* FROM {table} indexed"
-        " WHERE indexed.deployment_id=fact.deployment_id"
-        f" AND indexed.{identifier}=fact.fact_id"
+        f" WHERE indexed.{identifier}=fact.fact_id"
         f" AND fact.fact_kind='{fact_kind}' OFFSET 0) indexed"
     )
 
@@ -2656,8 +2539,8 @@ def _fact_candidates_sql(
             )
             branches.append(
                 f"SELECT '{kind}'::text AS fact_kind, indexed.{identifier} AS fact_id"
-                f" FROM {table} indexed WHERE indexed.deployment_id = :deployment_id"
-                f" AND indexed.{endpoint} IN (SELECT entity_id FROM scoped_entities)"
+                f" FROM {table} indexed"
+                f" WHERE indexed.{endpoint} IN (SELECT entity_id FROM scoped_entities)"
                 + key_filter
             )
     return " UNION ".join(branches)

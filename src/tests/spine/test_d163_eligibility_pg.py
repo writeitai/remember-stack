@@ -24,7 +24,6 @@ from benchmarks.d163_qualification import _arguments
 from benchmarks.d163_qualification import _index
 from benchmarks.d163_qualification import _plans
 from benchmarks.d163_qualification import _record_nomination
-from benchmarks.d163_qualification import BASELINE_HEAD
 from benchmarks.d163_qualification import capture
 from benchmarks.d163_qualification import Case
 from benchmarks.d163_qualification import KINDS
@@ -69,6 +68,10 @@ from tests.surfaces.test_d140_scoped_retrieval import _Rig
 from tests.surfaces.test_d140_scoped_retrieval import _swap_reading
 
 _ROOT = Path(__file__).resolve().parents[3]
+#: The schema these eligibility proofs run on. D182 removed ``deployment_id``
+#: from every data table and cannot be downgraded, so the current engine no
+#: longer runs on the D163 qualification heads; the proofs follow the head.
+_HEAD = "p9_80_0101"
 
 
 def migration_config(engine: Engine) -> Config:
@@ -129,7 +132,7 @@ def seed_corpus(engine: Engine) -> Corpus:
         )
     )
     index = PostgresP1Index(engine=engine, embedding_model=_MODEL)
-    index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+    index.configure_channels()
     provider = MagicMock()
     provider.embed.return_value = MagicMock(vectors=(_NEAR,), usage=None)
     rig = _Rig(
@@ -282,15 +285,14 @@ def seed_corpus(engine: Engine) -> Corpus:
                 )
                 connection.execute(
                     text(
-                        f"INSERT INTO {table} ({key}, deployment_id, subject_entity_id, "
+                        f"INSERT INTO {table} ({key}, subject_entity_id, "
                         f"normalizer_version, ingested_at, valid_from, valid_precision, window_claim_ids, "
                         f"embedding_model, embedding_input_policy_version, embedding_text_hash, embedding, {specific_columns}) "
-                        f"VALUES (:id, :deployment, :subject, 'd163-oracle', :past, :past, 'open', ARRAY[CAST(:witness AS uuid)], "
+                        f"VALUES (:id, :subject, 'd163-oracle', :past, :past, 'open', ARRAY[CAST(:witness AS uuid)], "
                         f":model, :policy, repeat('a',64), CAST(:vector AS vector), {specific_values})"
                     ),
                     {
                         "id": fact_id,
-                        "deployment": _DEPLOYMENT_ID,
                         "subject": ordinary.subject,
                         "object": neighbor,
                         "past": _PAST,
@@ -304,8 +306,8 @@ def seed_corpus(engine: Engine) -> Corpus:
                 for claim, stance in links:
                     connection.execute(
                         text(
-                            f"INSERT INTO {kind}_evidence ({key}, deployment_id, claim_id, doc_id, "
-                            "stance, normalizer_version) SELECT :fact, deployment_id, claim_id, "
+                            f"INSERT INTO {kind}_evidence ({key}, claim_id, doc_id, "
+                            "stance, normalizer_version) SELECT :fact, claim_id, "
                             "doc_id, CAST(:stance AS evidence_stance), 'd163-oracle' "
                             "FROM claims WHERE claim_id = :claim"
                         ),
@@ -333,10 +335,8 @@ def seed_corpus(engine: Engine) -> Corpus:
 
 @pytest.fixture(scope="module")
 def d163_corpus() -> Iterator[tuple[Engine, Corpus]]:
-    with scratch_database(BASELINE_HEAD) as engine:
-        corpus = seed_corpus(engine)
-        command.upgrade(config=migration_config(engine), revision=TARGET_HEAD)
-        yield engine, corpus
+    with scratch_database(_HEAD) as engine:
+        yield engine, seed_corpus(engine)
 
 
 def test_split_links_and_duplicate_survivors_at_every_eligible_cut(
@@ -533,7 +533,7 @@ def test_latency_rejects_wrong_chunk_and_partition_scale_before_timing(
 def test_latency_requires_both_attested_batches_with_eligible_support(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with scratch_database(TARGET_HEAD) as engine:
+    with scratch_database(_HEAD) as engine:
         corpus = seed_corpus(engine)
         observation = str(corpus.facts["observation", "multi_source"])
         relation = str(corpus.facts["relation", "multi_source"])
@@ -558,10 +558,10 @@ def test_latency_requires_both_attested_batches_with_eligible_support(
             )
             connection.execute(
                 text("""
-                    INSERT INTO entities (entity_id, deployment_id, canonical_name, normalized_name)
-                    VALUES (:entity, :deployment, 'Empty scope', 'empty scope')
+                    INSERT INTO entities (entity_id, canonical_name, normalized_name)
+                    VALUES (:entity, 'Empty scope', 'empty scope')
                 """),
-                {"entity": empty_anchor, "deployment": corpus.case.deployment_id},
+                {"entity": empty_anchor},
             )
             connection.execute(
                 text("""
@@ -641,7 +641,7 @@ def test_latency_requires_both_attested_batches_with_eligible_support(
 def test_partition_latency_matches_ten_leaf_workload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with scratch_database(TARGET_HEAD) as engine:
+    with scratch_database(_HEAD) as engine:
         corpus = seed_corpus(engine)
         sizes = {"observation": 1, "relation": 1}
         monkeypatch.setattr(qualification, "LATENCY_BATCH_SIZES", sizes)
@@ -715,7 +715,7 @@ def test_partition_latency_matches_ten_leaf_workload(
 def test_scope_gate_checks_raw_rows_and_distinct_visible_endpoints(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with scratch_database(TARGET_HEAD) as engine:
+    with scratch_database(_HEAD) as engine:
         case = seed_corpus(engine).case
         with pytest.raises(AssertionError, match="50,000 raw fact rows"):
             qualification._scope_gate(engine, case, expect_boundary=False)
@@ -752,7 +752,7 @@ def test_scope_gate_checks_raw_rows_and_distinct_visible_endpoints(
 def test_contradiction_capture_preserves_rows_before_and_after_the_member_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with scratch_database(TARGET_HEAD) as engine:
+    with scratch_database(_HEAD) as engine:
         corpus = seed_corpus(engine)
         eligible = {
             kind: {
@@ -804,10 +804,9 @@ def test_contradiction_capture_preserves_rows_before_and_after_the_member_cap(
 def _survivor(connection: Connection, *, origin: UUID) -> UUID | None:
     return connection.execute(
         text(
-            "SELECT survivor_entity_id FROM v_memory_entity_survivor WHERE entity_id = :origin "
-            "AND deployment_id = :deployment"
+            "SELECT survivor_entity_id FROM v_memory_entity_survivor WHERE entity_id = :origin"
         ),
-        {"origin": origin, "deployment": _DEPLOYMENT_ID},
+        {"origin": origin},
     ).scalar_one_or_none()
 
 
@@ -828,9 +827,9 @@ def test_negative_probes_prune_one_evidence_leaf_in_both_plan_modes(
             rejected = corpus.facts[kind, "foreign_occurrence"]
             connection.execute(
                 text(
-                    f"INSERT INTO {kind}_evidence ({kind}_id, deployment_id, claim_id, "
+                    f"INSERT INTO {kind}_evidence ({kind}_id, claim_id, "
                     "doc_id, stance, normalizer_version) "
-                    f"SELECT {kind}_id, deployment_id, gen_random_uuid(), doc_id, stance, normalizer_version "
+                    f"SELECT {kind}_id, gen_random_uuid(), doc_id, stance, normalizer_version "
                     f"FROM {kind}_evidence CROSS JOIN generate_series(1, CAST(:extra AS integer)) "
                     f"WHERE {kind}_id=:fact"
                 ),
@@ -869,28 +868,16 @@ def test_negative_probes_prune_one_evidence_leaf_in_both_plan_modes(
         relation = gates["relation"]
         relation.parameters["batch_ids"] = [str(corpus.facts["relation", "mixed"])]
         for result in _plans(connection, relation).values():
-            entities = [
+            # D181: each endpoint's survivor is one keyed probe of the stored
+            # mapping, not a walk over entities.
+            survivors = [
                 node
                 for node in _plan_nodes(node=result["Plan"])
-                if node.get("Relation Name") == "entities"
+                if node.get("Relation Name") == "entity_survivors"
                 and node.get("Actual Loops", 0) > 0
             ]
-            assert (
-                sum(
-                    node["Actual Loops"]
-                    for node in entities
-                    if str(node.get("Alias", "")).startswith("seed")
-                )
-                == 2
-            )
-            assert (
-                sum(
-                    node["Actual Rows"] * node["Actual Loops"]
-                    for node in entities
-                    if str(node.get("Alias", "")).startswith("next")
-                )
-                == 1
-            )
+            assert sum(node["Actual Loops"] for node in survivors) == 2
+            assert all(node["Node Type"] != "Seq Scan" for node in survivors)
 
 
 def test_origin_probes_stay_keyed_as_their_own_documents_grow(
@@ -969,7 +956,6 @@ def test_origin_probes_stay_keyed_as_their_own_documents_grow(
                     UPDATE documents AS doc SET document_entity_id = CAST(:entity AS uuid)
                     FROM claims AS claim
                     WHERE claim.claim_id = :claim AND doc.doc_id = claim.doc_id
-                      AND doc.deployment_id = claim.deployment_id
                 """),
                 {"entity": entity, "claim": claim},
             )
@@ -995,7 +981,7 @@ def test_corrupt_round_trip_is_rejected_and_valid_walks_are_preserved(
     with engine.connect() as connection:
         source = corpus.origin
         terminal = corpus.survivor
-        ends = {"source": source, "terminal": terminal, "deployment": _DEPLOYMENT_ID}
+        ends = {"source": source, "terminal": terminal}
         assert _survivor(connection, origin=source) == terminal
         assert _survivor(connection, origin=terminal) == terminal
         connection.execute(
@@ -1015,7 +1001,6 @@ def test_corrupt_round_trip_is_rejected_and_valid_walks_are_preserved(
             ends,
         )
         assert _survivor(connection, origin=source) == source
-        connection.exec_driver_sql("SET LOCAL session_replication_role = replica")
         connection.execute(
             text(
                 "UPDATE entities SET status='merged', merged_into=:terminal "
@@ -1031,61 +1016,18 @@ def test_corrupt_round_trip_is_rejected_and_valid_walks_are_preserved(
             ends,
         )
         assert _survivor(connection, origin=source) is None
-        intermediate = uuid4()
-        other = uuid4()
-        connection.execute(
-            text(
-                "UPDATE entities SET status='active', merged_into=NULL "
-                "WHERE entity_id=:terminal"
-            ),
-            ends,
-        )
-        connection.execute(
-            text(
-                "INSERT INTO entities (entity_id, deployment_id, canonical_name, normalized_name, status, merged_into) "
-                "VALUES (:middle, :other, 'Foreign', 'foreign', 'merged', :terminal)"
-            ),
-            {"middle": intermediate, "other": other, **ends},
-        )
-        connection.execute(
-            text("UPDATE entities SET merged_into=:target WHERE entity_id=:source"),
-            {"target": intermediate, **ends},
-        )
-        # The previous adapter checked only source and terminal deployment.
-        from rememberstack.spine.migrations.versions.p9_45_0066_fact_counts_demand import (
-            SURVIVOR_DEMAND_DDL,
-        )
-
-        old_walk = SURVIVOR_DEMAND_DDL.split(" AS\n", 1)[1].strip().removesuffix(";")
-        assert (
-            connection.execute(
-                text(
-                    f"SELECT survivor FROM ({old_walk}) old(entity_id, survivor) WHERE entity_id=:source"
-                ),
-                ends,
-            ).scalar_one()
-            == terminal
-        )
-        assert _survivor(connection, origin=source) is None
+        # A fact whose endpoint has no survivor is not eligible.
         candidate = "SELECT 'relation' AS fact_kind, CAST(:fact AS uuid) AS fact_id"
         statement = (
             "WITH "
             + fact_eligibility_ctes(candidates_sql=candidate, presentation="keys")
             + " SELECT * FROM eligible_facts"
         )
-        parameters = {
-            "deployment_id": _DEPLOYMENT_ID,
-            "fact": corpus.facts["relation", "mixed"],
-        }
+        parameters = {"fact": corpus.facts["relation", "mixed"]}
         assert connection.execute(text(statement), parameters).all() == []
-        connection.execute(
-            text("DELETE FROM entities WHERE entity_id=:middle"),
-            {"middle": intermediate},
-        )
-        assert _survivor(connection, origin=source) is None
         assert (
             connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            == TARGET_HEAD
+            == _HEAD
         )

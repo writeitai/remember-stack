@@ -31,7 +31,6 @@ from tests.workers.e2_test_doubles import SelectionMemory
 from tests.workers.e2_test_doubles import SingleChunkCatalog
 from tests.workers.e2_test_doubles import with_ground_claims
 
-_DEPLOYMENT = UUID("11910000-0000-0000-0000-000000000001")
 _DOC = UUID("11910000-0000-0000-0000-000000000002")
 _CHUNK = UUID("11910000-0000-0000-0000-000000000003")
 _PRIOR = UUID("11910000-0000-0000-0000-000000000004")
@@ -106,14 +105,13 @@ class _RecordingCatalog:
     def attach_reused_claims(
         self,
         *,
-        deployment_id: UUID,
         chunk_id: UUID,
         prior_chunk_id: UUID,
         claimify_input_hash: str,
         occurrences: object = None,
         evidence_spans: object = None,
     ) -> int:
-        del deployment_id, occurrences, claimify_input_hash
+        del occurrences, claimify_input_hash
         self.attached += 1
         self.reuse_spans = evidence_spans
         return len(self.anchors)
@@ -133,7 +131,6 @@ class _RecordingCatalog:
 def test_reuse_hit_does_not_call_extractor() -> None:
     """A matching extraction_input_hash remaps spans and never calls the model."""
     source = ChunkSource(
-        deployment_id=_DEPLOYMENT,
         doc_id=_DOC,
         version_id=_VERSION,
         representation_id=_REPR,
@@ -190,7 +187,6 @@ def test_reuse_hit_does_not_call_extractor() -> None:
     )
     work = ClaimedWork(
         processing_id=uuid4(),
-        deployment_id=_DEPLOYMENT,
         target_kind=ProcessingTarget.CHUNK,
         target_id=_CHUNK,
         stage=PipelineStage.EXTRACT_CLAIMS,

@@ -26,6 +26,9 @@ from rememberstack.workers.corpus_export import load_document_export
 from tests.corpus_export_support import authority
 from tests.corpus_export_support import digest
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
+
+_DEPLOYMENT_ID = UUID(int=1)
 
 
 def _config() -> Config:
@@ -52,7 +55,6 @@ def engine() -> Iterator[Engine]:
 def _seed(engine: Engine, source: CorpusDocument) -> None:
     """One served lineage and explicit immutable E0 inventory addresses."""
     params = {
-        "d": source.deployment_id,
         "doc": source.doc_id,
         "v": source.version_id,
         "r": source.representation_id,
@@ -78,29 +80,29 @@ def _seed(engine: Engine, source: CorpusDocument) -> None:
         "source_ref": source.source_ref or str(source.doc_id),
     }
     statements = (
-        """INSERT INTO documents (doc_id, deployment_id, source_kind, source_ref, title)
-        VALUES (:doc, :d, :source_kind, :source_ref, :lineage_title) ON CONFLICT DO NOTHING""",
-        """INSERT INTO content_objects (deployment_id, content_hash, mime, byte_size, raw_uri)
-        VALUES (:d, :hash, :mime, 100, :raw) ON CONFLICT DO NOTHING""",
-        """INSERT INTO document_versions (version_id, deployment_id, doc_id, content_hash,
-        version_no, status, source_modified_at) VALUES (:v, :d, :doc, :hash, :version_no, 'ready', :date)""",
-        """INSERT INTO document_metadata (deployment_id, version_id, doc_id, family, title,
-        file_name, metadata_mapping_version) VALUES (:d, :v, :doc, :family, :title, :filename, 'test')""",
-        """INSERT INTO document_representations (representation_id, deployment_id, version_id,
+        """INSERT INTO documents (doc_id, source_kind, source_ref, title)
+        VALUES (:doc, :source_kind, :source_ref, :lineage_title) ON CONFLICT DO NOTHING""",
+        """INSERT INTO content_objects (content_hash, mime, byte_size, raw_uri)
+        VALUES (:hash, :mime, 100, :raw) ON CONFLICT DO NOTHING""",
+        """INSERT INTO document_versions (version_id, doc_id, content_hash,
+        version_no, status, source_modified_at) VALUES (:v, :doc, :hash, :version_no, 'ready', :date)""",
+        """INSERT INTO document_metadata (version_id, doc_id, family, title,
+        file_name, metadata_mapping_version) VALUES (:v, :doc, :family, :title, :filename, 'test')""",
+        """INSERT INTO document_representations (representation_id, version_id,
         route, converter_name, converter_version, blockizer_version, markdown_uri, markdown_hash,
         conversion_uri, manifest_hash, blocks_uri, meta_uri, pageindex_uri, status)
-        VALUES (:r, :d, :v, :route, 'test', 'test', 'test', :md, :mh, :manifest, :sh,
+        VALUES (:r, :v, :route, 'test', 'test', 'test', :md, :mh, :manifest, :sh,
         'private/blocks.json', 'private/meta.json', 'legacy/stale-pageindex.json', 'ready')""",
-        """INSERT INTO document_structure_generations (structure_generation_id, deployment_id,
+        """INSERT INTO document_structure_generations (structure_generation_id,
         doc_id, version_id, representation_id, skeleton_version, skeleton_hash,
         skeleton_producer_family, roles_version, summary_version, placement_version,
         route_tag, candidate_skeleton_hash, stats_version, stats, pageindex_uri)
-        VALUES (:g, :d, :doc, :v, :r, 'test', 'test', 'N/A', 'test', 'test', 'test',
+        VALUES (:g, :doc, :v, :r, 'test', 'test', 'N/A', 'test', 'test', 'test',
         'parser', 'test', 'test', '{}'::jsonb, :pageindex)""",
-        """INSERT INTO document_sections (section_id, deployment_id, doc_id, version_id,
+        """INSERT INTO document_sections (section_id, doc_id, version_id,
         representation_id, structure_generation_id, node_path, block_start, block_end,
         role, char_start, char_end, ordinal, summary, placement_path, title)
-        VALUES (:g, :d, :doc, :v, :r, :g, '0', 0, 0, 'body', 0, 10, 0, :summary, :placement, :title)""",
+        VALUES (:g, :doc, :v, :r, :g, '0', 0, 0, 'body', 0, 10, 0, :summary, :placement, :title)""",
         "UPDATE document_representations SET current_structure_generation_id = :g WHERE representation_id = :r",
         "UPDATE document_versions SET current_representation_id = :r WHERE version_id = :v",
         "UPDATE documents SET current_version_id = :v WHERE doc_id = :doc",
@@ -114,10 +116,10 @@ def _seed(engine: Engine, source: CorpusDocument) -> None:
 def corpus(engine: Engine, request: pytest.FixtureRequest):
     source, artifacts, raw = authority(**getattr(request, "param", {}))
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE deployments CASCADE"))
+        truncate_data(connection=connection)
     DeploymentBootstrapper(engine=engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
-            deployment_id=source.deployment_id,
+            deployment_id=_DEPLOYMENT_ID,
             slug="d155-reader",
             name="D155 reader proofs",
             default_language="en",
@@ -131,9 +133,7 @@ def corpus(engine: Engine, request: pytest.FixtureRequest):
 
 
 def _select(engine: Engine, *, doc_id: UUID | None = None) -> list[CorpusDocument]:
-    with CorpusReaderCatalog(engine=engine).documents(
-        deployment_id=UUID(int=1), doc_id=doc_id
-    ) as rows:
+    with CorpusReaderCatalog(engine=engine).documents(doc_id=doc_id) as rows:
         return list(rows)
 
 
@@ -147,16 +147,15 @@ def test_served_v1_is_the_whole_reading_while_v2_is_stored(
     with engine.begin() as connection:
         connection.execute(
             text("""INSERT INTO content_objects
-            (deployment_id, content_hash, mime, byte_size, raw_uri)
-            VALUES (:d, :h, 'video/mp4', 200, 'registered-upload/v2-never-read')"""),
-            {"d": source.deployment_id, "h": digest(b"v2 original")},
+            (content_hash, mime, byte_size, raw_uri)
+            VALUES (:h, 'video/mp4', 200, 'registered-upload/v2-never-read')"""),
+            {"h": digest(b"v2 original")},
         )
         connection.execute(
             text("""INSERT INTO document_versions
-            (deployment_id, doc_id, version_id, content_hash, version_no, status)
-            VALUES (:d, :doc, :v, :h, 2, CAST(:status AS document_status))"""),
+            (doc_id, version_id, content_hash, version_no, status)
+            VALUES (:doc, :v, :h, 2, CAST(:status AS document_status))"""),
             {
-                "d": source.deployment_id,
                 "doc": source.doc_id,
                 "v": pending_id,
                 "h": digest(b"v2 original"),
@@ -165,16 +164,16 @@ def test_served_v1_is_the_whole_reading_while_v2_is_stored(
         )
         connection.execute(
             text("""INSERT INTO document_metadata
-            (deployment_id, doc_id, version_id, family, title, file_name, metadata_mapping_version)
-            VALUES (:d, :doc, :v, 'media', 'New pending title', 'pending.mp4', 'test')"""),
-            {"d": source.deployment_id, "doc": source.doc_id, "v": pending_id},
+            (doc_id, version_id, family, title, file_name, metadata_mapping_version)
+            VALUES (:doc, :v, 'media', 'New pending title', 'pending.mp4', 'test')"""),
+            {"doc": source.doc_id, "v": pending_id},
         )
         if new_status == "parked":
             connection.execute(
-                text("""INSERT INTO processing_state (processing_id, deployment_id,
+                text("""INSERT INTO processing_state (processing_id,
                 target_kind, target_id, stage, component_version, content_hash, status, defer_reason)
-                VALUES (:p, :d, 'document_version', :v, 'convert', 'test', 'test-hash', 'pending', 'no_route')"""),
-                {"p": uuid4(), "d": source.deployment_id, "v": pending_id},
+                VALUES (:p, 'document_version', :v, 'convert', 'test', 'test-hash', 'pending', 'no_route')"""),
+                {"p": uuid4(), "v": pending_id},
             )
         connection.execute(
             text(
@@ -207,33 +206,31 @@ def test_active_representation_and_structure_only(engine: Engine, corpus) -> Non
     with engine.begin() as connection:
         connection.execute(
             text("""INSERT INTO document_representations
-            (representation_id, deployment_id, version_id, route, status, markdown_uri)
-            VALUES (:r, :d, :v, 'other', 'ready', 'stale/markdown.md')"""),
-            {"r": other_rep, "d": source.deployment_id, "v": source.version_id},
+            (representation_id, version_id, route, status, markdown_uri)
+            VALUES (:r, :v, 'other', 'ready', 'stale/markdown.md')"""),
+            {"r": other_rep, "v": source.version_id},
         )
         connection.execute(
             text("""INSERT INTO document_structure_generations
-            (structure_generation_id, deployment_id, doc_id, version_id, representation_id,
+            (structure_generation_id, doc_id, version_id, representation_id,
              skeleton_version, skeleton_hash, skeleton_producer_family, route_tag,
              candidate_skeleton_hash, stats_version, stats, pageindex_uri)
-            VALUES (:g, :d, :doc, :v, :r, 'stale', 'stale', 'N/A', 'parser', 'stale',
+            VALUES (:g, :doc, :v, :r, 'stale', 'stale', 'N/A', 'parser', 'stale',
              'test', '{}'::jsonb, 'stale/pageindex.json')"""),
             {
                 "g": stale_id,
-                "d": source.deployment_id,
                 "doc": source.doc_id,
                 "v": source.version_id,
                 "r": source.representation_id,
             },
         )
         connection.execute(
-            text("""INSERT INTO document_sections (section_id, deployment_id,
+            text("""INSERT INTO document_sections (section_id,
             doc_id, version_id, representation_id, structure_generation_id, node_path,
             block_start, block_end, role, char_start, char_end, ordinal, summary, placement_path)
-            VALUES (:s, :d, :doc, :v, :r, :g, '0', 0, 0, 'body', 0, 10, 0, 'STALE SUMMARY', 'stale-topic')"""),
+            VALUES (:s, :doc, :v, :r, :g, '0', 0, 0, 'body', 0, 10, 0, 'STALE SUMMARY', 'stale-topic')"""),
             {
                 "s": uuid4(),
-                "d": source.deployment_id,
                 "doc": source.doc_id,
                 "v": source.version_id,
                 "r": source.representation_id,
@@ -329,12 +326,10 @@ def test_suffix_survives_actual_metadata_scrub_without_stored_suffix(
     assert not any("suffix" in name for name in names)
 
 
-def test_read_is_deployment_scoped_and_repeatable(engine: Engine, corpus) -> None:
+def test_read_is_repeatable(engine: Engine, corpus) -> None:
     source, _, _ = corpus
     catalog = CorpusReaderCatalog(engine=engine)
-    with catalog.documents(deployment_id=UUID(int=9999)) as rows:
-        assert list(rows) == []
-    with catalog.documents(deployment_id=source.deployment_id) as rows:
+    with catalog.documents() as rows:
         with engine.begin() as connection:
             connection.execute(
                 text(
@@ -363,24 +358,22 @@ def test_attachment_type_uses_its_own_format(engine: Engine, corpus) -> None:
     with engine.begin() as connection:
         connection.execute(
             text("""INSERT INTO document_reference_generations
-            (generation_id, deployment_id, doc_id, version_id, origin, representation_id,
+            (generation_id, doc_id, version_id, origin, representation_id,
              crossref_version, input_hash, status)
-            VALUES (:g, :d, :doc, :v, 'extracted', :r, 'test', 'test', 'active')"""),
+            VALUES (:g, :doc, :v, 'extracted', :r, 'test', 'test', 'active')"""),
             {
                 "g": generation,
-                "d": source.deployment_id,
                 "doc": source.doc_id,
                 "v": source.version_id,
                 "r": source.representation_id,
             },
         )
         connection.execute(
-            text("""INSERT INTO document_crossrefs (crossref_id, deployment_id,
+            text("""INSERT INTO document_crossrefs (crossref_id,
             from_doc_id, from_version_id, generation_id, to_doc_id, kind, origin)
-            VALUES (:id, :d, :doc, :v, :g, :attachment, 'attaches', 'extracted')"""),
+            VALUES (:id, :doc, :v, :g, :attachment, 'attaches', 'extracted')"""),
             {
                 "id": uuid4(),
-                "d": source.deployment_id,
                 "doc": source.doc_id,
                 "v": source.version_id,
                 "g": generation,
@@ -419,13 +412,12 @@ def test_schema_change_is_only_nullable_marker_and_cleanup_paths(
             )
 
     config = _config()
-    # D156 tags sit above the corpus revisions; compare those revisions alone.
-    with engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE tags CASCADE"))
-    command.downgrade(config=config, revision="p9_52_0073")
-    after = shape()
-    command.downgrade(config=config, revision="p9_48_0069")
+    # D182 cannot be downgraded: compare the corpus revisions on a fresh schema.
+    reset_database(config=config)
+    command.upgrade(config=config, revision="p9_52_0073")
     try:
+        after = shape()
+        command.downgrade(config=config, revision="p9_48_0069")
         before = shape()
         assert after - before == {
             (
@@ -443,4 +435,5 @@ def test_schema_change_is_only_nullable_marker_and_cleanup_paths(
         command.upgrade(config=config, revision="p9_52_0073")
         assert shape() == after
     finally:
+        reset_database(config=config)
         command.upgrade(config=config, revision="head")

@@ -86,7 +86,19 @@ def database_engine() -> Iterator[Engine]:
 def index(database_engine: Engine) -> PostgresP1Index:
     """A fresh deployment with every P1 channel configured."""
     with database_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE deployments CASCADE"))
+        # No foreign key reaches deployments any more (D182): empty every
+        # table the schema owns, keeping the revision and extension tables.
+        tables = connection.execute(
+            text(
+                "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ')"
+                " FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
+                " AND NOT c.relispartition AND c.relname <> 'alembic_version'"
+                " AND NOT EXISTS (SELECT FROM pg_depend AS d"
+                " WHERE d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalar_one()
+        connection.execute(text(f"TRUNCATE TABLE {tables} CASCADE"))
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -99,7 +111,7 @@ def index(database_engine: Engine) -> PostgresP1Index:
         )
     )
     index = PostgresP1Index(engine=database_engine, embedding_model=_MODEL)
-    index.configure_channels(deployment_id=_DEPLOYMENT_ID)
+    index.configure_channels()
     return index
 
 
@@ -113,28 +125,22 @@ def _metadata(
     """Give one seeded version its D134 metadata and authors."""
     connection.execute(
         text(
-            "INSERT INTO document_metadata (deployment_id, version_id, doc_id,"
-            " family, metadata_mapping_version) VALUES (:d, :v, :doc, :family,"
+            "INSERT INTO document_metadata (version_id, doc_id,"
+            " family, metadata_mapping_version) VALUES (:v, :doc, :family,"
             " 'test')"
         ),
-        {
-            "d": _DEPLOYMENT_ID,
-            "v": lineage.version_id,
-            "doc": lineage.doc_id,
-            "family": family,
-        },
+        {"v": lineage.version_id, "doc": lineage.doc_id, "family": family},
     )
     for ordinal, (name, address) in enumerate(authors):
         connection.execute(
             text(
-                "INSERT INTO document_people (deployment_id, version_id, role,"
+                "INSERT INTO document_people (version_id, role,"
                 " ordinal, display_name, address, normalized_name,"
-                " normalized_address, provenance) VALUES (:d, :v, 'author',"
+                " normalized_address, provenance) VALUES (:v, 'author',"
                 " :ordinal, :name, :address, lower(:name), lower(:address),"
                 " 'source')"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "v": lineage.version_id,
                 "ordinal": ordinal,
                 "name": name,
@@ -165,15 +171,14 @@ def _claim(
     claim_id = uuid4()
     connection.execute(
         text(
-            "INSERT INTO claims (claim_id, deployment_id, doc_id, chunk_id,"
+            "INSERT INTO claims (claim_id, doc_id, chunk_id,"
             " claim_text, source_span, char_start, char_end, anchor_ok,"
             " window_membership_ok, is_current_testimony, extractor_version,"
-            " ingested_at, asserted_at) VALUES (:claim, :d, :doc, :chunk, :body,"
+            " ingested_at, asserted_at) VALUES (:claim, :doc, :chunk, :body,"
             " :body, :start, :end, true, true, true, 'd134-test', :at, :at)"
         ),
         {
             "claim": claim_id,
-            "d": _DEPLOYMENT_ID,
             "doc": lineage.doc_id,
             "chunk": lineage.chunk_id,
             "body": text_body,
@@ -185,12 +190,11 @@ def _claim(
     for chunk_id, (start, end) in zip(occurrences, positions, strict=True):
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                " evidence_spans, created_at) VALUES (:d, :chunk, :claim,"
+                "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                " evidence_spans, created_at) VALUES (:chunk, :claim,"
                 " CAST(:spans AS jsonb), :at)"
             ),
             {
-                "d": _DEPLOYMENT_ID,
                 "chunk": chunk_id,
                 "claim": claim_id,
                 "spans": f'[{{"char_start": {start}, "char_end": {end}}}]',
@@ -213,7 +217,6 @@ def _index_rows(
         rows=(
             P1ChunkRow(
                 chunk_id=lineage.chunk_id,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=lineage.doc_id,
                 version_id=lineage.version_id,
                 section_role="body",
@@ -231,7 +234,6 @@ def _index_rows(
         rows=(
             P1ClaimRow(
                 claim_id=claim_id,
-                deployment_id=_DEPLOYMENT_ID,
                 doc_id=lineage.doc_id,
                 chunk_id=lineage.chunk_id,
                 text=body,
@@ -256,7 +258,7 @@ def _document(
     """One live document with metadata, a chunk and a claim, all published."""
     with engine.begin() as connection:
         lineage = seed_live_document_lineage(
-            connection=connection, deployment_id=_DEPLOYMENT_ID, label=label, at=_NOW
+            connection=connection, label=label, at=_NOW
         )
         _metadata(
             connection=connection, lineage=lineage, family=family, authors=(author,)
@@ -319,49 +321,30 @@ def test_a_matching_document_below_the_unfiltered_top_k_is_still_returned(
         body="a long passage that mentions project x once among many other words",
         vector=_FAR,
     )
-    deployment = str(_DEPLOYMENT_ID)
 
-    unfiltered_chunks = _ids(
-        index.search_chunks_scored(deployment_id=deployment, vector=_NEAR, k=2)
-    )
+    unfiltered_chunks = _ids(index.search_chunks_scored(vector=_NEAR, k=2))
     assert str(alice.chunk_id) not in unfiltered_chunks
-    assert _ids(
-        index.search_chunks_scored(
-            deployment_id=deployment, vector=_NEAR, k=2, documents=_ALICE
-        )
-    ) == [str(alice.chunk_id)]
+    assert _ids(index.search_chunks_scored(vector=_NEAR, k=2, documents=_ALICE)) == [
+        str(alice.chunk_id)
+    ]
     assert str(alice.chunk_id) not in _ids(
-        index.search_chunks_lexical_scored(
-            deployment_id=deployment, query="project x", k=2
-        )
+        index.search_chunks_lexical_scored(query="project x", k=2)
     )
     assert _ids(
-        index.search_chunks_lexical_scored(
-            deployment_id=deployment, query="project x", k=2, documents=_ALICE
-        )
+        index.search_chunks_lexical_scored(query="project x", k=2, documents=_ALICE)
     ) == [str(alice.chunk_id)]
 
     assert str(alice_claim) not in _ids(
-        index.search_claims_scored(
-            deployment_id=deployment, vector=_NEAR, k=2, current_only=True
-        )
+        index.search_claims_scored(vector=_NEAR, k=2, current_only=True)
     )
     assert _ids(
         index.search_claims_scored(
-            deployment_id=deployment,
-            vector=_NEAR,
-            k=2,
-            current_only=True,
-            documents=_ALICE,
+            vector=_NEAR, k=2, current_only=True, documents=_ALICE
         )
     ) == [str(alice_claim)]
     assert _ids(
         index.search_claims_lexical_scored(
-            deployment_id=deployment,
-            query="project x",
-            k=2,
-            current_only=True,
-            documents=_ALICE,
+            query="project x", k=2, current_only=True, documents=_ALICE
         )
     ) == [str(alice_claim)]
     # the other documents still match their own author
@@ -369,11 +352,7 @@ def test_a_matching_document_below_the_unfiltered_top_k_is_still_returned(
     assert set(
         _ids(
             index.search_claims_scored(
-                deployment_id=deployment,
-                vector=_NEAR,
-                k=5,
-                current_only=True,
-                documents=bob_only,
+                vector=_NEAR, k=5, current_only=True, documents=bob_only
             )
         )
     ) == {str(first_claim), str(second_claim)}
@@ -398,10 +377,7 @@ def test_a_claim_reused_across_versions_is_tested_per_occurrence(
     """Each version's metadata is tested on its own occurrence; evidence is the origin."""
     with database_engine.begin() as connection:
         older = seed_live_document_lineage(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            label="spec-v1",
-            at=_NOW,
+            connection=connection, label="spec-v1", at=_NOW
         )
         # the seeder numbers every version 1; make room for the second
         connection.execute(
@@ -410,7 +386,6 @@ def test_a_claim_reused_across_versions_is_tested_per_occurrence(
         )
         newer = seed_live_document_lineage(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             doc_id=older.doc_id,
             label="spec-v2",
             at=_NOW,
@@ -449,11 +424,7 @@ def test_a_claim_reused_across_versions_is_tested_per_occurrence(
 
     def search(filters: DocumentSearchFilters | None) -> list[tuple[object, ...]]:
         envelope = engine.search_claims(
-            deployment_id=_DEPLOYMENT_ID,
-            query="zanzibar rollout",
-            k=5,
-            channel="bm25",
-            documents=filters,
+            query="zanzibar rollout", k=5, channel="bm25", documents=filters
         )
         return [
             (
@@ -526,10 +497,10 @@ def test_facts_are_kept_by_a_supporting_claim_from_a_matching_document(
         ):
             connection.execute(
                 text(
-                    "INSERT INTO entities (entity_id, deployment_id, canonical_name,"
-                    " normalized_name) VALUES (:e, :d, :name, lower(:name))"
+                    "INSERT INTO entities (entity_id, canonical_name,"
+                    " normalized_name) VALUES (:e, :name, lower(:name))"
                 ),
-                {"e": entity_id, "d": _DEPLOYMENT_ID, "name": name},
+                {"e": entity_id, "name": name},
             )
         for fact_id, target, claim_id, doc_id, label in (
             (alice_fact, beacon, alice_claim, alice.doc_id, "Aster coordinates Beacon"),
@@ -537,15 +508,14 @@ def test_facts_are_kept_by_a_supporting_claim_from_a_matching_document(
         ):
             connection.execute(
                 text(
-                    "INSERT INTO relations (relation_id, deployment_id,"
+                    "INSERT INTO relations (relation_id,"
                     " subject_entity_id, predicate, object_entity_id,"
                     " normalizer_version, fact_label, ingested_at) VALUES"
-                    " (:fact, :d, :subject, 'works_for', :object, 'd134-test',"
+                    " (:fact, :subject, 'works_for', :object, 'd134-test',"
                     " :label, :at)"
                 ),
                 {
                     "fact": fact_id,
-                    "d": _DEPLOYMENT_ID,
                     "subject": subject,
                     "object": target,
                     "label": label,
@@ -554,16 +524,11 @@ def test_facts_are_kept_by_a_supporting_claim_from_a_matching_document(
             )
             connection.execute(
                 text(
-                    "INSERT INTO relation_evidence (deployment_id, relation_id,"
+                    "INSERT INTO relation_evidence (relation_id,"
                     " claim_id, doc_id, stance, normalizer_version) VALUES"
-                    " (:d, :fact, :claim, :doc, 'supports', 'd134-test')"
+                    " (:fact, :claim, :doc, 'supports', 'd134-test')"
                 ),
-                {
-                    "d": _DEPLOYMENT_ID,
-                    "fact": fact_id,
-                    "claim": claim_id,
-                    "doc": doc_id,
-                },
+                {"fact": fact_id, "claim": claim_id, "doc": doc_id},
             )
         # facts are visible through the resolved mentions of their evidence
         for lineage, claim_id, entities in (
@@ -573,7 +538,6 @@ def test_facts_are_kept_by_a_supporting_claim_from_a_matching_document(
             for entity_id in entities:
                 seed_entity_mention(
                     connection=connection,
-                    deployment_id=_DEPLOYMENT_ID,
                     entity_id=entity_id,
                     doc_id=lineage.doc_id,
                     chunk_id=lineage.chunk_id,
@@ -586,7 +550,6 @@ def test_facts_are_kept_by_a_supporting_claim_from_a_matching_document(
         rows=tuple(
             P1FactRow(
                 fact_id=fact_id,
-                deployment_id=_DEPLOYMENT_ID,
                 kind="relation",
                 label=label,
                 status="active",
@@ -602,30 +565,19 @@ def test_facts_are_kept_by_a_supporting_claim_from_a_matching_document(
             )
         )
     )
-    deployment = str(_DEPLOYMENT_ID)
 
-    unfiltered = index.search_facts_scored(
-        deployment_id=deployment, vector=_NEAR, k=5, kind="relation"
-    )
+    unfiltered = index.search_facts_scored(vector=_NEAR, k=5, kind="relation")
     assert set(_ids(unfiltered)) == {str(alice_fact), str(bob_fact)}
     filtered = index.search_facts_scored(
-        deployment_id=deployment, vector=_NEAR, k=5, kind="relation", documents=_ALICE
+        vector=_NEAR, k=5, kind="relation", documents=_ALICE
     )
     assert _ids(filtered) == [str(alice_fact)]
     # Alice's fact ranks below the unfiltered top-1, and is still returned
+    assert _ids(index.search_facts_scored(vector=_NEAR, k=1, kind="relation")) == [
+        str(bob_fact)
+    ]
     assert _ids(
-        index.search_facts_scored(
-            deployment_id=deployment, vector=_NEAR, k=1, kind="relation"
-        )
-    ) == [str(bob_fact)]
-    assert _ids(
-        index.search_facts_scored(
-            deployment_id=deployment,
-            vector=_NEAR,
-            k=1,
-            kind="relation",
-            documents=_ALICE,
-        )
+        index.search_facts_scored(vector=_NEAR, k=1, kind="relation", documents=_ALICE)
     ) == [str(alice_fact)]
 
 
@@ -657,19 +609,14 @@ def test_deleted_versions_and_lineages_never_match(
             ),
             {"v": alice.version_id},
         )
-    deployment = str(_DEPLOYMENT_ID)
     assert _ids(
         index.search_claims_lexical_scored(
-            deployment_id=deployment,
-            query="memo project x",
-            k=5,
-            current_only=True,
-            documents=_ALICE,
+            query="memo project x", k=5, current_only=True, documents=_ALICE
         )
     ) == [str(kept_claim)]
     assert _ids(
         index.search_chunks_lexical_scored(
-            deployment_id=deployment, query="memo project x", k=5, documents=_ALICE
+            query="memo project x", k=5, documents=_ALICE
         )
     ) == [str(kept.chunk_id)]
 
@@ -680,11 +627,7 @@ def test_deleted_versions_and_lineages_never_match(
         )
     assert (
         index.search_claims_lexical_scored(
-            deployment_id=deployment,
-            query="memo project x",
-            k=5,
-            current_only=True,
-            documents=_ALICE,
+            query="memo project x", k=5, current_only=True, documents=_ALICE
         )
         == ()
     )
@@ -729,26 +672,16 @@ def test_project_x_from_emails_from_alice(
     )
 
     claims = engine.search_claims(
-        deployment_id=_DEPLOYMENT_ID,
-        query="project x",
-        k=10,
-        channel="bm25",
-        documents=emails_from_alice,
+        query="project x", k=10, channel="bm25", documents=emails_from_alice
     )
     assert [(item.claim_id, item.doc_id) for item in claims.evidence] == [
         (email_claim, email.doc_id)
     ]
     chunks = engine.search_chunks(
-        deployment_id=_DEPLOYMENT_ID,
-        query="project x",
-        k=10,
-        channel="bm25",
-        documents=emails_from_alice,
+        query="project x", k=10, channel="bm25", documents=emails_from_alice
     )
     assert [item.chunk_id for item in chunks.chunks] == [email.chunk_id]
-    unfiltered = engine.search_claims(
-        deployment_id=_DEPLOYMENT_ID, query="project x", k=10, channel="bm25"
-    )
+    unfiltered = engine.search_claims(query="project x", k=10, channel="bm25")
     assert len(unfiltered.evidence) == 3
 
 
@@ -758,10 +691,7 @@ def test_an_occurrence_in_a_superseded_reading_does_not_match(
     """Only occurrences in the version's current representation are live."""
     with database_engine.begin() as connection:
         lineage = seed_live_document_lineage(
-            connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
-            label="reconverted",
-            at=_NOW,
+            connection=connection, label="reconverted", at=_NOW
         )
         _metadata(
             connection=connection,
@@ -774,23 +704,22 @@ def test_an_occurrence_in_a_superseded_reading_does_not_match(
         connection.execute(
             text(
                 "INSERT INTO document_representations (representation_id,"
-                " deployment_id, version_id, route, markdown_uri, status) VALUES"
-                " (:r, :d, :v, 'digital', 'mem://artifacts/reconverted-2.md',"
+                " version_id, route, markdown_uri, status) VALUES"
+                " (:r, :v, 'digital', 'mem://artifacts/reconverted-2.md',"
                 " 'ready')"
             ),
-            {"r": representation_id, "d": _DEPLOYMENT_ID, "v": lineage.version_id},
+            {"r": representation_id, "v": lineage.version_id},
         )
         connection.execute(
             text(
-                "INSERT INTO chunks (chunk_id, deployment_id, doc_id, version_id,"
+                "INSERT INTO chunks (chunk_id, doc_id, version_id,"
                 " representation_id, ordinal, block_start, block_end,"
                 " chunk_content_hash, extraction_input_hash, char_start, char_end,"
-                " context_prefix, created_at) VALUES (:c, :d, :doc, :v, :r, 0, 0,"
+                " context_prefix, created_at) VALUES (:c, :doc, :v, :r, 0, 0,"
                 " 0, 'reconverted-2', 'reconverted-2', 0, 10, '', :at)"
             ),
             {
                 "c": current_chunk,
-                "d": _DEPLOYMENT_ID,
                 "doc": lineage.doc_id,
                 "v": lineage.version_id,
                 "r": representation_id,
@@ -826,22 +755,17 @@ def test_an_occurrence_in_a_superseded_reading_does_not_match(
         body="the orchid migration finished",
         vector=_NEAR,
     )
-    deployment = str(_DEPLOYMENT_ID)
 
     def filtered() -> list[str]:
         return _ids(
             index.search_claims_lexical_scored(
-                deployment_id=deployment,
-                query="orchid migration",
-                k=5,
-                current_only=True,
-                documents=_ALICE,
+                query="orchid migration", k=5, current_only=True, documents=_ALICE
             )
         )
 
     assert _ids(
         index.search_claims_lexical_scored(
-            deployment_id=deployment, query="orchid migration", k=5, current_only=True
+            query="orchid migration", k=5, current_only=True
         )
     ) == [str(claim_id)]
     assert filtered() == []
@@ -849,11 +773,11 @@ def test_an_occurrence_in_a_superseded_reading_does_not_match(
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO chunk_claims (deployment_id, chunk_id, claim_id,"
-                " evidence_spans, created_at) VALUES (:d, :c, :claim,"
+                "INSERT INTO chunk_claims (chunk_id, claim_id,"
+                " evidence_spans, created_at) VALUES (:c, :claim,"
                 ' CAST(\'[{"char_start": 0, "char_end": 5}]\' AS jsonb), :at)'
             ),
-            {"d": _DEPLOYMENT_ID, "c": current_chunk, "claim": claim_id, "at": _NOW},
+            {"c": current_chunk, "claim": claim_id, "at": _NOW},
         )
     assert filtered() == [str(claim_id)]
 
@@ -903,11 +827,7 @@ def test_metadata_changed_after_nomination_drops_the_chunk_at_hydration(
     )
 
     envelope = engine.search_chunks(
-        deployment_id=_DEPLOYMENT_ID,
-        query="heron budget",
-        k=5,
-        channel="bm25",
-        documents=_ALICE,
+        query="heron budget", k=5, channel="bm25", documents=_ALICE
     )
 
     assert envelope.chunks == ()

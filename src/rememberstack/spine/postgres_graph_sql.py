@@ -27,12 +27,11 @@ def _replace_exact(*, statement: str, old: str, new: str, count: int = 1) -> str
 
 
 # This guard selects only identifiers and counts. Both endpoint lookups start
-# with deployment_id and the anchor; budget + 1 proves refusal before the read.
+# from the anchor; budget + 1 proves refusal before the read.
 CURRENT_NEIGHBORHOOD_GUARD: Final = r"""
 WITH
 bounds AS (
-  SELECT CAST(:deployment_id AS uuid) AS deployment_id,
-         CAST(:anchor_id AS uuid) AS anchor_id,
+  SELECT CAST(:anchor_id AS uuid) AS anchor_id,
          least(greatest(CAST(:expansion_budget AS integer), 1), 2000) AS budget,
          least(greatest(CAST(:frontier_budget AS integer), 1), 1000)
            AS frontier_cap
@@ -51,10 +50,8 @@ edges AS MATERIALIZED (
       SELECT c.relation_id, c.subject_entity_id, c.object_entity_id
       FROM public.v_memory_entity_survivor AS anchor
       JOIN public.relations AS c
-        ON c.deployment_id = anchor.deployment_id
-       AND c.subject_entity_id = anchor.entity_id
-      WHERE anchor.deployment_id = b.deployment_id
-        AND anchor.survivor_entity_id = b.anchor_id
+        ON c.subject_entity_id = anchor.entity_id
+      WHERE anchor.survivor_entity_id = b.anchor_id
         AND c.ingested_at <= statement_timestamp()
         AND c.invalidated_at IS NULL
         AND c.valid_from <= statement_timestamp()
@@ -65,10 +62,8 @@ edges AS MATERIALIZED (
       SELECT c.relation_id, c.subject_entity_id, c.object_entity_id
       FROM public.v_memory_entity_survivor AS anchor
       JOIN public.relations AS c
-        ON c.deployment_id = anchor.deployment_id
-       AND c.object_entity_id = anchor.entity_id
-      WHERE anchor.deployment_id = b.deployment_id
-        AND anchor.survivor_entity_id = b.anchor_id
+        ON c.object_entity_id = anchor.entity_id
+      WHERE anchor.survivor_entity_id = b.anchor_id
         AND c.subject_entity_id <> anchor.entity_id
         AND c.ingested_at <= statement_timestamp()
         AND c.invalidated_at IS NULL
@@ -83,7 +78,7 @@ edges AS MATERIALIZED (
     -- D140 §8.1, lazily over the ordered candidates: an edge without
     -- in-scope supporting text never counts toward the budget
     WHERE rememberstack_graph_internal.relation_evidence_in_scope(
-          b.deployment_id, gated.relation_id,
+          gated.relation_id,
           statement_timestamp(), statement_timestamp(), statement_timestamp())
     ORDER BY gated.relation_id
     LIMIT b.budget + 1
@@ -137,11 +132,11 @@ def _history_statement(*, statement: str) -> str:
     statement = _replace_exact(
         statement=statement,
         old="    WHERE rememberstack_graph_internal.relation_evidence_in_scope(\n"
-        "          b.deployment_id, gated.relation_id,",
+        "          gated.relation_id,",
         new="    WHERE "
         + _BELIEVED.format(relation="gated.relation_id")
         + "\n      AND rememberstack_graph_internal.relation_evidence_in_scope(\n"
-        "          b.deployment_id, gated.relation_id,",
+        "          gated.relation_id,",
     )
     return _replace_exact(
         statement=statement,
@@ -174,8 +169,7 @@ HISTORY_NEIGHBORHOOD_GUARD: Final = _history_statement(
 # above use the bounded frontier helpers.
 _ONE_HOP = r"""
 WITH bounds AS (
-  SELECT CAST(:deployment_id AS uuid) AS deployment_id,
-         CAST(:anchor_id AS uuid) AS anchor_id
+  SELECT CAST(:anchor_id AS uuid) AS anchor_id
 )
 SELECT 1 AS hops, ARRAY[edge.relation_id] AS relation_ids,
        ARRAY[b.anchor_id, edge.neighbor_id] AS node_ids
@@ -183,25 +177,23 @@ FROM bounds AS b
 CROSS JOIN LATERAL (
   SELECT r.relation_id, r.object_entity_id AS neighbor_id
   FROM {edges} AS r
-  WHERE r.deployment_id = b.deployment_id
-    AND r.subject_entity_id = b.anchor_id
+  WHERE r.subject_entity_id = b.anchor_id
     AND r.object_entity_id <> b.anchor_id{clock}
     AND (CAST(:predicates AS text[]) IS NULL
          OR r.predicate = ANY(CAST(:predicates AS text[])))
   UNION ALL
   SELECT r.relation_id, r.subject_entity_id AS neighbor_id
   FROM {edges} AS r
-  WHERE r.deployment_id = b.deployment_id
-    AND r.object_entity_id = b.anchor_id
+  WHERE r.object_entity_id = b.anchor_id
     AND r.subject_entity_id <> b.anchor_id{clock}
     AND (CAST(:predicates AS text[]) IS NULL
          OR r.predicate = ANY(CAST(:predicates AS text[])))
   -- fence: the gate must run on the anchored edges only, never be pushed
-  -- down to every relation row of the deployment inside the edge view
+  -- down to every relation row inside the edge view
   OFFSET 0
 ) AS edge
 WHERE {belief}rememberstack_graph_internal.relation_evidence_in_scope(
-      b.deployment_id, edge.relation_id,
+      edge.relation_id,
       {gate}
 """
 

@@ -51,6 +51,7 @@ def scrubbed_publisher(
     *, store: LocalFSObjectStore, authority: ScrubbedAuthority
 ) -> CorpusPublisher:
     return CorpusPublisher(
+        deployment_id=UUID(int=1),
         catalog=cast(CorpusPublicationCatalog, authority),
         readers=cast(CorpusReaderCatalog, authority),
         raw_store=store,

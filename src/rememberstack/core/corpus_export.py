@@ -129,7 +129,6 @@ DEFAULT_CORPUS_POLICY: Final = CorpusPolicy()
 class CorpusDocument:
     """One served reading, selected within a consistent database read."""
 
-    deployment_id: UUID
     doc_id: UUID
     version_id: UUID
     representation_id: UUID

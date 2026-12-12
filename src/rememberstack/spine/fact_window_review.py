@@ -129,10 +129,8 @@ _FACT_COLUMNS = {
         "relation_id",
         "relation_evidence",
         "concat(s.canonical_name, ' ', f.predicate, ' ', o.canonical_name)",
-        "JOIN entities s ON s.deployment_id = f.deployment_id"
-        " AND s.entity_id = f.subject_entity_id"
-        " JOIN entities o ON o.deployment_id = f.deployment_id"
-        " AND o.entity_id = f.object_entity_id",
+        "JOIN entities s ON s.entity_id = f.subject_entity_id"
+        " JOIN entities o ON o.entity_id = f.object_entity_id",
     ),
     "observation": (
         "observations",
@@ -175,13 +173,7 @@ class FactWindowReviewer:
         self._settings = settings or FactAdjudicationSettings()
 
     def review(
-        self,
-        *,
-        deployment_id: UUID,
-        kind: FactKind,
-        fact_id: UUID,
-        meter: CostMeterPort,
-        call_key: str,
+        self, *, kind: FactKind, fact_id: UUID, meter: CostMeterPort, call_key: str
     ) -> ReviewOutcome:
         """Review one fact; idempotent, and free when its basis did not move.
 
@@ -189,30 +181,20 @@ class FactWindowReviewer:
         applied, so a retry after a failed apply, or a duplicate job for the
         same moved basis, reuses it instead of paying for another call.
         """
-        subject = self._subject(deployment_id=deployment_id, kind=kind, fact_id=fact_id)
+        subject = self._subject(kind=kind, fact_id=fact_id)
         if subject is None:
             return "gone"
         with (
             self._engine.begin() as connection,
-            application_block(
-                connection=connection,
-                deployment_id=deployment_id,
-                subject_entity_id=subject,
-            ),
+            application_block(connection=connection, subject_entity_id=subject),
         ):
-            inputs = _review_inputs(
-                connection=connection,
-                deployment_id=deployment_id,
-                kind=kind,
-                fact_id=fact_id,
-            )
+            inputs = _review_inputs(connection=connection, kind=kind, fact_id=fact_id)
             if inputs is None:
                 return "gone"
             if inputs["basis"] == inputs["stored_basis"]:
                 return "unchanged"
             claim = _claim_attempt_on(
                 connection=connection,
-                deployment_id=deployment_id,
                 kind=kind,
                 fact_id=fact_id,
                 digest=inputs["digest"],
@@ -234,7 +216,6 @@ class FactWindowReviewer:
                 with self._engine.begin() as connection:
                     _release_claim_on(
                         connection=connection,
-                        deployment_id=deployment_id,
                         kind=kind,
                         fact_id=fact_id,
                         digest=inputs["digest"],
@@ -244,7 +225,6 @@ class FactWindowReviewer:
             with self._engine.begin() as connection:
                 _store_answer_on(
                     connection=connection,
-                    deployment_id=deployment_id,
                     kind=kind,
                     fact_id=fact_id,
                     digest=inputs["digest"],
@@ -252,19 +232,11 @@ class FactWindowReviewer:
                 )
         with (
             self._engine.begin() as connection,
-            application_block(
-                connection=connection,
-                deployment_id=deployment_id,
-                subject_entity_id=subject,
-            ),
+            application_block(connection=connection, subject_entity_id=subject),
         ):
-            share_period_fence_on(connection=connection, deployment_id=deployment_id)
+            share_period_fence_on(connection=connection)
             current = _review_inputs(
-                connection=connection,
-                deployment_id=deployment_id,
-                kind=kind,
-                fact_id=fact_id,
-                lock=True,
+                connection=connection, kind=kind, fact_id=fact_id, lock=True
             )
             if current is None:
                 return "gone"
@@ -274,7 +246,6 @@ class FactWindowReviewer:
                 )
             return _apply_review(
                 connection=connection,
-                deployment_id=deployment_id,
                 kind=kind,
                 fact_id=fact_id,
                 inputs=current,
@@ -302,18 +273,15 @@ class FactWindowReviewer:
         meter.record(call_key=receipt_key, tier="fact_adjudication", usage=call.usage)
         return call.output
 
-    def _subject(
-        self, *, deployment_id: UUID, kind: FactKind, fact_id: UUID
-    ) -> UUID | None:
+    def _subject(self, *, kind: FactKind, fact_id: UUID) -> UUID | None:
         table, id_column, *_ = _FACT_COLUMNS[kind]
         with self._engine.connect() as connection:
             value = connection.execute(
                 text(
                     f"SELECT subject_entity_id FROM {table}"
-                    f" WHERE deployment_id = :deployment_id AND {id_column} = :fact_id"
-                    " AND invalidated_at IS NULL"
+                    f" WHERE {id_column} = :fact_id AND invalidated_at IS NULL"
                 ),
-                {"deployment_id": deployment_id, "fact_id": fact_id},
+                {"fact_id": fact_id},
             ).scalar_one_or_none()
         return None if value is None else UUID(str(value))
 
@@ -328,13 +296,7 @@ class ReviewDeferred(Exception):
 
 
 def _claim_attempt_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    kind: FactKind,
-    fact_id: UUID,
-    digest: str,
-    owner: str,
+    *, connection: Connection, kind: FactKind, fact_id: UUID, digest: str, owner: str
 ) -> dict[str, Any] | ReviewDeferred | None:
     """Claim this fingerprint's review, or return its stored answer.
 
@@ -345,7 +307,6 @@ def _claim_attempt_on(
     over.
     """
     params = {
-        "deployment_id": deployment_id,
         "kind": kind,
         "fact_id": fact_id,
         "digest": digest,
@@ -355,8 +316,8 @@ def _claim_attempt_on(
     claimed = connection.execute(
         text(
             "INSERT INTO fact_window_review_attempts"
-            " (deployment_id, fact_kind, fact_id, input_digest, claimed_by)"
-            " VALUES (:deployment_id, :kind, :fact_id, :digest, :owner)"
+            " (fact_kind, fact_id, input_digest, claimed_by)"
+            " VALUES (:kind, :fact_id, :digest, :owner)"
             " ON CONFLICT DO NOTHING RETURNING fact_id"
         ),
         params,
@@ -370,7 +331,7 @@ def _claim_attempt_on(
                 " claimed_at < now() - make_interval(secs => :stale) AS stale,"
                 " claimed_at + make_interval(secs => :stale) AS expires"
                 " FROM fact_window_review_attempts"
-                " WHERE deployment_id = :deployment_id AND fact_kind = :kind"
+                " WHERE fact_kind = :kind"
                 " AND fact_id = :fact_id AND input_digest = :digest FOR UPDATE"
             ),
             params,
@@ -386,7 +347,7 @@ def _claim_attempt_on(
         text(
             "UPDATE fact_window_review_attempts SET claimed_by = :owner,"
             " claimed_at = now()"
-            " WHERE deployment_id = :deployment_id AND fact_kind = :kind"
+            " WHERE fact_kind = :kind"
             " AND fact_id = :fact_id AND input_digest = :digest"
         ),
         params,
@@ -395,29 +356,17 @@ def _claim_attempt_on(
 
 
 def _release_claim_on(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    kind: FactKind,
-    fact_id: UUID,
-    digest: str,
-    owner: str,
+    *, connection: Connection, kind: FactKind, fact_id: UUID, digest: str, owner: str
 ) -> None:
     """Drop this job's unanswered claim after a failed inference."""
     connection.execute(
         text(
             "DELETE FROM fact_window_review_attempts"
-            " WHERE deployment_id = :deployment_id AND fact_kind = :kind"
+            " WHERE fact_kind = :kind"
             " AND fact_id = :fact_id AND input_digest = :digest"
             " AND claimed_by = :owner AND answer IS NULL"
         ),
-        {
-            "deployment_id": deployment_id,
-            "kind": kind,
-            "fact_id": fact_id,
-            "digest": digest,
-            "owner": owner,
-        },
+        {"kind": kind, "fact_id": fact_id, "digest": digest, "owner": owner},
     )
 
 
@@ -437,7 +386,6 @@ def _require_supplied_citations(
 def _store_answer_on(
     *,
     connection: Connection,
-    deployment_id: UUID,
     kind: FactKind,
     fact_id: UUID,
     digest: str,
@@ -446,11 +394,10 @@ def _store_answer_on(
     connection.execute(
         text(
             "UPDATE fact_window_review_attempts SET answer = CAST(:answer AS jsonb),"
-            " answered_at = now() WHERE deployment_id = :deployment_id"
-            " AND fact_kind = :kind AND fact_id = :fact_id AND input_digest = :digest"
+            " answered_at = now()"
+            " WHERE fact_kind = :kind AND fact_id = :fact_id AND input_digest = :digest"
         ),
         {
-            "deployment_id": deployment_id,
             "kind": kind,
             "fact_id": fact_id,
             "digest": digest,
@@ -460,12 +407,7 @@ def _store_answer_on(
 
 
 def _review_inputs(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    kind: FactKind,
-    fact_id: UUID,
-    lock: bool = False,
+    *, connection: Connection, kind: FactKind, fact_id: UUID, lock: bool = False
 ) -> dict[str, Any] | None:
     """The fact, its evidence and their in-force periods, as one fingerprinted input.
 
@@ -479,10 +421,10 @@ def _review_inputs(
                 f"SELECT {content} AS statement, f.valid_from, f.valid_until,"
                 " f.valid_precision::text AS valid_precision, f.window_claim_ids,"
                 f" f.period_basis FROM {table} f {joins}"
-                f" WHERE f.deployment_id = :deployment_id AND f.{id_column} = :fact_id"
+                f" WHERE f.{id_column} = :fact_id"
                 " AND f.invalidated_at IS NULL" + (" FOR UPDATE OF f" if lock else "")
             ),
-            {"deployment_id": deployment_id, "fact_id": fact_id},
+            {"fact_id": fact_id},
         )
         .mappings()
         .one_or_none()
@@ -490,17 +432,9 @@ def _review_inputs(
     if fact is None:
         return None
     window_claims = sorted(str(value) for value in fact["window_claim_ids"] or ())
-    params = {
-        "deployment_id": deployment_id,
-        "fact_id": fact_id,
-        "window_claims": window_claims,
-        "limit": _CLAIM_LIMIT,
-    }
+    params = {"fact_id": fact_id, "window_claims": window_claims, "limit": _CLAIM_LIMIT}
     total = connection.execute(
-        text(
-            f"SELECT count(*) FROM {evidence} e"
-            f" WHERE e.deployment_id = :deployment_id AND e.{id_column} = :fact_id"
-        ),
+        text(f"SELECT count(*) FROM {evidence} e WHERE e.{id_column} = :fact_id"),
         params,
     ).scalar_one()
     # window claims first, then claims from periodised lineages, then supports,
@@ -514,15 +448,13 @@ def _review_inputs(
                 " c.claim_valid_precision::text AS claim_valid_precision,"
                 " c.claim_valid_kind::text AS claim_valid_kind, c.is_current_testimony,"
                 " e.stance::text AS stance"
-                f" FROM {evidence} e JOIN claims c"
-                " ON c.deployment_id = e.deployment_id AND c.claim_id = e.claim_id"
-                f" WHERE e.deployment_id = :deployment_id AND e.{id_column} = :fact_id"
+                f" FROM {evidence} e JOIN claims c ON c.claim_id = e.claim_id"
+                f" WHERE e.{id_column} = :fact_id"
                 " ORDER BY (c.claim_id = ANY(CAST(:window_claims AS uuid[]))) DESC,"
                 " EXISTS (SELECT 1 FROM chunk_claims cc JOIN chunks ch"
-                "   ON ch.deployment_id = cc.deployment_id AND ch.chunk_id = cc.chunk_id"
-                "   JOIN document_version_scope s ON s.deployment_id = ch.deployment_id"
-                "   AND s.version_id = ch.version_id"
-                "   WHERE cc.deployment_id = e.deployment_id AND cc.claim_id = c.claim_id"
+                "   ON ch.chunk_id = cc.chunk_id"
+                "   JOIN document_version_scope s ON s.version_id = ch.version_id"
+                "   WHERE cc.claim_id = c.claim_id"
                 "   AND s.periodised) DESC,"
                 " (e.stance = 'supports') DESC, c.asserted_at DESC NULLS LAST, c.claim_id"
                 " LIMIT :limit"
@@ -534,7 +466,6 @@ def _review_inputs(
     # they describe the same committed period state (D140 §8.2)
     periods = read_period_inputs_on(
         connection=connection,
-        deployment_id=deployment_id,
         kind=kind,
         fact_ids=(fact_id,),
         shown_ids=(row["claim_id"] for row in claims),
@@ -607,7 +538,6 @@ def _review_inputs(
 def _apply_review(
     *,
     connection: Connection,
-    deployment_id: UUID,
     kind: FactKind,
     fact_id: UUID,
     inputs: dict[str, Any],
@@ -637,10 +567,9 @@ def _apply_review(
                 " valid_until = :valid_until,"
                 " valid_precision = CAST(:valid_precision AS claim_valid_precision),"
                 " window_claim_ids = :window_claim_ids, updated_at = now()"
-                f" WHERE deployment_id = :deployment_id AND {id_column} = :fact_id"
+                f" WHERE {id_column} = :fact_id"
             ),
             {
-                "deployment_id": deployment_id,
                 "fact_id": fact_id,
                 "valid_from": window.valid_from,
                 "valid_until": window.valid_until,
@@ -651,20 +580,17 @@ def _apply_review(
             },
         )
     connection.execute(
-        text(
-            f"UPDATE {table} SET period_basis = :basis"
-            f" WHERE deployment_id = :deployment_id AND {id_column} = :fact_id"
-        ),
-        {"deployment_id": deployment_id, "fact_id": fact_id, "basis": inputs["basis"]},
+        text(f"UPDATE {table} SET period_basis = :basis WHERE {id_column} = :fact_id"),
+        {"fact_id": fact_id, "basis": inputs["basis"]},
     )
     after = dict(
         connection.execute(
             text(
                 "SELECT valid_from, valid_until, valid_precision::text AS"
                 f" valid_precision, window_claim_ids FROM {table}"
-                f" WHERE deployment_id = :deployment_id AND {id_column} = :fact_id"
+                f" WHERE {id_column} = :fact_id"
             ),
-            {"deployment_id": deployment_id, "fact_id": fact_id},
+            {"fact_id": fact_id},
         )
         .mappings()
         .one()
@@ -686,16 +612,15 @@ def _apply_review(
     }
     connection.execute(
         text(
-            f"INSERT INTO {kind}_adjudications(adjudication_id, deployment_id,"
+            f"INSERT INTO {kind}_adjudications(adjudication_id,"
             f" {id_column}, outcome, method, confidence, triggering_claim_id, features,"
             " adjudicator_version, consumed_claim_ids)"
-            " VALUES (:adjudication_id, :deployment_id, :fact_id,"
+            " VALUES (:adjudication_id, :fact_id,"
             " CAST(:outcome AS adjudication_outcome), 'small_model', :confidence,"
             " NULL, CAST(:features AS jsonb), :version, :consumed)"
         ),
         {
             "adjudication_id": adjudication_id,
-            "deployment_id": deployment_id,
             "fact_id": fact_id,
             "outcome": "update" if replaced else "noop",
             "confidence": answer.confidence,
@@ -707,17 +632,16 @@ def _apply_review(
     # the answer is applied: nothing will reuse it again
     connection.execute(
         text(
-            "DELETE FROM fact_window_review_attempts WHERE deployment_id = :deployment_id"
-            " AND fact_kind = :kind AND fact_id = :fact_id"
+            "DELETE FROM fact_window_review_attempts"
+            " WHERE fact_kind = :kind AND fact_id = :fact_id"
         ),
-        {"deployment_id": deployment_id, "kind": kind, "fact_id": fact_id},
+        {"kind": kind, "fact_id": fact_id},
     )
     if replaced:
         from rememberstack.model import ProcessingTarget
 
         enqueue_fact_projection_repair(
             connection=connection,
-            deployment_id=deployment_id,
             kind=kind,
             changed=(fact_id,),
             target_kind=ProcessingTarget.RELATION

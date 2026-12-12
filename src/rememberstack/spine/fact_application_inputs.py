@@ -50,7 +50,6 @@ def _digest_rows(*, connection: Connection, sql: str, params: Mapping[str, Any])
 def application_snapshot(
     *,
     connection: Connection,
-    deployment_id: UUID,
     root: UUID,
     members: list[UUID],
     application: Mapping[str, Any],
@@ -73,7 +72,6 @@ def application_snapshot(
     )
     evidence, pointer = f"{kind}_evidence", f"support_{kind}_id"
     params: dict[str, Any] = {
-        "deployment_id": deployment_id,
         "members": members,
         "claim_id": application["claim_id"],
         "application_id": application["application_id"],
@@ -87,8 +85,8 @@ def application_snapshot(
              a.support_relation_id,a.support_observation_id,a.support_stance,
              CASE WHEN a.output_kind='relation' THEN n.output->'relations'->a.output_ordinal
                   ELSE n.output->'observations'->a.output_ordinal END AS assertion
-      FROM fact_applications a JOIN normalization_outputs n USING(deployment_id,claim_id,normalizer_version)
-      WHERE a.application_id=:application_id AND a.deployment_id=:deployment_id
+      FROM fact_applications a JOIN normalization_outputs n USING(claim_id,normalizer_version)
+      WHERE a.application_id=:application_id
     """,
         params=params,
     )
@@ -116,10 +114,8 @@ def application_snapshot(
         params["predicate"] = assertion["predicate"]
         params["object_members"] = entity_members(
             connection=connection,
-            deployment_id=deployment_id,
             root=canonical_entity(
                 connection=connection,
-                deployment_id=deployment_id,
                 entity_id=UUID(str(incoming[0]["object_entity_id"])),
             ),
         )
@@ -132,14 +128,11 @@ def application_snapshot(
                  CASE WHEN {exact} THEN 0 ELSE 1 END AS tier,
                  ts_rank_cd(to_tsvector('simple',{content}),plainto_tsquery('simple',:query)) AS rank
           FROM {table} f {joins}
-          WHERE f.deployment_id=:deployment_id AND f.subject_entity_id=ANY(:members)
+          WHERE f.subject_entity_id=ANY(:members)
             AND f.invalidated_at IS NULL)
         SELECT fact_id, tier, rank FROM block ORDER BY tier, rank DESC, fact_id LIMIT {_FACT_LIMIT}"""
     context_members = _context_member_ids(
-        connection=connection,
-        deployment_id=deployment_id,
-        root=root,
-        application=incoming[0],
+        connection=connection, root=root, application=incoming[0]
     )
     params["context_members"] = context_members
     extra_sql = f"""
@@ -147,22 +140,20 @@ def application_snapshot(
                CASE WHEN {exact} THEN 0 ELSE 1 END AS tier,
                ts_rank_cd(to_tsvector('simple',{content}),plainto_tsquery('simple',:query)) AS rank
         FROM {table} f {joins}
-        WHERE f.deployment_id=:deployment_id AND f.subject_entity_id=ANY(:members)
+        WHERE f.subject_entity_id=ANY(:members)
           AND f.invalidated_at IS NULL
           AND NOT f.{id_column} = ANY(CAST(:baseline_ids AS uuid[]))
           AND EXISTS (
             SELECT 1 FROM fact_applications a JOIN claims c
-              ON c.deployment_id=a.deployment_id AND c.claim_id=a.claim_id
-            WHERE a.deployment_id=:deployment_id
-              AND a.{pointer}=f.{id_column}
+              ON c.claim_id=a.claim_id
+            WHERE a.{pointer}=f.{id_column}
               AND a.applied_at IS NOT NULL
               AND a.support_stance='supports'
               AND c.is_current_testimony
               AND (
                 EXISTS (
                   SELECT 1 FROM application_context_bindings b
-                  WHERE b.deployment_id=a.deployment_id
-                    AND b.application_id=a.application_id
+                  WHERE b.application_id=a.application_id
                     AND b.entity_id=ANY(CAST(:context_members AS uuid[]))
                     AND NOT b.entity_id=ANY(CAST(:members AS uuid[]))
                 )
@@ -195,20 +186,18 @@ def application_snapshot(
                     connection=connection,
                     sql=f"""
         SELECT f.{id_column} AS fact_id FROM {table} f
-        WHERE f.deployment_id=:deployment_id AND f.{id_column}=ANY(CAST(:shared_probe AS uuid[]))
+        WHERE f.{id_column}=ANY(CAST(:shared_probe AS uuid[]))
           AND EXISTS (
             SELECT 1 FROM fact_applications a JOIN claims c
-              ON c.deployment_id=a.deployment_id AND c.claim_id=a.claim_id
-            WHERE a.deployment_id=:deployment_id
-              AND a.{pointer}=f.{id_column}
+              ON c.claim_id=a.claim_id
+            WHERE a.{pointer}=f.{id_column}
               AND a.applied_at IS NOT NULL
               AND a.support_stance='supports'
               AND c.is_current_testimony
               AND (
                 EXISTS (
                   SELECT 1 FROM application_context_bindings b
-                  WHERE b.deployment_id=a.deployment_id
-                    AND b.application_id=a.application_id
+                  WHERE b.application_id=a.application_id
                     AND b.entity_id=ANY(CAST(:context_members AS uuid[]))
                     AND NOT b.entity_id=ANY(CAST(:members AS uuid[]))
                 )
@@ -239,22 +228,22 @@ def application_snapshot(
     params["fact_ids"] = _nominate_fact_ids()
     # Keep complete support membership in the fingerprint, but cap model copies.
     claim_selection = f"""SELECT c.claim_id FROM claims c
-        WHERE c.deployment_id=:deployment_id AND (c.claim_id=:claim_id OR EXISTS (
-          SELECT 1 FROM {evidence} e WHERE e.deployment_id=c.deployment_id
-            AND e.claim_id=c.claim_id AND e.{id_column}=ANY(:fact_ids)))
+        WHERE (c.claim_id=:claim_id OR EXISTS (
+          SELECT 1 FROM {evidence} e
+          WHERE e.claim_id=c.claim_id AND e.{id_column}=ANY(:fact_ids)))
         ORDER BY (c.claim_id=:claim_id) DESC,c.is_current_testimony DESC,c.asserted_at DESC NULLS LAST,c.claim_id
         LIMIT {_CLAIM_LIMIT}"""
     selected_claims = _rows(connection=connection, sql=claim_selection, params=params)
     params["claim_ids"] = sorted(row["claim_id"] for row in selected_claims)
     connection.execute(
         text(
-            "SELECT claim_id FROM claims WHERE deployment_id=:deployment_id AND claim_id=ANY(:claim_ids) ORDER BY claim_id FOR UPDATE"
+            "SELECT claim_id FROM claims WHERE claim_id=ANY(:claim_ids) ORDER BY claim_id FOR UPDATE"
         ),
         params,
     ).all()
     connection.execute(
         text(
-            f"SELECT {id_column} FROM {table} WHERE deployment_id=:deployment_id AND {id_column}=ANY(:fact_ids) ORDER BY {id_column} FOR UPDATE"
+            f"SELECT {id_column} FROM {table} WHERE {id_column}=ANY(:fact_ids) ORDER BY {id_column} FOR UPDATE"
         ),
         params,
     ).all()
@@ -273,7 +262,7 @@ def application_snapshot(
              f.valid_from,f.valid_until,f.valid_precision,f.window_claim_ids,
              f.ingested_at,f.invalidated_at,f.contradiction_group,f.evidence_count,f.contradict_count
              {",f.predicate,f.object_entity_id" if kind == "relation" else ""}
-      FROM {table} f {joins} WHERE f.deployment_id=:deployment_id AND f.{id_column}=ANY(:fact_ids)
+      FROM {table} f {joins} WHERE f.{id_column}=ANY(:fact_ids)
       ORDER BY f.{id_column}
     """,
         params=params,
@@ -287,7 +276,7 @@ def application_snapshot(
         sql="""
       SELECT claim_id,doc_id,claim_text,source_span,asserted_at,claim_valid_from,claim_valid_until,
              claim_valid_precision,claim_valid_kind,is_current_testimony,is_attributed,extractor_version
-      FROM claims WHERE deployment_id=:deployment_id AND claim_id=ANY(:claim_ids) ORDER BY claim_id
+      FROM claims WHERE claim_id=ANY(:claim_ids) ORDER BY claim_id
     """,
         params=params,
     )
@@ -297,9 +286,7 @@ def application_snapshot(
     # in-force intervals; claims from undated lineages get no new keys, so an
     # undated snapshot (and its fingerprint) is exactly what it was before.
     in_force = claim_in_force_on(
-        connection=connection,
-        deployment_id=deployment_id,
-        claim_ids=(claim["claim_id"] for claim in claims),
+        connection=connection, claim_ids=(claim["claim_id"] for claim in claims)
     )
     for claim in claims:
         found = in_force.get(str(claim["claim_id"]))
@@ -310,7 +297,7 @@ def application_snapshot(
         connection=connection,
         sql=f"""
       SELECT e.{id_column} AS fact_id,e.claim_id,e.stance
-      FROM {evidence} e WHERE e.deployment_id=:deployment_id AND e.{id_column}=ANY(:fact_ids)
+      FROM {evidence} e WHERE e.{id_column}=ANY(:fact_ids)
         AND e.claim_id=ANY(:claim_ids) ORDER BY e.{id_column},e.claim_id
     """,
         params=params,
@@ -323,8 +310,8 @@ def application_snapshot(
              a.support_relation_id,a.support_observation_id,a.support_stance,
              CASE WHEN a.output_kind='relation' THEN n.output->'relations'->a.output_ordinal
                   ELSE n.output->'observations'->a.output_ordinal END AS assertion
-      FROM fact_applications a JOIN normalization_outputs n USING(deployment_id,claim_id,normalizer_version)
-      WHERE a.deployment_id=:deployment_id AND a.{pointer}=ANY(:fact_ids) AND a.claim_id=ANY(:claim_ids)
+      FROM fact_applications a JOIN normalization_outputs n USING(claim_id,normalizer_version)
+      WHERE a.{pointer}=ANY(:fact_ids) AND a.claim_id=ANY(:claim_ids)
         AND a.subject_entity_id=ANY(:members) AND a.application_id<>:application_id
       ORDER BY a.application_id LIMIT {_ASSERTION_LIMIT}
     """,
@@ -336,14 +323,14 @@ def application_snapshot(
     )
     connection.execute(
         text(
-            "SELECT application_id FROM fact_applications WHERE deployment_id=:deployment_id AND application_id=ANY(:application_ids) ORDER BY application_id FOR UPDATE"
+            "SELECT application_id FROM fact_applications WHERE application_id=ANY(:application_ids) ORDER BY application_id FOR UPDATE"
         ),
         params,
     ).all()
     member_hash = _digest_rows(
         connection=connection,
         sql=f"""
-      SELECT {id_column} FROM {table} WHERE deployment_id=:deployment_id AND subject_entity_id=ANY(:members)
+      SELECT {id_column} FROM {table} WHERE subject_entity_id=ANY(:members)
         AND invalidated_at IS NULL ORDER BY {id_column}
     """,
         params=params,
@@ -352,7 +339,7 @@ def application_snapshot(
         connection=connection,
         sql=f"""
       SELECT {id_column},claim_id,stance FROM {evidence}
-      WHERE deployment_id=:deployment_id AND {id_column}=ANY(:fact_ids) ORDER BY {id_column},claim_id
+      WHERE {id_column}=ANY(:fact_ids) ORDER BY {id_column},claim_id
     """,
         params=params,
     )
@@ -360,7 +347,7 @@ def application_snapshot(
         connection=connection,
         sql=f"""
       SELECT application_id,claim_id,{pointer},support_stance FROM fact_applications
-      WHERE deployment_id=:deployment_id AND {pointer}=ANY(:fact_ids) ORDER BY application_id
+      WHERE {pointer}=ANY(:fact_ids) ORDER BY application_id
     """,
         params=params,
     )
@@ -370,11 +357,9 @@ def application_snapshot(
       SELECT a.application_id,a.support_stance,c.is_current_testimony,c.claim_id,
              b.ordinal,b.entity_id,b.resolver_decision_id
       FROM fact_applications a
-      JOIN claims c ON c.deployment_id=a.deployment_id AND c.claim_id=a.claim_id
-      LEFT JOIN application_context_bindings b
-        ON b.deployment_id=a.deployment_id AND b.application_id=a.application_id
-      WHERE a.deployment_id=:deployment_id
-        AND (
+      JOIN claims c ON c.claim_id=a.claim_id
+      LEFT JOIN application_context_bindings b ON b.application_id=a.application_id
+      WHERE (
           a.application_id=:application_id
           OR a.{pointer}=ANY(CAST(:fact_ids AS uuid[]))
           OR (
@@ -415,28 +400,24 @@ def application_snapshot(
         WITH RECURSIVE bindings AS (
           SELECT b.application_id,b.ordinal,e.entity_id,e.canonical_name
           FROM application_context_bindings b JOIN entities e
-            ON e.deployment_id=b.deployment_id AND e.entity_id=b.entity_id
-          WHERE b.deployment_id=:deployment_id
-            AND b.application_id=ANY(CAST(:application_ids AS uuid[]))
+            ON e.entity_id=b.entity_id
+          WHERE b.application_id=ANY(CAST(:application_ids AS uuid[]))
         ), chain AS (
           SELECT b.entity_id AS origin,e.entity_id,e.merged_into,e.canonical_name,
                  ARRAY[e.entity_id] AS path
           FROM (SELECT DISTINCT entity_id FROM bindings) b JOIN entities e
-            ON e.entity_id=b.entity_id AND e.deployment_id=:deployment_id
+            ON e.entity_id=b.entity_id
           UNION ALL
           SELECT c.origin,e.entity_id,e.merged_into,e.canonical_name,c.path || e.entity_id
           FROM chain c JOIN entities e ON e.entity_id=c.merged_into
-          WHERE e.deployment_id=:deployment_id AND NOT e.entity_id=ANY(c.path)
+          WHERE NOT e.entity_id=ANY(c.path)
         )
         SELECT b.application_id,b.ordinal,b.entity_id,b.canonical_name AS name,
                c.entity_id AS canonical_entity_id,c.canonical_name
         FROM bindings b LEFT JOIN chain c ON c.origin=b.entity_id AND c.merged_into IS NULL
         ORDER BY b.application_id,b.ordinal
         """,
-        params={
-            "deployment_id": deployment_id,
-            "application_ids": [row["application_id"] for row in all_assertions],
-        },
+        params={"application_ids": [row["application_id"] for row in all_assertions]},
     )
     contexts_by_application: dict[UUID, list[dict[str, Any]]] = {}
     for context in context_rows:
@@ -458,29 +439,20 @@ def application_snapshot(
     for row in all_assertions:
         row["context_entities"] = contexts_by_application.get(row["application_id"], [])
         row["canonical_subject_id"] = canonical_entity(
-            connection=connection,
-            deployment_id=deployment_id,
-            entity_id=row["subject_entity_id"],
+            connection=connection, entity_id=row["subject_entity_id"]
         )
         row["canonical_object_id"] = (
-            canonical_entity(
-                connection=connection,
-                deployment_id=deployment_id,
-                entity_id=row["object_entity_id"],
-            )
+            canonical_entity(connection=connection, entity_id=row["object_entity_id"])
             if row["object_entity_id"]
             else None
         )
     sources = fact_source_provenance(
         sources=load_claim_sources(
-            connection=connection,
-            deployment_id=deployment_id,
-            claim_ids=[claim["claim_id"] for claim in claims],
+            connection=connection, claim_ids=[claim["claim_id"] for claim in claims]
         ),
         incoming_claim_id=application["claim_id"],
     )
     return {
-        "deployment_id": deployment_id,
         "root": root,
         "kind": kind,
         "application_id": application["application_id"],
@@ -511,24 +483,17 @@ def application_snapshot(
 
 
 def _context_member_ids(
-    *,
-    connection: Connection,
-    deployment_id: UUID,
-    root: UUID,
-    application: Mapping[str, Any],
+    *, connection: Connection, root: UUID, application: Mapping[str, Any]
 ) -> list[UUID]:
     """Canonical reverse-closure of incoming context, excluding the subject."""
     rows = _rows(
         connection=connection,
         sql="""
       SELECT entity_id FROM application_context_bindings
-      WHERE deployment_id=:deployment_id AND application_id=:application_id
+      WHERE application_id=:application_id
       ORDER BY ordinal
     """,
-        params={
-            "deployment_id": deployment_id,
-            "application_id": application["application_id"],
-        },
+        params={"application_id": application["application_id"]},
     )
     entity_ids = [UUID(str(row["entity_id"])) for row in rows]
     object_id = application.get("object_entity_id")
@@ -537,14 +502,10 @@ def _context_member_ids(
     members: list[UUID] = []
     seen: set[UUID] = set()
     for entity_id in entity_ids:
-        canonical = canonical_entity(
-            connection=connection, deployment_id=deployment_id, entity_id=entity_id
-        )
+        canonical = canonical_entity(connection=connection, entity_id=entity_id)
         if canonical == root:
             continue
-        for member in entity_members(
-            connection=connection, deployment_id=deployment_id, root=canonical
-        ):
+        for member in entity_members(connection=connection, root=canonical):
             if member not in seen:
                 seen.add(member)
                 members.append(member)

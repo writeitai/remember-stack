@@ -63,7 +63,8 @@ def seed_skeleton_canaries(*, engine: Engine, deployment_id: UUID) -> None:
 
     This function is the canonical definition: re-seeding updates an existing
     canary in place, so a changed case can never silently keep evaluating its
-    stale stored form (Codex review).
+    stale stored form (Codex review). ``deployment_id`` only derives the
+    canary IDs, which keep their stored values (D182).
     """
     with engine.begin() as connection:
         for canary in SKELETON_CANARIES:
@@ -73,7 +74,6 @@ def seed_skeleton_canaries(*, engine: Engine, deployment_id: UUID) -> None:
                     "canary_id": uuid5(
                         _CANARY_NAMESPACE, f"{deployment_id}:{canary['description']}"
                     ),
-                    "deployment_id": deployment_id,
                     "description": canary["description"],
                     "input": canary["input"],
                     "expected": canary["expected"],
@@ -82,7 +82,11 @@ def seed_skeleton_canaries(*, engine: Engine, deployment_id: UUID) -> None:
 
 
 def make_skeleton_evaluator(*, query_engine: QueryEngine, deployment_id: UUID):
-    """Build the retrieval-suite evaluator over one composed QueryEngine."""
+    """Build the retrieval-suite evaluator over one composed QueryEngine.
+
+    ``deployment_id`` only names the deployment's belief guard that fact
+    lookups wait on (D182 keeps it for that session-held lock key).
+    """
 
     def evaluate(case: CanaryCase) -> bool:
         """Replay one scenario and judge its envelope against expectations."""
@@ -96,7 +100,7 @@ def make_skeleton_evaluator(*, query_engine: QueryEngine, deployment_id: UUID):
         if scenario == "s39":
             return _s39(query_engine, deployment_id, case)
         if scenario == "grain_contract":
-            return _grain_contract(query_engine, deployment_id, case)
+            return _grain_contract(query_engine, case)
         return False  # an unknown scenario never silently passes
 
     return evaluate
@@ -104,7 +108,7 @@ def make_skeleton_evaluator(*, query_engine: QueryEngine, deployment_id: UUID):
 
 def _s1(engine: QueryEngine, deployment_id: UUID, case: CanaryCase) -> bool:
     """Resolve the person; the live relation answers with its label."""
-    entity = _resolve_one(engine, deployment_id, str(case.input["name"]))
+    entity = _resolve_one(engine, str(case.input["name"]))
     if entity is None:
         return False
     answer = engine.lookup_relations(
@@ -123,7 +127,7 @@ def _s1(engine: QueryEngine, deployment_id: UUID, case: CanaryCase) -> bool:
 
 def _s2(engine: QueryEngine, deployment_id: UUID, case: CanaryCase) -> bool:
     """Semantic property match over the entity's observation statements."""
-    entity = _resolve_one(engine, deployment_id, str(case.input["name"]))
+    entity = _resolve_one(engine, str(case.input["name"]))
     if entity is None:
         return False
     answer = engine.lookup_observations(
@@ -146,7 +150,7 @@ def _s2(engine: QueryEngine, deployment_id: UUID, case: CanaryCase) -> bool:
 
 def _s5(engine: QueryEngine, deployment_id: UUID, case: CanaryCase) -> bool:
     """The full chain: relation → evidence spans → source handles."""
-    entity = _resolve_one(engine, deployment_id, str(case.input["name"]))
+    entity = _resolve_one(engine, str(case.input["name"]))
     if entity is None:
         return False
     relations = engine.lookup_relations(
@@ -156,9 +160,7 @@ def _s5(engine: QueryEngine, deployment_id: UUID, case: CanaryCase) -> bool:
     )
     if not relations.facts:
         return False
-    hydrated = engine.hydrate_relation(
-        deployment_id=deployment_id, relation_id=relations.facts[0].fact_id
-    )
+    hydrated = engine.hydrate_relation(relation_id=relations.facts[0].fact_id)
     source_docs = {source.doc_id for source in hydrated.sources}
     return (
         hydrated.grain is Grain.COMPOSITE
@@ -177,14 +179,12 @@ def _s5(engine: QueryEngine, deployment_id: UUID, case: CanaryCase) -> bool:
 
 def _s39(engine: QueryEngine, deployment_id: UUID, case: CanaryCase) -> bool:
     """Unknown entity and known-empty carry their distinct typed negatives."""
-    unknown = engine.resolve(
-        deployment_id=deployment_id, name=str(case.input["unknown_name"])
-    )
+    unknown = engine.resolve(name=str(case.input["unknown_name"]))
     if unknown.negative is None or unknown.negative.kind is not (
         NegativeKind.UNKNOWN_ENTITY
     ):
         return False
-    known = _resolve_one(engine, deployment_id, str(case.input["known_name"]))
+    known = _resolve_one(engine, str(case.input["known_name"]))
     if known is None:
         return False
     empty = engine.lookup_relations(
@@ -195,16 +195,14 @@ def _s39(engine: QueryEngine, deployment_id: UUID, case: CanaryCase) -> bool:
     )
 
 
-def _grain_contract(engine: QueryEngine, deployment_id: UUID, case: CanaryCase) -> bool:
+def _grain_contract(engine: QueryEngine, case: CanaryCase) -> bool:
     """Claims answers are evidence grain — never a current-fact answer.
 
     Substance is required (Codex review): an implementation returning empty
     evidence for every query must fail, and every returned claim must be
     current testimony (the default channel's contract).
     """
-    answer: Envelope = engine.search_claims(
-        deployment_id=deployment_id, query=str(case.input["query"])
-    )
+    answer: Envelope = engine.search_claims(query=str(case.input["query"]))
     return (
         answer.grain is Grain.EVIDENCE
         and not answer.facts
@@ -213,9 +211,9 @@ def _grain_contract(engine: QueryEngine, deployment_id: UUID, case: CanaryCase) 
     )
 
 
-def _resolve_one(engine: QueryEngine, deployment_id: UUID, name: str) -> UUID | None:
+def _resolve_one(engine: QueryEngine, name: str) -> UUID | None:
     """Resolve to exactly one current entity, or None."""
-    resolved = engine.resolve(deployment_id=deployment_id, name=name)
+    resolved = engine.resolve(name=name)
     if len(resolved.entities) != 1:
         return None
     return resolved.entities[0].entity_id
@@ -224,9 +222,9 @@ def _resolve_one(engine: QueryEngine, deployment_id: UUID, name: str) -> UUID | 
 _INSERT_CANARY = text(
     """
     INSERT INTO canary_cases (
-        canary_id, deployment_id, suite, description, input, expected
+        canary_id, suite, description, input, expected
     ) VALUES (
-        :canary_id, :deployment_id, 'retrieval', :description, :input, :expected
+        :canary_id, 'retrieval', :description, :input, :expected
     )
     ON CONFLICT (canary_id) DO UPDATE
         SET description = EXCLUDED.description,

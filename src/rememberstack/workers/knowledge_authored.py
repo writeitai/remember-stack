@@ -38,10 +38,10 @@ class KnowledgeAuthoredSynchronizer:
         self._control_plane = control_plane
 
     def sync_checkout(
-        self, *, deployment_id: UUID, worktree: Path, git_revision: str
+        self, *, worktree: Path, git_revision: str
     ) -> KnowledgeAuthoredSyncResult:
         """Register new Markdown as authored and resync every known authored body."""
-        states = self._control_plane.artifact_path_states(deployment_id=deployment_id)
+        states = self._control_plane.artifact_path_states()
         bodies = {state.git_path: state for state in states}
         curation_paths = {
             state.curation_path for state in states if state.curation_path is not None
@@ -65,7 +65,6 @@ class KnowledgeAuthoredSynchronizer:
             markdown = target.read_text(encoding="utf-8")
             result = self._control_plane.sync_authored_page(
                 sync=KnowledgeAuthoredPageSync(
-                    deployment_id=deployment_id,
                     git_path=git_path,
                     markdown=markdown,
                     content_hash=knowledge_content_hash(markdown=markdown),

@@ -28,6 +28,15 @@ class _Engine:
         self.disposed = True
 
 
+def _serve_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand in for the spine's one ``deployments`` row without a database."""
+    from rememberstack.profiles.selfhost_operations import SelfHostOperations
+
+    monkeypatch.setattr(
+        SelfHostOperations, "deployment_id", lambda _self: _DEPLOYMENT_ID
+    )
+
+
 def test_ops_has_no_second_snapshot_builder(monkeypatch: pytest.MonkeyPatch) -> None:
     """Snapshots are built only by `project --plane p3`, which writes to the
     store the mount publisher reads; `ops` offers no local-directory variant."""
@@ -84,12 +93,11 @@ def test_ops_resume_no_route_uses_configured_routes_and_prints_released_ids(
     monkeypatch.setenv("REMEMBERSTACK_MISTRAL_OCR_API_KEY", ocr_key)
     monkeypatch.setattr(settings_module, "load_database_settings", lambda: _Settings())
     monkeypatch.setattr(sqlalchemy, "create_engine", lambda _url: engine)
+    _serve_deployment(monkeypatch)
 
-    def resume(
-        _self: WorkLedger, *, deployment_id: UUID, routable_mimes: object
-    ) -> tuple[UUID, ...]:
+    def resume(_self: WorkLedger, *, routable_mimes: object) -> tuple[UUID, ...]:
         """Record the validated route table without a database dependency."""
-        calls.append({"deployment_id": deployment_id, "routes": routable_mimes})
+        calls.append({"routes": routable_mimes})
         return (_DEPLOYMENT_ID,)
 
     monkeypatch.setattr(WorkLedger, "resume_no_route", resume)
@@ -100,9 +108,7 @@ def test_ops_resume_no_route_uses_configured_routes_and_prints_released_ids(
     expected_routes = set(STOCK_CONVERSION_ROUTE_NAMES)
     if not ocr_key:
         expected_routes.remove("application/pdf")
-    assert calls == [
-        {"deployment_id": _DEPLOYMENT_ID, "routes": frozenset(expected_routes)}
-    ]
+    assert calls == [{"routes": frozenset(expected_routes)}]
     assert json.loads(capsys.readouterr().out) == {"released": [str(_DEPLOYMENT_ID)]}
     assert engine.disposed
 
@@ -112,31 +118,39 @@ def test_ops_converge_identities_refuses_while_the_facts_layer_is_off(
 ) -> None:
     """D166 §10: the command exits 1 with a clear code when facts are disabled,
     checking the stored gate before it composes the profile or a Jev client."""
+    from types import SimpleNamespace
+
     from rememberstack.profiles import selfhost as selfhost_module
     from rememberstack.spine import identity_convergence as convergence_module
 
     engine = _Engine()
-    checked: list[UUID] = []
+    checked: list[object] = []
     monkeypatch.setenv("REMEMBERSTACK_INTERNAL_OPS", "1")
     monkeypatch.setattr(settings_module, "load_database_settings", lambda: _Settings())
     monkeypatch.setattr(sqlalchemy, "create_engine", lambda _url: engine)
+    _serve_deployment(monkeypatch)
 
-    def held(*, engine: object, deployment_id: UUID) -> bool:
-        del engine
-        checked.append(deployment_id)
+    def held(*, engine: object) -> bool:
+        checked.append(engine)
         return True
 
     def never(*_: object, **__: object) -> None:
         raise AssertionError("a held deployment must not compose a profile")
 
     monkeypatch.setattr(convergence_module, "identity_convergence_held", held)
-    monkeypatch.setattr(selfhost_module.EngineSettings, "from_env", never)
+    monkeypatch.setattr(
+        selfhost_module.EngineSettings,
+        "from_env",
+        lambda: SimpleNamespace(
+            deployment=SimpleNamespace(deployment_id=_DEPLOYMENT_ID)
+        ),
+    )
     monkeypatch.setattr(selfhost_module.SelfHostProfile, "from_settings", never)
     result = cli_main(
         ["ops", "converge-identities", "--deployment", str(_DEPLOYMENT_ID)]
     )
     assert result == 1
-    assert checked == [_DEPLOYMENT_ID]
+    assert checked == [engine]
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "facts layer of deployment" in captured.err
@@ -167,10 +181,10 @@ def test_ops_converge_identities_refuses_a_generation_mismatch(
     monkeypatch.setattr(
         convergence_module, "identity_convergence_held", lambda **_: False
     )
+    _serve_deployment(monkeypatch)
 
     class _Convergence:
-        def status(self, *, deployment_id: UUID) -> IdentityStatus:
-            del deployment_id
+        def status(self) -> IdentityStatus:
             return IdentityStatus(
                 requests=3,
                 oldest_age_s=1.0,
@@ -190,6 +204,9 @@ def test_ops_converge_identities_refuses_a_generation_mismatch(
             raise AssertionError("a mismatched generation takes no request")
 
     class _Profile:
+        def check_deployment(self) -> None:
+            pass
+
         def identity_convergence(self) -> _Convergence:
             return _Convergence()
 

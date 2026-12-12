@@ -74,8 +74,8 @@ class SurfaceCallSite(StrEnum):
 class SurfaceRequestWork:
     """Mutable work shared by nested callers of one request scope."""
 
-    embedding_vectors: dict[tuple[object, UUID, str, str, int], tuple[float, ...]] = (
-        field(default_factory=dict, compare=False, repr=False)
+    embedding_vectors: dict[tuple[object, str, str, int], tuple[float, ...]] = field(
+        default_factory=dict, compare=False, repr=False
     )
     embedding_lock: RLock = field(default_factory=RLock, compare=False, repr=False)
     ordinal: int = 0
@@ -214,10 +214,9 @@ def next_surface_ordinal() -> int:
 class SqlSurfaceCostRecorder:
     """Persist one request-path provider call on ``surface_cost_ledger``."""
 
-    def __init__(self, *, engine: Engine, deployment_id: UUID) -> None:
-        """Bind the recorder to one deployment's spine engine."""
+    def __init__(self, *, engine: Engine) -> None:
+        """Bind the recorder to the deployment's spine engine."""
         self._engine = engine
-        self._deployment_id = deployment_id
 
     def record(
         self,
@@ -225,19 +224,10 @@ class SqlSurfaceCostRecorder:
         usage: ProviderCallUsage,
         outcome: SurfaceCostOutcome,
         call_site: SurfaceCallSite,
-        deployment_id: UUID,
     ) -> None:
         """Insert one allowlisted receipt or raise if no loss signal is durable."""
-        # The two anomaly counters below (wiring corruption, a missing scope)
-        # are written at once even inside receipts_after_release(); a valid
-        # read always has a scope and its own deployment.
-        if deployment_id != self._deployment_id:
-            _logger.exception(
-                "surface_cost_deployment_mismatch",
-                extra={"error_code": "surface_cost_deployment_mismatch"},
-            )
-            self._bump_counter(column="persist_failures")
-            return
+        # The anomaly counter below (a missing scope) is written at once even
+        # inside receipts_after_release(); a valid read always has a scope.
         scope = _SCOPE.get()
         if scope is None:
             _logger.exception(
@@ -250,7 +240,6 @@ class SqlSurfaceCostRecorder:
             )
         parameters: dict[str, object] = {
             "cost_id": uuid4(),
-            "deployment_id": deployment_id,
             "request_id": scope.request_id,
             "surface": scope.surface.value,
             "call_site": call_site.value,
@@ -299,10 +288,7 @@ class SqlSurfaceCostRecorder:
                 connection.execute(
                     text("SET LOCAL idle_in_transaction_session_timeout = '15s'")
                 )
-                connection.execute(
-                    _UPSERT_METER_STATE,
-                    {"deployment_id": self._deployment_id, "column": column},
-                )
+                connection.execute(_UPSERT_METER_STATE, {"column": column})
         except Exception as error:
             raise SurfaceCostUnrecordedError(
                 "surface cost could not be recorded or marked lost"
@@ -319,15 +305,10 @@ class SurfaceCostMeter:
     """
 
     def __init__(
-        self,
-        *,
-        recorder: SqlSurfaceCostRecorder,
-        deployment_id: UUID,
-        call_site: SurfaceCallSite,
+        self, *, recorder: SqlSurfaceCostRecorder, call_site: SurfaceCallSite
     ) -> None:
-        """Bind provider receipts to one deployment and allowlisted call site."""
+        """Bind provider receipts to one allowlisted call site."""
         self._recorder = recorder
-        self._deployment_id = deployment_id
         self._call_site = call_site
 
     def record(
@@ -351,21 +332,18 @@ class SurfaceCostMeter:
         except ValueError as error:
             raise ValueError(f"unknown surface cost outcome {outcome!r}") from error
         self._recorder.record(
-            usage=usage,
-            outcome=surface_outcome,
-            call_site=self._call_site,
-            deployment_id=self._deployment_id,
+            usage=usage, outcome=surface_outcome, call_site=self._call_site
         )
 
 
 _INSERT_SURFACE_COST = text(
     """
     INSERT INTO surface_cost_ledger (
-        cost_id, deployment_id, request_id, surface, call_site, ordinal,
+        cost_id, request_id, surface, call_site, ordinal,
         outcome, model_name, tokens_in, tokens_out, cost_usd, latency_ms,
         occurred_at
     ) VALUES (
-        :cost_id, :deployment_id, :request_id, CAST(:surface AS surface_cost_kind),
+        :cost_id, :request_id, CAST(:surface AS surface_cost_kind),
         :call_site, :ordinal, CAST(:outcome AS surface_cost_outcome),
         :model_name, :tokens_in, :tokens_out, :cost_usd, :latency_ms,
         clock_timestamp()
@@ -376,14 +354,13 @@ _INSERT_SURFACE_COST = text(
 _UPSERT_METER_STATE = text(
     """
     INSERT INTO surface_cost_meter_state (
-        deployment_id, persist_failures, scope_missing, last_failure_at
+        persist_failures, scope_missing, last_failure_at
     ) VALUES (
-        :deployment_id,
         CASE WHEN :column = 'persist_failures' THEN 1 ELSE 0 END,
         CASE WHEN :column = 'scope_missing' THEN 1 ELSE 0 END,
         clock_timestamp()
     )
-    ON CONFLICT (deployment_id) DO UPDATE SET
+    ON CONFLICT (singleton) DO UPDATE SET
         persist_failures = surface_cost_meter_state.persist_failures
             + CASE WHEN EXCLUDED.persist_failures = 1 THEN 1 ELSE 0 END,
         scope_missing = surface_cost_meter_state.scope_missing

@@ -39,6 +39,7 @@ from rememberstack.spine.identity_merges import unmerge
 from rememberstack.spine.identity_merges import UnmergeResult
 from rememberstack.spine.settings import load_database_settings
 from tests.database_reset import reset_database
+from tests.database_reset import truncate_data
 
 _ROOT = Path(__file__).resolve().parents[3]
 _DEPLOYMENT_ID = UUID("b1000000-0000-0000-0000-000000000001")
@@ -66,21 +67,9 @@ def database_engine() -> Iterator[Engine]:
 
 @pytest.fixture(autouse=True)
 def bootstrapped_deployment(database_engine: Engine) -> None:
-    """A fresh deployment per proof."""
+    """An empty database with one fresh deployment per proof."""
     with database_engine.begin() as connection:
-        for table in (
-            "review_queue",
-            "merge_events",
-            "relation_adjudications",
-            "relation_evidence",
-            "relations",
-            "claims",
-            "aliases",
-            "resolution_decisions",
-            "mentions",
-        ):
-            connection.execute(statement=text(f"TRUNCATE TABLE {table} CASCADE"))
-        connection.execute(statement=text("TRUNCATE TABLE deployments CASCADE"))
+        truncate_data(connection)
     DeploymentBootstrapper(engine=database_engine).bootstrap_deployment(
         deployment_input=DeploymentBootstrapInput(
             deployment_id=_DEPLOYMENT_ID,
@@ -100,11 +89,11 @@ def _entity(*, engine: Engine, name: str) -> UUID:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO entities (entity_id, deployment_id,"
+                "INSERT INTO entities (entity_id,"
                 " canonical_name, normalized_name)"
-                " VALUES (:e, :d, :n, lower(:n))"
+                " VALUES (:e, :n, lower(:n))"
             ),
-            {"e": entity_id, "d": _DEPLOYMENT_ID, "n": name},
+            {"e": entity_id, "n": name},
         )
     return entity_id
 
@@ -212,7 +201,6 @@ def test_merged_identity_blocks_across_endpoints_and_unmerge_keeps_the_closure(
     with database_engine.begin() as connection:
         merge_id = apply_merge(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             survivor_id=canonical,
             absorbed_id=variant,
             trigger_lemmas=["klein"],
@@ -263,7 +251,6 @@ def test_interior_unmerge_detaches_only_the_absorbed_subtree(
     with database_engine.begin() as connection:
         cb_merge = apply_merge(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             survivor_id=b,
             absorbed_id=c,
             trigger_lemmas=[],
@@ -273,7 +260,6 @@ def test_interior_unmerge_detaches_only_the_absorbed_subtree(
         )
         apply_merge(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             survivor_id=a,
             absorbed_id=b,
             trigger_lemmas=[],
@@ -319,23 +305,22 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO documents (doc_id, deployment_id, source_kind,"
-                " source_ref) VALUES (:doc, :deployment, 'upload', :source)"
+                "INSERT INTO documents (doc_id, source_kind,"
+                " source_ref) VALUES (:doc, 'upload', :source)"
             ),
-            {"doc": doc_id, "deployment": _DEPLOYMENT_ID, "source": f"u-{doc_id}"},
+            {"doc": doc_id, "source": f"u-{doc_id}"},
         )
         for entity_id, mention_id in mention_by_entity.items():
             surface = surface_by_entity[entity_id]
             connection.execute(
                 text(
-                    "INSERT INTO mentions (mention_id, deployment_id, surface_form,"
+                    "INSERT INTO mentions (mention_id, surface_form,"
                     " normalized_lemma, canonical_name_form, doc_id)"
-                    " VALUES (:mention, :deployment, :surface, :lemma,"
+                    " VALUES (:mention, :surface, :lemma,"
                     " :surface, :doc)"
                 ),
                 {
                     "mention": mention_id,
-                    "deployment": _DEPLOYMENT_ID,
                     "surface": surface,
                     "lemma": normalized_lemma(surface=surface),
                     "doc": doc_id,
@@ -343,21 +328,19 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
             )
             connection.execute(
                 text(
-                    "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+                    "INSERT INTO resolution_decisions (decision_id,"
                     " mention_id, entity_id, method, confidence, resolver_version)"
-                    " VALUES (:decision, :deployment, :mention, :entity,"
+                    " VALUES (:decision, :mention, :entity,"
                     " 'T0', 1.0, 'test')"
                 ),
                 {
                     "decision": decision_by_entity[entity_id],
-                    "deployment": _DEPLOYMENT_ID,
                     "mention": mention_id,
                     "entity": entity_id,
                 },
             )
         merge_id = apply_merge(
             connection=connection,
-            deployment_id=_DEPLOYMENT_ID,
             survivor_id=robert,
             absorbed_id=variant,
             trigger_lemmas=[],
@@ -372,11 +355,11 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO resolution_decisions (decision_id, deployment_id,"
+                "INSERT INTO resolution_decisions (decision_id,"
                 " mention_id, entity_id, method, confidence, resolver_version)"
-                " VALUES (:i, :d, :m, :e, 'T0', 1.0, 'test')"
+                " VALUES (:i, :m, :e, 'T0', 1.0, 'test')"
             ),
-            {"i": supersessor, "d": _DEPLOYMENT_ID, "m": absorbed_mention, "e": robert},
+            {"i": supersessor, "m": absorbed_mention, "e": robert},
         )
         connection.execute(
             text(
@@ -400,9 +383,9 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
         active = connection.execute(
             text(
                 "SELECT count(*) FROM entities WHERE status = 'active'"
-                " AND deployment_id = :d AND entity_id = ANY(:ids)"
+                " AND entity_id = ANY(:ids)"
             ),
-            {"d": _DEPLOYMENT_ID, "ids": [robert, variant]},
+            {"ids": [robert, variant]},
         ).scalar_one()
         reversed_by = connection.execute(
             text("SELECT reversed_by FROM merge_events WHERE merge_id = :m"),
@@ -418,14 +401,9 @@ def test_merge_is_reversible_by_snapshot_replay(database_engine: Engine) -> None
         binding_entity = connection.execute(
             text(
                 "SELECT entity_id FROM document_entity_bindings"
-                " WHERE deployment_id = :deployment AND doc_id = :doc"
-                " AND canonical_lemma = :lemma"
+                " WHERE doc_id = :doc AND canonical_lemma = :lemma"
             ),
-            {
-                "deployment": _DEPLOYMENT_ID,
-                "doc": doc_id,
-                "lemma": normalized_lemma(surface="R. Klein"),
-            },
+            {"doc": doc_id, "lemma": normalized_lemma(surface="R. Klein")},
         ).scalar_one()
     assert active == 2  # both Kleins active again
     assert reversed_by == reversal
@@ -492,7 +470,6 @@ def _merge(*, connection: Any, survivor: UUID, absorbed: UUID) -> UUID | None:
     """One automatic merge through ``apply_merge``."""
     return apply_merge(
         connection=connection,
-        deployment_id=_DEPLOYMENT_ID,
         survivor_id=survivor,
         absorbed_id=absorbed,
         trigger_lemmas=[],
@@ -506,11 +483,11 @@ def _observation(*, engine: Engine, entity: UUID, statement: str) -> None:
     with engine.begin() as connection:
         connection.execute(
             text(
-                "INSERT INTO observations (observation_id, deployment_id,"
+                "INSERT INTO observations (observation_id,"
                 " subject_entity_id, statement, evidence_count, normalizer_version)"
-                " VALUES (:o, :d, :e, :s, 1, 'merge-test')"
+                " VALUES (:o, :e, :s, 1, 'merge-test')"
             ),
-            {"o": uuid4(), "d": _DEPLOYMENT_ID, "e": entity, "s": statement},
+            {"o": uuid4(), "e": entity, "s": statement},
         )
 
 
@@ -713,7 +690,7 @@ def test_a_concurrent_unmerge_retry_returns_the_existing_reversal(
         ):
             holder.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                {"key": f"{_DEPLOYMENT_ID}:identity-epoch"},
+                {"key": "identity-epoch"},
             )
             calls = [
                 pool.submit(_unmerge, engine=repeatable, merge_id=merge_id)

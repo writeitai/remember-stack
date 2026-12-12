@@ -50,12 +50,10 @@ _CONTEXT = ("claims_and_sources_context", "facts_context", "combined_context")
 
 
 class _Registry:
-    def by_name(self, *, deployment_id: UUID, name: str) -> AssuredOperation | None:
-        del deployment_id
+    def by_name(self, *, name: str) -> AssuredOperation | None:
         return next((op for op in CANONICAL_OPERATIONS if op.name.value == name), None)
 
-    def active(self, *, deployment_id: UUID) -> tuple[AssuredOperation, ...]:
-        del deployment_id
+    def active(self) -> tuple[AssuredOperation, ...]:
         return CANONICAL_OPERATIONS
 
 
@@ -68,13 +66,12 @@ class _RecordingExecutor:
     def execute(
         self,
         *,
-        deployment_id: UUID,
         operation: AssuredOperation,
         arguments: dict[str, object],
         evaluated_at: datetime | None = None,
         layers: object = None,
     ) -> Envelope | ContextBundleV2:
-        del deployment_id, evaluated_at, layers
+        del evaluated_at, layers
         self.arguments.append(arguments)
         documents = cast(DocumentSearchFilters | None, arguments.get("documents"))
         if documents is not None and documents.tags is not None:

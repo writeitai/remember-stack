@@ -175,15 +175,10 @@ class KnowledgeControlPlane:
             connection.execute(_INSERT_PLAN_RUN, run.model_dump(mode="python"))
             for proposal in proposals:
                 self._validate_proposal_scope(
-                    connection=connection,
-                    deployment_id=run.deployment_id,
-                    scope_id=run.scope_id,
-                    proposal=proposal,
+                    connection=connection, scope_id=run.scope_id, proposal=proposal
                 )
                 blast_radius = self._plan_blast_radius(
-                    connection=connection,
-                    deployment_id=run.deployment_id,
-                    proposal=proposal,
+                    connection=connection, proposal=proposal
                 )
                 band, expected_impact = route_knowledge_plan(
                     proposal=proposal,
@@ -201,7 +196,6 @@ class KnowledgeControlPlane:
                     _INSERT_ROUTED_PLAN_DECISION,
                     {
                         "decision_id": decision_id,
-                        "deployment_id": run.deployment_id,
                         "scope_id": run.scope_id,
                         "action": proposal.action.value,
                         "payload": proposal.model_dump(mode="json"),
@@ -218,7 +212,6 @@ class KnowledgeControlPlane:
                     self._apply_plan_proposal(
                         connection=connection,
                         decision_id=decision_id,
-                        deployment_id=run.deployment_id,
                         proposal=proposal,
                     )
                 results.append(
@@ -263,10 +256,7 @@ class KnowledgeControlPlane:
                     "authored-to-compiled handover requires author confirmation"
                 )
             self._apply_plan_proposal(
-                connection=connection,
-                decision_id=decision_id,
-                deployment_id=row["deployment_id"],
-                proposal=proposal,
+                connection=connection, decision_id=decision_id, proposal=proposal
             )
             connection.execute(
                 _ACCEPT_PLAN_DECISION,
@@ -333,15 +323,12 @@ class KnowledgeControlPlane:
             decision_id = uuid4()
             quarantine_id = uuid4()
             blast_radius = self._artifact_impact(
-                connection=connection,
-                deployment_id=artifact["deployment_id"],
-                artifact_id=artifact_id,
+                connection=connection, artifact_id=artifact_id
             )
             connection.execute(
                 _INSERT_ROUTED_PLAN_DECISION,
                 {
                     "decision_id": decision_id,
-                    "deployment_id": artifact["deployment_id"],
                     "scope_id": artifact["scope_id"],
                     "action": proposal.action.value,
                     "payload": proposal.model_dump(mode="json"),
@@ -360,7 +347,6 @@ class KnowledgeControlPlane:
                     {
                         "quarantine_id": quarantine_id,
                         "decision_id": decision_id,
-                        "deployment_id": artifact["deployment_id"],
                         "artifact_id": artifact_id,
                         "recorded_content_hash": artifact["content_hash"],
                         "detected_content_hash": detected_content_hash,
@@ -389,10 +375,7 @@ class KnowledgeControlPlane:
                 },
             )
             self._apply_plan_proposal(
-                connection=connection,
-                decision_id=row["decision_id"],
-                deployment_id=row["deployment_id"],
-                proposal=proposal,
+                connection=connection, decision_id=row["decision_id"], proposal=proposal
             )
             connection.execute(
                 _ACCEPT_PLAN_DECISION,
@@ -496,7 +479,6 @@ class KnowledgeControlPlane:
                 _INSERT_PAGE_RULE,
                 {
                     "rule_id": rule.rule_id,
-                    "deployment_id": rule.deployment_id,
                     "artifact_id": rule.artifact_id,
                     "plan_decision_id": rule.plan_decision_id,
                     "rule_kind": rule.params.kind.value,
@@ -504,10 +486,7 @@ class KnowledgeControlPlane:
                 },
             )
             self._replace_rule_keys(
-                connection=connection,
-                deployment_id=rule.deployment_id,
-                rule_id=rule.rule_id,
-                params=rule.params,
+                connection=connection, rule_id=rule.rule_id, params=rule.params
             )
             connection.execute(_MARK_STALE, {"artifact_id": rule.artifact_id})
 
@@ -519,16 +498,12 @@ class KnowledgeControlPlane:
             )
             params = _parse_rule(row=row)
             return self._replace_rule_keys(
-                connection=connection,
-                deployment_id=row["deployment_id"],
-                rule_id=rule_id,
-                params=params,
+                connection=connection, rule_id=rule_id, params=params
             )
 
     def rematerialize_derived_rule_keys(
         self,
         *,
-        deployment_id: UUID,
         kinds: tuple[KnowledgeRuleKind, ...] = (
             KnowledgeRuleKind.ENTITY_SUBTREE,
             KnowledgeRuleKind.SCOPE_INTERESTS,
@@ -536,30 +511,24 @@ class KnowledgeControlPlane:
     ) -> None:
         """Refresh subtree and scope expansions after their inputs move."""
         with self._engine.begin() as connection:
-            self.rematerialize_derived_rule_keys_on(
-                connection=connection, deployment_id=deployment_id, kinds=kinds
-            )
+            self.rematerialize_derived_rule_keys_on(connection=connection, kinds=kinds)
 
     def rematerialize_derived_rule_keys_on(
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         kinds: tuple[KnowledgeRuleKind, ...] = (
             KnowledgeRuleKind.ENTITY_SUBTREE,
             KnowledgeRuleKind.SCOPE_INTERESTS,
         ),
     ) -> None:
         """Refresh existing derived keys within a caller's atomic cutover transaction."""
-        rows = connection.execute(
-            _SELECT_DERIVED_RULES, {"deployment_id": deployment_id}
-        ).mappings()
+        rows = connection.execute(_SELECT_DERIVED_RULES).mappings()
         for row in rows:
             if KnowledgeRuleKind(str(row["rule_kind"])) not in kinds:
                 continue
             self._replace_rule_keys(
                 connection=connection,
-                deployment_id=deployment_id,
                 rule_id=row["rule_id"],
                 params=_parse_rule(row=row),
             )
@@ -642,7 +611,6 @@ class KnowledgeControlPlane:
     def stale_artifacts(
         self,
         *,
-        deployment_id: UUID,
         contexts: Mapping[UUID, KnowledgeCompileContext],
         artifact_ids: tuple[UUID, ...] | None = None,
     ) -> tuple[KnowledgeArtifactHash, ...]:
@@ -656,11 +624,7 @@ class KnowledgeControlPlane:
         )
         with self._engine.connect() as connection:
             rows = connection.execute(
-                statement,
-                {
-                    "deployment_id": deployment_id,
-                    "artifact_ids": list(artifact_ids or ()),
-                },
+                statement, {"artifact_ids": list(artifact_ids or ())}
             ).mappings()
             stale: list[KnowledgeArtifactHash] = []
             for row in rows:
@@ -699,9 +663,7 @@ class KnowledgeControlPlane:
                     marked.append(artifact_id)
         return tuple(marked)
 
-    def route_delta(
-        self, *, deployment_id: UUID, delta: KnowledgeEvidenceDelta
-    ) -> tuple[UUID, ...]:
+    def route_delta(self, *, delta: KnowledgeEvidenceDelta) -> tuple[UUID, ...]:
         """Narrow an evidence delta to candidate artifacts using keys and citations.
 
         Scope-interest rules are included as a deliberate coarse fallback because
@@ -711,50 +673,35 @@ class KnowledgeControlPlane:
         """
         derived_kinds: list[KnowledgeRuleKind] = []
         if delta.relation_ids and self._delta_contains_part_of(
-            deployment_id=deployment_id, relation_ids=delta.relation_ids
+            relation_ids=delta.relation_ids
         ):
             derived_kinds.append(KnowledgeRuleKind.ENTITY_SUBTREE)
         if derived_kinds:
-            self.rematerialize_derived_rule_keys(
-                deployment_id=deployment_id, kinds=tuple(derived_kinds)
-            )
+            self.rematerialize_derived_rule_keys(kinds=tuple(derived_kinds))
         with self._engine.connect() as connection:
-            keys = self._delta_keys(
-                connection=connection, deployment_id=deployment_id, delta=delta
-            )
+            keys = self._delta_keys(connection=connection, delta=delta)
             artifact_ids: set[UUID] = set()
             for key in keys:
                 artifact_ids.update(
                     connection.execute(
                         _SELECT_ARTIFACTS_FOR_KEY,
-                        {
-                            "deployment_id": deployment_id,
-                            "key_kind": key.kind.value,
-                            "key_value": key.value,
-                        },
+                        {"key_kind": key.kind.value, "key_value": key.value},
                     ).scalars()
                 )
             artifact_ids.update(
-                self._citation_artifacts(
-                    connection=connection, deployment_id=deployment_id, delta=delta
-                )
+                self._citation_artifacts(connection=connection, delta=delta)
             )
             artifact_ids.update(
-                connection.execute(
-                    _SELECT_SCOPE_RULE_ARTIFACTS, {"deployment_id": deployment_id}
-                ).scalars()
+                connection.execute(_SELECT_SCOPE_RULE_ARTIFACTS).scalars()
             )
             artifact_ids.update(
-                self._manual_artifacts(
-                    connection=connection, deployment_id=deployment_id, delta=delta
-                )
+                self._manual_artifacts(connection=connection, delta=delta)
             )
         return tuple(sorted(artifact_ids, key=str))
 
     def planning_snapshot(
         self,
         *,
-        deployment_id: UUID,
         scope_id: UUID | None,
         delta: KnowledgeEvidenceDelta,
         page_sizes: Mapping[UUID, int],
@@ -769,8 +716,7 @@ class KnowledgeControlPlane:
             with connection.begin():
                 rows = tuple(
                     connection.execute(
-                        _SELECT_PLANNER_ARTIFACTS,
-                        {"deployment_id": deployment_id, "scope_id": scope_id},
+                        _SELECT_PLANNER_ARTIFACTS, {"scope_id": scope_id}
                     ).mappings()
                 )
                 artifact_ids = {row["artifact_id"] for row in rows}
@@ -801,14 +747,11 @@ class KnowledgeControlPlane:
                     for row in rows
                 )
                 covered = self._scope_candidate_keys(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    scope_id=scope_id,
+                    connection=connection, scope_id=scope_id
                 )
                 orphan_rows = connection.execute(
                     _SELECT_DELTA_CANDIDATE_ENTITIES,
                     {
-                        "deployment_id": deployment_id,
                         "relation_ids": [str(value) for value in delta.relation_ids],
                         "observation_ids": [
                             str(value) for value in delta.observation_ids
@@ -837,7 +780,6 @@ class KnowledgeControlPlane:
                     for suggestion in row["suggestions"]
                 )
         return KnowledgePlanningSnapshot(
-            deployment_id=deployment_id,
             scope_id=scope_id,
             artifacts=artifacts,
             orphan_aggregates=orphan_aggregates,
@@ -850,18 +792,12 @@ class KnowledgeControlPlane:
             writer_suggestions=suggestions,
         )
 
-    def _delta_contains_part_of(
-        self, *, deployment_id: UUID, relation_ids: tuple[UUID, ...]
-    ) -> bool:
+    def _delta_contains_part_of(self, *, relation_ids: tuple[UUID, ...]) -> bool:
         """Return whether a changed relation can alter subtree membership."""
         with self._engine.connect() as connection:
             return bool(
                 connection.execute(
-                    _SELECT_PART_OF_DELTA,
-                    {
-                        "deployment_id": deployment_id,
-                        "relation_ids": list(relation_ids),
-                    },
+                    _SELECT_PART_OF_DELTA, {"relation_ids": list(relation_ids)}
                 ).scalar_one()
             )
 
@@ -912,9 +848,7 @@ class KnowledgeControlPlane:
             else:
                 release()
 
-    def compile_artifacts(
-        self, *, deployment_id: UUID
-    ) -> tuple[KnowledgeCompileArtifact, ...]:
+    def compile_artifacts(self) -> tuple[KnowledgeCompileArtifact, ...]:
         """Return the deployment's schedulable compiled-page graph.
 
         Plane K compiles pages from facts; while the deployment does not serve
@@ -923,34 +857,22 @@ class KnowledgeControlPlane:
         from rememberstack.spine.processing_layers import layer_configuration_on
 
         with self._engine.connect() as connection:
-            if not layer_configuration_on(
-                connection=connection, deployment_id=deployment_id
-            ).facts_enabled:
+            if not layer_configuration_on(connection=connection).facts_enabled:
                 return ()
-            rows = connection.execute(
-                _SELECT_COMPILE_ARTIFACTS, {"deployment_id": deployment_id}
-            ).mappings()
+            rows = connection.execute(_SELECT_COMPILE_ARTIFACTS).mappings()
             return tuple(
                 KnowledgeCompileArtifact.model_validate(dict(row)) for row in rows
             )
 
-    def artifact_git_paths(self, *, deployment_id: UUID) -> tuple[str, ...]:
+    def artifact_git_paths(self) -> tuple[str, ...]:
         """Return every live artifact path accepted by internal-link validation."""
         with self._engine.connect() as connection:
-            return tuple(
-                connection.execute(
-                    _SELECT_ARTIFACT_GIT_PATHS, {"deployment_id": deployment_id}
-                ).scalars()
-            )
+            return tuple(connection.execute(_SELECT_ARTIFACT_GIT_PATHS).scalars())
 
-    def artifact_path_states(
-        self, *, deployment_id: UUID
-    ) -> tuple[KnowledgeArtifactPathState, ...]:
+    def artifact_path_states(self) -> tuple[KnowledgeArtifactPathState, ...]:
         """Return body and curation paths used to classify checkout Markdown files."""
         with self._engine.connect() as connection:
-            rows = connection.execute(
-                _SELECT_ARTIFACT_PATH_STATES, {"deployment_id": deployment_id}
-            ).mappings()
+            rows = connection.execute(_SELECT_ARTIFACT_PATH_STATES).mappings()
             return tuple(
                 KnowledgeArtifactPathState.model_validate(dict(row)) for row in rows
             )
@@ -967,8 +889,7 @@ class KnowledgeControlPlane:
         with self._engine.begin() as connection:
             artifact = (
                 connection.execute(
-                    _SELECT_ARTIFACT_BY_PATH_FOR_UPDATE,
-                    {"deployment_id": sync.deployment_id, "git_path": sync.git_path},
+                    _SELECT_ARTIFACT_BY_PATH_FOR_UPDATE, {"git_path": sync.git_path}
                 )
                 .mappings()
                 .one_or_none()
@@ -980,7 +901,6 @@ class KnowledgeControlPlane:
                     _INSERT_AUTHORED_ARTIFACT,
                     {
                         "artifact_id": artifact_id,
-                        "deployment_id": sync.deployment_id,
                         "layer": sync.layer.value,
                         "git_path": sync.git_path,
                     },
@@ -1000,34 +920,22 @@ class KnowledgeControlPlane:
             declaration = sync.declaration
             if declaration.citations is not None:
                 citations = self._without_forgotten(
-                    connection=connection,
-                    deployment_id=sync.deployment_id,
-                    citations=declaration.citations,
+                    connection=connection, citations=declaration.citations
                 )
-                self._validate_citations(
-                    connection=connection,
-                    deployment_id=sync.deployment_id,
-                    citations=citations,
-                )
+                self._validate_citations(connection=connection, citations=citations)
                 self._replace_authored_citations(
-                    connection=connection,
-                    deployment_id=sync.deployment_id,
-                    artifact_id=artifact_id,
-                    citations=citations,
+                    connection=connection, artifact_id=artifact_id, citations=citations
                 )
             if declaration.watch_rules is not None:
                 self._replace_authored_rules(
                     connection=connection,
-                    deployment_id=sync.deployment_id,
                     artifact_id=artifact_id,
                     git_revision=sync.git_revision,
                     rules=declaration.watch_rules,
                 )
             if declaration.watched_page_paths is not None:
                 watched_ids = self._resolve_watched_paths(
-                    connection=connection,
-                    deployment_id=sync.deployment_id,
-                    paths=declaration.watched_page_paths,
+                    connection=connection, paths=declaration.watched_page_paths
                 )
                 connection.execute(
                     _DELETE_ARTIFACT_PAGE_WATCHES, {"artifact_id": artifact_id}
@@ -1037,7 +945,6 @@ class KnowledgeControlPlane:
                         _INSERT_ARTIFACT_PAGE_WATCH,
                         {
                             "watch_id": uuid4(),
-                            "deployment_id": sync.deployment_id,
                             "watcher_artifact_id": artifact_id,
                             "watched_artifact_id": watched_id,
                         },
@@ -1061,7 +968,6 @@ class KnowledgeControlPlane:
             if lint_flagged:
                 self._upsert_authored_flag(
                     connection=connection,
-                    deployment_id=sync.deployment_id,
                     artifact_id=artifact_id,
                     payload=KnowledgeAuthoredReviewPayload(
                         reasons=(KnowledgeAuthoredReviewReason.DECLARATION_MISSING,)
@@ -1082,9 +988,7 @@ class KnowledgeControlPlane:
             lint_flagged=lint_flagged,
         )
 
-    def require_redaction(
-        self, *, deployment_id: UUID, git_paths: Collection[str]
-    ) -> tuple[UUID, ...]:
+    def require_redaction(self, *, git_paths: Collection[str]) -> tuple[UUID, ...]:
         """Flag authored pages a forget waits on: their owner must redact (D159).
 
         The flag carries no identifier of the forgotten document, only the
@@ -1100,16 +1004,12 @@ class KnowledgeControlPlane:
         with self._engine.begin() as connection:
             artifact_ids = tuple(
                 connection.execute(
-                    _SELECT_LIVE_AUTHORED_BY_PATHS,
-                    {"deployment_id": deployment_id, "git_paths": sorted(git_paths)},
+                    _SELECT_LIVE_AUTHORED_BY_PATHS, {"git_paths": sorted(git_paths)}
                 ).scalars()
             )
             for artifact_id in artifact_ids:
                 self._upsert_authored_flag(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    artifact_id=artifact_id,
-                    payload=payload,
+                    connection=connection, artifact_id=artifact_id, payload=payload
                 )
         return artifact_ids
 
@@ -1134,51 +1034,38 @@ class KnowledgeControlPlane:
                     _INSERT_SUBSCRIPTION_RULE,
                     {
                         "rule_id": rule_id,
-                        "deployment_id": subscription.deployment_id,
                         "subscription_id": subscription.subscription_id,
                         "rule_kind": params.kind.value,
                         "params": _stored_params(params=params),
                     },
                 )
                 self._replace_rule_keys(
-                    connection=connection,
-                    deployment_id=subscription.deployment_id,
-                    rule_id=rule_id,
-                    params=params,
+                    connection=connection, rule_id=rule_id, params=params
                 )
             watched_ids = self._resolve_watched_paths(
-                connection=connection,
-                deployment_id=subscription.deployment_id,
-                paths=subscription.watched_page_paths,
+                connection=connection, paths=subscription.watched_page_paths
             )
             for watched_id in watched_ids:
                 connection.execute(
                     _INSERT_SUBSCRIPTION_PAGE_WATCH,
                     {
                         "watch_id": uuid4(),
-                        "deployment_id": subscription.deployment_id,
                         "subscription_id": subscription.subscription_id,
                         "watched_artifact_id": watched_id,
                     },
                 )
 
     def route_notifications(
-        self,
-        *,
-        deployment_id: UUID,
-        delta: KnowledgeEvidenceDelta,
-        tombstone: bool = False,
+        self, *, delta: KnowledgeEvidenceDelta, tombstone: bool = False
     ) -> KnowledgeNotificationResult:
         """Route one evidence delta exactly to authored flags and subscriber batches."""
         derived_kinds: list[KnowledgeRuleKind] = []
         if delta.relation_ids and self._delta_contains_part_of(
-            deployment_id=deployment_id, relation_ids=delta.relation_ids
+            relation_ids=delta.relation_ids
         ):
             derived_kinds.append(KnowledgeRuleKind.ENTITY_SUBTREE)
         if derived_kinds:
-            self.rematerialize_derived_rule_keys(
-                deployment_id=deployment_id, kinds=tuple(derived_kinds)
-            )
+            self.rematerialize_derived_rule_keys(kinds=tuple(derived_kinds))
         reason = (
             KnowledgeAuthoredReviewReason.TOMBSTONE
             if tombstone
@@ -1189,18 +1076,15 @@ class KnowledgeControlPlane:
         )
         with self._engine.begin() as connection:
             candidate_rules = self._notification_candidate_rules(
-                connection=connection, deployment_id=deployment_id, delta=delta
+                connection=connection, delta=delta
             )
             authored_ids = self._authored_citation_artifacts(
-                connection=connection, deployment_id=deployment_id, delta=delta
+                connection=connection, delta=delta
             )
             subscription_ids: set[UUID] = set()
             for row in candidate_rules:
                 if not self._rule_matches_delta(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    params=_parse_rule(row=row),
-                    delta=delta,
+                    connection=connection, params=_parse_rule(row=row), delta=delta
                 ):
                     continue
                 if row["artifact_id"] is not None:
@@ -1209,15 +1093,11 @@ class KnowledgeControlPlane:
                     subscription_ids.add(row["subscription_id"])
             for artifact_id in authored_ids:
                 self._upsert_authored_flag(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    artifact_id=artifact_id,
-                    payload=payload,
+                    connection=connection, artifact_id=artifact_id, payload=payload
                 )
             dispatch_ids = tuple(
                 self._upsert_dispatch(
                     connection=connection,
-                    deployment_id=deployment_id,
                     subscription_id=subscription_id,
                     payload=payload,
                 )
@@ -1250,7 +1130,7 @@ class KnowledgeControlPlane:
         )
 
     def materialize_due_dispatches(
-        self, *, deployment_id: UUID, component_version: str
+        self, *, component_version: str
     ) -> tuple[KnowledgeDispatchMaterialization, ...]:
         """Materialize due subscriber batches onto the generic unlaned D67 worker."""
         if not component_version:
@@ -1260,9 +1140,7 @@ class KnowledgeControlPlane:
         materialized: list[KnowledgeDispatchMaterialization] = []
         with self._engine.begin() as connection:
             rows = tuple(
-                connection.execute(
-                    _SELECT_DUE_DISPATCHES_FOR_UPDATE, {"deployment_id": deployment_id}
-                ).mappings()
+                connection.execute(_SELECT_DUE_DISPATCHES_FOR_UPDATE).mappings()
             )
             for row in rows:
                 dispatch_id = row["dispatch_id"]
@@ -1274,7 +1152,6 @@ class KnowledgeControlPlane:
                 outcome = enqueue_on(
                     connection=connection,
                     work=EnqueueWork(
-                        deployment_id=deployment_id,
                         target_kind=ProcessingTarget.KNOWLEDGE_DISPATCH,
                         target_id=dispatch_id,
                         stage=PipelineStage.DISPATCH_KNOWLEDGE,
@@ -1318,7 +1195,6 @@ class KnowledgeControlPlane:
                 connection.execute(_MARK_DISPATCH_RUNNING, {"dispatch_id": dispatch_id})
             record = KnowledgeDispatchRecord(
                 dispatch_id=dispatch_id,
-                deployment_id=row["deployment_id"],
                 subscription_id=row["subscription_id"],
                 workflow_endpoint=row["workflow_endpoint"],
                 payload=KnowledgeAuthoredReviewPayload.model_validate(row["payload"]),
@@ -1352,26 +1228,18 @@ class KnowledgeControlPlane:
             if updated == 0:
                 raise KnowledgeCompilationError("knowledge dispatch is not running")
 
-    def compiled_content_states(
-        self, *, deployment_id: UUID
-    ) -> tuple[KnowledgeCompiledContentState, ...]:
+    def compiled_content_states(self) -> tuple[KnowledgeCompiledContentState, ...]:
         """Return accepted hashes for compiled bodies eligible for drift detection."""
         with self._engine.connect() as connection:
-            rows = connection.execute(
-                _SELECT_COMPILED_CONTENT_STATES, {"deployment_id": deployment_id}
-            ).mappings()
+            rows = connection.execute(_SELECT_COMPILED_CONTENT_STATES).mappings()
             return tuple(
                 KnowledgeCompiledContentState.model_validate(dict(row)) for row in rows
             )
 
-    def pending_plan_decisions(
-        self, *, deployment_id: UUID
-    ) -> tuple[KnowledgePendingPlanDecision, ...]:
+    def pending_plan_decisions(self) -> tuple[KnowledgePendingPlanDecision, ...]:
         """Return applied structure decisions whose git reconciliation is unfinished."""
         with self._engine.connect() as connection:
-            rows = connection.execute(
-                _SELECT_PENDING_PLAN_DECISIONS, {"deployment_id": deployment_id}
-            ).mappings()
+            rows = connection.execute(_SELECT_PENDING_PLAN_DECISIONS).mappings()
             decisions: list[KnowledgePendingPlanDecision] = []
             for row in rows:
                 proposal = _PLAN_PROPOSAL_ADAPTER.validate_python(row["payload"])
@@ -1383,10 +1251,7 @@ class KnowledgeControlPlane:
                         artifact_id: git_path
                         for artifact_id, git_path in connection.execute(
                             _SELECT_PLAN_DECISION_ARTIFACT_PATHS,
-                            {
-                                "deployment_id": deployment_id,
-                                "artifact_ids": list(artifact_ids),
-                            },
+                            {"artifact_ids": list(artifact_ids)},
                         ).tuples()
                     }
                 )
@@ -1401,7 +1266,7 @@ class KnowledgeControlPlane:
             return tuple(decisions)
 
     def stamp_ready_plan_decisions(
-        self, *, deployment_id: UUID, git_commit: str, present_paths: Collection[str]
+        self, *, git_commit: str, present_paths: Collection[str]
     ) -> tuple[UUID, ...]:
         """Bind structurally and physically complete decisions to one git revision."""
         if not git_commit:
@@ -1410,16 +1275,12 @@ class KnowledgeControlPlane:
         stamped: list[UUID] = []
         with self._engine.begin() as connection:
             rows = tuple(
-                connection.execute(
-                    _SELECT_PENDING_PLAN_DECISIONS_FOR_UPDATE,
-                    {"deployment_id": deployment_id},
-                ).mappings()
+                connection.execute(_SELECT_PENDING_PLAN_DECISIONS_FOR_UPDATE).mappings()
             )
             for row in rows:
                 proposal = _PLAN_PROPOSAL_ADAPTER.validate_python(row["payload"])
                 if not self._plan_decision_ready(
                     connection=connection,
-                    deployment_id=deployment_id,
                     decision_id=row["decision_id"],
                     decided_at=row["decided_at"],
                     proposal=proposal,
@@ -1436,15 +1297,11 @@ class KnowledgeControlPlane:
                 stamped.append(row["decision_id"])
         return tuple(stamped)
 
-    def validate_citations(
-        self, *, deployment_id: UUID, citations: tuple[KnowledgeCitation, ...]
-    ) -> None:
-        """Reject unknown or cross-deployment writer citation targets before publish."""
+    def validate_citations(self, *, citations: tuple[KnowledgeCitation, ...]) -> None:
+        """Reject unknown writer citation targets before publish."""
         with self._engine.connect() as connection:
             self._validate_citations(
-                connection=connection,
-                deployment_id=deployment_id,
-                citations=_unique_citations(citations=citations),
+                connection=connection, citations=_unique_citations(citations=citations)
             )
 
     def record_failed_compilation(
@@ -1460,15 +1317,11 @@ class KnowledgeControlPlane:
                     "failed compilation target is not an active/stale compiled artifact"
                 )
 
-    def pending_cycles(
-        self, *, deployment_id: UUID
-    ) -> tuple[KnowledgePendingCycle, ...]:
+    def pending_cycles(self) -> tuple[KnowledgePendingCycle, ...]:
         """Rehydrate every unfailed, uncommitted cycle from durable finalize payloads."""
         grouped: dict[UUID, list[KnowledgeCompilationWrite]] = {}
         with self._engine.connect() as connection:
-            rows = connection.execute(
-                _SELECT_PENDING_COMPILATIONS, {"deployment_id": deployment_id}
-            ).mappings()
+            rows = connection.execute(_SELECT_PENDING_COMPILATIONS).mappings()
             for row in rows:
                 cycle_id = row["cycle_id"]
                 grouped.setdefault(cycle_id, []).append(
@@ -1477,7 +1330,6 @@ class KnowledgeControlPlane:
                             key: row[key]
                             for key in (
                                 "compilation_id",
-                                "deployment_id",
                                 "artifact_id",
                                 "inputs_hash",
                                 "candidate_count",
@@ -1497,28 +1349,17 @@ class KnowledgeControlPlane:
                     )
                 )
         return tuple(
-            KnowledgePendingCycle(
-                cycle_id=cycle_id,
-                deployment_id=deployment_id,
-                compilations=tuple(compilations),
-            )
+            KnowledgePendingCycle(cycle_id=cycle_id, compilations=tuple(compilations))
             for cycle_id, compilations in grouped.items()
         )
 
-    def fail_pending_cycle(
-        self, *, deployment_id: UUID, cycle_id: UUID, failure: str
-    ) -> None:
+    def fail_pending_cycle(self, *, cycle_id: UUID, failure: str) -> None:
         """Record an unpublished or unverifiable cycle without changing live pages."""
         if not failure:
             raise KnowledgeCompilationError("pending-cycle failure must be non-empty")
         with self._engine.begin() as connection:
             connection.execute(
-                _FAIL_PENDING_CYCLE,
-                {
-                    "deployment_id": deployment_id,
-                    "cycle_id": cycle_id,
-                    "failure": failure,
-                },
+                _FAIL_PENDING_CYCLE, {"cycle_id": cycle_id, "failure": failure}
             )
 
     def record_pending_compilation(
@@ -1540,11 +1381,8 @@ class KnowledgeControlPlane:
         """Record a complete publish batch atomically without changing live state."""
         if not compilations:
             raise KnowledgeCompilationError("pending cycle requires at least one page")
-        deployment_ids = {item.deployment_id for item in compilations}
         artifact_ids = {item.artifact_id for item in compilations}
         compilation_ids = {item.compilation_id for item in compilations}
-        if len(deployment_ids) != 1:
-            raise KnowledgeCompilationError("pending cycle crosses deployments")
         if len(artifact_ids) != len(compilations):
             raise KnowledgeCompilationError("pending cycle repeats an artifact")
         if len(compilation_ids) != len(compilations):
@@ -1552,11 +1390,7 @@ class KnowledgeControlPlane:
         with self._engine.begin() as connection:
             for compilation in compilations:
                 citations = _unique_citations(citations=compilation.citations)
-                self._validate_citations(
-                    connection=connection,
-                    deployment_id=compilation.deployment_id,
-                    citations=citations,
-                )
+                self._validate_citations(connection=connection, citations=citations)
                 prior = set(
                     connection.execute(
                         _SELECT_CITATIONS, {"artifact_id": compilation.artifact_id}
@@ -1611,8 +1445,6 @@ class KnowledgeControlPlane:
             raise KnowledgeCompilationError("commit cycle repeats a compilation ID")
         if len({item.artifact_id for item in compilations}) != len(compilations):
             raise KnowledgeCompilationError("commit cycle repeats an artifact")
-        if len({item.deployment_id for item in compilations}) != 1:
-            raise KnowledgeCompilationError("commit cycle crosses deployments")
         with self._engine.begin() as connection:
             to_finalize: list[
                 tuple[KnowledgeCompilationWrite, tuple[KnowledgeCitation, ...]]
@@ -1652,8 +1484,7 @@ class KnowledgeControlPlane:
                     for item in pending["suggestions"]
                 )
                 if (
-                    pending["deployment_id"] != compilation.deployment_id
-                    or pending["artifact_id"] != compilation.artifact_id
+                    pending["artifact_id"] != compilation.artifact_id
                     or pending["inputs_hash"] != compilation.inputs_hash
                     or pending["writer_version"] != compilation.writer_version
                     or pending["candidate_count"] != compilation.candidate_count
@@ -1674,11 +1505,7 @@ class KnowledgeControlPlane:
                     raise KnowledgeCompilationError(
                         "pending compilation does not match the finalize payload"
                     )
-                self._validate_citations(
-                    connection=connection,
-                    deployment_id=compilation.deployment_id,
-                    citations=citations,
-                )
+                self._validate_citations(connection=connection, citations=citations)
                 to_finalize.append((compilation, citations))
 
             if len(cycle_ids) != 1:
@@ -1687,11 +1514,7 @@ class KnowledgeControlPlane:
             if cycle_id is not None:
                 stored_compilation_ids = set(
                     connection.execute(
-                        _SELECT_CYCLE_COMPILATION_IDS,
-                        {
-                            "deployment_id": compilations[0].deployment_id,
-                            "cycle_id": cycle_id,
-                        },
+                        _SELECT_CYCLE_COMPILATION_IDS, {"cycle_id": cycle_id}
                     ).scalars()
                 )
                 requested_compilation_ids = {
@@ -1725,7 +1548,6 @@ class KnowledgeControlPlane:
                         _INSERT_CITATION,
                         {
                             "evidence_link_id": uuid4(),
-                            "deployment_id": compilation.deployment_id,
                             "artifact_id": compilation.artifact_id,
                             **citation.model_dump(mode="python"),
                         },
@@ -1753,7 +1575,6 @@ class KnowledgeControlPlane:
                 )
                 self._notify_page_watchers(
                     connection=connection,
-                    deployment_id=compilation.deployment_id,
                     watched_artifact_id=compilation.artifact_id,
                     citations_added=tuple(
                         knowledge_citation_reference(citation=citation)
@@ -1776,7 +1597,6 @@ class KnowledgeControlPlane:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         artifact_id: UUID,
         citations: tuple[KnowledgeCitation, ...],
     ) -> None:
@@ -1787,7 +1607,6 @@ class KnowledgeControlPlane:
                 _INSERT_CITATION,
                 {
                     "evidence_link_id": uuid4(),
-                    "deployment_id": deployment_id,
                     "artifact_id": artifact_id,
                     **citation.model_dump(mode="python"),
                 },
@@ -1797,7 +1616,6 @@ class KnowledgeControlPlane:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         artifact_id: UUID,
         git_revision: str,
         rules: tuple[KnowledgeRuleParams, ...],
@@ -1817,7 +1635,6 @@ class KnowledgeControlPlane:
             _INSERT_AUTHORED_RULE_DECISION,
             {
                 "decision_id": decision_id,
-                "deployment_id": deployment_id,
                 "payload": proposal.model_dump(mode="json"),
                 "application_commit": git_revision,
             },
@@ -1828,7 +1645,6 @@ class KnowledgeControlPlane:
                 _INSERT_PAGE_RULE,
                 {
                     "rule_id": rule_id,
-                    "deployment_id": deployment_id,
                     "artifact_id": artifact_id,
                     "plan_decision_id": decision_id,
                     "rule_kind": params.kind.value,
@@ -1836,14 +1652,11 @@ class KnowledgeControlPlane:
                 },
             )
             self._replace_rule_keys(
-                connection=connection,
-                deployment_id=deployment_id,
-                rule_id=rule_id,
-                params=params,
+                connection=connection, rule_id=rule_id, params=params
             )
 
     def _resolve_watched_paths(
-        self, *, connection: Connection, deployment_id: UUID, paths: tuple[str, ...]
+        self, *, connection: Connection, paths: tuple[str, ...]
     ) -> tuple[UUID, ...]:
         """Resolve exact live compiled page-watch paths or reject the declaration."""
         if not paths:
@@ -1851,8 +1664,7 @@ class KnowledgeControlPlane:
         resolved = {
             path: artifact_id
             for path, artifact_id in connection.execute(
-                _SELECT_WATCHED_PATHS,
-                {"deployment_id": deployment_id, "paths": list(paths)},
+                _SELECT_WATCHED_PATHS, {"paths": list(paths)}
             ).tuples()
         }
         missing = set(paths).difference(resolved)
@@ -1863,29 +1675,17 @@ class KnowledgeControlPlane:
         return tuple(resolved[path] for path in paths)
 
     def _notification_candidate_rules(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        delta: KnowledgeEvidenceDelta,
+        self, *, connection: Connection, delta: KnowledgeEvidenceDelta
     ) -> tuple[RowMapping, ...]:
         """Narrow notification rules through their inverted keys before exact matching."""
         rules: dict[UUID, RowMapping] = {}
-        for key in self._delta_keys(
-            connection=connection, deployment_id=deployment_id, delta=delta
-        ):
+        for key in self._delta_keys(connection=connection, delta=delta):
             for row in connection.execute(
                 _SELECT_NOTIFICATION_RULES_FOR_KEY,
-                {
-                    "deployment_id": deployment_id,
-                    "key_kind": key.kind.value,
-                    "key_value": key.value,
-                },
+                {"key_kind": key.kind.value, "key_value": key.value},
             ).mappings():
                 rules[row["rule_id"]] = row
-        for row in connection.execute(
-            _SELECT_NOTIFICATION_FALLBACK_RULES, {"deployment_id": deployment_id}
-        ).mappings():
+        for row in connection.execute(_SELECT_NOTIFICATION_FALLBACK_RULES).mappings():
             rules[row["rule_id"]] = row
         return tuple(rules[key] for key in sorted(rules, key=str))
 
@@ -1893,7 +1693,6 @@ class KnowledgeControlPlane:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         params: KnowledgeRuleParams,
         delta: KnowledgeEvidenceDelta,
     ) -> bool:
@@ -1905,9 +1704,7 @@ class KnowledgeControlPlane:
             or set(params.doc_ids).intersection(delta.doc_ids)
         ):
             return True
-        facts, claims = self._candidates_for_rule(
-            connection=connection, deployment_id=deployment_id, params=params
-        )
+        facts, claims = self._candidates_for_rule(connection=connection, params=params)
         changed_facts = {
             *(("relation", value) for value in delta.relation_ids),
             *(("observation", value) for value in delta.observation_ids),
@@ -1915,24 +1712,18 @@ class KnowledgeControlPlane:
         changed_facts.update(
             (fact.kind, fact.fact_id)
             for fact in self._facts_for_claim_ids(
-                connection=connection,
-                deployment_id=deployment_id,
-                claim_ids=delta.claim_ids,
+                connection=connection, claim_ids=delta.claim_ids
             )
         )
         changed_claims = {
             (claim.lineage_id, claim.chunk_content_hash)
             for claim in self._claims_for_ids(
-                connection=connection,
-                deployment_id=deployment_id,
-                claim_ids=delta.claim_ids,
+                connection=connection, claim_ids=delta.claim_ids
             )
         }
         if delta.doc_ids:
             doc_facts, doc_claims = self._document_candidates(
-                connection=connection,
-                deployment_id=deployment_id,
-                doc_ids=delta.doc_ids,
+                connection=connection, doc_ids=delta.doc_ids
             )
             changed_facts.update((fact.kind, fact.fact_id) for fact in doc_facts)
             changed_claims.update(
@@ -1946,11 +1737,7 @@ class KnowledgeControlPlane:
         )
 
     def _authored_citation_artifacts(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        delta: KnowledgeEvidenceDelta,
+        self, *, connection: Connection, delta: KnowledgeEvidenceDelta
     ) -> set[UUID]:
         """Find live authored pages whose declared citation coordinates changed."""
         artifact_ids: set[UUID] = set()
@@ -1958,10 +1745,7 @@ class KnowledgeControlPlane:
             artifact_ids.update(
                 connection.execute(
                     _SELECT_AUTHORED_CITATIONS_FOR_CLAIMS,
-                    {
-                        "deployment_id": deployment_id,
-                        "claim_ids": list(delta.claim_ids),
-                    },
+                    {"claim_ids": list(delta.claim_ids)},
                 ).scalars()
             )
         for column, values in (
@@ -1972,7 +1756,7 @@ class KnowledgeControlPlane:
                 artifact_ids.update(
                     connection.execute(
                         _authored_citation_lookup(column=column),
-                        {"deployment_id": deployment_id, "evidence_ids": list(values)},
+                        {"evidence_ids": list(values)},
                     ).scalars()
                 )
         return artifact_ids
@@ -1981,7 +1765,6 @@ class KnowledgeControlPlane:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         artifact_id: UUID,
         payload: KnowledgeAuthoredReviewPayload,
     ) -> UUID:
@@ -1989,8 +1772,7 @@ class KnowledgeControlPlane:
         connection.execute(_LOCK_ARTIFACT, {"artifact_id": artifact_id}).one()
         row = (
             connection.execute(
-                _SELECT_OPEN_AUTHORED_FLAG_FOR_UPDATE,
-                {"deployment_id": deployment_id, "artifact_id": artifact_id},
+                _SELECT_OPEN_AUTHORED_FLAG_FOR_UPDATE, {"artifact_id": artifact_id}
             )
             .mappings()
             .one_or_none()
@@ -2001,7 +1783,6 @@ class KnowledgeControlPlane:
                 _INSERT_AUTHORED_FLAG,
                 {
                     "refresh_id": refresh_id,
-                    "deployment_id": deployment_id,
                     "artifact_id": artifact_id,
                     "payload": payload.model_dump(mode="json"),
                 },
@@ -2059,7 +1840,6 @@ class KnowledgeControlPlane:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         subscription_id: UUID,
         payload: KnowledgeAuthoredReviewPayload,
     ) -> UUID:
@@ -2070,7 +1850,7 @@ class KnowledgeControlPlane:
         row = (
             connection.execute(
                 _SELECT_PENDING_DISPATCH_FOR_UPDATE,
-                {"deployment_id": deployment_id, "subscription_id": subscription_id},
+                {"subscription_id": subscription_id},
             )
             .mappings()
             .one_or_none()
@@ -2081,7 +1861,6 @@ class KnowledgeControlPlane:
                 _INSERT_DISPATCH,
                 {
                     "dispatch_id": dispatch_id,
-                    "deployment_id": deployment_id,
                     "subscription_id": subscription_id,
                     "payload": payload.model_dump(mode="json"),
                 },
@@ -2104,7 +1883,6 @@ class KnowledgeControlPlane:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         watched_artifact_id: UUID,
         citations_added: tuple[str, ...],
         citations_removed: tuple[str, ...],
@@ -2113,11 +1891,7 @@ class KnowledgeControlPlane:
         """Route one committed compilation's exact citation delta to page watchers."""
         rows = tuple(
             connection.execute(
-                _SELECT_PAGE_WATCHERS,
-                {
-                    "deployment_id": deployment_id,
-                    "watched_artifact_id": watched_artifact_id,
-                },
+                _SELECT_PAGE_WATCHERS, {"watched_artifact_id": watched_artifact_id}
             ).mappings()
         )
         if not rows:
@@ -2147,28 +1921,21 @@ class KnowledgeControlPlane:
         )
         for artifact_id in authored_ids:
             self._upsert_authored_flag(
-                connection=connection,
-                deployment_id=deployment_id,
-                artifact_id=artifact_id,
-                payload=payload,
+                connection=connection, artifact_id=artifact_id, payload=payload
             )
         for subscription_id in subscription_ids:
             self._upsert_dispatch(
-                connection=connection,
-                deployment_id=deployment_id,
-                subscription_id=subscription_id,
-                payload=payload,
+                connection=connection, subscription_id=subscription_id, payload=payload
             )
 
     def _validate_proposal_scope(
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         scope_id: UUID | None,
         proposal: KnowledgePlanProposal,
     ) -> None:
-        """Reject cross-deployment/scope structural mutations before banding."""
+        """Reject structural mutations outside the run scope before banding."""
         pages: tuple[KnowledgePlannedPage, ...] = ()
         if isinstance(proposal, KnowledgeCreatePageProposal):
             pages = (proposal.page,)
@@ -2193,20 +1960,18 @@ class KnowledgeControlPlane:
             return
         rows = tuple(
             connection.execute(
-                _SELECT_PLAN_ARTIFACT_SCOPES,
-                {"deployment_id": deployment_id, "artifact_ids": list(artifact_ids)},
+                _SELECT_PLAN_ARTIFACT_SCOPES, {"artifact_ids": list(artifact_ids)}
             ).mappings()
         )
         if len(rows) != len(artifact_ids) or any(
             row["scope_id"] != scope_id for row in rows
         ):
-            raise KnowledgeCompilationError("plan proposal crosses deployment or scope")
+            raise KnowledgeCompilationError("plan proposal crosses the run scope")
 
     def _plan_decision_ready(
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         decision_id: UUID,
         decided_at: datetime,
         proposal: KnowledgePlanProposal,
@@ -2217,16 +1982,12 @@ class KnowledgeControlPlane:
             row["artifact_id"]: row
             for row in connection.execute(
                 _SELECT_PLAN_EFFECT_TARGETS,
-                {
-                    "deployment_id": deployment_id,
-                    "artifact_ids": list(_proposal_artifact_ids(proposal=proposal)),
-                },
+                {"artifact_ids": list(_proposal_artifact_ids(proposal=proposal))},
             ).mappings()
         }
         created = tuple(
             connection.execute(
-                _SELECT_PLAN_CREATED_ARTIFACTS,
-                {"deployment_id": deployment_id, "decision_id": decision_id},
+                _SELECT_PLAN_CREATED_ARTIFACTS, {"decision_id": decision_id}
             ).mappings()
         )
 
@@ -2314,60 +2075,39 @@ class KnowledgeControlPlane:
         )
 
     def _plan_blast_radius(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        proposal: KnowledgePlanProposal,
+        self, *, connection: Connection, proposal: KnowledgePlanProposal
     ) -> int:
         """Estimate affected candidates/pages mechanically from current committed state."""
         if isinstance(proposal, KnowledgeCreatePageProposal):
             return 1
         if isinstance(proposal, KnowledgeSplitPageProposal):
             return self._artifact_impact(
-                connection=connection,
-                deployment_id=deployment_id,
-                artifact_id=proposal.source_artifact_id,
+                connection=connection, artifact_id=proposal.source_artifact_id
             ) + len(proposal.pages)
         if isinstance(proposal, KnowledgeMergePagesProposal):
             return 1 + sum(
-                self._artifact_impact(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    artifact_id=artifact_id,
-                )
+                self._artifact_impact(connection=connection, artifact_id=artifact_id)
                 for artifact_id in proposal.source_artifact_ids
             )
         if isinstance(proposal, KnowledgeMovePageProposal):
             descendants = int(
                 connection.execute(
-                    _SELECT_DESCENDANT_COUNT,
-                    {
-                        "deployment_id": deployment_id,
-                        "artifact_id": proposal.artifact_id,
-                    },
+                    _SELECT_DESCENDANT_COUNT, {"artifact_id": proposal.artifact_id}
                 ).scalar_one()
             )
             return (
                 self._artifact_impact(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    artifact_id=proposal.artifact_id,
+                    connection=connection, artifact_id=proposal.artifact_id
                 )
                 + descendants
             )
         artifact_id = _proposal_artifact_ids(proposal=proposal)[0]
-        return self._artifact_impact(
-            connection=connection, deployment_id=deployment_id, artifact_id=artifact_id
-        )
+        return self._artifact_impact(connection=connection, artifact_id=artifact_id)
 
-    def _artifact_impact(
-        self, *, connection: Connection, deployment_id: UUID, artifact_id: UUID
-    ) -> int:
+    def _artifact_impact(self, *, connection: Connection, artifact_id: UUID) -> int:
         """Return at least one unit for a live artifact and its latest candidate set."""
         value = connection.execute(
-            _SELECT_ARTIFACT_IMPACT,
-            {"deployment_id": deployment_id, "artifact_id": artifact_id},
+            _SELECT_ARTIFACT_IMPACT, {"artifact_id": artifact_id}
         ).scalar_one_or_none()
         if value is None:
             raise KnowledgeCompilationError("plan proposal targets an unknown artifact")
@@ -2378,23 +2118,17 @@ class KnowledgeControlPlane:
         *,
         connection: Connection,
         decision_id: UUID,
-        deployment_id: UUID,
         proposal: KnowledgePlanProposal,
     ) -> None:
         """Apply one accepted structural proposal without generating page content."""
         if isinstance(proposal, KnowledgeCreatePageProposal):
             self._create_planned_page(
-                connection=connection,
-                decision_id=decision_id,
-                deployment_id=deployment_id,
-                page=proposal.page,
+                connection=connection, decision_id=decision_id, page=proposal.page
             )
             return
         if isinstance(proposal, KnowledgeSplitPageProposal):
             source = self._compiled_plan_artifact(
-                connection=connection,
-                deployment_id=deployment_id,
-                artifact_id=proposal.source_artifact_id,
+                connection=connection, artifact_id=proposal.source_artifact_id
             )
             self._retire_rules(
                 connection=connection, artifact_id=proposal.source_artifact_id
@@ -2406,18 +2140,13 @@ class KnowledgeControlPlane:
                 if page.scope_id != source["scope_id"]:
                     raise KnowledgeCompilationError("split page crosses source scope")
                 self._create_planned_page(
-                    connection=connection,
-                    decision_id=decision_id,
-                    deployment_id=deployment_id,
-                    page=page,
+                    connection=connection, decision_id=decision_id, page=page
                 )
             return
         if isinstance(proposal, KnowledgeMergePagesProposal):
             sources = tuple(
                 self._compiled_plan_artifact(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    artifact_id=artifact_id,
+                    connection=connection, artifact_id=artifact_id
                 )
                 for artifact_id in proposal.source_artifact_ids
             )
@@ -2426,7 +2155,6 @@ class KnowledgeControlPlane:
             if proposal.page.parent_artifact_id is not None and any(
                 self._is_descendant(
                     connection=connection,
-                    deployment_id=deployment_id,
                     ancestor_id=source_id,
                     candidate_id=proposal.page.parent_artifact_id,
                 )
@@ -2436,10 +2164,7 @@ class KnowledgeControlPlane:
                     "merge target parent cannot descend from a merge source"
                 )
             target_artifact_id = self._create_planned_page(
-                connection=connection,
-                decision_id=decision_id,
-                deployment_id=deployment_id,
-                page=proposal.page,
+                connection=connection, decision_id=decision_id, page=proposal.page
             )
             for artifact_id in proposal.source_artifact_ids:
                 self._retire_rules(connection=connection, artifact_id=artifact_id)
@@ -2454,9 +2179,7 @@ class KnowledgeControlPlane:
             return
         if isinstance(proposal, KnowledgeMovePageProposal):
             artifact = self._compiled_plan_artifact(
-                connection=connection,
-                deployment_id=deployment_id,
-                artifact_id=proposal.artifact_id,
+                connection=connection, artifact_id=proposal.artifact_id
             )
             if artifact["git_path"] != proposal.old_git_path:
                 raise KnowledgeCompilationError("move proposal has a stale source path")
@@ -2470,7 +2193,6 @@ class KnowledgeControlPlane:
                 )
             if proposal.new_parent_artifact_id is not None and self._is_descendant(
                 connection=connection,
-                deployment_id=deployment_id,
                 ancestor_id=proposal.artifact_id,
                 candidate_id=proposal.new_parent_artifact_id,
             ):
@@ -2489,9 +2211,7 @@ class KnowledgeControlPlane:
             return
         if isinstance(proposal, KnowledgeRetirePageProposal):
             self._compiled_plan_artifact(
-                connection=connection,
-                deployment_id=deployment_id,
-                artifact_id=proposal.artifact_id,
+                connection=connection, artifact_id=proposal.artifact_id
             )
             child_count = int(
                 connection.execute(
@@ -2509,22 +2229,17 @@ class KnowledgeControlPlane:
             return
         if isinstance(proposal, KnowledgeAdjustRuleProposal):
             self._compiled_plan_artifact(
-                connection=connection,
-                deployment_id=deployment_id,
-                artifact_id=proposal.artifact_id,
+                connection=connection, artifact_id=proposal.artifact_id
             )
             self._replace_planned_rules(
                 connection=connection,
                 decision_id=decision_id,
-                deployment_id=deployment_id,
                 artifact_id=proposal.artifact_id,
                 rules=proposal.rules,
             )
             return
         artifact = self._plan_artifact(
-            connection=connection,
-            deployment_id=deployment_id,
-            artifact_id=proposal.artifact_id,
+            connection=connection, artifact_id=proposal.artifact_id
         )
         if artifact["page_kind"] != proposal.from_kind.value:
             raise KnowledgeCompilationError("convert-kind proposal has stale ownership")
@@ -2542,38 +2257,23 @@ class KnowledgeControlPlane:
         self._replace_planned_rules(
             connection=connection,
             decision_id=decision_id,
-            deployment_id=deployment_id,
             artifact_id=proposal.artifact_id,
             rules=proposal.rules,
         )
 
     def _is_descendant(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        ancestor_id: UUID,
-        candidate_id: UUID,
+        self, *, connection: Connection, ancestor_id: UUID, candidate_id: UUID
     ) -> bool:
         """Return whether one live artifact is below another in the page tree."""
         return bool(
             connection.execute(
                 _SELECT_DESCENDANT_MEMBERSHIP,
-                {
-                    "deployment_id": deployment_id,
-                    "ancestor_id": ancestor_id,
-                    "candidate_id": candidate_id,
-                },
+                {"ancestor_id": ancestor_id, "candidate_id": candidate_id},
             ).scalar_one()
         )
 
     def _create_planned_page(
-        self,
-        *,
-        connection: Connection,
-        decision_id: UUID,
-        deployment_id: UUID,
-        page: KnowledgePlannedPage,
+        self, *, connection: Connection, decision_id: UUID, page: KnowledgePlannedPage
     ) -> UUID:
         """Create one stale compiled artifact and its plan-authorized rule union."""
         artifact_id = uuid4()
@@ -2581,7 +2281,6 @@ class KnowledgeControlPlane:
             _INSERT_PLANNED_ARTIFACT,
             {
                 "artifact_id": artifact_id,
-                "deployment_id": deployment_id,
                 "layer": page.layer.value,
                 "scope_id": page.scope_id,
                 "parent_artifact_id": page.parent_artifact_id,
@@ -2594,7 +2293,6 @@ class KnowledgeControlPlane:
         self._replace_planned_rules(
             connection=connection,
             decision_id=decision_id,
-            deployment_id=deployment_id,
             artifact_id=artifact_id,
             rules=page.rules,
         )
@@ -2605,7 +2303,6 @@ class KnowledgeControlPlane:
         *,
         connection: Connection,
         decision_id: UUID,
-        deployment_id: UUID,
         artifact_id: UUID,
         rules: tuple[KnowledgeRuleParams, ...],
     ) -> None:
@@ -2617,7 +2314,6 @@ class KnowledgeControlPlane:
                 _INSERT_PAGE_RULE,
                 {
                     "rule_id": rule_id,
-                    "deployment_id": deployment_id,
                     "artifact_id": artifact_id,
                     "plan_decision_id": decision_id,
                     "rule_kind": params.kind.value,
@@ -2625,10 +2321,7 @@ class KnowledgeControlPlane:
                 },
             )
             self._replace_rule_keys(
-                connection=connection,
-                deployment_id=deployment_id,
-                rule_id=rule_id,
-                params=params,
+                connection=connection, rule_id=rule_id, params=params
             )
         connection.execute(_MARK_STALE, {"artifact_id": artifact_id})
 
@@ -2644,13 +2337,12 @@ class KnowledgeControlPlane:
         connection.execute(_DEPRECATE_ARTIFACT_RULES, {"artifact_id": artifact_id})
 
     def _plan_artifact(
-        self, *, connection: Connection, deployment_id: UUID, artifact_id: UUID
+        self, *, connection: Connection, artifact_id: UUID
     ) -> RowMapping:
         """Lock one live structural target and preserve its typed ownership fields."""
         row = (
             connection.execute(
-                _SELECT_PLAN_ARTIFACT_FOR_UPDATE,
-                {"deployment_id": deployment_id, "artifact_id": artifact_id},
+                _SELECT_PLAN_ARTIFACT_FOR_UPDATE, {"artifact_id": artifact_id}
             )
             .mappings()
             .one_or_none()
@@ -2660,12 +2352,10 @@ class KnowledgeControlPlane:
         return row
 
     def _compiled_plan_artifact(
-        self, *, connection: Connection, deployment_id: UUID, artifact_id: UUID
+        self, *, connection: Connection, artifact_id: UUID
     ) -> RowMapping:
         """Lock one live compiled structural target."""
-        row = self._plan_artifact(
-            connection=connection, deployment_id=deployment_id, artifact_id=artifact_id
-        )
+        row = self._plan_artifact(connection=connection, artifact_id=artifact_id)
         if row["page_kind"] != KnowledgePageKind.COMPILED.value:
             raise KnowledgeCompilationError(
                 "planner may mutate only compiled structure"
@@ -2720,7 +2410,7 @@ class KnowledgeControlPlane:
                 )
             )
             rule_facts, rule_claims = self._candidates_for_rule(
-                connection=connection, deployment_id=row["deployment_id"], params=params
+                connection=connection, params=params
             )
             for fact in rule_facts:
                 facts[(fact.kind, fact.fact_id)] = fact
@@ -2755,14 +2445,12 @@ class KnowledgeControlPlane:
         child_summary_hashes: tuple[str, ...] | None,
     ) -> KnowledgeFactSheetSnapshot:
         """Build the exact display-fact snapshot on an existing transaction."""
-        artifact = (
+        if (
             connection.execute(
                 _SELECT_FACT_SHEET_ARTIFACT, {"artifact_id": artifact_id}
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if artifact is None:
+            ).scalar_one_or_none()
+            is None
+        ):
             raise KnowledgeCompilationError(
                 "fact-sheet target is not an active/stale compiled artifact"
             )
@@ -2781,14 +2469,10 @@ class KnowledgeControlPlane:
         )
         facts = (
             *self._fact_sheet_relations(
-                connection=connection,
-                deployment_id=artifact["deployment_id"],
-                relation_ids=relation_ids,
+                connection=connection, relation_ids=relation_ids
             ),
             *self._fact_sheet_observations(
-                connection=connection,
-                deployment_id=artifact["deployment_id"],
-                observation_ids=observation_ids,
+                connection=connection, observation_ids=observation_ids
             ),
         )
         expected = {(fact.kind, fact.fact_id) for fact in input_snapshot.facts}
@@ -2799,7 +2483,6 @@ class KnowledgeControlPlane:
             )
         return KnowledgeFactSheetSnapshot(
             artifact_id=artifact_id,
-            deployment_id=artifact["deployment_id"],
             evidence_as_of=evidence_as_of,
             input_snapshot=input_snapshot,
             facts=facts,
@@ -2815,18 +2498,12 @@ class KnowledgeControlPlane:
         rows = tuple(
             connection.execute(
                 _SELECT_WRITER_CLAIMS,
-                {
-                    "deployment_id": fact_sheet.deployment_id,
-                    "candidates": [item.model_dump(mode="json") for item in candidates],
-                },
+                {"candidates": [item.model_dump(mode="json") for item in candidates]},
             ).mappings()
         )
         claim_ids = tuple(row["claim_id"] for row in rows)
         references = self._writer_fact_references(
-            connection=connection,
-            deployment_id=fact_sheet.deployment_id,
-            facts=fact_sheet.facts,
-            claim_ids=claim_ids,
+            connection=connection, facts=fact_sheet.facts, claim_ids=claim_ids
         )
         grouped: dict[tuple[UUID, str], list[KnowledgeWriterClaim]] = {}
         for row in rows:
@@ -2857,7 +2534,6 @@ class KnowledgeControlPlane:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         facts: tuple[KnowledgeFactSheetFact, ...],
         claim_ids: tuple[UUID, ...],
     ) -> dict[UUID, tuple[KnowledgeWriterFactReference, ...]]:
@@ -2873,22 +2549,14 @@ class KnowledgeControlPlane:
             rows.extend(
                 connection.execute(
                     _SELECT_WRITER_RELATION_REFERENCES,
-                    {
-                        "deployment_id": deployment_id,
-                        "fact_ids": list(relation_ids),
-                        "claim_ids": list(claim_ids),
-                    },
+                    {"fact_ids": list(relation_ids), "claim_ids": list(claim_ids)},
                 ).mappings()
             )
         if observation_ids:
             rows.extend(
                 connection.execute(
                     _SELECT_WRITER_OBSERVATION_REFERENCES,
-                    {
-                        "deployment_id": deployment_id,
-                        "fact_ids": list(observation_ids),
-                        "claim_ids": list(claim_ids),
-                    },
+                    {"fact_ids": list(observation_ids), "claim_ids": list(claim_ids)},
                 ).mappings()
             )
         grouped: dict[UUID, list[KnowledgeWriterFactReference]] = {}
@@ -2908,55 +2576,37 @@ class KnowledgeControlPlane:
         }
 
     def _fact_sheet_relations(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        relation_ids: tuple[UUID, ...],
+        self, *, connection: Connection, relation_ids: tuple[UUID, ...]
     ) -> tuple[KnowledgeFactSheetFact, ...]:
         """Hydrate exact relation candidates with stable display labels."""
         if not relation_ids:
             return ()
         rows = connection.execute(
-            _SELECT_FACT_SHEET_RELATIONS,
-            {"deployment_id": deployment_id, "relation_ids": list(relation_ids)},
+            _SELECT_FACT_SHEET_RELATIONS, {"relation_ids": list(relation_ids)}
         ).mappings()
         return tuple(KnowledgeFactSheetFact.model_validate(dict(row)) for row in rows)
 
     def _fact_sheet_observations(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        observation_ids: tuple[UUID, ...],
+        self, *, connection: Connection, observation_ids: tuple[UUID, ...]
     ) -> tuple[KnowledgeFactSheetFact, ...]:
         """Hydrate exact observation candidates with stable display labels."""
         if not observation_ids:
             return ()
         rows = connection.execute(
-            _SELECT_FACT_SHEET_OBSERVATIONS,
-            {"deployment_id": deployment_id, "observation_ids": list(observation_ids)},
+            _SELECT_FACT_SHEET_OBSERVATIONS, {"observation_ids": list(observation_ids)}
         ).mappings()
         return tuple(KnowledgeFactSheetFact.model_validate(dict(row)) for row in rows)
 
     def _replace_rule_keys(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        rule_id: UUID,
-        params: KnowledgeRuleParams,
+        self, *, connection: Connection, rule_id: UUID, params: KnowledgeRuleParams
     ) -> tuple[KnowledgeRuleKey, ...]:
         """Compute and transactionally replace one rule's materialized keys."""
-        keys = self._rule_keys(
-            connection=connection, deployment_id=deployment_id, params=params
-        )
+        keys = self._rule_keys(connection=connection, params=params)
         connection.execute(_DELETE_RULE_KEYS, {"rule_id": rule_id})
         for key in keys:
             connection.execute(
                 _INSERT_RULE_KEY,
                 {
-                    "deployment_id": deployment_id,
                     "rule_id": rule_id,
                     "key_kind": key.kind.value,
                     "key_value": key.value,
@@ -2965,11 +2615,7 @@ class KnowledgeControlPlane:
         return keys
 
     def _rule_keys(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        params: KnowledgeRuleParams,
+        self, *, connection: Connection, params: KnowledgeRuleParams
     ) -> tuple[KnowledgeRuleKey, ...]:
         """Expand one rule into every coarse key the schema can represent."""
         keys: set[tuple[KnowledgeRuleKeyKind, str]] = set()
@@ -2981,11 +2627,7 @@ class KnowledgeControlPlane:
             )
         elif isinstance(params, EntitySubtreeRuleParams):
             members = connection.execute(
-                _SELECT_SUBTREE_MEMBERS,
-                {
-                    "deployment_id": deployment_id,
-                    "root_entity_id": params.root_entity_id,
-                },
+                _SELECT_SUBTREE_MEMBERS, {"root_entity_id": params.root_entity_id}
             ).scalars()
             keys.update(
                 (KnowledgeRuleKeyKind.ENTITY, str(member)) for member in members
@@ -3004,9 +2646,7 @@ class KnowledgeControlPlane:
         elif isinstance(params, ScopeInterestsRuleParams):
             keys.update(
                 self._scope_interest_keys(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    scope_id=params.scope_id,
+                    connection=connection, scope_id=params.scope_id
                 )
             )
         elif isinstance(params, ManualRuleParams):
@@ -3020,7 +2660,7 @@ class KnowledgeControlPlane:
         )
 
     def _scope_interest_keys(
-        self, *, connection: Connection, deployment_id: UUID, scope_id: UUID
+        self, *, connection: Connection, scope_id: UUID
     ) -> set[tuple[KnowledgeRuleKeyKind, str]]:
         """Materialize the subset of registry interests representable as keys."""
         keys: set[tuple[KnowledgeRuleKeyKind, str]] = set()
@@ -3039,8 +2679,7 @@ class KnowledgeControlPlane:
                 )
             elif interest_type == "metadata":
                 sources = connection.execute(
-                    _SELECT_DOC_SOURCES_FOR_METADATA,
-                    {"deployment_id": deployment_id, "value": value},
+                    _SELECT_DOC_SOURCES_FOR_METADATA, {"value": value}
                 ).scalars()
                 keys.update(
                     (KnowledgeRuleKeyKind.DOC_SOURCE, str(source)) for source in sources
@@ -3050,11 +2689,7 @@ class KnowledgeControlPlane:
         return keys
 
     def _candidates_for_rule(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        params: KnowledgeRuleParams,
+        self, *, connection: Connection, params: KnowledgeRuleParams
     ) -> tuple[
         tuple[KnowledgeFactFingerprint, ...], tuple[KnowledgeClaimFingerprint, ...]
     ]:
@@ -3062,7 +2697,6 @@ class KnowledgeControlPlane:
         if isinstance(params, EntityRuleParams):
             return self._entity_candidates(
                 connection=connection,
-                deployment_id=deployment_id,
                 entity_ids=(params.entity_id,),
                 layers=params.layers,
                 predicates=params.predicates,
@@ -3070,16 +2704,11 @@ class KnowledgeControlPlane:
         if isinstance(params, EntitySubtreeRuleParams):
             entity_ids = tuple(
                 connection.execute(
-                    _SELECT_SUBTREE_MEMBERS,
-                    {
-                        "deployment_id": deployment_id,
-                        "root_entity_id": params.root_entity_id,
-                    },
+                    _SELECT_SUBTREE_MEMBERS, {"root_entity_id": params.root_entity_id}
                 ).scalars()
             )
             return self._entity_candidates(
                 connection=connection,
-                deployment_id=deployment_id,
                 entity_ids=entity_ids,
                 layers=params.layers,
                 predicates=params.predicates,
@@ -3088,7 +2717,6 @@ class KnowledgeControlPlane:
             rows = connection.execute(
                 _SELECT_PREDICATE_RELATIONS,
                 {
-                    "deployment_id": deployment_id,
                     "predicate": params.predicate,
                     "subject_entity_id": params.subject_entity_id,
                     "object_entity_id": params.object_entity_id,
@@ -3100,7 +2728,6 @@ class KnowledgeControlPlane:
                 connection.execute(
                     _SELECT_DOC_SET,
                     {
-                        "deployment_id": deployment_id,
                         "source_kind": params.source_kind,
                         "mime": params.mime,
                         "origin": params.origin,
@@ -3109,33 +2736,24 @@ class KnowledgeControlPlane:
                     },
                 ).scalars()
             )
-            return self._document_candidates(
-                connection=connection, deployment_id=deployment_id, doc_ids=doc_ids
-            )
+            return self._document_candidates(connection=connection, doc_ids=doc_ids)
         if isinstance(params, ScopeInterestsRuleParams):
             return self._scope_candidates(
-                connection=connection,
-                deployment_id=deployment_id,
-                scope_id=params.scope_id,
+                connection=connection, scope_id=params.scope_id
             )
-        return self._manual_candidates(
-            connection=connection, deployment_id=deployment_id, params=params
-        )
+        return self._manual_candidates(connection=connection, params=params)
 
     def _scope_candidate_keys(
-        self, *, connection: Connection, deployment_id: UUID, scope_id: UUID | None
+        self, *, connection: Connection, scope_id: UUID | None
     ) -> set[str]:
         """Evaluate the compiled rule union that already houses scope evidence."""
         covered: set[str] = set()
         rows = connection.execute(
-            _SELECT_SCOPE_COMPILED_RULES,
-            {"deployment_id": deployment_id, "scope_id": scope_id},
+            _SELECT_SCOPE_COMPILED_RULES, {"scope_id": scope_id}
         ).mappings()
         for row in rows:
             facts, claims = self._candidates_for_rule(
-                connection=connection,
-                deployment_id=deployment_id,
-                params=_parse_rule(row=row),
+                connection=connection, params=_parse_rule(row=row)
             )
             covered.update(f"fact:{fact.kind}:{fact.fact_id}" for fact in facts)
             covered.update(
@@ -3148,7 +2766,6 @@ class KnowledgeControlPlane:
         self,
         *,
         connection: Connection,
-        deployment_id: UUID,
         entity_ids: tuple[UUID, ...],
         layers: tuple[KnowledgeCandidateLayer, ...],
         predicates: tuple[str, ...] = (),
@@ -3160,7 +2777,7 @@ class KnowledgeControlPlane:
             return (), ()
         facts: list[KnowledgeFactFingerprint] = []
         claims: tuple[KnowledgeClaimFingerprint, ...] = ()
-        values = {"deployment_id": deployment_id, "entity_ids": list(entity_ids)}
+        values = {"entity_ids": list(entity_ids)}
         if KnowledgeCandidateLayer.RELATIONS in layers:
             relation_statement = (
                 _SELECT_FILTERED_ENTITY_RELATIONS
@@ -3178,32 +2795,27 @@ class KnowledgeControlPlane:
             facts.extend(
                 _fact_fingerprints(
                     rows=connection.execute(
-                        _SELECT_ENTITY_OBSERVATIONS,
-                        {
-                            "deployment_id": deployment_id,
-                            "entity_ids": list(entity_ids),
-                        },
+                        _SELECT_ENTITY_OBSERVATIONS, {"entity_ids": list(entity_ids)}
                     ).mappings()
                 )
             )
         if KnowledgeCandidateLayer.CLAIMS in layers:
             claims = _claim_fingerprints(
                 rows=connection.execute(
-                    _SELECT_ENTITY_CLAIMS,
-                    {"deployment_id": deployment_id, "entity_ids": list(entity_ids)},
+                    _SELECT_ENTITY_CLAIMS, {"entity_ids": list(entity_ids)}
                 ).mappings()
             )
         return tuple(facts), claims
 
     def _document_candidates(
-        self, *, connection: Connection, deployment_id: UUID, doc_ids: tuple[UUID, ...]
+        self, *, connection: Connection, doc_ids: tuple[UUID, ...]
     ) -> tuple[
         tuple[KnowledgeFactFingerprint, ...], tuple[KnowledgeClaimFingerprint, ...]
     ]:
         """Read facts supported by and claims belonging to a document set."""
         if not doc_ids:
             return (), ()
-        values = {"deployment_id": deployment_id, "doc_ids": list(doc_ids)}
+        values = {"doc_ids": list(doc_ids)}
         facts = _fact_fingerprints(
             rows=connection.execute(_SELECT_DOCUMENT_FACTS, values).mappings()
         )
@@ -3213,7 +2825,7 @@ class KnowledgeControlPlane:
         return facts, claims
 
     def _scope_candidates(
-        self, *, connection: Connection, deployment_id: UUID, scope_id: UUID
+        self, *, connection: Connection, scope_id: UUID
     ) -> tuple[
         tuple[KnowledgeFactFingerprint, ...], tuple[KnowledgeClaimFingerprint, ...]
     ]:
@@ -3238,7 +2850,6 @@ class KnowledgeControlPlane:
                     rows=connection.execute(
                         _SELECT_PREDICATE_RELATIONS,
                         {
-                            "deployment_id": deployment_id,
                             "predicate": value,
                             "subject_entity_id": None,
                             "object_entity_id": None,
@@ -3247,36 +2858,29 @@ class KnowledgeControlPlane:
                 )
                 selected_claims = _claim_fingerprints(
                     rows=connection.execute(
-                        _SELECT_PREDICATE_CLAIMS,
-                        {"deployment_id": deployment_id, "predicate": value},
+                        _SELECT_PREDICATE_CLAIMS, {"predicate": value}
                     ).mappings()
                 )
             elif interest_type == "metadata":
                 doc_ids = tuple(
                     connection.execute(
-                        _SELECT_DOCS_FOR_METADATA,
-                        {"deployment_id": deployment_id, "value": value},
+                        _SELECT_DOCS_FOR_METADATA, {"value": value}
                     ).scalars()
                 )
                 selected_facts, selected_claims = self._document_candidates(
-                    connection=connection, deployment_id=deployment_id, doc_ids=doc_ids
+                    connection=connection, doc_ids=doc_ids
                 )
             else:
                 claim_ids = tuple(
                     connection.execute(
-                        _SELECT_KEYWORD_CLAIMS,
-                        {"deployment_id": deployment_id, "keyword": value},
+                        _SELECT_KEYWORD_CLAIMS, {"keyword": value}
                     ).scalars()
                 )
                 selected_facts = self._facts_for_claim_ids(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    claim_ids=claim_ids,
+                    connection=connection, claim_ids=claim_ids
                 )
                 selected_claims = self._claims_for_ids(
-                    connection=connection,
-                    deployment_id=deployment_id,
-                    claim_ids=claim_ids,
+                    connection=connection, claim_ids=claim_ids
                 )
             for fact in selected_facts:
                 facts[(fact.kind, fact.fact_id)] = fact
@@ -3285,7 +2889,7 @@ class KnowledgeControlPlane:
         return tuple(facts.values()), tuple(claims.values())
 
     def _manual_candidates(
-        self, *, connection: Connection, deployment_id: UUID, params: ManualRuleParams
+        self, *, connection: Connection, params: ManualRuleParams
     ) -> tuple[
         tuple[KnowledgeFactFingerprint, ...], tuple[KnowledgeClaimFingerprint, ...]
     ]:
@@ -3294,7 +2898,6 @@ class KnowledgeControlPlane:
         claims: dict[tuple[UUID, str], KnowledgeClaimFingerprint] = {}
         entity_facts, entity_claims = self._entity_candidates(
             connection=connection,
-            deployment_id=deployment_id,
             entity_ids=params.entity_ids,
             layers=tuple(KnowledgeCandidateLayer),
         )
@@ -3303,10 +2906,7 @@ class KnowledgeControlPlane:
             direct_facts = _fact_fingerprints(
                 rows=connection.execute(
                     _SELECT_RELATIONS_BY_IDS,
-                    {
-                        "deployment_id": deployment_id,
-                        "relation_ids": list(params.relation_ids),
-                    },
+                    {"relation_ids": list(params.relation_ids)},
                 ).mappings()
             )
         if params.observation_ids:
@@ -3315,25 +2915,18 @@ class KnowledgeControlPlane:
                 *_fact_fingerprints(
                     rows=connection.execute(
                         _SELECT_OBSERVATIONS_BY_IDS,
-                        {
-                            "deployment_id": deployment_id,
-                            "observation_ids": list(params.observation_ids),
-                        },
+                        {"observation_ids": list(params.observation_ids)},
                     ).mappings()
                 ),
             )
         claim_facts = self._facts_for_claim_ids(
-            connection=connection,
-            deployment_id=deployment_id,
-            claim_ids=params.claim_ids,
+            connection=connection, claim_ids=params.claim_ids
         )
         doc_facts, doc_claims = self._document_candidates(
-            connection=connection, deployment_id=deployment_id, doc_ids=params.doc_ids
+            connection=connection, doc_ids=params.doc_ids
         )
         direct_claims = self._claims_for_ids(
-            connection=connection,
-            deployment_id=deployment_id,
-            claim_ids=params.claim_ids,
+            connection=connection, claim_ids=params.claim_ids
         )
         for fact in (*entity_facts, *direct_facts, *claim_facts, *doc_facts):
             facts[(fact.kind, fact.fact_id)] = fact
@@ -3342,55 +2935,37 @@ class KnowledgeControlPlane:
         return tuple(facts.values()), tuple(claims.values())
 
     def _facts_for_claim_ids(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        claim_ids: tuple[UUID, ...],
+        self, *, connection: Connection, claim_ids: tuple[UUID, ...]
     ) -> tuple[KnowledgeFactFingerprint, ...]:
         """Resolve explicit claim IDs to the facts they support or contradict."""
         if not claim_ids:
             return ()
         return _fact_fingerprints(
             rows=connection.execute(
-                _SELECT_FACTS_FOR_CLAIMS,
-                {"deployment_id": deployment_id, "claim_ids": list(claim_ids)},
+                _SELECT_FACTS_FOR_CLAIMS, {"claim_ids": list(claim_ids)}
             ).mappings()
         )
 
     def _claims_for_ids(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        claim_ids: tuple[UUID, ...],
+        self, *, connection: Connection, claim_ids: tuple[UUID, ...]
     ) -> tuple[KnowledgeClaimFingerprint, ...]:
         """Resolve raw claim IDs immediately into stable lineage/chunk coordinates."""
         if not claim_ids:
             return ()
         return _claim_fingerprints(
             rows=connection.execute(
-                _SELECT_CLAIMS_BY_IDS,
-                {"deployment_id": deployment_id, "claim_ids": list(claim_ids)},
+                _SELECT_CLAIMS_BY_IDS, {"claim_ids": list(claim_ids)}
             ).mappings()
         )
 
     def _delta_keys(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        delta: KnowledgeEvidenceDelta,
+        self, *, connection: Connection, delta: KnowledgeEvidenceDelta
     ) -> tuple[KnowledgeRuleKey, ...]:
         """Derive the four coarse labels carried by changed evidence."""
         keys: set[tuple[KnowledgeRuleKeyKind, str]] = set()
         if delta.relation_ids:
             rows = connection.execute(
-                _SELECT_RELATION_DELTA_KEYS,
-                {
-                    "deployment_id": deployment_id,
-                    "relation_ids": list(delta.relation_ids),
-                },
+                _SELECT_RELATION_DELTA_KEYS, {"relation_ids": list(delta.relation_ids)}
             ).mappings()
             for row in rows:
                 keys.add((KnowledgeRuleKeyKind.ENTITY, str(row["subject_entity_id"])))
@@ -3398,10 +2973,7 @@ class KnowledgeControlPlane:
                 keys.add((KnowledgeRuleKeyKind.PREDICATE, str(row["predicate"])))
             sources = connection.execute(
                 _SELECT_RELATION_DELTA_DOC_SOURCES,
-                {
-                    "deployment_id": deployment_id,
-                    "relation_ids": list(delta.relation_ids),
-                },
+                {"relation_ids": list(delta.relation_ids)},
             ).scalars()
             keys.update(
                 (KnowledgeRuleKeyKind.DOC_SOURCE, str(source)) for source in sources
@@ -3409,28 +2981,21 @@ class KnowledgeControlPlane:
         if delta.observation_ids:
             entities = connection.execute(
                 _SELECT_OBSERVATION_DELTA_KEYS,
-                {
-                    "deployment_id": deployment_id,
-                    "observation_ids": list(delta.observation_ids),
-                },
+                {"observation_ids": list(delta.observation_ids)},
             ).scalars()
             keys.update(
                 (KnowledgeRuleKeyKind.ENTITY, str(entity_id)) for entity_id in entities
             )
             sources = connection.execute(
                 _SELECT_OBSERVATION_DELTA_DOC_SOURCES,
-                {
-                    "deployment_id": deployment_id,
-                    "observation_ids": list(delta.observation_ids),
-                },
+                {"observation_ids": list(delta.observation_ids)},
             ).scalars()
             keys.update(
                 (KnowledgeRuleKeyKind.DOC_SOURCE, str(source)) for source in sources
             )
         if delta.claim_ids:
             rows = connection.execute(
-                _SELECT_CLAIM_DELTA_KEYS,
-                {"deployment_id": deployment_id, "claim_ids": list(delta.claim_ids)},
+                _SELECT_CLAIM_DELTA_KEYS, {"claim_ids": list(delta.claim_ids)}
             ).mappings()
             for row in rows:
                 if row["entity_id"] is not None:
@@ -3438,8 +3003,7 @@ class KnowledgeControlPlane:
                 keys.add((KnowledgeRuleKeyKind.DOC_SOURCE, str(row["source_kind"])))
         if delta.doc_ids:
             sources = connection.execute(
-                _SELECT_DOCUMENT_DELTA_KEYS,
-                {"deployment_id": deployment_id, "doc_ids": list(delta.doc_ids)},
+                _SELECT_DOCUMENT_DELTA_KEYS, {"doc_ids": list(delta.doc_ids)}
             ).scalars()
             keys.update(
                 (KnowledgeRuleKeyKind.DOC_SOURCE, str(source)) for source in sources
@@ -3450,11 +3014,7 @@ class KnowledgeControlPlane:
         )
 
     def _citation_artifacts(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        delta: KnowledgeEvidenceDelta,
+        self, *, connection: Connection, delta: KnowledgeEvidenceDelta
     ) -> set[UUID]:
         """Find compiled pages citing schema-supported changed evidence."""
         artifacts: set[UUID] = set()
@@ -3462,10 +3022,7 @@ class KnowledgeControlPlane:
             artifacts.update(
                 connection.execute(
                     _SELECT_CITATION_ARTIFACTS_FOR_CLAIMS,
-                    {
-                        "deployment_id": deployment_id,
-                        "claim_ids": list(delta.claim_ids),
-                    },
+                    {"claim_ids": list(delta.claim_ids)},
                 ).scalars()
             )
         for column, values in (
@@ -3476,25 +3033,16 @@ class KnowledgeControlPlane:
                 continue
             statement = _citation_lookup(column=column)
             artifacts.update(
-                connection.execute(
-                    statement,
-                    {"deployment_id": deployment_id, "evidence_ids": list(values)},
-                ).scalars()
+                connection.execute(statement, {"evidence_ids": list(values)}).scalars()
             )
         return artifacts
 
     def _manual_artifacts(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        delta: KnowledgeEvidenceDelta,
+        self, *, connection: Connection, delta: KnowledgeEvidenceDelta
     ) -> set[UUID]:
         """Match explicit manual IDs that have no representable inverted key."""
         artifacts: set[UUID] = set()
-        rows = connection.execute(
-            _SELECT_MANUAL_RULES, {"deployment_id": deployment_id}
-        ).mappings()
+        rows = connection.execute(_SELECT_MANUAL_RULES).mappings()
         changed = {
             "relation": set(delta.relation_ids),
             "observation": set(delta.observation_ids),
@@ -3515,22 +3063,14 @@ class KnowledgeControlPlane:
         return artifacts
 
     def _without_forgotten(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        citations: tuple[KnowledgeCitation, ...],
+        self, *, connection: Connection, citations: tuple[KnowledgeCitation, ...]
     ) -> tuple[KnowledgeCitation, ...]:
         """Drop citations of forgotten targets from an authored declaration.
 
         The page waits for its owner's redaction (D159 §3.4) and keeps its
         redaction flag; it must not stop the rest of the K cycle meanwhile.
         """
-        forgotten = set(
-            connection.execute(
-                _SELECT_FORGOTTEN_TARGETS, {"deployment_id": deployment_id}
-            ).scalars()
-        )
+        forgotten = set(connection.execute(_SELECT_FORGOTTEN_TARGETS).scalars())
         if not forgotten:
             return citations
         kept: list[KnowledgeCitation] = []
@@ -3541,9 +3081,7 @@ class KnowledgeControlPlane:
             if str(target) in forgotten:
                 try:
                     self._validate_citations(
-                        connection=connection,
-                        deployment_id=deployment_id,
-                        citations=(citation,),
+                        connection=connection, citations=(citation,)
                     )
                 except KnowledgeCompilationError:
                     continue
@@ -3551,39 +3089,29 @@ class KnowledgeControlPlane:
         return tuple(kept)
 
     def _validate_citations(
-        self,
-        *,
-        connection: Connection,
-        deployment_id: UUID,
-        citations: tuple[KnowledgeCitation, ...],
+        self, *, connection: Connection, citations: tuple[KnowledgeCitation, ...]
     ) -> None:
-        """Reject citation IDs absent from this deployment's spine."""
+        """Reject citation IDs absent from the spine."""
         for citation in citations:
             if citation.claim_lineage_id is not None:
                 exists = connection.execute(
                     _CLAIM_COORDINATE_EXISTS,
                     {
-                        "deployment_id": deployment_id,
                         "lineage_id": citation.claim_lineage_id,
                         "chunk_content_hash": citation.claim_chunk_content_hash,
                     },
                 ).scalar_one()
             elif citation.relation_id is not None:
                 exists = connection.execute(
-                    _RELATION_EXISTS,
-                    {
-                        "deployment_id": deployment_id,
-                        "evidence_id": citation.relation_id,
-                    },
+                    _RELATION_EXISTS, {"evidence_id": citation.relation_id}
                 ).scalar_one()
             else:
                 exists = connection.execute(
-                    _DOCUMENT_EXISTS,
-                    {"deployment_id": deployment_id, "evidence_id": citation.doc_id},
+                    _DOCUMENT_EXISTS, {"evidence_id": citation.doc_id}
                 ).scalar_one()
             if not exists:
                 raise KnowledgeCompilationError(
-                    f"citation target does not exist in deployment: {citation}"
+                    f"citation target does not exist: {citation}"
                 )
 
 
@@ -3663,10 +3191,8 @@ def _citation_lookup(*, column: str) -> TextClause:
         SELECT DISTINCT a.artifact_id
         FROM knowledge_artifact_evidence e
         JOIN knowledge_artifacts a
-          ON a.deployment_id = e.deployment_id
-         AND a.artifact_id = e.artifact_id
-        WHERE e.deployment_id = :deployment_id
-          AND e.{column} IN :evidence_ids
+          ON a.artifact_id = e.artifact_id
+        WHERE e.{column} IN :evidence_ids
           AND a.page_kind = 'compiled'
           AND a.status NOT IN ('quarantined', 'tombstoned')
         """  # noqa: S608 -- column is checked against the fixed schema allow-list above
@@ -3682,10 +3208,8 @@ def _authored_citation_lookup(*, column: str) -> TextClause:
         SELECT DISTINCT a.artifact_id
         FROM knowledge_artifact_evidence e
         JOIN knowledge_artifacts a
-          ON a.deployment_id = e.deployment_id
-         AND a.artifact_id = e.artifact_id
-        WHERE e.deployment_id = :deployment_id
-          AND e.{column} IN :evidence_ids
+          ON a.artifact_id = e.artifact_id
+        WHERE e.{column} IN :evidence_ids
           AND a.page_kind = 'authored'
           AND a.status <> 'tombstoned'
         ORDER BY a.artifact_id
@@ -3696,10 +3220,10 @@ def _authored_citation_lookup(*, column: str) -> TextClause:
 _INSERT_PLAN_DECISION = text(
     """
     INSERT INTO knowledge_plan_decisions (
-        decision_id, deployment_id, scope_id, action, payload,
+        decision_id, scope_id, action, payload,
         trigger, planner_version, status
     ) VALUES (
-        :decision_id, :deployment_id, :scope_id, :action, :payload,
+        :decision_id, :scope_id, :action, :payload,
         :trigger, :planner_version, :status
     )
     """
@@ -3708,11 +3232,11 @@ _INSERT_PLAN_DECISION = text(
 _INSERT_PLAN_RUN = text(
     """
     INSERT INTO knowledge_plan_runs (
-        run_id, deployment_id, scope_id, run_kind, trigger,
+        run_id, scope_id, run_kind, trigger,
         component_version, input_hash, session_transcript_uri,
         status, failure, tokens, cost_usd
     ) VALUES (
-        :run_id, :deployment_id, :scope_id, :run_kind, :trigger,
+        :run_id, :scope_id, :run_kind, :trigger,
         :component_version, :input_hash, :session_transcript_uri,
         :status, :failure, :tokens, :cost_usd
     )
@@ -3722,11 +3246,11 @@ _INSERT_PLAN_RUN = text(
 _INSERT_ROUTED_PLAN_DECISION = text(
     """
     INSERT INTO knowledge_plan_decisions (
-        decision_id, deployment_id, scope_id, action, payload,
+        decision_id, scope_id, action, payload,
         trigger, planner_version, status, plan_run_id,
         confidence, blast_radius, expected_impact
     ) VALUES (
-        :decision_id, :deployment_id, :scope_id, :action, :payload,
+        :decision_id, :scope_id, :action, :payload,
         :trigger, :planner_version, :status, :plan_run_id,
         :confidence, :blast_radius, :expected_impact
     )
@@ -3735,7 +3259,7 @@ _INSERT_ROUTED_PLAN_DECISION = text(
 
 _SELECT_PLAN_DECISION_FOR_REVIEW = text(
     """
-    SELECT d.decision_id, d.deployment_id, d.payload, d.status::text AS status,
+    SELECT d.decision_id, d.payload, d.status::text AS status,
            EXISTS(
              SELECT 1 FROM knowledge_quarantines q
              WHERE q.decision_id = d.decision_id AND q.status = 'proposed'
@@ -3782,8 +3306,7 @@ _SELECT_PENDING_PLAN_DECISIONS = text(
     """
     SELECT decision_id, payload, decided_at
     FROM knowledge_plan_decisions
-    WHERE deployment_id = :deployment_id
-      AND status = 'applied'
+    WHERE status = 'applied'
       AND confidence IS NOT NULL
       AND application_commit IS NULL
     ORDER BY decided_at, decision_id
@@ -3794,8 +3317,7 @@ _SELECT_PENDING_PLAN_DECISIONS_FOR_UPDATE = text(
     """
     SELECT decision_id, payload, decided_at
     FROM knowledge_plan_decisions
-    WHERE deployment_id = :deployment_id
-      AND status = 'applied'
+    WHERE status = 'applied'
       AND confidence IS NOT NULL
       AND application_commit IS NULL
     ORDER BY decided_at, decision_id
@@ -3818,8 +3340,7 @@ _SELECT_PLAN_EFFECT_TARGETS = text(
     SELECT artifact_id, git_path, curation_path,
            page_kind::text AS page_kind, status::text AS status, last_compiled_at
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id
-      AND artifact_id IN :artifact_ids
+    WHERE artifact_id IN :artifact_ids
     ORDER BY artifact_id
     """
 ).bindparams(bindparam("artifact_ids", expanding=True))
@@ -3831,10 +3352,8 @@ _SELECT_PLAN_CREATED_ARTIFACTS = text(
            a.last_compiled_at
     FROM knowledge_artifacts a
     JOIN knowledge_page_rules r
-      ON r.deployment_id = a.deployment_id
-     AND r.artifact_id = a.artifact_id
-    WHERE a.deployment_id = :deployment_id
-      AND r.plan_decision_id = :decision_id
+      ON r.artifact_id = a.artifact_id
+    WHERE r.plan_decision_id = :decision_id
     ORDER BY a.artifact_id
     """
 )
@@ -3843,8 +3362,7 @@ _SELECT_PLAN_DECISION_ARTIFACT_PATHS = text(
     """
     SELECT artifact_id, git_path
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id
-      AND artifact_id IN :artifact_ids
+    WHERE artifact_id IN :artifact_ids
     ORDER BY artifact_id
     """
 ).bindparams(bindparam("artifact_ids", expanding=True))
@@ -3853,8 +3371,7 @@ _SELECT_PLAN_ARTIFACT_SCOPES = text(
     """
     SELECT artifact_id, scope_id
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id
-      AND artifact_id IN :artifact_ids
+    WHERE artifact_id IN :artifact_ids
       AND status <> 'tombstoned'
     ORDER BY artifact_id
     """
@@ -3865,15 +3382,13 @@ _SELECT_DESCENDANT_COUNT = text(
     WITH RECURSIVE descendants(artifact_id) AS (
         SELECT artifact_id
         FROM knowledge_artifacts
-        WHERE deployment_id = :deployment_id
-          AND parent_artifact_id = :artifact_id
+        WHERE parent_artifact_id = :artifact_id
           AND status <> 'tombstoned'
         UNION ALL
         SELECT child.artifact_id
         FROM knowledge_artifacts child
         JOIN descendants parent ON parent.artifact_id = child.parent_artifact_id
-        WHERE child.deployment_id = :deployment_id
-          AND child.status <> 'tombstoned'
+        WHERE child.status <> 'tombstoned'
     )
     SELECT count(*) FROM descendants
     """
@@ -3884,15 +3399,13 @@ _SELECT_DESCENDANT_MEMBERSHIP = text(
     WITH RECURSIVE descendants(artifact_id) AS (
         SELECT artifact_id
         FROM knowledge_artifacts
-        WHERE deployment_id = :deployment_id
-          AND parent_artifact_id = :ancestor_id
+        WHERE parent_artifact_id = :ancestor_id
           AND status <> 'tombstoned'
         UNION ALL
         SELECT child.artifact_id
         FROM knowledge_artifacts child
         JOIN descendants parent ON parent.artifact_id = child.parent_artifact_id
-        WHERE child.deployment_id = :deployment_id
-          AND child.status <> 'tombstoned'
+        WHERE child.status <> 'tombstoned'
     )
     SELECT EXISTS(
         SELECT 1 FROM descendants WHERE artifact_id = :candidate_id
@@ -3918,20 +3431,18 @@ _SELECT_ARTIFACT_IMPACT = text(
         0
     ) AS impact
     FROM knowledge_artifacts a
-    WHERE a.deployment_id = :deployment_id
-      AND a.artifact_id = :artifact_id
+    WHERE a.artifact_id = :artifact_id
       AND a.status <> 'tombstoned'
     """
 )
 
 _SELECT_PLAN_ARTIFACT_FOR_UPDATE = text(
     """
-    SELECT artifact_id, deployment_id, scope_id, parent_artifact_id,
+    SELECT artifact_id, scope_id, parent_artifact_id,
            git_path, curation_path, page_kind::text AS page_kind,
            status::text AS status
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id
-      AND artifact_id = :artifact_id
+    WHERE artifact_id = :artifact_id
       AND status <> 'tombstoned'
     FOR UPDATE
     """
@@ -3940,11 +3451,11 @@ _SELECT_PLAN_ARTIFACT_FOR_UPDATE = text(
 _INSERT_PLANNED_ARTIFACT = text(
     """
     INSERT INTO knowledge_artifacts (
-        artifact_id, deployment_id, layer, page_kind, scope_id,
+        artifact_id, layer, page_kind, scope_id,
         parent_artifact_id, git_path, curation_path, kind,
         writer_version, status
     ) VALUES (
-        :artifact_id, :deployment_id, :layer, 'compiled', :scope_id,
+        :artifact_id, :layer, 'compiled', :scope_id,
         :parent_artifact_id, :git_path, :curation_path, :kind,
         :writer_version, 'stale'
     )
@@ -4038,7 +3549,7 @@ _HANDOVER_ARTIFACT = text(
 
 _SELECT_OPEN_QUARANTINE = text(
     """
-    SELECT quarantine_id, decision_id, deployment_id, artifact_id,
+    SELECT quarantine_id, decision_id, artifact_id,
            recorded_content_hash, detected_content_hash,
            proposed_sidecar_entry, status, detected_at, resolved_at
     FROM knowledge_quarantines
@@ -4048,7 +3559,7 @@ _SELECT_OPEN_QUARANTINE = text(
 
 _SELECT_COMPILED_CONTENT_FOR_UPDATE = text(
     """
-    SELECT artifact_id, deployment_id, scope_id, content_hash
+    SELECT artifact_id, scope_id, content_hash
     FROM knowledge_artifacts
     WHERE artifact_id = :artifact_id
       AND page_kind = 'compiled'
@@ -4060,13 +3571,13 @@ _SELECT_COMPILED_CONTENT_FOR_UPDATE = text(
 _INSERT_QUARANTINE = text(
     """
     INSERT INTO knowledge_quarantines (
-        quarantine_id, decision_id, deployment_id, artifact_id,
+        quarantine_id, decision_id, artifact_id,
         recorded_content_hash, detected_content_hash, proposed_sidecar_entry
     ) VALUES (
-        :quarantine_id, :decision_id, :deployment_id, :artifact_id,
+        :quarantine_id, :decision_id, :artifact_id,
         :recorded_content_hash, :detected_content_hash, :proposed_sidecar_entry
     )
-    RETURNING quarantine_id, decision_id, deployment_id, artifact_id,
+    RETURNING quarantine_id, decision_id, artifact_id,
               recorded_content_hash, detected_content_hash,
               proposed_sidecar_entry, status, detected_at, resolved_at
     """
@@ -4082,7 +3593,7 @@ _MARK_QUARANTINED = text(
 
 _SELECT_QUARANTINE_FOR_UPDATE = text(
     """
-    SELECT q.quarantine_id, q.decision_id, q.deployment_id, q.artifact_id,
+    SELECT q.quarantine_id, q.decision_id, q.artifact_id,
            q.detected_content_hash, q.proposed_sidecar_entry, q.status, d.payload
     FROM knowledge_quarantines q
     JOIN knowledge_plan_decisions d ON d.decision_id = q.decision_id
@@ -4136,19 +3647,18 @@ _SELECT_ARTIFACT_PATH_STATES = text(
     """
     SELECT artifact_id, git_path, page_kind::text AS page_kind, curation_path
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id AND status <> 'tombstoned'
+    WHERE status <> 'tombstoned'
     ORDER BY git_path
     """
 )
 
 _SELECT_FORGOTTEN_TARGETS = text(
     """
-    SELECT CAST(doc_id AS text) FROM forgets WHERE deployment_id = :deployment_id
+    SELECT CAST(doc_id AS text) FROM forgets
     UNION
     SELECT jsonb_array_elements_text(collected -> 'fact_ids')
     FROM forgets
-    WHERE deployment_id = :deployment_id
-      AND jsonb_typeof(collected -> 'fact_ids') = 'array'
+    WHERE jsonb_typeof(collected -> 'fact_ids') = 'array'
     """
 )
 
@@ -4156,8 +3666,7 @@ _SELECT_LIVE_AUTHORED_BY_PATHS = text(
     """
     SELECT artifact_id
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id
-      AND git_path = ANY(CAST(:git_paths AS text[]))
+    WHERE git_path = ANY(CAST(:git_paths AS text[]))
       AND page_kind = 'authored'
       AND status <> 'tombstoned'
     ORDER BY artifact_id
@@ -4169,7 +3678,7 @@ _SELECT_ARTIFACT_BY_PATH_FOR_UPDATE = text(
     SELECT artifact_id, page_kind::text AS page_kind,
            status::text AS status, content_hash
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id AND git_path = :git_path
+    WHERE git_path = :git_path
     FOR UPDATE
     """
 )
@@ -4177,9 +3686,9 @@ _SELECT_ARTIFACT_BY_PATH_FOR_UPDATE = text(
 _INSERT_AUTHORED_ARTIFACT = text(
     """
     INSERT INTO knowledge_artifacts (
-        artifact_id, deployment_id, layer, page_kind, git_path, status
+        artifact_id, layer, page_kind, git_path, status
     ) VALUES (
-        :artifact_id, :deployment_id, CAST(:layer AS knowledge_layer),
+        :artifact_id, CAST(:layer AS knowledge_layer),
         'authored', :git_path, 'active'
     )
     """
@@ -4197,8 +3706,7 @@ _SELECT_WATCHED_PATHS = text(
     """
     SELECT git_path, artifact_id
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id
-      AND git_path IN :paths
+    WHERE git_path IN :paths
       AND page_kind = 'compiled'
       AND status <> 'tombstoned'
     ORDER BY git_path
@@ -4212,9 +3720,9 @@ _DELETE_ARTIFACT_PAGE_WATCHES = text(
 _INSERT_ARTIFACT_PAGE_WATCH = text(
     """
     INSERT INTO knowledge_page_watches (
-        watch_id, deployment_id, watcher_artifact_id, watched_artifact_id
+        watch_id, watcher_artifact_id, watched_artifact_id
     ) VALUES (
-        :watch_id, :deployment_id, :watcher_artifact_id, :watched_artifact_id
+        :watch_id, :watcher_artifact_id, :watched_artifact_id
     )
     """
 )
@@ -4234,10 +3742,10 @@ _SELECT_AUTHORED_DECLARATION_COUNTS = text(
 _INSERT_AUTHORED_RULE_DECISION = text(
     """
     INSERT INTO knowledge_plan_decisions (
-        decision_id, deployment_id, action, payload, trigger,
+        decision_id, action, payload, trigger,
         planner_version, status, application_commit
     ) VALUES (
-        :decision_id, :deployment_id, 'adjust_rule', :payload, 'human',
+        :decision_id, 'adjust_rule', :payload, 'human',
         'authored-frontmatter', 'applied', :application_commit
     )
     """
@@ -4246,10 +3754,10 @@ _INSERT_AUTHORED_RULE_DECISION = text(
 _INSERT_SUBSCRIPTION = text(
     """
     INSERT INTO knowledge_subscriptions (
-        subscription_id, deployment_id, scope_id, name, workflow_endpoint,
+        subscription_id, scope_id, name, workflow_endpoint,
         debounce_seconds, created_by
     ) VALUES (
-        :subscription_id, :deployment_id, :scope_id, :name, :workflow_endpoint,
+        :subscription_id, :scope_id, :name, :workflow_endpoint,
         :debounce_seconds, :created_by
     )
     """
@@ -4258,9 +3766,9 @@ _INSERT_SUBSCRIPTION = text(
 _INSERT_SUBSCRIPTION_RULE = text(
     """
     INSERT INTO knowledge_page_rules (
-        rule_id, deployment_id, subscription_id, rule_kind, params
+        rule_id, subscription_id, rule_kind, params
     ) VALUES (
-        :rule_id, :deployment_id, :subscription_id, :rule_kind, :params
+        :rule_id, :subscription_id, :rule_kind, :params
     )
     """
 ).bindparams(bindparam("params", type_=JSON))
@@ -4268,25 +3776,24 @@ _INSERT_SUBSCRIPTION_RULE = text(
 _INSERT_SUBSCRIPTION_PAGE_WATCH = text(
     """
     INSERT INTO knowledge_page_watches (
-        watch_id, deployment_id, subscription_id, watched_artifact_id
+        watch_id, subscription_id, watched_artifact_id
     ) VALUES (
-        :watch_id, :deployment_id, :subscription_id, :watched_artifact_id
+        :watch_id, :subscription_id, :watched_artifact_id
     )
     """
 )
 
 _SELECT_NOTIFICATION_RULES_FOR_KEY = text(
     """
-    SELECT r.rule_id, r.deployment_id, r.artifact_id, r.subscription_id,
+    SELECT r.rule_id, r.artifact_id, r.subscription_id,
            r.rule_kind::text AS rule_kind, r.params
     FROM knowledge_rule_keys k
     JOIN knowledge_page_rules r ON r.rule_id = k.rule_id
     LEFT JOIN knowledge_artifacts a
-      ON a.deployment_id = r.deployment_id AND a.artifact_id = r.artifact_id
+      ON a.artifact_id = r.artifact_id
     LEFT JOIN knowledge_subscriptions s
       ON s.subscription_id = r.subscription_id
-    WHERE k.deployment_id = :deployment_id
-      AND k.key_kind = CAST(:key_kind AS rule_key_kind)
+    WHERE k.key_kind = CAST(:key_kind AS rule_key_kind)
       AND k.key_value = :key_value
       AND r.status = 'active'
       AND (
@@ -4299,15 +3806,14 @@ _SELECT_NOTIFICATION_RULES_FOR_KEY = text(
 
 _SELECT_NOTIFICATION_FALLBACK_RULES = text(
     """
-    SELECT r.rule_id, r.deployment_id, r.artifact_id, r.subscription_id,
+    SELECT r.rule_id, r.artifact_id, r.subscription_id,
            r.rule_kind::text AS rule_kind, r.params
     FROM knowledge_page_rules r
     LEFT JOIN knowledge_artifacts a
-      ON a.deployment_id = r.deployment_id AND a.artifact_id = r.artifact_id
+      ON a.artifact_id = r.artifact_id
     LEFT JOIN knowledge_subscriptions s
       ON s.subscription_id = r.subscription_id
-    WHERE r.deployment_id = :deployment_id
-      AND r.rule_kind IN ('manual', 'scope_interests')
+    WHERE r.rule_kind IN ('manual', 'scope_interests')
       AND r.status = 'active'
       AND (
         (a.page_kind = 'authored' AND a.status <> 'tombstoned')
@@ -4322,15 +3828,13 @@ _SELECT_AUTHORED_CITATIONS_FOR_CLAIMS = text(
     SELECT DISTINCT a.artifact_id
     FROM claims c
     JOIN chunks ch
-      ON ch.deployment_id = c.deployment_id AND ch.chunk_id = c.chunk_id
+      ON ch.chunk_id = c.chunk_id
     JOIN knowledge_artifact_evidence e
-      ON e.deployment_id = c.deployment_id
-     AND e.claim_lineage_id = c.doc_id
+      ON e.claim_lineage_id = c.doc_id
      AND e.claim_chunk_content_hash = ch.chunk_content_hash
     JOIN knowledge_artifacts a
-      ON a.deployment_id = e.deployment_id AND a.artifact_id = e.artifact_id
-    WHERE c.deployment_id = :deployment_id
-      AND c.claim_id IN :claim_ids
+      ON a.artifact_id = e.artifact_id
+    WHERE c.claim_id IN :claim_ids
       AND a.page_kind = 'authored'
       AND a.status <> 'tombstoned'
     ORDER BY a.artifact_id
@@ -4345,8 +3849,7 @@ _SELECT_OPEN_AUTHORED_FLAG_FOR_UPDATE = text(
     """
     SELECT refresh_id, payload
     FROM knowledge_refresh_queue
-    WHERE deployment_id = :deployment_id
-      AND artifact_id = :artifact_id
+    WHERE artifact_id = :artifact_id
       AND trigger = 'authored_review'
       AND processed_at IS NULL
     FOR UPDATE
@@ -4367,9 +3870,9 @@ _SELECT_OPEN_AUTHORED_FLAG_BY_ARTIFACT_FOR_UPDATE = text(
 _INSERT_AUTHORED_FLAG = text(
     """
     INSERT INTO knowledge_refresh_queue (
-        refresh_id, deployment_id, artifact_id, trigger, payload
+        refresh_id, artifact_id, trigger, payload
     ) VALUES (
-        :refresh_id, :deployment_id, :artifact_id, 'authored_review', :payload
+        :refresh_id, :artifact_id, 'authored_review', :payload
     )
     """
 ).bindparams(bindparam("payload", type_=JSON))
@@ -4427,8 +3930,7 @@ _SELECT_PENDING_DISPATCH_FOR_UPDATE = text(
     """
     SELECT dispatch_id, payload
     FROM knowledge_dispatches
-    WHERE deployment_id = :deployment_id
-      AND subscription_id = :subscription_id
+    WHERE subscription_id = :subscription_id
       AND status = 'pending'
     FOR UPDATE
     """
@@ -4437,9 +3939,9 @@ _SELECT_PENDING_DISPATCH_FOR_UPDATE = text(
 _INSERT_DISPATCH = text(
     """
     INSERT INTO knowledge_dispatches (
-        dispatch_id, deployment_id, subscription_id, payload
+        dispatch_id, subscription_id, payload
     ) VALUES (
-        :dispatch_id, :deployment_id, :subscription_id, :payload
+        :dispatch_id, :subscription_id, :payload
     )
     """
 ).bindparams(bindparam("payload", type_=JSON))
@@ -4457,14 +3959,12 @@ _SELECT_DUE_DISPATCHES_FOR_UPDATE = text(
     SELECT d.dispatch_id, d.payload
     FROM knowledge_dispatches d
     JOIN knowledge_subscriptions s ON s.subscription_id = d.subscription_id
-    WHERE d.deployment_id = :deployment_id
-      AND d.status = 'pending'
+    WHERE d.status = 'pending'
       AND s.status = 'active'
       AND d.enqueued_at + make_interval(secs => s.debounce_seconds) <= now()
       AND NOT EXISTS (
         SELECT 1 FROM processing_state p
-        WHERE p.deployment_id = d.deployment_id
-          AND p.target_kind = 'knowledge_dispatch'
+        WHERE p.target_kind = 'knowledge_dispatch'
           AND p.target_id = d.dispatch_id
           AND p.stage = 'dispatch_knowledge'
       )
@@ -4475,7 +3975,7 @@ _SELECT_DUE_DISPATCHES_FOR_UPDATE = text(
 
 _SELECT_DISPATCH_FOR_UPDATE = text(
     """
-    SELECT d.dispatch_id, d.deployment_id, d.subscription_id, d.payload,
+    SELECT d.dispatch_id, d.subscription_id, d.payload,
            d.status::text AS status, s.workflow_endpoint,
            s.status::text AS subscription_status
     FROM knowledge_dispatches d
@@ -4523,14 +4023,11 @@ _SELECT_PAGE_WATCHERS = text(
            watched.git_path AS watched_git_path
     FROM knowledge_page_watches w
     JOIN knowledge_artifacts watched
-      ON watched.deployment_id = w.deployment_id
-     AND watched.artifact_id = w.watched_artifact_id
+      ON watched.artifact_id = w.watched_artifact_id
     LEFT JOIN knowledge_artifacts watcher
-      ON watcher.deployment_id = w.deployment_id
-     AND watcher.artifact_id = w.watcher_artifact_id
+      ON watcher.artifact_id = w.watcher_artifact_id
     LEFT JOIN knowledge_subscriptions s ON s.subscription_id = w.subscription_id
-    WHERE w.deployment_id = :deployment_id
-      AND w.watched_artifact_id = :watched_artifact_id
+    WHERE w.watched_artifact_id = :watched_artifact_id
       AND (
         (watcher.page_kind = 'authored' AND watcher.status <> 'tombstoned')
         OR s.status = 'active'
@@ -4542,10 +4039,10 @@ _SELECT_PAGE_WATCHERS = text(
 _INSERT_ARTIFACT = text(
     """
     INSERT INTO knowledge_artifacts (
-        artifact_id, deployment_id, layer, page_kind, scope_id,
+        artifact_id, layer, page_kind, scope_id,
         parent_artifact_id, git_path, curation_path, kind, writer_version
     ) VALUES (
-        :artifact_id, :deployment_id, :layer, :page_kind, :scope_id,
+        :artifact_id, :layer, :page_kind, :scope_id,
         :parent_artifact_id, :git_path, :curation_path, :kind, :writer_version
     )
     """
@@ -4554,10 +4051,10 @@ _INSERT_ARTIFACT = text(
 _INSERT_PAGE_RULE = text(
     """
     INSERT INTO knowledge_page_rules (
-        rule_id, deployment_id, artifact_id, rule_kind, params,
+        rule_id, artifact_id, rule_kind, params,
         plan_decision_id
     ) VALUES (
-        :rule_id, :deployment_id, :artifact_id, :rule_kind, :params,
+        :rule_id, :artifact_id, :rule_kind, :params,
         :plan_decision_id
     )
     """
@@ -4565,7 +4062,7 @@ _INSERT_PAGE_RULE = text(
 
 _SELECT_RULE = text(
     """
-    SELECT rule_id, deployment_id, artifact_id, rule_kind::text AS rule_kind, params
+    SELECT rule_id, artifact_id, rule_kind::text AS rule_kind, params
     FROM knowledge_page_rules
     WHERE rule_id = :rule_id AND status = 'active'
     """
@@ -4573,11 +4070,10 @@ _SELECT_RULE = text(
 
 _SELECT_DERIVED_RULES = text(
     """
-    SELECT rule_id, deployment_id, artifact_id, subscription_id,
+    SELECT rule_id, artifact_id, subscription_id,
            rule_kind::text AS rule_kind, params
     FROM knowledge_page_rules
-    WHERE deployment_id = :deployment_id
-      AND status = 'active'
+    WHERE status = 'active'
       AND rule_kind IN ('entity_subtree', 'scope_interests')
     ORDER BY rule_id
     """
@@ -4588,9 +4084,9 @@ _DELETE_RULE_KEYS = text("DELETE FROM knowledge_rule_keys WHERE rule_id = :rule_
 _INSERT_RULE_KEY = text(
     """
     INSERT INTO knowledge_rule_keys (
-        deployment_id, rule_id, key_kind, key_value
+        rule_id, key_kind, key_value
     ) VALUES (
-        :deployment_id, :rule_id, :key_kind, :key_value
+        :rule_id, :key_kind, :key_value
     )
     """
 )
@@ -4600,15 +4096,13 @@ _SELECT_SUBTREE_MEMBERS = text(
     WITH RECURSIVE members(entity_id) AS (
         SELECT e.entity_id
         FROM entities e
-        WHERE e.deployment_id = :deployment_id
-          AND e.entity_id = CAST(:root_entity_id AS uuid)
+        WHERE e.entity_id = CAST(:root_entity_id AS uuid)
           AND e.status = 'active'
         UNION
         SELECT r.subject_entity_id
         FROM relations r
         JOIN members m ON m.entity_id = r.object_entity_id
-        WHERE r.deployment_id = :deployment_id
-          AND r.predicate = 'part_of'
+        WHERE r.predicate = 'part_of'
           AND r.invalidated_at IS NULL
           AND r.valid_from <= statement_timestamp()
           AND (r.valid_precision = 'open' OR r.valid_until > statement_timestamp())
@@ -4632,9 +4126,8 @@ _SELECT_DOC_SOURCES_FOR_METADATA = text(
     FROM documents d
     LEFT JOIN document_versions v ON v.version_id = d.current_version_id
     LEFT JOIN content_objects o
-      ON o.deployment_id = v.deployment_id AND o.content_hash = v.content_hash
-    WHERE d.deployment_id = :deployment_id
-      AND d.deleted_at IS NULL
+      ON o.content_hash = v.content_hash
+    WHERE d.deleted_at IS NULL
       AND (
           d.source_kind = :value
           OR d.origin::text = :value
@@ -4646,7 +4139,7 @@ _SELECT_DOC_SOURCES_FOR_METADATA = text(
 
 _SELECT_ARTIFACT_RULES = text(
     """
-    SELECT rule_id, deployment_id, rule_kind::text AS rule_kind, params
+    SELECT rule_id, rule_kind::text AS rule_kind, params
     FROM knowledge_page_rules
     WHERE artifact_id = :artifact_id AND status = 'active'
     ORDER BY rule_id
@@ -4667,7 +4160,7 @@ _SELECT_CHILD_SUMMARIES = text(
 
 _SELECT_FACT_SHEET_ARTIFACT = text(
     """
-    SELECT deployment_id
+    SELECT artifact_id
     FROM knowledge_artifacts
     WHERE artifact_id = :artifact_id
       AND page_kind = 'compiled'
@@ -4689,8 +4182,7 @@ _SELECT_COMPILED_ARTIFACTS = text(
     """
     SELECT artifact_id, inputs_hash
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id
-      AND page_kind = 'compiled'
+    WHERE page_kind = 'compiled'
       AND status NOT IN ('quarantined', 'tombstoned')
     ORDER BY artifact_id
     """
@@ -4700,8 +4192,7 @@ _SELECT_FILTERED_COMPILED_ARTIFACTS = text(
     """
     SELECT artifact_id, inputs_hash
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id
-      AND page_kind = 'compiled'
+    WHERE page_kind = 'compiled'
       AND status NOT IN ('quarantined', 'tombstoned')
       AND artifact_id IN :artifact_ids
     ORDER BY artifact_id
@@ -4756,13 +4247,10 @@ _SELECT_FACT_SHEET_RELATIONS = text(
            r.evidence_count, r.contradict_count, r.contradiction_group
     FROM relations r
     JOIN entities subject
-      ON subject.deployment_id = r.deployment_id
-     AND subject.entity_id = r.subject_entity_id
+      ON subject.entity_id = r.subject_entity_id
     JOIN entities object
-      ON object.deployment_id = r.deployment_id
-     AND object.entity_id = r.object_entity_id
-    WHERE r.deployment_id = :deployment_id
-      AND r.relation_id IN :relation_ids
+      ON object.entity_id = r.object_entity_id
+    WHERE r.relation_id IN :relation_ids
     ORDER BY r.relation_id
     """
 ).bindparams(bindparam("relation_ids", expanding=True))
@@ -4775,8 +4263,7 @@ _SELECT_FACT_SHEET_OBSERVATIONS = text(
            o.valid_from, o.valid_until, o.valid_precision::text, o.ingested_at, o.invalidated_at,
            o.evidence_count, o.contradict_count, o.contradiction_group
     FROM observations o
-    WHERE o.deployment_id = :deployment_id
-      AND o.observation_id IN :observation_ids
+    WHERE o.observation_id IN :observation_ids
     ORDER BY o.observation_id
     """
 ).bindparams(bindparam("observation_ids", expanding=True))
@@ -4796,12 +4283,11 @@ _SELECT_WRITER_CLAIMS = text(
     FROM wanted w
     JOIN claims c ON c.doc_id = w.lineage_id
     JOIN chunks ch
-      ON ch.deployment_id = c.deployment_id AND ch.chunk_id = c.chunk_id
+      ON ch.chunk_id = c.chunk_id
      AND ch.chunk_content_hash = w.chunk_content_hash
     JOIN documents d
-      ON d.deployment_id = c.deployment_id AND d.doc_id = c.doc_id
-    WHERE c.deployment_id = :deployment_id
-      AND c.is_current_testimony
+      ON d.doc_id = c.doc_id
+    WHERE c.is_current_testimony
     ORDER BY c.doc_id, ch.chunk_content_hash, c.claim_id
     """
 ).bindparams(bindparam("candidates", type_=JSON))
@@ -4811,8 +4297,7 @@ _SELECT_WRITER_RELATION_REFERENCES = text(
     SELECT e.claim_id, 'relation' AS kind, e.relation_id AS fact_id,
            e.stance::text AS stance
     FROM relation_evidence e
-    WHERE e.deployment_id = :deployment_id
-      AND e.relation_id IN :fact_ids
+    WHERE e.relation_id IN :fact_ids
       AND e.claim_id IN :claim_ids
     ORDER BY e.claim_id, e.relation_id, e.stance
     """
@@ -4825,8 +4310,7 @@ _SELECT_WRITER_OBSERVATION_REFERENCES = text(
     SELECT e.claim_id, 'observation' AS kind, e.observation_id AS fact_id,
            e.stance::text AS stance
     FROM observation_evidence e
-    WHERE e.deployment_id = :deployment_id
-      AND e.observation_id IN :fact_ids
+    WHERE e.observation_id IN :fact_ids
       AND e.claim_id IN :claim_ids
     ORDER BY e.claim_id, e.observation_id, e.stance
     """
@@ -4838,8 +4322,7 @@ _SELECT_ENTITY_RELATIONS = text(
     f"""
     SELECT {_FACT_COLUMNS_RELATION}
     FROM relations r
-    WHERE r.deployment_id = :deployment_id
-      AND (
+    WHERE (
           r.subject_entity_id IN :entity_ids
           OR r.object_entity_id IN :entity_ids
       )
@@ -4851,8 +4334,7 @@ _SELECT_FILTERED_ENTITY_RELATIONS = text(
     f"""
     SELECT {_FACT_COLUMNS_RELATION}
     FROM relations r
-    WHERE r.deployment_id = :deployment_id
-      AND (
+    WHERE (
           r.subject_entity_id IN :entity_ids
           OR r.object_entity_id IN :entity_ids
       )
@@ -4867,8 +4349,7 @@ _SELECT_ENTITY_OBSERVATIONS = text(
     f"""
     SELECT {_FACT_COLUMNS_OBSERVATION}
     FROM observations o
-    WHERE o.deployment_id = :deployment_id
-      AND o.subject_entity_id IN :entity_ids
+    WHERE o.subject_entity_id IN :entity_ids
     ORDER BY o.observation_id
     """  # noqa: S608 -- fixed local projection fragment, no external input
 ).bindparams(bindparam("entity_ids", expanding=True))
@@ -4878,15 +4359,13 @@ _SELECT_ENTITY_CLAIMS = text(
     SELECT DISTINCT c.doc_id AS lineage_id, ch.chunk_content_hash
     FROM mentions m
     JOIN resolution_decisions rd
-      ON rd.deployment_id = m.deployment_id
-     AND rd.mention_id = m.mention_id
+      ON rd.mention_id = m.mention_id
      AND rd.superseded_by IS NULL
     JOIN claims c
-      ON c.deployment_id = m.deployment_id AND c.claim_id = m.claim_id
+      ON c.claim_id = m.claim_id
     JOIN chunks ch
-      ON ch.deployment_id = c.deployment_id AND ch.chunk_id = c.chunk_id
-    WHERE m.deployment_id = :deployment_id
-      AND rd.entity_id IN :entity_ids
+      ON ch.chunk_id = c.chunk_id
+    WHERE rd.entity_id IN :entity_ids
       AND c.is_current_testimony
     ORDER BY c.doc_id, ch.chunk_content_hash
     """
@@ -4896,8 +4375,7 @@ _SELECT_PREDICATE_RELATIONS = text(
     f"""
     SELECT {_FACT_COLUMNS_RELATION}
     FROM relations r
-    WHERE r.deployment_id = :deployment_id
-      AND r.predicate = :predicate
+    WHERE r.predicate = :predicate
       AND (
           CAST(:subject_entity_id AS uuid) IS NULL
           OR r.subject_entity_id = CAST(:subject_entity_id AS uuid)
@@ -4915,13 +4393,12 @@ _SELECT_PREDICATE_CLAIMS = text(
     SELECT DISTINCT c.doc_id AS lineage_id, ch.chunk_content_hash
     FROM relations r
     JOIN relation_evidence e
-      ON e.deployment_id = r.deployment_id AND e.relation_id = r.relation_id
+      ON e.relation_id = r.relation_id
     JOIN claims c
-      ON c.deployment_id = e.deployment_id AND c.claim_id = e.claim_id
+      ON c.claim_id = e.claim_id
     JOIN chunks ch
-      ON ch.deployment_id = c.deployment_id AND ch.chunk_id = c.chunk_id
-    WHERE r.deployment_id = :deployment_id
-      AND r.predicate = :predicate
+      ON ch.chunk_id = c.chunk_id
+    WHERE r.predicate = :predicate
       AND c.is_current_testimony
     ORDER BY c.doc_id, ch.chunk_content_hash
     """
@@ -4933,9 +4410,8 @@ _SELECT_DOC_SET = text(
     FROM documents d
     LEFT JOIN document_versions v ON v.version_id = d.current_version_id
     LEFT JOIN content_objects o
-      ON o.deployment_id = v.deployment_id AND o.content_hash = v.content_hash
-    WHERE d.deployment_id = :deployment_id
-      AND d.deleted_at IS NULL
+      ON o.content_hash = v.content_hash
+    WHERE d.deleted_at IS NULL
       AND d.source_kind = :source_kind
       AND (CAST(:mime AS text) IS NULL OR o.mime = CAST(:mime AS text))
       AND (
@@ -4958,28 +4434,24 @@ _SELECT_DOCUMENT_FACTS = text(
     f"""
     SELECT {_FACT_COLUMNS_RELATION}
     FROM relations r
-    WHERE r.deployment_id = :deployment_id
-      AND EXISTS (
+    WHERE EXISTS (
           SELECT 1
           FROM relation_evidence e
           JOIN claims c
-            ON c.deployment_id = e.deployment_id AND c.claim_id = e.claim_id
+            ON c.claim_id = e.claim_id
           WHERE e.relation_id = r.relation_id
-            AND e.deployment_id = r.deployment_id
             AND e.doc_id IN :doc_ids
             AND c.is_current_testimony
       )
     UNION ALL
     SELECT {_FACT_COLUMNS_OBSERVATION}
     FROM observations o
-    WHERE o.deployment_id = :deployment_id
-      AND EXISTS (
+    WHERE EXISTS (
           SELECT 1
           FROM observation_evidence e
           JOIN claims c
-            ON c.deployment_id = e.deployment_id AND c.claim_id = e.claim_id
+            ON c.claim_id = e.claim_id
           WHERE e.observation_id = o.observation_id
-            AND e.deployment_id = o.deployment_id
             AND e.doc_id IN :doc_ids
             AND c.is_current_testimony
       )
@@ -4991,9 +4463,8 @@ _SELECT_DOCUMENT_CLAIMS = text(
     SELECT DISTINCT c.doc_id AS lineage_id, ch.chunk_content_hash
     FROM claims c
     JOIN chunks ch
-      ON ch.deployment_id = c.deployment_id AND ch.chunk_id = c.chunk_id
-    WHERE c.deployment_id = :deployment_id
-      AND c.doc_id IN :doc_ids
+      ON ch.chunk_id = c.chunk_id
+    WHERE c.doc_id IN :doc_ids
       AND c.is_current_testimony
     ORDER BY c.doc_id, ch.chunk_content_hash
     """
@@ -5005,9 +4476,8 @@ _SELECT_DOCS_FOR_METADATA = text(
     FROM documents d
     LEFT JOIN document_versions v ON v.version_id = d.current_version_id
     LEFT JOIN content_objects o
-      ON o.deployment_id = v.deployment_id AND o.content_hash = v.content_hash
-    WHERE d.deployment_id = :deployment_id
-      AND d.deleted_at IS NULL
+      ON o.content_hash = v.content_hash
+    WHERE d.deleted_at IS NULL
       AND (
           d.source_kind = :value
           OR d.origin::text = :value
@@ -5021,8 +4491,7 @@ _SELECT_KEYWORD_CLAIMS = text(
     """
     SELECT claim_id
     FROM claims
-    WHERE deployment_id = :deployment_id
-      AND is_current_testimony
+    WHERE is_current_testimony
       AND position(lower(:keyword) IN lower(claim_text)) > 0
     ORDER BY claim_id
     """
@@ -5032,21 +4501,17 @@ _SELECT_FACTS_FOR_CLAIMS = text(
     f"""
     SELECT {_FACT_COLUMNS_RELATION}
     FROM relations r
-    WHERE r.deployment_id = :deployment_id
-      AND EXISTS (
+    WHERE EXISTS (
           SELECT 1 FROM relation_evidence e
           WHERE e.relation_id = r.relation_id
-            AND e.deployment_id = r.deployment_id
             AND e.claim_id IN :claim_ids
       )
     UNION ALL
     SELECT {_FACT_COLUMNS_OBSERVATION}
     FROM observations o
-    WHERE o.deployment_id = :deployment_id
-      AND EXISTS (
+    WHERE EXISTS (
           SELECT 1 FROM observation_evidence e
           WHERE e.observation_id = o.observation_id
-            AND e.deployment_id = o.deployment_id
             AND e.claim_id IN :claim_ids
       )
     """  # noqa: S608 -- fixed local projection fragments, no external input
@@ -5057,8 +4522,8 @@ _SELECT_CLAIMS_BY_IDS = text(
     SELECT DISTINCT c.doc_id AS lineage_id, ch.chunk_content_hash
     FROM claims c
     JOIN chunks ch
-      ON ch.deployment_id = c.deployment_id AND ch.chunk_id = c.chunk_id
-    WHERE c.deployment_id = :deployment_id AND c.claim_id IN :claim_ids
+      ON ch.chunk_id = c.chunk_id
+    WHERE c.claim_id IN :claim_ids
     ORDER BY c.doc_id, ch.chunk_content_hash
     """
 ).bindparams(bindparam("claim_ids", expanding=True))
@@ -5067,7 +4532,7 @@ _SELECT_RELATIONS_BY_IDS = text(
     f"""
     SELECT {_FACT_COLUMNS_RELATION}
     FROM relations r
-    WHERE r.deployment_id = :deployment_id AND r.relation_id IN :relation_ids
+    WHERE r.relation_id IN :relation_ids
     """  # noqa: S608 -- fixed local projection fragment, no external input
 ).bindparams(bindparam("relation_ids", expanding=True))
 
@@ -5075,8 +4540,7 @@ _SELECT_OBSERVATIONS_BY_IDS = text(
     f"""
     SELECT {_FACT_COLUMNS_OBSERVATION}
     FROM observations o
-    WHERE o.deployment_id = :deployment_id
-      AND o.observation_id IN :observation_ids
+    WHERE o.observation_id IN :observation_ids
     """  # noqa: S608 -- fixed local projection fragment, no external input
 ).bindparams(bindparam("observation_ids", expanding=True))
 
@@ -5084,7 +4548,7 @@ _SELECT_RELATION_DELTA_KEYS = text(
     """
     SELECT subject_entity_id, object_entity_id, predicate
     FROM relations
-    WHERE deployment_id = :deployment_id AND relation_id IN :relation_ids
+    WHERE relation_id IN :relation_ids
     """
 ).bindparams(bindparam("relation_ids", expanding=True))
 
@@ -5093,8 +4557,8 @@ _SELECT_RELATION_DELTA_DOC_SOURCES = text(
     SELECT DISTINCT d.source_kind
     FROM relation_evidence e
     JOIN documents d
-      ON d.deployment_id = e.deployment_id AND d.doc_id = e.doc_id
-    WHERE e.deployment_id = :deployment_id AND e.relation_id IN :relation_ids
+      ON d.doc_id = e.doc_id
+    WHERE e.relation_id IN :relation_ids
     """
 ).bindparams(bindparam("relation_ids", expanding=True))
 
@@ -5102,8 +4566,7 @@ _SELECT_PART_OF_DELTA = text(
     """
     SELECT EXISTS (
         SELECT 1 FROM relations
-        WHERE deployment_id = :deployment_id
-          AND relation_id IN :relation_ids
+        WHERE relation_id IN :relation_ids
           AND predicate = 'part_of'
     )
     """
@@ -5113,7 +4576,7 @@ _SELECT_OBSERVATION_DELTA_KEYS = text(
     """
     SELECT subject_entity_id
     FROM observations
-    WHERE deployment_id = :deployment_id AND observation_id IN :observation_ids
+    WHERE observation_id IN :observation_ids
     """
 ).bindparams(bindparam("observation_ids", expanding=True))
 
@@ -5122,9 +4585,8 @@ _SELECT_OBSERVATION_DELTA_DOC_SOURCES = text(
     SELECT DISTINCT d.source_kind
     FROM observation_evidence e
     JOIN documents d
-      ON d.deployment_id = e.deployment_id AND d.doc_id = e.doc_id
-    WHERE e.deployment_id = :deployment_id
-      AND e.observation_id IN :observation_ids
+      ON d.doc_id = e.doc_id
+    WHERE e.observation_id IN :observation_ids
     """
 ).bindparams(bindparam("observation_ids", expanding=True))
 
@@ -5133,14 +4595,13 @@ _SELECT_CLAIM_DELTA_KEYS = text(
     SELECT DISTINCT d.source_kind, rd.entity_id
     FROM claims c
     JOIN documents d
-      ON d.deployment_id = c.deployment_id AND d.doc_id = c.doc_id
+      ON d.doc_id = c.doc_id
     LEFT JOIN mentions m
-      ON m.deployment_id = c.deployment_id AND m.claim_id = c.claim_id
+      ON m.claim_id = c.claim_id
     LEFT JOIN resolution_decisions rd
-      ON rd.deployment_id = m.deployment_id
-     AND rd.mention_id = m.mention_id
+      ON rd.mention_id = m.mention_id
      AND rd.superseded_by IS NULL
-    WHERE c.deployment_id = :deployment_id AND c.claim_id IN :claim_ids
+    WHERE c.claim_id IN :claim_ids
     """
 ).bindparams(bindparam("claim_ids", expanding=True))
 
@@ -5148,7 +4609,7 @@ _SELECT_DOCUMENT_DELTA_KEYS = text(
     """
     SELECT DISTINCT source_kind
     FROM documents
-    WHERE deployment_id = :deployment_id AND doc_id IN :doc_ids
+    WHERE doc_id IN :doc_ids
     """
 ).bindparams(bindparam("doc_ids", expanding=True))
 
@@ -5157,15 +4618,13 @@ _SELECT_CITATION_ARTIFACTS_FOR_CLAIMS = text(
     SELECT DISTINCT a.artifact_id
     FROM claims c
     JOIN chunks ch
-      ON ch.deployment_id = c.deployment_id AND ch.chunk_id = c.chunk_id
+      ON ch.chunk_id = c.chunk_id
     JOIN knowledge_artifact_evidence e
-      ON e.deployment_id = c.deployment_id
-     AND e.claim_lineage_id = c.doc_id
+      ON e.claim_lineage_id = c.doc_id
      AND e.claim_chunk_content_hash = ch.chunk_content_hash
     JOIN knowledge_artifacts a
-      ON a.deployment_id = e.deployment_id AND a.artifact_id = e.artifact_id
-    WHERE c.deployment_id = :deployment_id
-      AND c.claim_id IN :claim_ids
+      ON a.artifact_id = e.artifact_id
+    WHERE c.claim_id IN :claim_ids
       AND a.page_kind = 'compiled'
       AND a.status <> 'tombstoned'
     """
@@ -5177,9 +4636,8 @@ _SELECT_ARTIFACTS_FOR_KEY = text(
     FROM knowledge_rule_keys k
     JOIN knowledge_page_rules r ON r.rule_id = k.rule_id
     JOIN knowledge_artifacts a
-      ON a.deployment_id = r.deployment_id AND a.artifact_id = r.artifact_id
-    WHERE k.deployment_id = :deployment_id
-      AND k.key_kind = CAST(:key_kind AS rule_key_kind)
+      ON a.artifact_id = r.artifact_id
+    WHERE k.key_kind = CAST(:key_kind AS rule_key_kind)
       AND k.key_value = :key_value
       AND r.status = 'active'
       AND a.page_kind = 'compiled'
@@ -5192,9 +4650,8 @@ _SELECT_SCOPE_RULE_ARTIFACTS = text(
     SELECT DISTINCT a.artifact_id
     FROM knowledge_page_rules r
     JOIN knowledge_artifacts a
-      ON a.deployment_id = r.deployment_id AND a.artifact_id = r.artifact_id
-    WHERE r.deployment_id = :deployment_id
-      AND r.rule_kind = 'scope_interests'
+      ON a.artifact_id = r.artifact_id
+    WHERE r.rule_kind = 'scope_interests'
       AND r.status = 'active'
       AND a.page_kind = 'compiled'
       AND a.status NOT IN ('quarantined', 'tombstoned')
@@ -5203,13 +4660,12 @@ _SELECT_SCOPE_RULE_ARTIFACTS = text(
 
 _SELECT_MANUAL_RULES = text(
     """
-    SELECT r.rule_id, r.deployment_id, r.artifact_id,
+    SELECT r.rule_id, r.artifact_id,
            r.rule_kind::text AS rule_kind, r.params
     FROM knowledge_page_rules r
     JOIN knowledge_artifacts a
-      ON a.deployment_id = r.deployment_id AND a.artifact_id = r.artifact_id
-    WHERE r.deployment_id = :deployment_id
-      AND r.rule_kind = 'manual'
+      ON a.artifact_id = r.artifact_id
+    WHERE r.rule_kind = 'manual'
       AND r.status = 'active'
       AND a.page_kind = 'compiled'
       AND a.status NOT IN ('quarantined', 'tombstoned')
@@ -5232,10 +4688,10 @@ _DELETE_CITATIONS = text(
 _INSERT_CITATION = text(
     """
     INSERT INTO knowledge_artifact_evidence (
-        evidence_link_id, deployment_id, artifact_id,
+        evidence_link_id, artifact_id,
         claim_lineage_id, claim_chunk_content_hash, relation_id, doc_id, role
     ) VALUES (
-        :evidence_link_id, :deployment_id, :artifact_id,
+        :evidence_link_id, :artifact_id,
         :claim_lineage_id, :claim_chunk_content_hash, :relation_id, :doc_id, :role
     )
     """
@@ -5244,13 +4700,13 @@ _INSERT_CITATION = text(
 _INSERT_COMPILATION = text(
     """
     INSERT INTO knowledge_compilations (
-        compilation_id, cycle_id, deployment_id, artifact_id, inputs_hash,
+        compilation_id, cycle_id, artifact_id, inputs_hash,
         candidate_count, cited_count, uncited_count, claims_cut_count,
         evidence_added, evidence_removed, evidence_invalidated,
         writer_version, tokens, cost_usd, session_transcript_uri,
         page_summary, content_hash, citations, suggestions
     ) VALUES (
-        :compilation_id, :cycle_id, :deployment_id, :artifact_id, :inputs_hash,
+        :compilation_id, :cycle_id, :artifact_id, :inputs_hash,
         :candidate_count, :cited_count, :uncited_count, :claims_cut_count,
         :evidence_added, :evidence_removed, :evidence_invalidated,
         :writer_version, :tokens, :cost_usd, :session_transcript_uri,
@@ -5262,17 +4718,16 @@ _INSERT_COMPILATION = text(
 _INSERT_FAILED_COMPILATION = text(
     """
     INSERT INTO knowledge_compilations (
-        compilation_id, deployment_id, artifact_id, inputs_hash,
+        compilation_id, artifact_id, inputs_hash,
         candidate_count, cited_count, uncited_count, claims_cut_count,
         evidence_added, evidence_removed, evidence_invalidated,
         writer_version, session_transcript_uri, failed_at, failure
     )
-    SELECT :compilation_id, :deployment_id, :artifact_id, :inputs_hash,
+    SELECT :compilation_id, :artifact_id, :inputs_hash,
            :candidate_count, 0, :candidate_count, :claims_cut_count,
            0, 0, 0, :writer_version, :session_transcript_uri, now(), :failure
     FROM knowledge_artifacts
     WHERE artifact_id = :artifact_id
-      AND deployment_id = :deployment_id
       AND page_kind = 'compiled'
       AND status IN ('active', 'stale')
     RETURNING compilation_id
@@ -5281,7 +4736,7 @@ _INSERT_FAILED_COMPILATION = text(
 
 _SELECT_COMPILATION_STATE = text(
     """
-    SELECT cycle_id, deployment_id, artifact_id, inputs_hash, writer_version,
+    SELECT cycle_id, artifact_id, inputs_hash, writer_version,
            candidate_count, cited_count, uncited_count, claims_cut_count,
            evidence_invalidated, page_summary, content_hash, citations,
            suggestions, git_commit, failed_at
@@ -5295,7 +4750,7 @@ _SELECT_CYCLE_COMPILATION_IDS = text(
     """
     SELECT compilation_id
     FROM knowledge_compilations
-    WHERE deployment_id = :deployment_id AND cycle_id = :cycle_id
+    WHERE cycle_id = :cycle_id
     ORDER BY compilation_id
     FOR UPDATE
     """
@@ -5311,12 +4766,11 @@ _STAMP_COMPILATION_COMMIT = text(
 
 _SELECT_COMPILE_ARTIFACTS = text(
     """
-    SELECT artifact_id, deployment_id, scope_id, parent_artifact_id,
+    SELECT artifact_id, scope_id, parent_artifact_id,
            git_path, curation_path, kind AS artifact_kind, page_summary, content_hash,
            status = 'stale' AS stale
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id
-      AND page_kind = 'compiled'
+    WHERE page_kind = 'compiled'
       AND status IN ('active', 'stale')
     ORDER BY artifact_id
     """
@@ -5326,17 +4780,16 @@ _SELECT_ARTIFACT_GIT_PATHS = text(
     """
     SELECT git_path
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id AND status <> 'tombstoned'
+    WHERE status <> 'tombstoned'
     ORDER BY git_path
     """
 )
 
 _SELECT_COMPILED_CONTENT_STATES = text(
     """
-    SELECT artifact_id, deployment_id, git_path, content_hash
+    SELECT artifact_id, git_path, content_hash
     FROM knowledge_artifacts
-    WHERE deployment_id = :deployment_id
-      AND page_kind = 'compiled'
+    WHERE page_kind = 'compiled'
       AND status IN ('active','stale')
       AND content_hash IS NOT NULL
     ORDER BY artifact_id
@@ -5360,8 +4813,7 @@ _SELECT_PLANNER_ARTIFACTS = text(
         ORDER BY c.compiled_at DESC, c.compilation_id DESC
         LIMIT 1
     ) latest ON true
-    WHERE a.deployment_id = :deployment_id
-      AND a.scope_id IS NOT DISTINCT FROM :scope_id
+    WHERE a.scope_id IS NOT DISTINCT FROM :scope_id
       AND a.status <> 'tombstoned'
     ORDER BY a.git_path, a.artifact_id
     """
@@ -5369,13 +4821,11 @@ _SELECT_PLANNER_ARTIFACTS = text(
 
 _SELECT_SCOPE_COMPILED_RULES = text(
     """
-    SELECT r.rule_id, r.deployment_id,
-           r.rule_kind::text AS rule_kind, r.params
+    SELECT r.rule_id, r.rule_kind::text AS rule_kind, r.params
     FROM knowledge_page_rules r
     JOIN knowledge_artifacts a
-      ON a.deployment_id = r.deployment_id AND a.artifact_id = r.artifact_id
-    WHERE r.deployment_id = :deployment_id
-      AND a.scope_id IS NOT DISTINCT FROM :scope_id
+      ON a.artifact_id = r.artifact_id
+    WHERE a.scope_id IS NOT DISTINCT FROM :scope_id
       AND a.page_kind = 'compiled'
       AND a.status <> 'tombstoned'
       AND r.status = 'active'
@@ -5392,13 +4842,11 @@ _SELECT_DELTA_CANDIDATE_ENTITIES = text(
       CROSS JOIN LATERAL (
         VALUES (r.subject_entity_id), (r.object_entity_id)
       ) endpoint(entity_id)
-      WHERE r.deployment_id = :deployment_id
-        AND (
+      WHERE (
           r.relation_id::text IN :relation_ids
           OR EXISTS (
             SELECT 1 FROM relation_evidence e
-            WHERE e.deployment_id = r.deployment_id
-              AND e.relation_id = r.relation_id
+            WHERE e.relation_id = r.relation_id
               AND e.doc_id::text IN :doc_ids
           )
         )
@@ -5406,13 +4854,11 @@ _SELECT_DELTA_CANDIDATE_ENTITIES = text(
       SELECT DISTINCT o.subject_entity_id AS entity_id,
              'fact:observation:' || o.observation_id::text AS candidate_key
       FROM observations o
-      WHERE o.deployment_id = :deployment_id
-        AND (
+      WHERE (
           o.observation_id::text IN :observation_ids
           OR EXISTS (
             SELECT 1 FROM observation_evidence e
-            WHERE e.deployment_id = o.deployment_id
-              AND e.observation_id = o.observation_id
+            WHERE e.observation_id = o.observation_id
               AND e.doc_id::text IN :doc_ids
           )
         )
@@ -5422,15 +4868,13 @@ _SELECT_DELTA_CANDIDATE_ENTITIES = text(
                AS candidate_key
       FROM claims c
       JOIN chunks ch
-        ON ch.deployment_id = c.deployment_id AND ch.chunk_id = c.chunk_id
+        ON ch.chunk_id = c.chunk_id
       JOIN mentions m
-        ON m.deployment_id = c.deployment_id AND m.claim_id = c.claim_id
+        ON m.claim_id = c.claim_id
       JOIN resolution_decisions rd
-        ON rd.deployment_id = m.deployment_id
-       AND rd.mention_id = m.mention_id
+        ON rd.mention_id = m.mention_id
        AND rd.superseded_by IS NULL
-      WHERE c.deployment_id = :deployment_id
-        AND c.is_current_testimony
+      WHERE c.is_current_testimony
         AND (c.claim_id::text IN :claim_ids OR c.doc_id::text IN :doc_ids)
     )
     SELECT entity_id, candidate_key FROM relation_candidates
@@ -5449,14 +4893,13 @@ _SELECT_DELTA_CANDIDATE_ENTITIES = text(
 
 _SELECT_PENDING_COMPILATIONS = text(
     """
-    SELECT compilation_id, cycle_id, deployment_id, artifact_id, inputs_hash,
+    SELECT compilation_id, cycle_id, artifact_id, inputs_hash,
            candidate_count, uncited_count, claims_cut_count,
            evidence_invalidated, writer_version,
            page_summary, content_hash, citations, suggestions, tokens, cost_usd,
            session_transcript_uri
     FROM knowledge_compilations
-    WHERE deployment_id = :deployment_id
-      AND git_commit IS NULL
+    WHERE git_commit IS NULL
       AND failed_at IS NULL
       AND cycle_id IS NOT NULL
       AND page_summary IS NOT NULL
@@ -5470,8 +4913,7 @@ _FAIL_PENDING_CYCLE = text(
     """
     UPDATE knowledge_compilations
     SET failed_at = now(), failure = :failure
-    WHERE deployment_id = :deployment_id
-      AND cycle_id = :cycle_id
+    WHERE cycle_id = :cycle_id
       AND git_commit IS NULL
       AND failed_at IS NULL
     """
@@ -5515,9 +4957,8 @@ _CLAIM_COORDINATE_EXISTS = text(
         SELECT 1
         FROM claims c
         JOIN chunks ch
-          ON ch.deployment_id = c.deployment_id AND ch.chunk_id = c.chunk_id
-        WHERE c.deployment_id = :deployment_id
-          AND c.doc_id = :lineage_id
+          ON ch.chunk_id = c.chunk_id
+        WHERE c.doc_id = :lineage_id
           AND ch.chunk_content_hash = :chunk_content_hash
           AND c.is_current_testimony
     )
@@ -5528,7 +4969,7 @@ _RELATION_EXISTS = text(
     """
     SELECT EXISTS (
         SELECT 1 FROM relations
-        WHERE deployment_id = :deployment_id AND relation_id = :evidence_id
+        WHERE relation_id = :evidence_id
     )
     """
 )
@@ -5537,7 +4978,7 @@ _DOCUMENT_EXISTS = text(
     """
     SELECT EXISTS (
         SELECT 1 FROM documents
-        WHERE deployment_id = :deployment_id AND doc_id = :evidence_id
+        WHERE doc_id = :evidence_id
     )
     """
 )

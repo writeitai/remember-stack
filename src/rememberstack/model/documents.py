@@ -100,7 +100,6 @@ class UploadRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     doc_id: UUID
     source_kind: NonEmptyString
     source_ref: NonEmptyString
@@ -158,7 +157,6 @@ class ConvertSource(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     doc_id: UUID
     version_id: UUID
     content_hash: str
@@ -178,7 +176,6 @@ class RepresentationRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     representation_id: UUID
-    deployment_id: UUID
     version_id: UUID
     route: NonEmptyString
     converter_name: NonEmptyString
@@ -197,7 +194,6 @@ class StructureSource(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     doc_id: UUID
     version_id: UUID
     representation_id: UUID
@@ -220,7 +216,6 @@ class SyntheticRootRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    deployment_id: UUID
     doc_id: UUID
     version_id: UUID
     representation_id: UUID
