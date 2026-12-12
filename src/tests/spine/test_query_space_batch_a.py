@@ -4069,8 +4069,6 @@ def test_mention_count_plan_keys_survivor_walk(corpus: _Corpus) -> None:
         connection.exec_driver_sql(f"SET LOCAL ROLE {role}")
         connection.exec_driver_sql("SET LOCAL jit = off")
         connection.exec_driver_sql("SET LOCAL work_mem = '16MB'")
-        connection.exec_driver_sql("SET LOCAL join_collapse_limit = 1")
-        connection.exec_driver_sql("SET LOCAL from_collapse_limit = 1")
         connection.exec_driver_sql("SET LOCAL max_parallel_workers_per_gather = 0")
         plan = connection.execute(
             text("""

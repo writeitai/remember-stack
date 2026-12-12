@@ -1129,3 +1129,109 @@ def test_a_qualified_expression_operator_is_rejected_as_one_name() -> None:
     with pytest.raises(SandboxRejection) as rejection:
         validate_sql('SELECT 1 OPERATOR("<".=) 1')
     assert rejection.value.code == QueryErrorCode.OPERATOR_NOT_ALLOWED
+
+
+# --- planner join order (D180, ticket 0487689d) -----------------------------
+
+
+def _wide_join(*, blocks: int) -> str:
+    """A deliberately wide statement: 1 + 3 x `blocks` views joined by key."""
+    joins = [
+        "SELECT f.fact_id FROM facts_current AS f",
+        "JOIN fact_claim_evidence_live AS e0 ON e0.fact_id = f.fact_id",
+        "JOIN claims_live AS c0 ON c0.claim_id = e0.claim_id",
+        "JOIN documents_live AS d0 ON d0.doc_id = c0.doc_id",
+    ]
+    for block in range(1, blocks):
+        joins.extend(
+            (
+                f"JOIN claims_live AS c{block} ON c{block}.doc_id = d0.doc_id",
+                f"JOIN documents_live AS d{block} ON d{block}.doc_id = c{block}.doc_id",
+                f"JOIN fact_claim_evidence_live AS e{block}"
+                f" ON e{block}.claim_id = c{block}.claim_id",
+            )
+        )
+    joins.append("WHERE f.fact_id = '00000000-0000-0000-0000-000000000001' LIMIT 50")
+    return " ".join(joins)
+
+
+def _sandbox_cursor(migrated: str):  # noqa: ANN202
+    """The executor's own request transaction, settings included."""
+    tier = TIER_LIMITS[LimitTier.INTERACTIVE]
+    return _executor(migrated)._transaction(  # noqa: SLF001
+        limits_ms=tier, statement_timeout_ms=tier.statement_timeout_ms_hard
+    )
+
+
+def test_a_join_key_reaches_an_inner_joined_view(migrated: str) -> None:
+    """A key from another relation can drive the lookup inside a view.
+
+    `claims_live` joins several tables. Forcing the written join order (the
+    old `join_collapse_limit = 1`) left no keyed path into it, so the view was
+    built whole. With every alternative made unattractive, the plan shows
+    whether a keyed path is eligible at all.
+    """
+    with _sandbox_cursor(migrated) as cursor:
+        cursor.execute(
+            "SET LOCAL enable_seqscan = off; SET LOCAL enable_hashjoin = off;"
+            " SET LOCAL enable_mergejoin = off; SET LOCAL enable_material = off"
+        )
+        cursor.execute(
+            "EXPLAIN (COSTS OFF) SELECT c.claim_text"
+            " FROM (VALUES ('00000000-0000-0000-0000-000000000001'::uuid),"
+            " ('00000000-0000-0000-0000-000000000002'::uuid)) AS k(id)"
+            " JOIN claims_live AS c ON c.claim_id = k.id"
+        )
+        plan = "\n".join(row[0] for row in cursor.fetchall())
+    assert 'Index Cond: (claim_id = "*VALUES*".column1)' in plan, plan
+
+
+def test_a_wide_join_plans_in_about_the_memory_of_the_written_order(
+    migrated: str,
+) -> None:
+    """Free join order costs a wide statement little extra planner memory.
+
+    The written order never bounded planning: every view expands either way.
+    Measured on 16 views, free order needs about 13% more planner memory than
+    the written order. The bound here leaves room for planner changes.
+    """
+    sql = "EXPLAIN (SUMMARY, MEMORY, FORMAT JSON) " + _wide_join(blocks=5)
+    used: dict[str, int] = {}
+    with _sandbox_cursor(migrated) as cursor:
+        for order in ("free", "written"):
+            if order == "written":
+                cursor.execute(
+                    "SET LOCAL join_collapse_limit = 1;"
+                    " SET LOCAL from_collapse_limit = 1"
+                )
+            cursor.execute(sql.encode())
+            row = cursor.fetchone()
+            assert row is not None
+            used[order] = row[0][0]["Planning"]["Memory Used"]
+    assert used["free"] <= 1.25 * used["written"], used
+
+
+def test_the_statement_timeout_interrupts_planning(migrated: str) -> None:
+    """Planning a wide statement stops at the statement timeout.
+
+    `EXPLAIN` without `ANALYZE` only plans, so a cancellation here can only come
+    from planning. Sixteen views, the most one statement may reference, take
+    most of a second to plan.
+    """
+    with _sandbox_cursor(migrated) as cursor:
+        cursor.execute("SET LOCAL statement_timeout = '100ms'")
+        with pytest.raises(psycopg.errors.QueryCanceled):
+            cursor.execute(("EXPLAIN " + _wide_join(blocks=5)).encode())
+
+
+def test_the_sandbox_turns_jit_off(migrated: str) -> None:
+    """A keyed read over deep views must not pay JIT compilation.
+
+    The views' cost estimates exceed `jit_above_cost` even when the read
+    touches a few hundred buffers; on a server with JIT available, compiling
+    such a plan took seconds. Retrieval turns JIT off for the same reason.
+    """
+    with _sandbox_cursor(migrated) as cursor:
+        cursor.execute("SHOW jit")
+        row = cursor.fetchone()
+    assert row == ("off",)
