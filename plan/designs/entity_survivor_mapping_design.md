@@ -104,13 +104,12 @@ entity whose chain reaches a terminal:
 - Primary key `(member_entity_id)`: the forward lookup.
 - Index `(terminal_entity_id, member_entity_id)`: the reverse
   lookup, "C and every member of C", as one index range.
-- Both entity columns have same-deployment foreign keys to
-  `entities (deployment_id, entity_id)`, so a row can never name an entity of
-  another deployment. The engine never deletes entities (forget retires
-  them), so the keys never block its writes. Both keys cascade, so cleanup
-  that deletes entities outside the engine takes their rows with them, in
-  whatever order one statement removes a terminal and its members (an
-  entity that others still redirect into cannot be deleted anyway).
+- Both entity columns have foreign keys to `entities (entity_id)`, so a row
+  can never name a missing entity. The engine never deletes entities (forget
+  retires them), so the keys never block its writes. Both keys cascade, so
+  cleanup that deletes entities outside the engine takes their rows with
+  them, in whatever order one statement removes a terminal and its members
+  (an entity that others still redirect into cannot be deleted anyway).
 
 The table is **dense**: every terminal has a row naming itself, and every
 member a row naming its terminal; only an entity whose chain enters a
