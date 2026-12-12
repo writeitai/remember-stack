@@ -143,8 +143,8 @@ belongs — in object storage; P3 supplies the reader copies. `documents`:
 
 ```
 documents(          -- the LINEAGE (D55): the logical document over time
-  doc_id, deployment, source_kind, source_ref,     -- connector-native identity (Drive file ID, message ID, …)
-  UNIQUE(deployment, source_kind, source_ref),
+  doc_id, source_kind, source_ref,                 -- connector-native identity (Drive file ID, message ID, …)
+  UNIQUE(source_kind, source_ref),
   versioning_mode,                                  -- snapshot (fail-safe) | living (D55)
   origin, current_version_id, title, first_seen_at, last_observed_at)
 
@@ -1061,7 +1061,7 @@ no-folder selection means removal, not a missing trigger.
 Use only the existing work ledger: each committed trigger has a fresh event UUID
 as its `corpus_publication` target id and `doc_id` in its handler payload. No
 request table is added. This accommodates the existing unique key
-`(deployment, target_kind, target_id, stage, component_version)`: reusing a succeeded
+`(target_kind, target_id, stage, component_version)`: reusing a succeeded
 `document` target would suppress another publish, even if its diagnostic
 `content_hash` changed. Delivery/retry reuses the event's processing row; a later
 commit, including A→B→A, has a fresh row. The event carries no desired path or

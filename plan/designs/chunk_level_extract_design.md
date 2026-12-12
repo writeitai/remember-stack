@@ -166,7 +166,7 @@ Connector-cycle finalization SQL must likewise wait on pending/running/failed
 ### 5.4 Idempotency
 
 - Chunk extract rows: unique on
-  `(deployment_id, chunk, chunk_id, extract_claims, E2_EXTRACTOR_VERSION)`.
+  `(chunk, chunk_id, extract_claims, E2_EXTRACTOR_VERSION)`.
 - Normalize: unique on existing version-level key — concurrent barrier winners are safe.
 - Fan-out from embed and from legacy coordinator both use the same enqueue helper.
 

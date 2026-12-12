@@ -95,13 +95,13 @@ No global “ingestion quiet” wait.
 ### 5.1 Expected claim set
 
 ```text
-expected_claim_ids(deployment_id, representation_id, version_id) =
+expected_claim_ids(representation_id, version_id) =
   claim_ids accepted for chunks of that representation
   at the extract generation in force when the extract barrier fired
 ```
 
-Membership is **deployment-scoped** and must join claim → chunk → representation
-→ version so payload UUIDs cannot cross tenants or versions. Re-query is OK if
+Membership must join claim → chunk → representation → version so payload
+UUIDs cannot cross versions. Re-query is OK if
 deterministic; optional durable manifest is allowed but not required if fan-out
 is one atomic set insert (§5.2).
 
@@ -126,7 +126,7 @@ Consequences:
   (analysis alternative). **v1 default: one complete insert transaction.**
 
 Idempotency: unique
-`(deployment_id, claim, claim_id, normalize_relations, E3_FANOUT_VERSION)`.
+`(claim, claim_id, normalize_relations, E3_FANOUT_VERSION)`.
 
 Payload per claim job:
 
@@ -170,7 +170,7 @@ Mirror landed D84 `complete_chunk_extract`
 **API:** `WorkLedger.complete_claim_normalize(...)` in **one** transaction:
 
 1. Acquire **version-scoped** (or representation-scoped) advisory lock  
-   `hash(deployment_id || normalize-barrier || representation_id || E3_FANOUT_VERSION)`  
+   `hash(normalize-barrier || representation_id || E3_FANOUT_VERSION)`  
    (one bigint key, same pattern as other locks in-repo).
 2. Mark current claim row `succeeded` (must be `running`).
 3. Set-based anti-join: every expected claim_id has a row with
@@ -276,9 +276,9 @@ retry then drop; systemic provider/DB re-raise; mint defense; cost keys
 
 ## 7. Security and tenancy
 
-- Workers only claim deployment-local rows.
+- Workers only claim rows of their own deployment's database.
 - Payload coordinates must match the claim row’s lineage (reject cross-version
-  or cross-deployment ids).
+  ids).
 - No new public HTTP surface.
 
 ## 8. Costs
@@ -324,7 +324,7 @@ deploy for all normalize workers.
 | Supersession reverse version order | asserted_at drives boundary, not finish order |
 | Selector | Only relations evidenced by expected claims |
 | Continuous two versions | Barriers independent |
-| Cross-tenant payload lie | Rejected |
+| Cross-version payload lie | Rejected |
 | Readiness | Coordinator-only success ≠ ready |
 | Connector-cycle | Waits on claim DLQ |
 | BEAM-scale dry | Anti-join + bulk insert plans acceptable |

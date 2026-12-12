@@ -1074,9 +1074,9 @@ fresh prepared run and fresh ingestion rather than resuming over those records.
 - Local dataset hash and manifest validate.
 - One fresh deployment is dedicated to exactly one conversation.
 - Before each upload, the public join from `documents_live` to
-  `document_versions_visible` on both `deployment_id` and `doc_id` contains
-  exactly the checkpointed `(deployment_id, source_ref, doc_id, version_id)`
-  tuples (therefore none on a fresh deployment). This uses visible-version
+  `document_versions_visible` on `doc_id` contains exactly the checkpointed
+  `(source_ref, doc_id, version_id)` tuples (therefore none on a fresh
+  deployment). This uses visible-version
   identity because `documents_live.current_version_id` is a readiness pointer
   and remains null until processing publishes ready content. Every ingest
   response says a new version was created; before answering, the same exact

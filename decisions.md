@@ -1117,6 +1117,9 @@ files and K pages link to each other, in both directions, as consumers — never
 
 ## D41. Claims carry an immutable, source-asserted validity interval (asserted vs. adjudicated time)
 
+> **Amended by [D182](#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) (2026-12-11).** Keys and indexes spelled below with a
+> leading `deployment_id` no longer carry it; the rest of this entry is unchanged.
+
 **Decision.** A claim gains a structured **world-time interval as the source asserted it** —
 `claim_valid_from` / `claim_valid_until`, plus a `claim_valid_precision` (year/quarter/day/…/open/
 unknown) and a `claim_valid_kind` (proposition-validity vs. event-time vs. measurement-period). It is
@@ -2669,6 +2672,9 @@ being hand-maintained.
 
 ## D67. Queue routing and retry state have one normalized home in Postgres
 
+> **Amended by [D182](#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) (2026-12-11).** Keys and indexes spelled below with a
+> leading `deployment_id` no longer carry it; the rest of this entry is unchanged.
+
 > **Refined by [D145](#d145-a-claim-is-a-renewable-lease-a-reaper-takes-back-the-claims-of-dead-workers).**
 > A `running` claim carries a renewable lease (`lease_until`); renewal, complete and fail are
 > conditional on the claimed attempt, and a reaper returns expired claims to `pending` or the
@@ -2766,6 +2772,16 @@ per-chunk cost splitting returns only via a measured need.
 
 ## D68. Each deployment has its own Postgres instance or schema
 
+> **Amended by [D182](#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) (2026-12-11).** One database still holds exactly one
+> deployment, but `deployment_id` now stays only on `deployments`, which holds
+> at most one row. Every other table, key, foreign key, index and `memory_v1`
+> view drops it; the "constant column as defense in depth" and composite-key
+> clauses below are superseded. The schema-per-deployment alternative is
+> superseded too: the query-space schemas and roles have fixed or
+> per-database names, so a deployment is exactly one database. The
+> single-column blocking indexes and the rejection of a shared
+> multi-deployment database remain binding.
+
 **Decision.** The physical tenancy realization is **schema-/database-per-deployment**. Each
 deployed memory system operates in its own Postgres instance or isolated schema; one operational
 database does not route rows for several deployments. The `deployment_id` column remains on every
@@ -2801,6 +2817,11 @@ partition estate.
 ---
 
 ## D69. Unbounded graph-edge retention and post-head deployment bootstrap
+
+> **Amended by [D182](#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) (2026-12-11).** The core registry keys below are
+> `(type)` and `(predicate)`; the signature registry they mention was already
+> dropped by D96. `deployment_id` remains the bootstrap idempotency key on the
+> one `deployments` row only.
 
 > **D98 amendment (2026-08-27).** The no-age-cut retention semantics survive
 > in `memory_v1.memory_history` and the eligible live/history edge views.
@@ -4172,6 +4193,9 @@ for an unused benchmark harness.
 
 ## D90. Observation flush work is leased per version-scoped entity unit so post-barrier D43 can run in parallel
 
+> **Amended by [D182](#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) (2026-12-11).** Keys and indexes spelled below with a
+> leading `deployment_id` no longer carry it; the rest of this entry is unchanged.
+
 > **Refined by [D143](#d143-processing-layers-can-be-switched-off-per-deployment-and-per-request).**
 > The empty path opens `adjudicate_supersession` and `embed_claim` only when the facts layer is
 > entered; otherwise it opens the claims tail (`embed_claim`, claims-only `reconcile`).
@@ -4284,6 +4308,9 @@ Logout revokes then unlinks. No engine-native second credential.
 **Issue.** #268.
 
 ## D93. P1 Lance bulk writes and ticker index maintenance
+
+> **Amended by [D182](#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) (2026-12-11).** Keys and indexes spelled below with a
+> leading `deployment_id` no longer carry it; the rest of this entry is unchanged.
 
 **Status:** superseded by D94. Retained as the historical contract for the
 Lance implementation that D94 removes.
@@ -5169,6 +5196,9 @@ authorization. Does not change D55 versioning, D74 forget, D95/D99/D100
 identity, or any retrieval contract.
 
 ## D102. Exact T0 may replay a T4 match inside one document
+
+> **Amended by [D182](#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) (2026-12-11).** Keys and indexes spelled below with a
+> leading `deployment_id` no longer carry it; the rest of this entry is unchanged.
 
 > **Superseded in part by [D176](#d176-remove-t3-auto-accept-in-entity-recognition-decision-api-only-matching) (2026-12-09).**
 > T3 auto-accept (`t3_accept` / `t3_accepts()` / `t3_match`) is removed. Every
@@ -9108,6 +9138,12 @@ barrier, restore replay and stop-and-remount clauses.
 
 ## D160. Keep the previous release working through migrations
 
+> **[D182](#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) exception (2026-12-11).** Release 0.23.0 drops `deployment_id`
+> from the data tables by a direct switch, like D167: the previous release
+> does not work against the migrated schema, and its failed work is retried by
+> the new release. The exception is scoped to D182 and justified by a
+> pre-launch engine with no production customer.
+
 > **D167 exception (2026-12-03, simplified 2026-12-07).** D167 reaches an existing
 > deployment by a direct switch instead of a rolling upgrade: the previous release
 > stops, then the migration and setup run, with no drain or replay first and no
@@ -11394,6 +11430,10 @@ reduced.
 
 ## D181. Entity survivors are stored at write time
 
+> **Amended by [D182](#d182-data-rows-carry-no-deployment_id-only-the-deployments-own-row-does) (2026-12-11).** `entity_survivors` has no
+> `deployment_id` column; its keys and foreign keys name only the entity
+> columns, and its functions take no deployment argument.
+
 **Date.** 2026-12-11. **Status.** Accepted on reviewed merge. **Authority.**
 D180 rule 0 (owner-approved read-performance policy, 2026-12-11).
 **Amends.** D163 (its per-row survivor walk and reverse member walks are
@@ -11480,3 +11520,150 @@ for other reasons; the design lists each pattern and axis, and those that fail
 D180's gates follow its known-violations rules. Changing the views'
 definitions rolls the query-space manifest hash; semantics do not change, so
 `memory_v1` stays.
+
+## D182. Data rows carry no deployment_id; only the deployment's own row does
+
+**Date.** 2026-12-11. **Status.** Accepted on reviewed merge. **Authority.**
+Owner decision, 2026-12-11: "do it now … release it with a breaking change
+warning … nobody is using it atm". **Amends.** D68 (the column on every table
+and the composite keys), D69 (bootstrap key shapes), D160 (a direct switch for
+this one release) and the key shapes spelled in D41, D67, D90, D93, D102 and
+D181 (`entity_survivors` carries no `deployment_id`); each is marked in its
+entry.
+**Analysis.** [Dropping the constant deployment_id](plan/analysis/drop_deployment_id_20261211.md).
+**Plan.** [Delivery plan](plan/plans/drop_deployment_id.md).
+
+**Context.** Under D68 one PostgreSQL database holds exactly one deployment.
+Self-host setup refuses a second one, although the bootstrap API still
+accepted one when not asked to refuse, and a few tests used that to put two
+deployments in one database. D68 still kept
+`deployment_id` on 98 tables as a "stable identity and defense in depth": every
+row repeats the same 16-byte value, 34 primary keys and 37 unique keys start
+with it, 140 foreign keys are composite only because of it, and 175 indexes
+lead with it. It guards nothing, because no other deployment's rows can be in
+the same database. It does cost:
+
+- **Reads.** A query that does not bind the column, for example a customer's
+  agent writing its own SQL against `memory_v1`, cannot use an index that
+  leads with it for ordering or pagination, and its filters on the following
+  columns fall back to a skip scan or a full scan.
+  UMC #1648 had to add `deployment_id = $1` to the console's document list to
+  keep it bounded.
+- **Storage.** An extra 16-byte key in every row and every index entry.
+- **Complexity.** Every key, join, view and query carries an extra column that
+  never varies.
+
+remember.dev is not in production and has no customers (Board project
+attributes), so this is the cheapest moment to remove it.
+
+**Decision.**
+
+1. **Where the column stays.** `deployment_id` remains only on `deployments`,
+   the one row that says which deployment this database serves and holds its
+   configuration (slug, buckets, binding generation). A new unique index on a
+   constant makes that table hold at most one row. Every other table loses the
+   column, together with its place in primary keys, unique keys, foreign keys
+   and indexes. Partition keys never used it. The five tables that hold one
+   row of deployment-level state (`deployment_processing_layers`,
+   `perimeter_state`, `saved_query_registry_state`,
+   `surface_cost_meter_state`, `identity_convergence_generations`) are keyed by
+   a `singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton)` column
+   instead. Bootstrap refuses a deployment ID other than the stored one in
+   every call; its `sole_deployment` switch goes.
+2. **Where the deployment's identity is still real**, it comes from the
+   deployment's settings or its `deployments` row, never from a data row:
+   - routing in a host that serves several deployments from one process (D147:
+     `EngineSettings`, `deployment_context`, `run_task`, `TaskQueuePort`
+     announcements);
+   - the check that a deployment context is connected to its own database.
+     Each context (D147's `SelfHostProfile`) reads the `deployments` row once,
+     before its first request, task claim or other entry point (standalone
+     projection, meter receipts, identity convergence), and refuses
+     to serve when the row is missing or carries a different ID. Every engine
+     the context holds (main, graph, retrieval) is checked. The SQL sandbox
+     connects to the main engine's database name as that database's own
+     query role, possibly on another host or port (D147, for example
+     PostgreSQL itself behind a pooler); every connection it opens must reach
+     the same cluster and database as the main engine (`pg_control_system()`'s
+     system identifier and the database OID) before it runs any SQL, which
+     no grant change needs. The local `remember ops … --deployment` commands
+     refuse unless the flag names the database's `deployments` row.
+     This replaces the per-row comparison
+     `run_task` makes today, so a host that hands a context the wrong database
+     gets an error, not another deployment's data;
+   - telemetry, metering and cost export, which report which deployment they
+     describe;
+   - browse-cursor scopes (D154), which bind the deployment so that a cursor
+     issued by one deployment's API is refused by another's;
+   - object-store buckets, which the `deployments` row names, and the object
+     keys that include the ID today (the knowledge planner and writer
+     transcript keys). Their format and stored locators stay;
+   - persisted identifiers derived from it, such as the forget source identity
+     hash and the deterministic discard, canary and identity-slot IDs. Their
+     inputs stay the same, so stored values keep matching;
+   - UMC's control plane, which keeps `deployment_id` as its own key.
+3. **Everything else stops carrying it.** Engine SQL no longer binds or joins
+   on it, and Python functions that only passed it to the database lose the
+   parameter. Transaction-scoped advisory-lock keys drop the deployment
+   prefix, because PostgreSQL advisory locks are already scoped to one
+   database. Session-held locks, which span object-store, git or model-provider
+   calls (corpus publication, the knowledge commit lease, the fact-label locks
+   and the D140 belief watermark), keep their key text with the ID, and so
+   does any transaction lock that shares a key with one. A previous-release
+   process that still holds such a lock during the switch therefore still
+   excludes this release (item 6).
+4. **Public contract.** Every `memory_v1` view loses its `deployment_id`
+   column; their row and join keys lose it too. The `memory_v1` functions
+   (`effective_intervals`, `versions_in_scope`, `fact_in_scope_support`,
+   `graph_neighborhood`, `graph_path`, `graph_citation_path`) lose their first
+   `deployment_id` argument, and `facts_as_of` loses that output column. The
+   schema keeps its name and the manifest hash rolls in place. Like D98, this
+   is a clean cut that the `memory_v2` rule
+   ([open query space §3.2](plan/designs/open_query_space_design.md)) allows
+   only because there are no consumers. HTTP, MCP and SDK fields that identify
+   the deployment itself stay; fields and filters that only repeated it on
+   data rows go.
+5. **Migration.** One new head migration upgrades an existing database in one
+   transaction and keeps every row. It first locks `deployments` and every
+   table it changes against writes, then refuses a database with more than
+   one `deployments` row, and one where any data row's `deployment_id`
+   differs from that row's ID: several tables had no foreign key to
+   `deployments`, so nothing else proved that their rows belong to it. It drops the views and functions that read the column,
+   the foreign keys that include it and then the column itself, which also
+   drops the keys and indexes containing it. It then recreates the keys,
+   foreign keys and indexes without the column, and recreates the views and
+   functions with their owners and grants. A key that becomes identical to the
+   primary key, such as `UNIQUE (deployment_id, doc_id)` beside
+   `PRIMARY KEY (doc_id)`, is not recreated; foreign keys reference the primary
+   key instead. Earlier migrations stay as history. The downgrade refuses:
+   recovery is a restore from a backup taken before the upgrade.
+6. **Rollout is a direct switch (D160 exception).** As with D167, the
+   previous release does not work against the new schema: between the
+   migration and the new serving code, its reads and writes fail and its work
+   is retried by the new release. The migration waits for the previous
+   release's open transactions. A previous-release process in the middle of
+   object-store or provider I/O fails at its next statement; until then its
+   session-held lock (item 3) keeps this release from the same work, and an
+   object it wrote is left unreferenced, as after any failed attempt. No stop
+   step is needed. This is acceptable only because the engine has no
+   production customer. The release is 0.23.0 and its changelog opens with a
+   breaking-change warning.
+
+**Alternatives.**
+
+- *Keep the column and only rebuild the indexes without it in the lead.* This
+  fixes the index order but keeps the storage, the composite keys and the
+  trap of a column every caller must remember to filter on.
+- *Keep the column but out of every key, or keep it in the views as a
+  constant.* Both are compatibility layers for consumers that do not exist.
+- *A `memory_v2` schema.* Correct once there are consumers; with none, it would
+  only duplicate every view.
+
+**Consequences.** Every data-table key, index and view is narrower, and a
+query is index-friendly without knowing about deployments. A database holds
+one deployment by construction instead of by convention. Tests that put two
+deployments into one database to prove they cannot see each other are
+removed: that topology no longer exists, and D147's two-database test still
+proves separation. Saved queries that name the removed column fail
+revalidation and must be saved again. The binding designs drop the column from
+their DDL, keys, signatures and examples together with this decision.

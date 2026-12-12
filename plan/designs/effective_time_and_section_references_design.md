@@ -70,22 +70,20 @@ mechanisms.
 ```sql
 -- lineage mode transitions, a ledger like the declarations (§2.4)
 CREATE TABLE document_effective_time_events (
-  deployment_id   uuid NOT NULL,
   doc_id          uuid NOT NULL,
   event_at        timestamptz NOT NULL DEFAULT now(),
   event           text NOT NULL CHECK (event IN ('declared', 'cleared')),
-  PRIMARY KEY (deployment_id, doc_id, event_at),
-  FOREIGN KEY (deployment_id, doc_id) REFERENCES documents (deployment_id, doc_id)
+  PRIMARY KEY (doc_id, event_at),
+  FOREIGN KEY (doc_id) REFERENCES documents (doc_id)
 );
 
 ALTER TABLE document_versions
   ADD COLUMN version_key text;                              -- immutable once set; §1
 CREATE UNIQUE INDEX ux_docversions_version_key
-  ON document_versions (deployment_id, doc_id, version_key) WHERE version_key IS NOT NULL;
+  ON document_versions (doc_id, version_key) WHERE version_key IS NOT NULL;
 
 CREATE TABLE document_effective_periods (
   period_id       uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL,
   doc_id          uuid NOT NULL,
   version_id      uuid NOT NULL,
   effective_from  timestamptz NOT NULL,   -- inclusive
@@ -96,17 +94,17 @@ CREATE TABLE document_effective_periods (
   retracted_by_period_id uuid,
   CHECK (effective_until IS NULL OR effective_until > effective_from),
   CHECK (retracted_at IS NULL OR retracted_at >= declared_at),
-  -- ownership: the version belongs to this lineage in this deployment
-  FOREIGN KEY (deployment_id, doc_id, version_id)
-    REFERENCES document_versions (deployment_id, doc_id, version_id)
+  -- ownership: the version belongs to this lineage
+  FOREIGN KEY (doc_id, version_id)
+    REFERENCES document_versions (doc_id, version_id)
 );
 CREATE UNIQUE INDEX ux_effective_periods_live_start
-  ON document_effective_periods (deployment_id, doc_id, effective_from) WHERE retracted_at IS NULL;
+  ON document_effective_periods (doc_id, effective_from) WHERE retracted_at IS NULL;
 CREATE INDEX ix_effective_periods_lineage
-  ON document_effective_periods (deployment_id, doc_id, effective_from);
+  ON document_effective_periods (doc_id, effective_from);
 ```
 
-The composite foreign key uses the existing `UNIQUE (deployment_id, doc_id, version_id)` on
+The composite foreign key uses the existing `UNIQUE (doc_id, version_id)` on
 `document_versions`, so a period for lineage A can never name a version of lineage B. There
 is no `ON DELETE` action: archive keeps versions and lineages (§9), and periods are removed only
 by forget's sweep (D159), which deletes them explicitly.
@@ -144,16 +142,15 @@ Two access paths compute the same intervals:
 
   ```sql
   CREATE TABLE document_version_scope (
-    deployment_id  uuid NOT NULL,
     doc_id         uuid NOT NULL,
     version_id     uuid NOT NULL,
     in_force       tstzmultirange NOT NULL,  -- periodised: derived intervals; undeclared: served version '{(,)}', others '{}'
     periodised     boolean NOT NULL,
     selectable     boolean NOT NULL,         -- ready with a ready current representation, not deleted
-    PRIMARY KEY (deployment_id, version_id),
-    FOREIGN KEY (deployment_id, doc_id, version_id) REFERENCES document_versions (deployment_id, doc_id, version_id)
+    PRIMARY KEY (version_id),
+    FOREIGN KEY (doc_id, version_id) REFERENCES document_versions (doc_id, version_id) ON DELETE CASCADE
   );
-  CREATE INDEX ix_version_scope_in_force ON document_version_scope USING gist (deployment_id, in_force) WHERE selectable;
+  CREATE INDEX ix_version_scope_in_force ON document_version_scope USING gist (in_force) WHERE selectable;
   ```
 
   It is rewritten **for one lineage at a time**, in the same transaction as every write that
@@ -161,8 +158,8 @@ Two access paths compute the same intervals:
   a version deletion, or a lineage archive or unarchive. A lineage has a handful of versions, so each rewrite is small.
   It is a projection: dropping and rebuilding it from the ledgers and version rows yields the
   same rows.
-- **The belief-pinned function** `memory_v1.effective_intervals(deployment_id, doc_ids uuid[],
-  believed_at)` evaluates the ledgers at an earlier belief instant, **for the given lineages
+- **The belief-pinned function** `memory_v1.effective_intervals(doc_ids uuid[], believed_at)`
+  evaluates the ledgers at an earlier belief instant, **for the given lineages
   only** (one window function, `lead(effective_from) OVER (PARTITION BY doc_id ORDER BY
   effective_from)`, over `ix_effective_periods_lineage`). It is used by paged reads whose
   cursor pins a past belief instant (§3.6), always after candidates are known.
@@ -215,8 +212,8 @@ Consequences a reader should check against the example:
   the live declaration set of one version with the given set (each `{effective_from,
   effective_until?}`), retracting removed declarations and inserting new ones atomically; SDK
   `set_effective_periods`. An empty set is allowed: the version then has no in-force interval,
-  and the lineage **stays `declared`** (§2.4). The version must belong to the lineage in the
-  deployment (checked in the same statement that locks it); it requires `memory:write`.
+  and the lineage **stays `declared`** (§2.4). The version must belong to the lineage (checked
+  in the same statement that locks it); it requires `memory:write`.
 - **Leaving effective time.** `DELETE /documents/{doc_id}/effective-periods` (SDK
   `clear_effective_time`) retracts every live declaration of the lineage and writes a `cleared`
   event, returning the lineage to served-version semantics for readers believing after that
@@ -296,8 +293,8 @@ Under `current`, a withdrawn edition and an edition not yet in force contribute 
 Where two versions of one lineage are both in force (overlapping declarations), both are
 selected and results identify each; readers are never given one silently.
 
-The rule exists once, as `memory_v1.versions_in_scope(deployment_id, mode, at, range_start,
-range_end, evaluated_at, believed_at DEFAULT NULL, doc_ids DEFAULT NULL)` → `(doc_id, version_id, representation_id,
+The rule exists once, as `memory_v1.versions_in_scope(mode, at, range_start, range_end,
+evaluated_at, believed_at DEFAULT NULL, doc_ids DEFAULT NULL)` → `(doc_id, version_id, representation_id,
 effective_from, effective_until)`, allowlisted in the open query space. With `believed_at`
 omitted it reads the `document_version_scope` projection (current belief) and may be called for
 the whole deployment. With `believed_at` it evaluates the ledgers (§2.2) and **requires a
@@ -311,7 +308,7 @@ pre-computed list of versions and never a filter on finished top-k:
 
 - Chunk and claim search already join each candidate to its version in that eligibility
   check (the D94 rule used by the `documents` filter; executed per D142). The scope adds one probe per
-  candidate: `EXISTS (SELECT 1 FROM document_version_scope s WHERE s.deployment_id = … AND
+  candidate: `EXISTS (SELECT 1 FROM document_version_scope s WHERE
   s.version_id = candidate.version_id AND s.selectable AND s.in_force && :window)` via the
   primary key. Undeclared lineages have their served version in the projection with an
   unbounded range, so one predicate covers every lineage and ranked results are never dropped
@@ -538,8 +535,8 @@ source kind, language, the extraction-eligibility policy marker), the blockizer 
 generation (`07c` shares the `07b` value under [D162](split_oversized_chunks_design.md#3-version-wide-reuse-gate)),
 `structurer_version`, `extractor_version`, and canonical converter-origin hashes
 of the target and consumed same-section neighbors. Coordinates are relative to
-each window; absolute document offsets are excluded. Indexed on `(deployment_id, doc_id,
-reuse_identity_hash)`.
+each window; absolute document offsets are excluded. Indexed on
+`(doc_id, reuse_identity_hash)`.
 
 **Rule, at chunk creation.** When E1 creates the chunks of a new version of lineage `L`:
 
@@ -609,7 +606,6 @@ CREATE TYPE crossref_origin  AS ENUM ('extracted', 'supplied');
 
 CREATE TABLE document_reference_generations (
   generation_id    uuid PRIMARY KEY,
-  deployment_id    uuid NOT NULL,
   doc_id           uuid NOT NULL,
   version_id       uuid NOT NULL,
   origin           crossref_origin NOT NULL,
@@ -626,18 +622,17 @@ CREATE TABLE document_reference_generations (
   CHECK ((origin = 'extracted') = (representation_id IS NOT NULL AND crossref_version IS NOT NULL)),
   CHECK ((origin = 'supplied') = (artifact_uri IS NOT NULL)),
   CHECK ((origin = 'supplied') = (request_seq IS NOT NULL)),
-  UNIQUE (deployment_id, version_id, generation_id),         -- composite-FK target
-  UNIQUE (deployment_id, version_id, origin, request_seq),
-  FOREIGN KEY (deployment_id, doc_id, version_id)
-    REFERENCES document_versions (deployment_id, doc_id, version_id)
+  UNIQUE (version_id, generation_id),                        -- composite-FK target
+  UNIQUE (version_id, origin, request_seq),
+  FOREIGN KEY (doc_id, version_id)
+    REFERENCES document_versions (doc_id, version_id)
 );
 -- at most one active generation per source version and origin
 CREATE UNIQUE INDEX ux_reference_generations_active
-  ON document_reference_generations (deployment_id, version_id, origin) WHERE status = 'active';
+  ON document_reference_generations (version_id, origin) WHERE status = 'active';
 
 CREATE TABLE document_crossrefs (
   crossref_id        uuid PRIMARY KEY,
-  deployment_id      uuid NOT NULL,
   from_doc_id        uuid NOT NULL,
   from_version_id    uuid NOT NULL,
   generation_id      uuid NOT NULL,        -- the generation that wrote the row; visible only while it is active
@@ -668,16 +663,16 @@ CREATE TABLE document_crossrefs (
   CHECK (change_date_known IS NOT TRUE OR change_effective_from IS NOT NULL),
   CHECK (change_date_known IS NOT FALSE OR change_effective_from IS NULL),
   CHECK (from_char_start IS NULL OR from_representation_id IS NOT NULL),
-  FOREIGN KEY (deployment_id, from_doc_id, from_version_id)
-    REFERENCES document_versions (deployment_id, doc_id, version_id),
-  FOREIGN KEY (deployment_id, from_version_id, generation_id)
-    REFERENCES document_reference_generations (deployment_id, version_id, generation_id),
-  FOREIGN KEY (deployment_id, to_doc_id) REFERENCES documents (deployment_id, doc_id)
+  FOREIGN KEY (from_doc_id, from_version_id)
+    REFERENCES document_versions (doc_id, version_id),
+  FOREIGN KEY (from_version_id, generation_id)
+    REFERENCES document_reference_generations (version_id, generation_id),
+  FOREIGN KEY (to_doc_id) REFERENCES documents (doc_id)
 );
-CREATE INDEX ix_crossrefs_from     ON document_crossrefs (deployment_id, from_version_id, generation_id, from_section_key, crossref_id);
-CREATE INDEX ix_crossrefs_incoming ON document_crossrefs (deployment_id, to_doc_id, to_section_key, from_doc_id, from_version_id, crossref_id)
+CREATE INDEX ix_crossrefs_from     ON document_crossrefs (from_version_id, generation_id, from_section_key, crossref_id);
+CREATE INDEX ix_crossrefs_incoming ON document_crossrefs (to_doc_id, to_section_key, from_doc_id, from_version_id, crossref_id)
   WHERE to_doc_id IS NOT NULL;
-CREATE INDEX ix_crossrefs_pending  ON document_crossrefs (deployment_id, to_source_kind, to_source_ref) WHERE to_doc_id IS NULL;
+CREATE INDEX ix_crossrefs_pending  ON document_crossrefs (to_source_kind, to_source_ref) WHERE to_doc_id IS NULL;
 ```
 
 The composite foreign keys make it impossible for a row to name a version of another lineage
@@ -885,7 +880,7 @@ source kind may disable extraction for it by configuration.
   graph's purpose is entity relations. Adding millions of section vertices would cost memory and
   maintenance without a query that needs them.
 - **Public relations and functions.** `memory_v1.document_effective_periods_live` and the
-  function `memory_v1.effective_intervals(deployment_id, doc_ids, believed_at)` (§2.2);
+  function `memory_v1.effective_intervals(doc_ids, believed_at)` (§2.2);
   `memory_v1.versions_in_scope(…)` (§3.2); `sections_live` gains `section_key`,
   `own_content_hash`, `subtree_content_hash`; `chunks_live` gains `text_origin_at`;
   `chunks_all_versions_live` (§3.3); `document_crossrefs_live` gains `from_version_id`,
@@ -943,9 +938,9 @@ excludes that edition. The gate closes this without touching fact windows:
 - The gate never changes stored counts (D54), windows (D118) or currency; it is a visibility
   rule on evidence.
 - **Inside graph traversal.** The graph role that runs traversal cannot read evidence, so it
-  is granted exactly one private, deployment-bound predicate,
-  `rememberstack_graph_internal.relation_evidence_in_scope(deployment, relation, valid_at,
-  believed_at, evaluated_at)` (`SECURITY DEFINER`). The traversal helpers apply it to each BFS
+  is granted exactly one private predicate,
+  `rememberstack_graph_internal.relation_evidence_in_scope(relation, valid_at, believed_at,
+  evaluated_at)` (`SECURITY DEFINER`). The traversal helpers apply it to each BFS
   level's ordered candidate edges before the level's expansion limit, and the one-hop
   statement applies it before its budget, all inside the traversal's own snapshot: an
   ineligible edge never spends a budget or a result slot, and the gate and the traversal can
@@ -963,8 +958,8 @@ excludes that edition. The gate closes this without touching fact windows:
   in-scope evidence), even though its window contains the instant; an `at 2026-02-01` read
   returns it. Reconciling the window with the edition dates is adjudication's job (§8.2); the
   gate only guarantees that no answer rests solely on text that is not in force at the scope.
-- The same predicate is published as `memory_v1.fact_in_scope_support(deployment_id, fact_kind,
-  fact_id, mode, at, range_start, range_end, evaluated_at, believed_at DEFAULT NULL)` for
+- The same predicate is published as `memory_v1.fact_in_scope_support(fact_kind, fact_id,
+  mode, at, range_start, range_end, evaluated_at, believed_at DEFAULT NULL)` for
   open-query callers. `believed_at` is the declaration belief instant (§2.2); omitted, it is the
   evaluation instant. Graph helpers that take a `believed_at` forward it, so a query-space
   caller reproduces exactly the evidence set an operation saw. The raw `facts_current` view is

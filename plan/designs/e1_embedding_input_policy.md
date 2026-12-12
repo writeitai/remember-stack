@@ -250,7 +250,7 @@ unordered rule.
 | **chunk embedding identity** | per chunk | `(chunk_id, policy_generation, embedding_text_hash, embedder_generation)` |
 
 The deployment has one configured `(policy_generation, embedder_generation)`
-pair. `chunk_search` is keyed by `(deployment_id, chunk_id)` and stores the pair
+pair. `chunk_search` is keyed by `chunk_id` and stores the pair
 and `embedding_text_hash` as attestation, not as permanent key dimensions. A
 chunk is semantic-ready only when those values match its prepared authority
 stamps and the configured pair.
@@ -373,7 +373,7 @@ retained on the PG stamp and returned **separately** on hydration when present.
 That keeps short-message BM25 from being dominated by headers and matches
 “header returned separately from source body” in retrieval design.
 
-**Migration:** one active row is keyed by `(deployment_id, chunk_id)`. An
+**Migration:** one active row is keyed by `chunk_id`. An
 incompatible model/dimension/policy change marks semantic search unready,
 rebuilds and verifies the derived state, then publishes the new configuration.
 Temporary build state is discarded; it is not a permanent second generation.

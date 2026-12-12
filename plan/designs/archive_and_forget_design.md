@@ -286,7 +286,6 @@ CREATE TYPE forget_status AS ENUM ('erasing', 'waiting_for_redaction', 'complete
 
 CREATE TABLE forgets (
   forget_id             uuid PRIMARY KEY,
-  deployment_id         uuid NOT NULL REFERENCES deployments,
   doc_id                uuid NOT NULL,          -- no FK: the document row is erased
   version_ids           uuid[] NOT NULL,        -- every version of the lineage at hide
   content_hashes        text[] NOT NULL,        -- every version's raw content hash
@@ -299,10 +298,10 @@ CREATE TABLE forgets (
   status                forget_status NOT NULL DEFAULT 'erasing',
   requested_at          timestamptz NOT NULL DEFAULT now(),
   completed_at          timestamptz,
-  UNIQUE (deployment_id, doc_id),
+  UNIQUE (doc_id),
   CHECK ((status = 'complete') = (completed_at IS NOT NULL))
 );
-CREATE INDEX ix_forgets_source ON forgets (deployment_id, source_identity_hash)
+CREATE INDEX ix_forgets_source ON forgets (source_identity_hash)
   WHERE source_identity_hash IS NOT NULL;
 CREATE INDEX ix_forgets_content ON forgets USING gin (content_hashes);
 ```

@@ -27,10 +27,10 @@ and recording it changes no read path.
 
 ### 2.1 A typed principal at version grain
 
-`ingest_principals(principal_id, deployment_id, kind, external_ref,
-first_seen_at, last_seen_at)`, unique per `(deployment_id, kind,
-external_ref)`; `document_versions.ingested_by_principal_id` references it
-through a composite FK on `(deployment_id, principal_id)`.
+`ingest_principals(principal_id, kind, external_ref, first_seen_at,
+last_seen_at)`, unique per `(kind, external_ref)`;
+`document_versions.ingested_by_principal_id` references it through a foreign
+key on `principal_id`.
 
 `kind` is a closed enum — `user | api_credential | service` — because the
 three are different referents. A credential is a machine identity that a

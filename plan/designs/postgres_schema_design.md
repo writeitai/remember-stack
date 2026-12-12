@@ -112,13 +112,13 @@ These rules apply to every table unless a module overrides them with a stated re
   `COMMENT ON COLUMN` and each `COMMENT ON TABLE` shown here. **All `CREATE TYPE` enum statements
   (§1) are created first, before any table** — they are presented in §1 (immediately below) for
   exactly this reason. Extensions (below) are created before that. Alembic creates no D68
-  deployment identity row and no deployment-scoped registry data: after `upgrade head`, D69's
+  deployment identity row and no core registry rows: after `upgrade head`, D69's
   library-owned typed bootstrap operation creates or verifies those rows (§2).
   D153's native migration runner holds one database-scoped session advisory
   lock before reading revision state and across concurrent-index autocommit
   phases. Its populated mention-index migration builds/attaches leaf indexes
   and replaces the existing document-bridge index concurrently with D153's
-  deployment-aware, fixed-C UUID-text ordered shape before publishing the new
+  fixed-C UUID-text ordered shape before publishing the new
   view/head; offline SQL emission refuses that
   catalog-driven revision. The detailed build/failure contract lives in
   [D153](shared_retrieval_eligibility_design.md). The runner bounds lock waits
@@ -149,23 +149,22 @@ These rules apply to every table unless a module overrides them with a stated re
   The relation pair (valid + transaction) = "bi-temporal". A relation answers "true in the world at
   T?" and "believed by us at T?"; a claim answers "asserted when / ingested when / asserted to hold
   over what world-interval?" — all three immutable.
-- **Tenancy (`deployment_id`) and cross-deployment isolation (D68).** The system runs as **N
+- **Tenancy and the one deployment row (D68, D182).** The system runs as **N
   independent deployments**, one per problem domain (personal assistant, agency, a manufacturer's
-  migration, a legal engine), and each deployment has its own Postgres instance or isolated schema.
-  There is no shared operational database that routes rows for several deployments; entity spaces
-  are **never shared across deployments** (`registries_design.md` §1, D16, D50). Every
-  deployment-scoped table still carries `deployment_id`, which is constant inside that
-  database/schema. The column is retained as a stable deployment identity and structural defense in
-  depth, not as a cross-deployment routing key. Every deployment-scoped parent table therefore
-  carries a `UNIQUE (deployment_id, <pk>)` key, and every deployment-scoped foreign key is
-  **composite** — `FOREIGN KEY (deployment_id, x_id) REFERENCES parent (deployment_id, x_id)` — so
-  an accidental mismatched identifier remains unrepresentable even though UUIDs are globally
-  unique. **The one documented exception is a
-  *self-referential* FK** — a row pointing at another row of the *same* table (a section's parent
-  section; a merge or adjudication supersession chain: `merge_events.reversed_by`,
-  `relation_adjudications.superseded_by`). Both rows are by construction in the same deployment (same
-  document, same registry), so these remain single-column for brevity; they cannot cross deployments
-  because the worker only ever links rows it created within one deployment.
+  migration, a legal engine), and each deployment has its own PostgreSQL database. There is no
+  shared operational database that routes rows for several deployments; entity spaces are **never
+  shared across deployments** (`registries_design.md` §1, D16, D50). Because a database holds one
+  deployment, data rows do not repeat its identity: **only `deployments` has a `deployment_id`
+  column**, and a unique index on a constant (`deployments_one_row ON deployments ((true))`) keeps
+  that table to at most one row. Keys, foreign keys and indexes are written on the table's own
+  identifiers — `FOREIGN KEY (doc_id) REFERENCES documents (doc_id)` — with no leading deployment
+  column, so a query that names no deployment still uses every index's order. Tables that hold one
+  row of deployment-level state (`deployment_processing_layers`, `perimeter_state`,
+  `saved_query_registry_state`, `surface_cost_meter_state`, `identity_convergence_generations`) are
+  keyed by `singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton)`. Code that needs the
+  deployment's identity (multi-deployment routing, telemetry, metering, buckets, identifiers derived
+  from it) reads it from the deployment's settings or the `deployments` row, never from a data row.
+  Every DDL listing in this document follows this rule.
 - **Foreign keys at scale (D23/D94).** Eight large append-only E-plane tables are partitioned and use
   **logical foreign keys** — referential integrity is enforced by idempotent workers and verified
   by a periodic **auditor query**, not by a DB-level `FOREIGN KEY`. Six use monthly RANGE
@@ -174,7 +173,7 @@ These rules apply to every table unless a module overrides them with a stated re
   (`relation_evidence`, `observation_evidence`). Reasons: (1) Postgres requires a FK to a
   partitioned table to reference a unique constraint that includes the partition key, which would
   force that key into every child and join; (2) D23's "btree-only, cap write-amplification" mandate
-  on these hot tables. **Non-partitioned tables use real composite FK constraints
+  on these hot tables. **Non-partitioned tables use real FK constraints
   when the referenced parent exposes a compatible physical key.** The D94
   exception is `claims`: it is non-partitioned for global BM25/HNSW but keeps
   logical provenance FKs because its required `chunks` parent remains
@@ -211,7 +210,7 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;      -- gen_random_uuid fallback; diges
 CREATE EXTENSION IF NOT EXISTS pg_trgm;       -- T1 fuzzy blocking: trigram GIN on names (D17)
 CREATE EXTENSION IF NOT EXISTS fuzzystrmatch; -- T2 phonetic: daitch_mokotoff() (D17, NOT soundex)
 CREATE EXTENSION IF NOT EXISTS unaccent;      -- accent-fold names before trigram/phonetic (registries §5)
-CREATE EXTENSION IF NOT EXISTS btree_gist;    -- composite GiST: relations bi-temporal EXCLUDE constraint (§9)
+CREATE EXTENSION IF NOT EXISTS btree_gist;    -- composite GiST over scalar and range columns
 CREATE EXTENSION IF NOT EXISTS pg_partman;    -- monthly RANGE partition automation (D23, §12)
 CREATE EXTENSION IF NOT EXISTS vector;        -- D94 PostgreSQL-native semantic vectors/HNSW
 CREATE EXTENSION IF NOT EXISTS pg_textsearch; -- D94 chunk/claim BM25; also required in shared_preload_libraries
@@ -370,10 +369,10 @@ LLM/embedding spend per stage and lane (`overall_design.md` §8).
 ```sql
 -- ─────────────────────────────────────────────────────────────────────────
 -- deployments — the tenancy root. One identity row for the independent deployment served by
--- this Postgres instance/schema (D16/D68/registries §1).
+-- this database (D16/D68/D182/registries §1).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE deployments (
-  deployment_id   uuid PRIMARY KEY,            -- stable instance identity; appears in every scoped FK
+  deployment_id   uuid PRIMARY KEY,            -- stable deployment identity; no other table carries it (§0)
   slug            text NOT NULL UNIQUE,        -- short handle used in GCS bucket names: rememberstack-<slug>-raw etc.
   name            text NOT NULL,               -- human label ("Personal assistant", "Acme migration")
   description     text,                        -- what this deployment is for
@@ -387,13 +386,13 @@ CREATE TABLE deployments (
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX deployments_one_row ON deployments ((true));  -- at most one row (D182)
 COMMENT ON TABLE deployments IS
-  'Identity root for the independent deployment served by this Postgres instance/schema (D16/D68). Entity spaces, registries, graphs and buckets are never shared across deployments; deployment_id is constant here and participates in every scoped FK as defense in depth. document_binding_generation is NULL while D102 bindings are unavailable/rebuilding and document-t0-v2 (D167) only after a verified v2 rebuild; document-t0-v1 is a pre-D167 value that disables replay.';
+  'Identity root for the one deployment this database serves (D16/D68/D182); it holds at most one row. Entity spaces, registries, graphs and buckets are never shared across deployments, and no other table carries deployment_id. document_binding_generation is NULL while D102 bindings are unavailable/rebuilding and document-t0-v2 (D167) only after a verified v2 rebuild; document-t0-v1 is a pre-D167 value that disables replay.';
 
 -- D94 current-only P1 control state. This is not a search-row mirror or a
 -- generation history: exactly one row describes each target/channel now served.
 CREATE TABLE p1_search_channels (
-  deployment_id uuid NOT NULL REFERENCES deployments ON DELETE CASCADE,
   target text NOT NULL CHECK (target IN ('chunks','claims','relations','observations','entities')),
   channel text NOT NULL CHECK (channel IN ('semantic','bm25')),
   embedding_model text,
@@ -402,7 +401,7 @@ CREATE TABLE p1_search_channels (
   text_config text,
   ready boolean NOT NULL DEFAULT false,
   updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (deployment_id, target, channel),
+  PRIMARY KEY (target, channel),
   CHECK (
     (channel = 'semantic'
       AND embedding_model IS NOT NULL
@@ -424,7 +423,7 @@ COMMENT ON TABLE p1_search_channels IS
 -- D143 processing layers. One row only once `setup` has written a configuration
 -- (no row = claims and facts enabled); written only by `setup` under the layer fence.
 CREATE TABLE deployment_processing_layers (
-  deployment_id   uuid PRIMARY KEY REFERENCES deployments ON DELETE CASCADE,
+  singleton       boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   claims_enabled  boolean NOT NULL,
   facts_enabled   boolean NOT NULL,
   changed_at      timestamptz NOT NULL,
@@ -438,7 +437,6 @@ CREATE TABLE deployment_processing_layers (
 -- A layer is backfilling while it is enabled and an open (undischarged) gap of a live
 -- version exists; coverage is never stored.
 CREATE TABLE processing_layer_gaps (
-  deployment_id uuid NOT NULL,
   version_id    uuid NOT NULL,
   doc_id        uuid NOT NULL,
   layer         text NOT NULL CHECK (layer IN ('claims','facts')),
@@ -446,15 +444,15 @@ CREATE TABLE processing_layer_gaps (
   recorded_at   timestamptz NOT NULL,
   entered_at    timestamptz,
   discharged_at timestamptz,
-  PRIMARY KEY (deployment_id, version_id, layer),
+  PRIMARY KEY (version_id, layer),
   CHECK (entered_at IS NULL OR discharged_at IS NULL)
 );
-CREATE INDEX ix_layer_gaps_open ON processing_layer_gaps (deployment_id, layer, doc_id)
+CREATE INDEX ix_layer_gaps_open ON processing_layer_gaps (layer, doc_id)
   WHERE discharged_at IS NULL;
 
 -- DATA BOUNDARY (D69): Alembic creates this table but inserts no deployment row. After schema
 -- head, the library-owned bootstrap described below creates or verifies the one real row from
--- typed profile inputs before any deployment-scoped registry FK row is inserted.
+-- typed profile inputs before any registry row is inserted.
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- pipeline_component_versions — what every *_version string means (D1/D12).
@@ -462,7 +460,6 @@ CREATE INDEX ix_layer_gaps_open ON processing_layer_gaps (deployment_id, layer, 
 -- scoped by a version filter (e.g. re-embed where embedding_version < 'emb-2026-02').
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE pipeline_component_versions (
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   component       pipeline_component NOT NULL, -- which producer (see the pipeline_component enum, §1 — every value listed there can appear)
   version         text NOT NULL,               -- the string stamped on artifacts (e.g. 'extractor-2026-03a')
   model_name      text,                        -- LLM/embedding model id, if this component calls a model (e.g. 'claude-opus-4-8')
@@ -471,7 +468,7 @@ CREATE TABLE pipeline_component_versions (
   params          jsonb NOT NULL DEFAULT '{}', -- decoding params, routing table, thresholds snapshot, etc.
   notes           text,
   configured_at   timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (deployment_id, component, version)
+  PRIMARY KEY (component, version)
 );
 COMMENT ON TABLE pipeline_component_versions IS
   'Catalog resolving every *_version string to its model/prompt/params, so replay-on-rebuild (D7) and version-scoped reprocessing are auditable (D1, D12). Every pipeline_component enum value can be catalogued here.';
@@ -485,7 +482,6 @@ CREATE TYPE forget_status AS ENUM ('erasing', 'waiting_for_redaction', 'complete
 
 CREATE TABLE forgets (
   forget_id             uuid PRIMARY KEY,
-  deployment_id         uuid NOT NULL REFERENCES deployments,
   doc_id                uuid NOT NULL,          -- no FK: the document row is erased
   version_ids           uuid[] NOT NULL,        -- every version of the lineage at hide
   content_hashes        text[] NOT NULL,        -- every version's raw content hash
@@ -498,20 +494,20 @@ CREATE TABLE forgets (
   status                forget_status NOT NULL DEFAULT 'erasing',
   requested_at          timestamptz NOT NULL DEFAULT now(),
   completed_at          timestamptz,
-  UNIQUE (deployment_id, doc_id),
+  UNIQUE (doc_id),
   CHECK ((status = 'complete') = (completed_at IS NOT NULL))
 );
-CREATE INDEX ix_forgets_source ON forgets (deployment_id, source_identity_hash)
+CREATE INDEX ix_forgets_source ON forgets (source_identity_hash)
   WHERE source_identity_hash IS NOT NULL;
 CREATE INDEX ix_forgets_content ON forgets USING gin (content_hashes);
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- processing_state — idempotency + status + dead-letter, the D12 spine.
 -- One row per (target, stage, component_version). A worker INSERTs (ON CONFLICT DO NOTHING) this
--- row before work; it is a no-op if a row for the SAME (deployment_id, target_kind, target_id,
+-- row before work; it is a no-op if a row for the SAME (target_kind, target_id,
 -- stage, component_version) already has status='succeeded'. Because target ids are content-derived
--- and stable (a document re-upload resolves to the same doc_id via documents' UNIQUE(deployment,
--- content_hash); sub-document targets are deterministic), the (target,stage,version) tuple IS the
+-- and stable (a document re-upload resolves to the same doc_id via the D55 lineage key
+-- documents (source_kind, source_ref); sub-document targets are deterministic), the (target,stage,version) tuple IS the
 -- content+version idempotency key D12 calls for. content_hash is carried for diagnostics/replay.
 -- D155 publish_corpus uses a fresh corpus_publication event UUID per committed trigger,
 -- stored only in this ledger with payload doc_id; no request table or revision counter (§10).
@@ -523,7 +519,6 @@ CREATE INDEX ix_forgets_content ON forgets USING gin (content_hashes);
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE processing_state (
   processing_id   uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   target_kind     processing_target NOT NULL,  -- the forget job's work item targets its forgets record (D159)
   target_id       uuid NOT NULL,               -- LOGICAL FK → target PK; corpus_publication is an event UUID with payload doc_id (§10)
   stage           pipeline_stage NOT NULL,     -- the processing stage (see pipeline_stage enum, §1)
@@ -541,8 +536,7 @@ CREATE TABLE processing_state (
   started_at      timestamptz,
   finished_at     timestamptz,
   lease_until     timestamptz,                 -- D145: while running, when the claiming attempt's lease ends unless its worker renews it; meaningless otherwise
-  UNIQUE (deployment_id, target_kind, target_id, stage, component_version),
-  UNIQUE (deployment_id, processing_id),       -- supports tenancy-safe cost_ledger FK
+  UNIQUE (target_kind, target_id, stage, component_version),
   CHECK (attempts >= 0 AND max_attempts >= 1 AND attempts <= max_attempts),
   CHECK (status <> 'failed' OR attempts < max_attempts),
   CHECK (status <> 'running' OR lease_until IS NOT NULL),
@@ -554,12 +548,12 @@ CREATE TABLE processing_state (
 );
 COMMENT ON TABLE processing_state IS
   'Per-(target,stage,version) idempotency and work-truth ledger (D12/D67). Route is deployment+stage+lane; not_before/defer_reason govern scheduling, retry backoff, and no-attempt budget parking. The DLQ is status=dead_letter rows; delivery-provider metadata is never authoritative.';
-CREATE INDEX ix_procstate_dlq      ON processing_state (deployment_id, stage) WHERE status = 'dead_letter';
-CREATE INDEX ix_procstate_due      ON processing_state (deployment_id, stage, lane, not_before, enqueued_at, processing_id) WHERE status IN ('pending','failed');
+CREATE INDEX ix_procstate_dlq      ON processing_state (stage) WHERE status = 'dead_letter';
+CREATE INDEX ix_procstate_due      ON processing_state (stage, lane, not_before, enqueued_at, processing_id) WHERE status IN ('pending','failed');
 -- D165: unfinished discard items, read by every forget sweep.
-CREATE INDEX ix_procstate_discard_pending ON processing_state (deployment_id, content_hash) WHERE stage = 'discard_object' AND status <> 'succeeded';
+CREATE INDEX ix_procstate_discard_pending ON processing_state (content_hash) WHERE stage = 'discard_object' AND status <> 'succeeded';
 CREATE INDEX ix_procstate_target   ON processing_state (target_kind, target_id);
-CREATE INDEX ix_procstate_running_lease ON processing_state (deployment_id, stage, lease_until) WHERE status = 'running';  -- D145 reaper
+CREATE INDEX ix_procstate_running_lease ON processing_state (stage, lease_until) WHERE status = 'running';  -- D145 reaper
 
 -- Transactional initial wake for the self-host shell (D67). PostgreSQL delivers NOTIFY only if
 -- the INSERT commits; future-scheduled rows are discovered by the due-work fallback poll. The
@@ -579,7 +573,7 @@ CREATE TRIGGER tr_processing_state_initial_wake
 AFTER INSERT ON processing_state
 FOR EACH ROW EXECUTE FUNCTION notify_due_processing_insert();
 
--- A self-host worker has one configured route. Use `lane = $3` for steady/backfill and the
+-- A self-host worker has one configured route. Use `lane = $2` for steady/backfill and the
 -- equivalent `lane IS NULL` form for an unlaned K/P route; both use ix_procstate_due.
 -- The claim transaction locks the selected row and runs the budget pre-flight before finalizing a
 -- transition. Exhaustion leaves it pending with defer_reason='budget' and not_before at the window
@@ -589,14 +583,13 @@ FOR EACH ROW EXECUTE FUNCTION notify_due_processing_insert();
 -- `status = 'running'`, so an attempt whose claim was taken back changes nothing.
 SELECT processing_id
 FROM processing_state
-WHERE deployment_id = $1
-  AND stage = $2
-  AND lane = $3
+WHERE stage = $1
+  AND lane = $2
   AND status IN ('pending','failed')
   AND not_before <= now()
   AND attempts < max_attempts
 ORDER BY not_before, enqueued_at, processing_id
-LIMIT $4
+LIMIT $3
 FOR UPDATE SKIP LOCKED;
 
 -- D145 reaper: running rows on the sweeping worker's stages whose lease has passed (their worker
@@ -604,7 +597,7 @@ FOR UPDATE SKIP LOCKED;
 -- max_attempts. Rows another sweep holds are skipped.
 WITH expired AS (
   SELECT processing_id FROM processing_state
-  WHERE deployment_id = $1 AND stage = ANY($2) AND status = 'running' AND lease_until < now()
+  WHERE stage = ANY($1) AND status = 'running' AND lease_until < now()
   FOR UPDATE SKIP LOCKED
 )
 UPDATE processing_state p
@@ -627,8 +620,7 @@ FROM expired WHERE p.processing_id = expired.processing_id;
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE cost_ledger (
   cost_id         uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  processing_id   uuid NOT NULL,               -- owning processing_state row; composite FK below
+  processing_id   uuid NOT NULL,               -- owning processing_state row; FK below
   stage           pipeline_stage NOT NULL,     -- which layer/stage incurred the spend
   lane            processing_lane,             -- copied from processing_state when the billed call begins; NULL for unlaned K/P work (D67); pairing enforced upstream (spine copies from the validated row)
   target_kind     processing_target,           -- optional: what was being processed
@@ -643,13 +635,13 @@ CREATE TABLE cost_ledger (
   cost_usd        numeric(12,6),               -- billed cost in USD
   latency_ms      integer,                     -- wall-clock of the call
   occurred_at     timestamptz NOT NULL DEFAULT now(),
-  FOREIGN KEY (deployment_id, processing_id) REFERENCES processing_state (deployment_id, processing_id),
-  UNIQUE (deployment_id, processing_id, attempt, call_key), -- multiple calls per attempt; one row per logical call
+  FOREIGN KEY (processing_id) REFERENCES processing_state (processing_id),
+  UNIQUE (processing_id, attempt, call_key), -- multiple calls per attempt; one row per logical call
   CHECK (attempt >= 1)
 );
 COMMENT ON TABLE cost_ledger IS
   'Append-only LLM/embedding call attribution for D67 budgets. Idempotent per (processing_id,attempt,call_key), so multi-call handlers are complete and acknowledged-late retries cannot double-count. A batched call (D58) bills one row on the claiming processing row; batches never cross a document or lane, so lane and document accounting stay exact. Nullable diagnostic target fields do not weaken deduplication.';
-CREATE INDEX ix_cost_budget_window ON cost_ledger (deployment_id, stage, lane, occurred_at);
+CREATE INDEX ix_cost_budget_window ON cost_ledger (stage, lane, occurred_at);
 ```
 
 ### Post-head deployment bootstrap (D69)
@@ -658,14 +650,13 @@ The cold-start order is exact:
 
 ```text
 fresh database -> Alembic upgrade head -> bootstrap_deployment(typed profile inputs)
-               -> one deployments row -> 8 core roots -> 16 predicates -> 116 signatures -> commit
+               -> one deployments row -> 8 core roots -> 16 predicates -> commit
 ```
 
 `bootstrap_deployment(DeploymentBootstrapInput) -> DeploymentBootstrapResult` is a library
 operation owned by WP-0.3. It runs only after structural head exists and uses one database
-transaction. The deployment row is the FK precondition for every registry row; all eight type rows
-are the FK precondition for the concrete signatures; all sixteen predicate rows are their other FK
-precondition. A failure at any step rolls back the deployment and every core row inserted by that
+transaction. The deployment row is inserted first, then the eight type rows and the sixteen
+predicate rows (D96 removed predicate signatures). A failure at any step rolls back the deployment and every core row inserted by that
 attempt.
 
 `DeploymentBootstrapInput` maps profile-provided values to columns without hidden inputs:
@@ -696,13 +687,13 @@ The operation uses compare-or-insert behavior, never a value-overwriting upsert:
 
 | Row kind | Idempotency key | Identical retry | Conflict |
 |---|---|---|---|
-| deployment | `deployment_id` | Verify every mapped profile column; return existing row | Any mapped value differs, or `slug` belongs to another ID: typed deployment conflict |
-| dormant entity-type seed | `(deployment_id, type)` | Verify every manifest field | Missing/extra core key or any field differs: typed manifest conflict; the row is still not identity authority |
-| predicate | `(deployment_id, predicate)` | Verify every definition field; verify `usage_count >= 0` and preserve it | Missing/extra core key, invalid counter, or any definition field differs: typed manifest conflict |
+| deployment | `deployment_id` | Verify every mapped profile column; return existing row | Any mapped value differs, or the database already holds another `deployment_id` (one database, one deployment; D182): typed deployment conflict |
+| dormant entity-type seed | `type` | Verify every manifest field | Missing/extra core key or any field differs: typed manifest conflict; the row is still not identity authority |
+| predicate | `predicate` | Verify every definition field; verify `usage_count >= 0` and preserve it | Missing/extra core key, invalid counter, or any definition field differs: typed manifest conflict |
 
 On an empty deployment the operation inserts in the displayed order. On retry it verifies the
 complete deployment/core state and performs no mutation. Detection of an extra row is limited to an
-extra row claiming `tier='core'` for this deployment; extension rows and pack activation are separate
+extra row claiming `tier='core'`; extension rows and pack activation are separate
 and do not conflict with the universal manifest. The dormant entity-type seed and predicate
 values originate in `registries_design.md` §4; its former signatures are not installed or enforced.
 `usage_count = 0` is the exact insert value, but
@@ -735,10 +726,9 @@ COMMENT ON TABLE extension_packs IS
   'Predefined bundles of extension types/predicates (registries §4) — e.g. the Work pack (Task/Decision/Goal). Enabling a pack inserts its registry rows for a deployment.';
 
 CREATE TABLE deployment_extension_packs (
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   pack_id         text NOT NULL REFERENCES extension_packs,
   enabled_at      timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (deployment_id, pack_id)
+  PRIMARY KEY (pack_id)
 );
 COMMENT ON TABLE deployment_extension_packs IS 'Which packs each deployment has enabled (registries §1: core + chosen packs + own scopes).';
 
@@ -747,15 +737,13 @@ COMMENT ON TABLE deployment_extension_packs IS 'Which packs each deployment has 
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE scopes (
   scope_id        uuid NOT NULL,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   slug            text NOT NULL,               -- 'people' | 'product-atlas' | ...
   name            text NOT NULL,
   description     text,
   git_path        text,                        -- directory in the K-plane repo this scope compiles into (K2)
   created_at      timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (scope_id),
-  UNIQUE (deployment_id, scope_id),            -- composite-FK target (tenancy isolation, §0)
-  UNIQUE (deployment_id, slug)
+  UNIQUE (slug)
 );
 COMMENT ON TABLE scopes IS
   'K2 scopes (D16): perspectives over shared evidence. "Scopes multiply; truth doesn''t" — a scope is registry rows + a view definition + a git directory, never a new database.';
@@ -764,7 +752,6 @@ COMMENT ON TABLE scopes IS
 -- entity_types — dormant non-authoritative seed inventory retained after D96.
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE entity_types (
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   type            text NOT NULL,               -- dormant seed key; never copied onto entities or mentions
   parent_type     text,                        -- retained seed hierarchy; not consulted by resolution or relation writes
   description     text NOT NULL,               -- inventory description; not rendered into extraction prompts
@@ -775,13 +762,13 @@ CREATE TABLE entity_types (
   scope_id        uuid,                        -- non-null if defined by a single K2 scope
   status          ontology_status NOT NULL DEFAULT 'active',
   created_at      timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (deployment_id, type),
-  FOREIGN KEY (deployment_id, parent_type) REFERENCES entity_types (deployment_id, type),
-  FOREIGN KEY (deployment_id, scope_id)    REFERENCES scopes (deployment_id, scope_id) ON DELETE SET NULL (scope_id)
+  PRIMARY KEY (type),
+  FOREIGN KEY (parent_type) REFERENCES entity_types (type),
+  FOREIGN KEY (scope_id)    REFERENCES scopes (scope_id) ON DELETE SET NULL (scope_id)
 );
 COMMENT ON TABLE entity_types IS
   'Dormant entity-type seed inventory retained after D96 for bootstrap and pack structure only. No entity, mention, resolver, relation writer, projection, or query uses these rows as identity or as a domain/range gate.';
-CREATE INDEX ix_entity_types_parent ON entity_types (deployment_id, parent_type);
+CREATE INDEX ix_entity_types_parent ON entity_types (parent_type);
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- predicates — the governed relation vocabulary (D5). related_to is the core parent.
@@ -790,7 +777,6 @@ CREATE INDEX ix_entity_types_parent ON entity_types (deployment_id, parent_type)
 -- promotion funnel is countable via usage_count). No predicate has an endpoint type signature.
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE predicates (
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   predicate       text NOT NULL,               -- 'works_for',... ; 'other:<freetext>' rows live here as tier='other'
   parent_predicate text,                        -- optional predicate-side extend-never-fork anchor (default parent 'related_to')
   description     text NOT NULL,               -- meaning rendered into normalization prompts
@@ -805,25 +791,24 @@ CREATE TABLE predicates (
   exclude_from_graph_distance boolean NOT NULL DEFAULT false, -- causal/promiscuous predicates excluded from graph-distance reranking (registries §4)
   status          ontology_status NOT NULL DEFAULT 'active',
   created_at      timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (deployment_id, predicate),
-  FOREIGN KEY (deployment_id, parent_predicate) REFERENCES predicates (deployment_id, predicate),
-  FOREIGN KEY (deployment_id, scope_id) REFERENCES scopes (deployment_id, scope_id) ON DELETE SET NULL (scope_id)
+  PRIMARY KEY (predicate),
+  FOREIGN KEY (parent_predicate) REFERENCES predicates (predicate),
+  FOREIGN KEY (scope_id) REFERENCES scopes (scope_id) ON DELETE SET NULL (scope_id)
 );
 COMMENT ON TABLE predicates IS
   'Governed predicate vocabulary (D5). Extraction is constrained to these names with an other:<freetext> escape, which the normalizer upserts as tier=other rows (FK holds; usage_count makes the promotion funnel queryable). Endpoint entity classes are not constrained.';
-CREATE INDEX ix_predicates_other ON predicates (deployment_id, usage_count DESC) WHERE tier = 'other'; -- promotion-candidate ranking
+CREATE INDEX ix_predicates_other ON predicates (usage_count DESC) WHERE tier = 'other'; -- promotion-candidate ranking
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- scope_interests — registry-declared scope views + extraction interests (D16).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE scope_interests (
   interest_id     uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   scope_id        uuid NOT NULL,
   interest_type   scope_interest_kind NOT NULL, -- entity_type | predicate | metadata | keyword
   value           text NOT NULL,                -- the type name / predicate / metadata key / keyword
   UNIQUE (scope_id, interest_type, value),
-  FOREIGN KEY (deployment_id, scope_id) REFERENCES scopes (deployment_id, scope_id) ON DELETE CASCADE
+  FOREIGN KEY (scope_id) REFERENCES scopes (scope_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE scope_interests IS
   'Per-scope interest list (D16): predicate, metadata, and keyword interests select live PostgreSQL graph/fact rows and K2 compilation inputs. The legacy entity_type enum value is rejected after D96; scopes do not filter entities by class. Selection applies at query/compile time over fully extracted facts and is never a promotion trigger (D28 withdrawn).';
@@ -847,12 +832,10 @@ defined in `concepts.md` §6.
 ```sql
 -- ─────────────────────────────────────────────────────────────────────────
 -- entities — the canonical registry. entity_id is NEVER reused; a merge is a redirect
--- (merged_into), never a rewrite (Wikidata model). UNIQUE(deployment_id, entity_id) is the
--- composite-FK target that keeps every entity reference inside one deployment (§0).
+-- (merged_into), never a rewrite (Wikidata model).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE entities (
   entity_id       uuid PRIMARY KEY,            -- canonical identity; never reused (D17); flows downstream to P1/live graph
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   canonical_name  text NOT NULL,               -- preferred display/blocking name; mirrored as an alias row (invariant below)
   normalized_name text NOT NULL,               -- unaccent+lower(canonical_name)
   status          entity_status NOT NULL DEFAULT 'active', -- active | merged | retired
@@ -865,8 +848,7 @@ CREATE TABLE entities (
   mention_count   integer NOT NULL DEFAULT 0,  -- cached |mentions| and a blast-radius/health input; graph degree is queried live when needed
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (deployment_id, entity_id),           -- composite-FK target (tenancy isolation, §0)
-  FOREIGN KEY (deployment_id, merged_into) REFERENCES entities (deployment_id, entity_id), -- same-deployment redirect only
+  FOREIGN KEY (merged_into) REFERENCES entities (entity_id),
   CHECK ((status = 'merged') = (merged_into IS NOT NULL)), -- merged iff it redirects; an active/retired entity must NOT redirect
   CHECK (num_nonnulls(embedding, embedding_model, embedding_input_policy_version, embedding_text_hash) IN (0, 4))
 );
@@ -874,7 +856,7 @@ COMMENT ON TABLE entities IS
   'Canonical entity registry (D17/D21/D95/D96/D98). entity_id identifies the real-world referent and is never reused; merges are redirects via merged_into, not rewrites. profile_summary caches observation prose for resolution evidence; mention_count is cached; graph_degree is a compatibility scalar fixed at zero because current adjacency is computed from live PostgreSQL relations.';
 CREATE INDEX ix_entities_redirect ON entities (merged_into) WHERE merged_into IS NOT NULL;
 -- entities is searchable by name but the PRIMARY blocking index lives on aliases (below). D68
--- gives each deployment its own instance/schema, so the blocking GIN contains only the match key:
+-- gives each deployment its own database, so the blocking GIN contains only the match key:
 CREATE INDEX ix_entities_name_trgm ON entities USING gin (normalized_name gin_trgm_ops);
 CREATE INDEX ix_entities_embedding_hnsw ON entities
   USING hnsw (embedding vector_cosine_ops);
@@ -887,25 +869,23 @@ CREATE INDEX ix_entities_embedding_hnsw ON entities
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE aliases (
   alias_id        uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  entity_id       uuid NOT NULL,               -- composite FK below (same-deployment)
+  entity_id       uuid NOT NULL,               -- FK below
   alias_text      text NOT NULL,               -- surface form as seen / as canonicalized
   normalized_lemma text NOT NULL,              -- unaccent+lower (and LLM nominative form for inflected langs, registries §5); the indexed match key
   provenance      alias_provenance NOT NULL,   -- source (observed in a document) | llm_canonical (extractor-emitted nominative form)
   confidence      real,                        -- confidence this surface really names this entity
   first_seen      timestamptz NOT NULL DEFAULT now(),
   last_seen       timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (deployment_id, entity_id, normalized_lemma, provenance),
-  FOREIGN KEY (deployment_id, entity_id) REFERENCES entities (deployment_id, entity_id) ON DELETE CASCADE
+  UNIQUE (entity_id, normalized_lemma, provenance),
+  FOREIGN KEY (entity_id) REFERENCES entities (entity_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE aliases IS
   'Surface forms per entity and the blocking target for resolution (D17/D23). T0 exact-matches the llm_canonical lemma; T1 trigram-blocks and T2 phonetic-blocks on normalized_lemma. Not partitioned so its GIN indexes are usable.';
--- The two alias blocking indexes (D17/D23). D68 gives each deployment its own instance/schema, so
--- deployment_id is constant and the GIN keys contain only the values used for trigram/phonetic
--- matching. The btree exact-match index below keeps deployment_id as structural defense in depth.
+-- The two alias blocking indexes (D17/D23). D68 gives each deployment its own database, so the
+-- GIN keys contain only the values used for trigram/phonetic matching.
 CREATE INDEX ix_aliases_lemma_trgm  ON aliases USING gin (normalized_lemma gin_trgm_ops);
 CREATE INDEX ix_aliases_lemma_dm    ON aliases USING gin (daitch_mokotoff(normalized_lemma));
-CREATE INDEX ix_aliases_lemma_exact ON aliases (deployment_id, normalized_lemma);  -- T0 exact match
+CREATE INDEX ix_aliases_lemma_exact ON aliases (normalized_lemma);  -- T0 exact match
 CREATE INDEX ix_aliases_entity      ON aliases (entity_id);
 
 -- generic_identifier_guard was REMOVED by D103 (migration p9_22_0043). It flagged any lemma
@@ -919,7 +899,6 @@ CREATE INDEX ix_aliases_entity      ON aliases (entity_id);
 -- resolution_exclusions — negative/"these are NOT the same" edges (D21).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE resolution_exclusions (
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   entity_id_low   uuid NOT NULL,               -- least(a,b) — canonical ordering keeps the pair unique
   entity_id_high  uuid NOT NULL,               -- greatest(a,b)
   reason          text,                        -- why they are known-distinct: automatic rows record ids, versions and the probability; explicit rows a fixed content-free string naming the decision (D166 §8.4); forget clears it
@@ -931,7 +910,7 @@ CREATE TABLE resolution_exclusions (
   created_at      timestamptz NOT NULL DEFAULT now(),
   retired_at      timestamptz,
   retired_by_decision_id uuid,                  -- LOGICAL FK: later decision that withdrew this constraint — a resolution decision, or (D166) the merge_events.merge_id of the explicit merge that joined the two closures (automatic rows only; explicit rows are never retired)
-  PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
+  PRIMARY KEY (entity_id_low, entity_id_high),
   CHECK (entity_id_low < entity_id_high),
   CHECK (basis <> 'legacy_binary' OR NOT is_effective),
   CHECK (basis <> 'supported_different' OR
@@ -939,8 +918,8 @@ CREATE TABLE resolution_exclusions (
   CHECK ((is_effective AND retired_at IS NULL) OR
          (NOT is_effective AND (basis = 'legacy_binary' OR retired_at IS NOT NULL))),
   CHECK (retired_at IS NULL OR retired_by_decision_id IS NOT NULL),
-  FOREIGN KEY (deployment_id, entity_id_low)  REFERENCES entities (deployment_id, entity_id),
-  FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
+  FOREIGN KEY (entity_id_low)  REFERENCES entities (entity_id),
+  FOREIGN KEY (entity_id_high) REFERENCES entities (entity_id)
 );
 COMMENT ON TABLE resolution_exclusions IS
   'Adjudicated positive-difference constraints (D21/D99/D100/D166/D167). Identity convergence consults only standing rows (D166 §2): effective supported_different and human rows, and effective pair_different rows while their pair verdict stands; explicit (human) rows are never retired; human means an explicit decision, automatic writers never rewrite a human row, and the newest explicit decision wins. Migration classifies pre-D99 auto rows as ineffective legacy_binary until a new supported-different or explicit decision revalidates the pair. Since D167 recognition writes no row; historical D99/D100 T4 new rows constrained only candidates supplied to their decision. Withdrawal retains the append-only supporting/retiring decision ids.';
@@ -951,13 +930,12 @@ COMMENT ON TABLE resolution_exclusions IS
 -- so no identity routing band is read from it.
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE resolver_versions (
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   resolver_version text NOT NULL,              -- e.g. 'resolver-2026-03a'
   tier_config     jsonb NOT NULL,              -- T0–T4 order, trigram floor, blocking limit; no identity review-routing keys (D166)
   thresholds jsonb NOT NULL,                   -- one global threshold set (query-surface t3_reject and D167/D176 t4_match_accept; historical pre-D176 rows also hold t3_accept), golden-set measured; starting points, not constants
   configured_at   timestamptz NOT NULL DEFAULT now(),
   notes           text,
-  PRIMARY KEY (deployment_id, resolver_version)
+  PRIMARY KEY (resolver_version)
 );
 COMMENT ON TABLE resolver_versions IS
   'Versioned global resolution thresholds plus tier config (D17/D22/D96); no identity review-routing bands (D166 decides identity without review). Block-loose and decide-tight; thresholds are golden-set-measured starting points to be re-measured, never committed constants.';
@@ -970,7 +948,6 @@ COMMENT ON TABLE resolver_versions IS
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE mentions (
   mention_id      uuid NOT NULL,               -- PK component (with created_at)
-  deployment_id   uuid NOT NULL,               -- LOGICAL FK → deployments
   surface_form    text NOT NULL,               -- the mention exactly as it appeared
   normalized_lemma text NOT NULL,              -- unaccent+lower of surface_form
   canonical_name_form text,                    -- LLM-emitted nominative/canonical form at extraction (registries §5) — feeds T0 + becomes an llm_canonical alias
@@ -991,9 +968,9 @@ COMMENT ON TABLE mentions IS
 -- retried normalize attempt finds its committed decision via ix_resdec_live (re-checked under the
 -- lemma lock before writing); other callers use a random mention_id.
 CREATE INDEX ix_mentions_claim ON mentions (claim_id);
-CREATE INDEX ix_mentions_doc   ON mentions (deployment_id, doc_id);
+CREATE INDEX ix_mentions_doc   ON mentions (doc_id);
 -- D153: final index shape; populated upgrades use concurrent leaf builds/attachment.
-CREATE INDEX ix_mentions_deployment_chunk ON mentions (deployment_id, chunk_id);
+CREATE INDEX ix_mentions_deployment_chunk ON mentions (chunk_id);
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- resolution_decisions — append-only verdict (D17). A better resolver SUPERSEDES (superseded_by),
@@ -1004,7 +981,6 @@ CREATE INDEX ix_mentions_deployment_chunk ON mentions (deployment_id, chunk_id);
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE resolution_decisions (
   decision_id     uuid NOT NULL,
-  deployment_id   uuid NOT NULL,               -- LOGICAL FK → deployments
   mention_id      uuid NOT NULL,               -- LOGICAL FK → mentions
   entity_id       uuid NOT NULL,               -- LOGICAL FK → entities; the resolved canonical id
   method          resolution_tier NOT NULL,    -- current: T0 | T3 | T4_small | human (an explicit decision); T4_frontier is historical (NOT T1/T2)
@@ -1021,23 +997,22 @@ CREATE TABLE resolution_decisions (
 COMMENT ON TABLE resolution_decisions IS
   'Append-only resolution verdicts (D17/D21/D99/D100/D102). Replaced by superseded_by, never overwritten — re-adjudicable. Monthly-partitioned, logical FKs (D23). method excludes blocking T1/T2; current features include the document-t0-v2 doc/canonical-lemma coordinate and one recognition_basis; T4 also keeps candidate completeness/order/selectability, bounded T3 evidence, the Jev option distribution, threshold and serving model while historical D99/D100 shapes remain readable.';
 CREATE INDEX ix_resdec_mention ON resolution_decisions (mention_id);
-CREATE INDEX ix_resdec_entity  ON resolution_decisions (deployment_id, entity_id);
+CREATE INDEX ix_resdec_entity  ON resolution_decisions (entity_id);
 CREATE INDEX ix_resdec_live    ON resolution_decisions (mention_id) WHERE superseded_by IS NULL;
 -- D167: bounded paging over explicit decisions for the document-t0-v2 relabel; built per
 -- partition concurrently and attached (D160/D161). Explicit decisions (decided_by = human) are rare.
-CREATE INDEX ix_resdec_explicit ON resolution_decisions (deployment_id, decided_at, decision_id)
+CREATE INDEX ix_resdec_explicit ON resolution_decisions (decided_at, decision_id)
   WHERE decided_by = 'human';                  -- explicit decisions (D166 defines human so)
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- merge_events — append-only reversibility record (D21). Snapshots pre-merge membership so
 -- un-merge replays it. trigger_lemmas records which lemmas drove a merge, so merges can be
 -- enumerated by trigger when one is later called into question (D103 removed the automatic
--- down-weighting that used to drive that re-evaluation). Not huge ⇒ real composite FKs, no
+-- down-weighting that used to drive that re-evaluation). Not huge ⇒ real FKs, no
 -- partition.
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE merge_events (
   merge_id        uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   survivor_id     uuid NOT NULL,               -- the entity that absorbed the other
   absorbed_id     uuid NOT NULL,               -- the entity redirected into survivor (keeps its id, status=merged)
   trigger_lemmas  text[] NOT NULL DEFAULT '{}',-- the blocking lemma(s) that drove this merge — general merge-audit metadata: enumerate merges by the lemma that caused them when one is later called into question (D21; the automatic guard re-evaluation was removed by D103)
@@ -1047,8 +1022,8 @@ CREATE TABLE merge_events (
   decided_by      decision_actor NOT NULL DEFAULT 'auto', -- auto (the D166 job) | human (an explicit decision)
   decided_at      timestamptz NOT NULL DEFAULT now(),
   reversed_by     uuid REFERENCES merge_events,-- the un-merge event that undid this one, if any; a row another row's reversed_by names is a reversal (D166 §8.4); never scrubbed by forget
-  FOREIGN KEY (deployment_id, survivor_id) REFERENCES entities (deployment_id, entity_id),
-  FOREIGN KEY (deployment_id, absorbed_id) REFERENCES entities (deployment_id, entity_id)
+  FOREIGN KEY (survivor_id) REFERENCES entities (entity_id),
+  FOREIGN KEY (absorbed_id) REFERENCES entities (entity_id)
 );
 COMMENT ON TABLE merge_events IS
   'Append-only merge log enabling un-merge (D21) — the capability no OSS ER system ships. pre_merge_membership_snapshot is the "before" picture replayed to reverse; trigger_lemmas records which lemma drove each merge so merges can be enumerated by trigger when one is questioned (audit metadata: D103 removed the guard that once re-evaluated them automatically); live graph views resolve redirects without a graph rebuild.';
@@ -1083,7 +1058,6 @@ set), and the **eval-run history** (per-tier metrics with Wilson confidence inte
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE review_queue (
   review_id       uuid PRIMARY KEY,             -- historical merge_cluster rows (HAC, D99; earlier identity_pair proposals, D166) and unmerge ripple split_cluster rows are retired at setup; D166 writes none
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   item_kind       review_item_kind NOT NULL,   -- contradiction | support_withdrawn; merge_cluster and split_cluster historical only (retired at setup, D166); type_conflict inert since D96, generic_identifier inert since D103 — retained for historical rows, never produced
   candidate       jsonb NOT NULL,              -- the proposal payload of the item kind
   blast_radius    integer NOT NULL,            -- combined size/connectedness if wrong (registries §6)
@@ -1099,7 +1073,7 @@ CREATE TABLE review_queue (
 );
 COMMENT ON TABLE review_queue IS
   'Review queue (D24). Holds no identity items: D166 decides identity pairs without review, unmerge writes no ripple item, and setup retires every pending or deferred merge_cluster item and unmerge_supersession_ripple split_cluster item. Resolved history is never rewritten. Verdicts append reversible, provenance-stamped rows.';
-CREATE INDEX ix_review_pending ON review_queue (deployment_id, expected_impact DESC) WHERE status = 'pending';
+CREATE INDEX ix_review_pending ON review_queue (expected_impact DESC) WHERE status = 'pending';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- D166 periodic identity convergence. identity_check_requests is the coalescing
@@ -1112,7 +1086,6 @@ CREATE INDEX ix_review_pending ON review_queue (deployment_id, expected_impact D
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE SEQUENCE identity_check_request_seq;
 CREATE TABLE identity_check_requests (
-  deployment_id    uuid NOT NULL REFERENCES deployments,
   entity_id        uuid NOT NULL,
   request_seq      bigint NOT NULL DEFAULT nextval('identity_check_request_seq'), -- bumped on every re-request; deletion is guarded by the value read
   requested_at     timestamptz NOT NULL DEFAULT now(),  -- first request time, kept on coalesce
@@ -1121,13 +1094,12 @@ CREATE TABLE identity_check_requests (
   retry_after      timestamptz NOT NULL DEFAULT now(),  -- capped backoff after a failure
   outage_backoffs  smallint NOT NULL DEFAULT 0,         -- D166 §4.3: uncounted outage exponent, reset on success, a counted failure or a re-request
   parked_at        timestamptz,                         -- set after max_attempts; released by a profile change, reseed or --retry-parked
-  PRIMARY KEY (deployment_id, entity_id)                -- entity_id: LOGICAL FK -> entities
+  PRIMARY KEY (entity_id)                              -- entity_id: LOGICAL FK -> entities
 );
-CREATE INDEX ix_identity_check_requests_due ON identity_check_requests (deployment_id, retry_after, requested_at, entity_id)
+CREATE INDEX ix_identity_check_requests_due ON identity_check_requests (retry_after, requested_at, entity_id)
   WHERE parked_at IS NULL;
 
 CREATE TABLE identity_pair_verdicts (
-  deployment_id      uuid NOT NULL REFERENCES deployments,
   entity_id_low      uuid NOT NULL,
   entity_id_high     uuid NOT NULL,
   low_profile_hash   text NOT NULL,   -- entities.embedding_text_hash when asked
@@ -1150,7 +1122,7 @@ CREATE TABLE identity_pair_verdicts (
   guard_kind         text CHECK (guard_kind IN ('hub','closure')),  -- the guard that fired (hub or closure), if any
   guard_bar          double precision,  -- guarded_merge_accept applied when a guard fired; NULL while it is unset (D166 §8.2 rule 5)
   outcome_at         timestamptz,       -- when the outcome was recorded; NULL exactly when outcome is NULL
-  PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
+  PRIMARY KEY (entity_id_low, entity_id_high),
   CHECK (entity_id_low < entity_id_high),
   CONSTRAINT ck_identity_pair_verdicts_outcome_guard CHECK (   -- D166 §6
     (outcome NOT IN ('guard_merged','guard_refused') OR guard_kind IS NOT NULL)
@@ -1162,28 +1134,28 @@ CREATE TABLE identity_pair_verdicts (
          OR guard_bar IS NOT NULL)
     AND (guard_bar IS NULL OR (guard_bar > 0 AND guard_bar <= 1))
     AND (outcome IS NULL) = (outcome_at IS NULL)),
-  FOREIGN KEY (deployment_id, entity_id_low)  REFERENCES entities (deployment_id, entity_id),
-  FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
+  FOREIGN KEY (entity_id_low)  REFERENCES entities (entity_id),
+  FOREIGN KEY (entity_id_high) REFERENCES entities (entity_id)
 );
 COMMENT ON TABLE identity_pair_verdicts IS
   'D166 pair decision log: the latest Jev identity verdict per entity pair and the outcome of applying it. Reused while both profile hashes, model, question version, state fingerprint and decision state are unchanged. Holds ids, hashes, probabilities and outcomes only, never source text.';
 -- D166 §8.3: current guard refusals (read by D167's qualification gate); built CONCURRENTLY.
 CREATE INDEX ix_identity_pair_verdicts_guard_refused
-  ON identity_pair_verdicts (deployment_id, entity_id_low, entity_id_high)
+  ON identity_pair_verdicts (entity_id_low, entity_id_high)
   WHERE outcome = 'guard_refused';
 
 -- D166 hub guard: distinct documents per entity, read from D102 membership rows.
 -- document_entity_bindings is HASH-partitioned: built online as ON ONLY parent, then
 -- CREATE INDEX CONCURRENTLY per partition and ATTACH PARTITION (the p9_60_0081 pattern).
 CREATE INDEX ix_document_entity_bindings_entity
-  ON ONLY document_entity_bindings (deployment_id, entity_id, doc_id);
+  ON ONLY document_entity_bindings (entity_id, doc_id);
 -- D166 identity surface: recent merges, newest first by decided_at (plain table, built CONCURRENTLY with the agent surface).
-CREATE INDEX ix_merge_events_recent ON merge_events (deployment_id, decided_at DESC, merge_id DESC);
+CREATE INDEX ix_merge_events_recent ON merge_events (decided_at DESC, merge_id DESC);
 -- D166 §8.4: is this row a reversal? (another row's reversed_by names it; built CONCURRENTLY)
 CREATE INDEX ix_merge_events_reversed_by ON merge_events (reversed_by) WHERE reversed_by IS NOT NULL;
 
 CREATE TABLE identity_convergence_generations (
-  deployment_id  uuid PRIMARY KEY REFERENCES deployments,
+  singleton      boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   generation     text NOT NULL,
   seeded_at      timestamptz            -- NULL while the seed of the recorded target generation is in progress (D166 §9)
 );
@@ -1195,7 +1167,6 @@ CREATE TABLE identity_convergence_generations (
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE golden_pairs (
   pair_id         uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   surface_a       text NOT NULL,               -- mention/alias A (stored as text so the set survives re-resolution)
   surface_b       text NOT NULL,
   context_a       text,                        -- disambiguating context for A
@@ -1215,7 +1186,6 @@ COMMENT ON TABLE golden_pairs IS
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE golden_claim_labels (
   label_id        uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   proposition     text NOT NULL,               -- the candidate proposition under test
   context         text,                        -- the bundle context it was judged in
   expected_outcome selection_outcome NOT NULL, -- keep | rewrite | drop | kept_flagged (D31/D35)
@@ -1231,7 +1201,6 @@ COMMENT ON TABLE golden_claim_labels IS
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE eval_runs (
   eval_run_id     uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   suite           eval_suite NOT NULL,         -- includes lifecycle correctness + operational scale batteries
   component_version text NOT NULL,             -- LOGICAL FK → pipeline_component_versions / resolver_versions; what was measured
   metrics         jsonb NOT NULL,              -- global P/R plus per-tier diagnostics; recall@k per recipe; rerank weights; per-fact false-drop
@@ -1240,14 +1209,13 @@ CREATE TABLE eval_runs (
 );
 COMMENT ON TABLE eval_runs IS
   'Evaluation history (D22/O6). Global precision/recall plus per-tier diagnostics for resolution; recall@k and rerank tuning for retrieval; per-fact false-drop for selection. A canary regression re-runs per version.';
-CREATE INDEX ix_eval_suite_ver ON eval_runs (deployment_id, suite, ran_at);
+CREATE INDEX ix_eval_suite_ver ON eval_runs (suite, ran_at);
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- canary_cases — known-tricky regressions re-run per resolver/extractor version (registries §10).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE canary_cases (
   canary_id       uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   suite           eval_suite NOT NULL,
   description     text NOT NULL,               -- what tricky behavior this guards (e.g. 'inflected Czech surname must merge')
   input           jsonb NOT NULL,              -- the case input
@@ -1285,17 +1253,16 @@ anchors on the lineage; per-snapshot state lives on the version. Full design:
 -- NEVER dedup across deployments (D37/D16).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE content_objects (
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   content_hash    text NOT NULL,               -- sha256 of raw bytes — THE idempotency key (D12)
   mime            text NOT NULL,               -- detected MIME, drives the conversion router (D38)
   byte_size       bigint,
   raw_uri         text NOT NULL,               -- gs://…-raw/<doc_id-of-first-observer>/<content_hash>/[<32 hex>/]original.<ext> (the hex segment after a D165 discard), or uploads/<id> (D147); D155 private source store, corpus serves copies
   first_seen_at   timestamptz NOT NULL DEFAULT now(),
   purged_at       timestamptz,                 -- forget: bytes erased when no surviving version references this object (§13.2)
-  PRIMARY KEY (deployment_id, content_hash)
+  PRIMARY KEY (content_hash)
 );
 -- D165: is a raw key kept by any content (discard recording and its handler).
-CREATE INDEX ix_content_objects_raw_uri ON content_objects (deployment_id, raw_uri);
+CREATE INDEX ix_content_objects_raw_uri ON content_objects (raw_uri);
 COMMENT ON TABLE content_objects IS
   'Deduplicated immutable bytes (D55/D56): one row per distinct content per deployment; versions reference these, so identical bytes across lineages are stored and converted once. content_hash idempotency (D12) lives here.';
 
@@ -1308,7 +1275,6 @@ COMMENT ON TABLE content_objects IS
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE documents (
   doc_id          uuid PRIMARY KEY,            -- stable lineage identity (used in GCS path prefixes)
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   source_kind     text NOT NULL,               -- connector kind: google_drive | upload | email | url | … (identity rules per kind: lifecycle spike 4)
   source_ref      text,                        -- connector-native stable ID (Drive file ID, message ID); NULL only for kinds without one (one-shot uploads)
   source_uri      text,                        -- original location, if any
@@ -1323,13 +1289,12 @@ CREATE TABLE documents (
   archived_at     timestamptz,                 -- D159 archive: testimony ended, readable as history (§13.1)
   archived_by     text CHECK (archived_by IN ('caller','source')), -- who archived; identical bytes from a connector never undo a caller's archive (a changed version does)
   deleted_at      timestamptz,                 -- forget's hide tombstone until the sweep deletes the row (§13.2)
-  UNIQUE (deployment_id, source_kind, source_ref),  -- lineage identity (D55)
-  UNIQUE (deployment_id, doc_id),               -- composite-FK target (tenancy isolation, §0)
+  UNIQUE (source_kind, source_ref),            -- lineage identity (D55)
   CHECK ((archived_at IS NULL) = (archived_by IS NULL))
 );
 COMMENT ON TABLE documents IS
   'Document LINEAGES (D55): the logical document over time, connector-native identity. Snapshot state lives on document_versions; bytes on content_objects; bodies in GCS. versioning_mode drives testimony currency (D54); origin is the D42 stamp. Archive sets archived_at; forget hides with deleted_at, then erases the row.';
-CREATE INDEX ix_documents_live     ON documents (deployment_id) WHERE deleted_at IS NULL;
+CREATE INDEX ix_documents_live     ON documents (doc_id) WHERE deleted_at IS NULL;
 
 -- D102 bounded same-document exact-name projection. Append-only decisions
 -- remain authority: replay validates the source pair against the exact monthly
@@ -1338,7 +1303,6 @@ CREATE INDEX ix_documents_live     ON documents (deployment_id) WHERE deleted_at
 -- exact-document lookup and delete prune to one child at target scale; the
 -- migration creates all 64 remainder partitions.
 CREATE TABLE document_entity_bindings (
-  deployment_id   uuid NOT NULL,
   doc_id           uuid NOT NULL,
   canonical_lemma  text NOT NULL CHECK (canonical_lemma <> ''),
   entity_id        uuid NOT NULL,
@@ -1348,11 +1312,11 @@ CREATE TABLE document_entity_bindings (
     -- No table CHECK: adding one would scan the populated table under the
     -- migration's lock. Every writer goes through upsert_document_entity_binding(),
     -- which raises on any value but 'document-t0-v1', 'document-t0-v2', 'explicit'.
-  PRIMARY KEY (deployment_id, doc_id, canonical_lemma, entity_id),
-  FOREIGN KEY (deployment_id, doc_id)
-    REFERENCES documents (deployment_id, doc_id) ON DELETE CASCADE,
-  FOREIGN KEY (deployment_id, entity_id)
-    REFERENCES entities (deployment_id, entity_id) ON DELETE CASCADE,
+  PRIMARY KEY (doc_id, canonical_lemma, entity_id),
+  FOREIGN KEY (doc_id)
+    REFERENCES documents (doc_id) ON DELETE CASCADE,
+  FOREIGN KEY (entity_id)
+    REFERENCES entities (entity_id) ON DELETE CASCADE,
   CHECK ((anchor_decision_id IS NULL) = (anchor_decided_at IS NULL))
 ) PARTITION BY HASH (doc_id);
 -- D171/D176: the replay and t3_match sentences of this stored comment are
@@ -1379,9 +1343,8 @@ COMMENT ON TABLE document_entity_bindings IS
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE document_versions (
   version_id      uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  doc_id          uuid NOT NULL,               -- composite FK below → documents (the lineage)
-  content_hash    text NOT NULL,               -- → content_objects (composite FK below)
+  doc_id          uuid NOT NULL,               -- FK below → documents (the lineage)
+  content_hash    text NOT NULL,               -- → content_objects (FK below)
   version_no      integer NOT NULL,            -- 1..n within the lineage
   source_version_ref text,                     -- connector revision/etag/generation; may advance on an identical-byte no-op so polling converges, but is not semantic snapshot metadata
   sync_cycle_id   uuid,                        -- LOGICAL FK → connector_sync_cycles (created below): which cycle observed this version (retract barrier)
@@ -1396,24 +1359,23 @@ CREATE TABLE document_versions (
   superseded_at   timestamptz,                 -- set when a newer version becomes current (lineage pointer moved)
   deleted_at      timestamptz,                 -- version tombstone (internal version removal, §13.1; forget's hide, §13.2)
   version_key     text,                        -- D140: optional caller-chosen version address, assigned only at creation (a new key always creates a version; an existing key on any other observation is rejected); unique per lineage; NOT the mutable source_version_ref cursor
-  UNIQUE (deployment_id, doc_id, version_no),   -- no per-lineage content uniqueness: A→B→A is a third version sharing one content object (migration p3_01_0008)
-  UNIQUE (deployment_id, version_id),           -- composite-FK target
-  UNIQUE (deployment_id, doc_id, version_id),   -- composite-FK target for the CURRENT pointer (a lineage can only point at ITS OWN version)
-  FOREIGN KEY (deployment_id, doc_id) REFERENCES documents (deployment_id, doc_id) ON DELETE CASCADE,
-  FOREIGN KEY (deployment_id, content_hash) REFERENCES content_objects (deployment_id, content_hash)
+  UNIQUE (doc_id, version_no),                 -- no per-lineage content uniqueness: A→B→A is a third version sharing one content object (migration p3_01_0008)
+  UNIQUE (doc_id, version_id),                 -- composite-FK target for the CURRENT pointer (a lineage can only point at ITS OWN version)
+  FOREIGN KEY (doc_id) REFERENCES documents (doc_id) ON DELETE CASCADE,
+  FOREIGN KEY (content_hash) REFERENCES content_objects (content_hash)
 );
 COMMENT ON TABLE document_versions IS
   'Append-only snapshots of a lineage (D55). source_modified_at is the source date of the snapshot; claims take their asserted_at from their chunk''s text_origin_at (D140), which falls back to source_modified_at, then published_at. Artifacts + conversion provenance live on document_representations (D65) — a version can own several immutable readings; current_representation_id names the live one. The lineage''s current_version_id points here; superseding never deletes. Chunks/sections/claims derive from ONE (version, representation) and denormalize doc_id.';
 CREATE INDEX ix_docversions_doc     ON document_versions (doc_id, version_no DESC);
-CREATE INDEX ix_docversions_status  ON document_versions (deployment_id, status) WHERE status <> 'ready';
-CREATE INDEX ix_docversions_hash    ON document_versions (deployment_id, content_hash);
-CREATE UNIQUE INDEX ux_docversions_version_key ON document_versions (deployment_id, doc_id, version_key) WHERE version_key IS NOT NULL; -- D140
-CREATE INDEX ix_docversions_shape   ON document_versions (deployment_id, source_shape)
+CREATE INDEX ix_docversions_status  ON document_versions (status) WHERE status <> 'ready';
+CREATE INDEX ix_docversions_hash    ON document_versions (content_hash);
+CREATE UNIQUE INDEX ux_docversions_version_key ON document_versions (doc_id, version_key) WHERE version_key IS NOT NULL; -- D140
+CREATE INDEX ix_docversions_shape   ON document_versions (source_shape)
   WHERE source_shape IS NOT NULL;
 
-ALTER TABLE documents ADD FOREIGN KEY (deployment_id, doc_id, current_version_id)
-  REFERENCES document_versions (deployment_id, doc_id, version_id);
-  -- the current-snapshot pointer, moved transactionally with currency (D54). The THREE-column FK
+ALTER TABLE documents ADD FOREIGN KEY (doc_id, current_version_id)
+  REFERENCES document_versions (doc_id, version_id);
+  -- the current-snapshot pointer, moved transactionally with currency (D54). The two-column FK
   -- (incl. doc_id) makes cross-lineage pointers unrepresentable — a lineage can only point at its
   -- own version (Codex review F6).
 
@@ -1432,8 +1394,7 @@ ALTER TABLE documents ADD FOREIGN KEY (deployment_id, doc_id, current_version_id
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE document_representations (
   representation_id uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  version_id      uuid NOT NULL,               -- composite FK below → document_versions: a representation reads ONE snapshot
+  version_id      uuid NOT NULL,               -- FK below → document_versions: a representation reads ONE snapshot
   -- route + component identity (what produced this reading — the reuse key with content_hash):
   route           text NOT NULL,               -- router route taken (pdf_ocr | markitdown | asr_diarized | video_asr_keyframes | image_description | …, D38/D65/D139)
   converter_name  text,
@@ -1459,17 +1420,16 @@ CREATE TABLE document_representations (
   status          text NOT NULL DEFAULT 'converting',  -- converting | structuring | ready | failed
   error           text,
   created_at      timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (deployment_id, representation_id),    -- composite-FK target
-  UNIQUE (deployment_id, version_id, representation_id), -- composite-FK target for the CURRENT pointer
-  FOREIGN KEY (deployment_id, version_id) REFERENCES document_versions (deployment_id, version_id) ON DELETE CASCADE
+  UNIQUE (version_id, representation_id), -- composite-FK target for the CURRENT pointer
+  FOREIGN KEY (version_id) REFERENCES document_versions (version_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE document_representations IS
   'Immutable conversion outputs (D65): one row per (version, toolchain) reading. The extraction basis (D54-refined) is (representation_id, blockizer_version, structurer_version, extractor_version). Never updated after ready; never overwritten by re-conversion; replayed, not regenerated, on re-runs (D7).';
 CREATE INDEX ix_docreps_version ON document_representations (version_id, created_at DESC);
 
-ALTER TABLE document_versions ADD FOREIGN KEY (deployment_id, version_id, current_representation_id)
-  REFERENCES document_representations (deployment_id, version_id, representation_id);
-  -- the current-reading pointer (D65): three-column FK — a version can only point at its OWN
+ALTER TABLE document_versions ADD FOREIGN KEY (version_id, current_representation_id)
+  REFERENCES document_representations (version_id, representation_id);
+  -- the current-reading pointer (D65): two-column FK — a version can only point at its OWN
   -- representation; swapped transactionally with the currency flip on chain completion (D54).
 
 -- ─────────────────────────────────────────────────────────────────────────
@@ -1483,7 +1443,6 @@ ALTER TABLE document_versions ADD FOREIGN KEY (deployment_id, version_id, curren
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE connector_sync_cycles (
   cycle_id        uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   source_kind     text NOT NULL,               -- which connector (google_drive, …)
   started_at      timestamptz NOT NULL DEFAULT now(),
   observed_lineages integer,                   -- how many lineages this cycle touched
@@ -1498,7 +1457,6 @@ COMMENT ON TABLE connector_sync_cycles IS
 
 -- D134: general document metadata, one row per version, the same fields for every format family.
 CREATE TABLE document_metadata (
-  deployment_id   uuid NOT NULL,
   version_id      uuid NOT NULL,
   doc_id          uuid NOT NULL,               -- denormalized lineage for filters
   family          text NOT NULL,               -- D133 format family
@@ -1512,18 +1470,17 @@ CREATE TABLE document_metadata (
   provenance      jsonb NOT NULL DEFAULT '{}', -- field → source | connector
   extra           jsonb NOT NULL DEFAULT '{}', -- family-specific fields; returned, not a general filter
   metadata_mapping_version text NOT NULL,      -- the family's metadata mapping (converter/connector), distinct from the E2 extractor version
-  PRIMARY KEY (deployment_id, version_id),
-  FOREIGN KEY (deployment_id, version_id) REFERENCES document_versions (deployment_id, version_id) ON DELETE CASCADE
+  PRIMARY KEY (version_id),
+  FOREIGN KEY (version_id) REFERENCES document_versions (version_id) ON DELETE CASCADE
 );
-CREATE INDEX ix_document_metadata_family  ON document_metadata (deployment_id, family, created_at DESC);
-CREATE INDEX ix_document_metadata_thread  ON document_metadata (deployment_id, thread_ref) WHERE thread_ref IS NOT NULL;
+CREATE INDEX ix_document_metadata_family  ON document_metadata (family, created_at DESC);
+CREATE INDEX ix_document_metadata_thread  ON document_metadata (thread_ref) WHERE thread_ref IS NOT NULL;
 
 -- D134: every name a version was observed under — the name at conversion, then one row per
 -- metadata observation (identical bytes arriving under a new file name, title or path, which
 -- creates no version). search_documents' name channel reads this table, so a renamed file is
 -- found by its new name and its old ones.
 CREATE TABLE document_names (
-  deployment_id   uuid NOT NULL,
   version_id      uuid NOT NULL,
   observed_at     timestamptz NOT NULL,
   file_name       text,
@@ -1531,15 +1488,14 @@ CREATE TABLE document_names (
   source_path     text,
   origin          text NOT NULL CHECK (origin IN ('ingest','observation','converter','backfill')), -- where this name came from; 'backfill' marks a legacy lineage title, not an observed declared one
   name_text       text NOT NULL,              -- file_name + title + source_path, space-joined; the indexed search text
-  PRIMARY KEY (deployment_id, version_id, observed_at),
-  FOREIGN KEY (deployment_id, version_id) REFERENCES document_metadata (deployment_id, version_id) ON DELETE CASCADE
+  PRIMARY KEY (version_id, observed_at),
+  FOREIGN KEY (version_id) REFERENCES document_metadata (version_id) ON DELETE CASCADE
 );
 CREATE INDEX ix_document_names_trgm ON document_names USING gin (name_text gin_trgm_ops);
 CREATE INDEX ix_document_names_bm25 ON document_names USING bm25 (name_text) WITH (text_config='simple');
 
 -- D134: the people in authors/recipients, one row each, for filtering by name or address.
 CREATE TABLE document_people (
-  deployment_id   uuid NOT NULL,
   version_id      uuid NOT NULL,
   role            text NOT NULL CHECK (role IN ('author','recipient')),
   ordinal         integer NOT NULL,
@@ -1549,39 +1505,37 @@ CREATE TABLE document_people (
   normalized_address text,
   provenance      text NOT NULL CHECK (provenance IN ('source','connector')),
   CHECK (display_name IS NOT NULL OR address IS NOT NULL),
-  PRIMARY KEY (deployment_id, version_id, role, ordinal),
-  FOREIGN KEY (deployment_id, version_id) REFERENCES document_metadata (deployment_id, version_id) ON DELETE CASCADE
+  PRIMARY KEY (version_id, role, ordinal),
+  FOREIGN KEY (version_id) REFERENCES document_metadata (version_id) ON DELETE CASCADE
 );
 CREATE INDEX ix_document_people_name    ON document_people USING gin (normalized_name gin_trgm_ops);
-CREATE INDEX ix_document_people_address ON document_people (deployment_id, normalized_address);
+CREATE INDEX ix_document_people_address ON document_people (normalized_address);
 
 -- D156: the deployment's tag registry and tag assignments on document lineages. Tags are
 -- created before use; names are unique case-insensitively. Assignments are stored only here;
 -- chunks, claims and facts inherit through their documents. Not versioned and never part of a
 -- reuse key, so a tag write causes no processing. document_tags_design.md §5.
 CREATE TABLE tags (
-  deployment_id uuid NOT NULL,
   tag_id        uuid NOT NULL,
   name          text NOT NULL,              -- NFC, 1–128 chars, no whitespace/control
   description   text NOT NULL,              -- up to 2,000 chars; written for agents
   created_at    timestamptz NOT NULL DEFAULT now(),
   updated_at    timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (deployment_id, tag_id),
+  PRIMARY KEY (tag_id),
   CHECK (char_length(name) BETWEEN 1 AND 128),
   CHECK (char_length(description) <= 2000)
 );
-CREATE UNIQUE INDEX ux_tags_name ON tags (deployment_id, lower(name));
+CREATE UNIQUE INDEX ux_tags_name ON tags (lower(name));
 
 CREATE TABLE document_tags (
-  deployment_id uuid NOT NULL,
   doc_id        uuid NOT NULL,
   tag_id        uuid NOT NULL,
   assigned_at   timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (deployment_id, doc_id, tag_id),
-  FOREIGN KEY (deployment_id, doc_id) REFERENCES documents (deployment_id, doc_id) ON DELETE CASCADE,
-  FOREIGN KEY (deployment_id, tag_id) REFERENCES tags (deployment_id, tag_id) ON DELETE CASCADE
+  PRIMARY KEY (doc_id, tag_id),
+  FOREIGN KEY (doc_id) REFERENCES documents (doc_id) ON DELETE CASCADE,
+  FOREIGN KEY (tag_id) REFERENCES tags (tag_id) ON DELETE CASCADE
 );
-CREATE INDEX ix_document_tags_tag ON document_tags (deployment_id, tag_id, doc_id);
+CREATE INDEX ix_document_tags_tag ON document_tags (tag_id, doc_id);
 ```
 
 > **Documents are not entities (D134; replaces the D18-era Document-typed bridge).** Entity types
@@ -1599,9 +1553,8 @@ CREATE INDEX ix_document_tags_tag ON document_tags (deployment_id, tag_id, doc_i
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE document_sections (
   section_id      uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  doc_id          uuid NOT NULL,               -- composite FK below, ON DELETE CASCADE (the lineage — denormalized for routing)
-  version_id      uuid NOT NULL,               -- composite FK below → document_versions: structure derives from ONE snapshot (D55)
+  doc_id          uuid NOT NULL,               -- FK below, ON DELETE CASCADE (the lineage — denormalized for routing)
+  version_id      uuid NOT NULL,               -- FK below → document_versions: structure derives from ONE snapshot (D55)
   representation_id uuid NOT NULL,             -- LOGICAL FK → document_representations (D65): the reading whose document.md these spans index — offsets are meaningless without it
   structure_generation_id uuid NOT NULL,       -- → document_structure_generations (D79, migration p1_04_0019): one version/representation can hold several structure generations; the current one is document_representations.current_structure_generation_id
   parent_section_id uuid REFERENCES document_sections ON DELETE CASCADE, -- tree structure; NULL for root; cascades the subtree
@@ -1622,41 +1575,39 @@ CREATE TABLE document_sections (
   own_content_hash text,                       -- D140: hash of the section's own ordered block hashes (children excluded); NULL = pre-D140, awaiting backfill
   subtree_content_hash text,                   -- D140: hash of all block hashes in the section span (children included) — "did this section change"; NULL = awaiting backfill
   UNIQUE (structure_generation_id, node_path),  -- p1_04_0019 replaced the per-version path uniqueness
-  FOREIGN KEY (deployment_id, doc_id) REFERENCES documents (deployment_id, doc_id) ON DELETE CASCADE,
-  FOREIGN KEY (deployment_id, version_id) REFERENCES document_versions (deployment_id, version_id) ON DELETE CASCADE
+  FOREIGN KEY (doc_id) REFERENCES documents (doc_id) ON DELETE CASCADE,
+  FOREIGN KEY (version_id) REFERENCES document_versions (version_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE document_sections IS
   'Per-document section tree (D39): path/role/span/summary/placement per section. Drives section-aware chunking (E1), the E2 role signal (Selection drops references/boilerplate at proposition grain), and P3 placement. Summaries are context, never facts.';
 CREATE INDEX ix_sections_doc    ON document_sections (doc_id);
-CREATE INDEX ix_sections_role   ON document_sections (deployment_id, role);
+CREATE INDEX ix_sections_role   ON document_sections (role);
 CREATE INDEX ix_sections_parent ON document_sections (parent_section_id);
-CREATE UNIQUE INDEX ux_sections_key ON document_sections (deployment_id, structure_generation_id, section_key) WHERE section_key IS NOT NULL; -- D140: a key is unique within a structure generation; reads resolve keys in the current representation's current structure generation
-CREATE INDEX ix_sections_doc_key ON document_sections (deployment_id, doc_id, section_key) WHERE section_key IS NOT NULL; -- section history across versions
+CREATE UNIQUE INDEX ux_sections_key ON document_sections (structure_generation_id, section_key) WHERE section_key IS NOT NULL; -- D140: a key is unique within a structure generation; reads resolve keys in the current representation's current structure generation
+CREATE INDEX ix_sections_doc_key ON document_sections (doc_id, section_key) WHERE section_key IS NOT NULL; -- section history across versions
 
 -- D140: lineage effective-time mode transitions, a ledger evaluated at a belief instant.
 CREATE TABLE document_effective_time_events (
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   doc_id          uuid NOT NULL,
   event_at        timestamptz NOT NULL DEFAULT now(),
   event           text NOT NULL CHECK (event IN ('declared','cleared')),
-  PRIMARY KEY (deployment_id, doc_id, event_at),
-  FOREIGN KEY (deployment_id, doc_id) REFERENCES documents (deployment_id, doc_id)
+  PRIMARY KEY (doc_id, event_at),
+  FOREIGN KEY (doc_id) REFERENCES documents (doc_id)
 );
 
 -- D140: current-belief selection projection, rewritten per lineage in the transaction of every
 -- write that changes it (declaration, retraction, mode event, readiness/current-pointer move,
 -- deletion). Rebuildable from the ledgers and version rows.
 CREATE TABLE document_version_scope (
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   doc_id          uuid NOT NULL,
   version_id      uuid NOT NULL,
   in_force        tstzmultirange NOT NULL,     -- periodised: derived intervals; undeclared: '{(,)}' for the served version, '{}' otherwise
   periodised      boolean NOT NULL,
   selectable      boolean NOT NULL,            -- non-deleted, ready, ready current representation
-  PRIMARY KEY (deployment_id, version_id),
-  FOREIGN KEY (deployment_id, doc_id, version_id) REFERENCES document_versions (deployment_id, doc_id, version_id)
+  PRIMARY KEY (version_id),
+  FOREIGN KEY (doc_id, version_id) REFERENCES document_versions (doc_id, version_id) ON DELETE CASCADE
 );
-CREATE INDEX ix_version_scope_in_force ON document_version_scope USING gist (deployment_id, in_force) WHERE selectable;
+CREATE INDEX ix_version_scope_in_force ON document_version_scope USING gist (in_force) WHERE selectable;
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- document_effective_periods — D140: declared periods during which a version's text is in force.
@@ -1667,7 +1618,6 @@ CREATE INDEX ix_version_scope_in_force ON document_version_scope USING gist (dep
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE document_effective_periods (
   period_id       uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   doc_id          uuid NOT NULL,
   version_id      uuid NOT NULL,
   effective_from  timestamptz NOT NULL,        -- inclusive
@@ -1678,13 +1628,13 @@ CREATE TABLE document_effective_periods (
   retracted_by_period_id uuid,
   CHECK (effective_until IS NULL OR effective_until > effective_from),
   CHECK (retracted_at IS NULL OR retracted_at >= declared_at),
-  FOREIGN KEY (deployment_id, doc_id, version_id)
-    REFERENCES document_versions (deployment_id, doc_id, version_id)   -- the version belongs to this lineage
+  FOREIGN KEY (doc_id, version_id)
+    REFERENCES document_versions (doc_id, version_id)   -- the version belongs to this lineage
 );
 CREATE UNIQUE INDEX ux_effective_periods_live_start
-  ON document_effective_periods (deployment_id, doc_id, effective_from) WHERE retracted_at IS NULL;
+  ON document_effective_periods (doc_id, effective_from) WHERE retracted_at IS NULL;
 CREATE INDEX ix_effective_periods_lineage
-  ON document_effective_periods (deployment_id, doc_id, effective_from);
+  ON document_effective_periods (doc_id, effective_from);
 COMMENT ON TABLE document_effective_periods IS
   'D140 declared effective periods: when a snapshot-lineage version''s text is in force per its publisher. A ledger evaluated as known at a belief instant; not extraction input; never inferred. Time-scoped reads select versions through memory_v1.versions_in_scope.';
 
@@ -1695,7 +1645,6 @@ COMMENT ON TABLE document_effective_periods IS
 -- crossref_version), activated with the D65 representation swap.
 CREATE TABLE document_reference_generations (
   generation_id   uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   doc_id          uuid NOT NULL,
   version_id      uuid NOT NULL,
   origin          crossref_origin NOT NULL,
@@ -1712,13 +1661,13 @@ CREATE TABLE document_reference_generations (
   CHECK ((origin = 'extracted') = (representation_id IS NOT NULL AND crossref_version IS NOT NULL)),
   CHECK ((origin = 'supplied') = (artifact_uri IS NOT NULL)),
   CHECK ((origin = 'supplied') = (request_seq IS NOT NULL)),
-  UNIQUE (deployment_id, version_id, generation_id),   -- composite-FK target
-  UNIQUE (deployment_id, version_id, origin, request_seq),
-  FOREIGN KEY (deployment_id, doc_id, version_id)
-    REFERENCES document_versions (deployment_id, doc_id, version_id)
+  UNIQUE (version_id, generation_id),          -- composite-FK target
+  UNIQUE (version_id, origin, request_seq),
+  FOREIGN KEY (doc_id, version_id)
+    REFERENCES document_versions (doc_id, version_id)
 );
 CREATE UNIQUE INDEX ux_reference_generations_active
-  ON document_reference_generations (deployment_id, version_id, origin) WHERE status = 'active';
+  ON document_reference_generations (version_id, origin) WHERE status = 'active';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- document_crossrefs — references made by ONE SOURCE VERSION (D36, extended by D140), written by one
@@ -1730,7 +1679,6 @@ CREATE UNIQUE INDEX ux_reference_generations_active
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE document_crossrefs (
   crossref_id     uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   from_doc_id     uuid NOT NULL,
   from_version_id uuid NOT NULL,               -- the version that makes the reference
   generation_id   uuid NOT NULL,               -- → document_reference_generations; visible only while active
@@ -1759,17 +1707,17 @@ CREATE TABLE document_crossrefs (
   CHECK (change_date_known IS NOT TRUE OR change_effective_from IS NOT NULL),
   CHECK (change_date_known IS NOT FALSE OR change_effective_from IS NULL),
   CHECK (from_char_start IS NULL OR from_representation_id IS NOT NULL),
-  FOREIGN KEY (deployment_id, from_doc_id, from_version_id)
-    REFERENCES document_versions (deployment_id, doc_id, version_id),
-  FOREIGN KEY (deployment_id, from_version_id, generation_id)
-    REFERENCES document_reference_generations (deployment_id, version_id, generation_id),
-  FOREIGN KEY (deployment_id, to_doc_id) REFERENCES documents (deployment_id, doc_id)
+  FOREIGN KEY (from_doc_id, from_version_id)
+    REFERENCES document_versions (doc_id, version_id),
+  FOREIGN KEY (from_version_id, generation_id)
+    REFERENCES document_reference_generations (version_id, generation_id),
+  FOREIGN KEY (to_doc_id) REFERENCES documents (doc_id)
 );
 COMMENT ON TABLE document_crossrefs IS
   'References made by one source version (D36/D140), written by one extracted or supplied generation; document- or section-grain, floating or pinned. Projected (deduplicated per lineage pair and kind, active generations only) to graph document_crossref edges; raw_citation and the source-named target are retained so a forgotten/re-ingested target can be re-resolved, and are never exposed through memory_v1.';
-CREATE INDEX ix_crossrefs_from     ON document_crossrefs (deployment_id, from_version_id, generation_id, from_section_key, crossref_id);
-CREATE INDEX ix_crossrefs_incoming ON document_crossrefs (deployment_id, to_doc_id, to_section_key, from_doc_id, from_version_id, crossref_id) WHERE to_doc_id IS NOT NULL;
-CREATE INDEX ix_crossrefs_pending  ON document_crossrefs (deployment_id, to_source_kind, to_source_ref) WHERE to_doc_id IS NULL;
+CREATE INDEX ix_crossrefs_from     ON document_crossrefs (from_version_id, generation_id, from_section_key, crossref_id);
+CREATE INDEX ix_crossrefs_incoming ON document_crossrefs (to_doc_id, to_section_key, from_doc_id, from_version_id, crossref_id) WHERE to_doc_id IS NOT NULL;
+CREATE INDEX ix_crossrefs_pending  ON document_crossrefs (to_source_kind, to_source_ref) WHERE to_doc_id IS NULL;
 ```
 
 ---
@@ -1790,7 +1738,6 @@ stored as derived metadata, not body text).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE chunks (
   chunk_id        uuid NOT NULL,
-  deployment_id   uuid NOT NULL,               -- LOGICAL FK → deployments
   doc_id          uuid NOT NULL,               -- LOGICAL FK → documents (the lineage — denormalized for routing/counting)
   version_id      uuid NOT NULL,               -- LOGICAL FK → document_versions: a chunk belongs to ONE snapshot (D55)
   representation_id uuid NOT NULL,             -- LOGICAL FK → document_representations (D65): the reading whose block grid + document.md offsets this chunk is cut from — the basis coordinate on every occurrence
@@ -1824,11 +1771,11 @@ CREATE TABLE chunks (
 ) PARTITION BY RANGE (created_at);
 COMMENT ON TABLE chunks IS
   'Section-bounded E1 units. Normalized search text and current vectors live in private chunk_search (D94). Chunks hold offsets, section and D80 stamps, D56 reuse keys and the immutable D162 span kind. Monthly-partitioned, logical FKs (D23).';
-CREATE INDEX ix_chunks_doc     ON chunks (deployment_id, doc_id);
+CREATE INDEX ix_chunks_doc     ON chunks (doc_id);
 CREATE INDEX ix_chunks_version ON chunks (version_id);
 CREATE INDEX ix_chunks_split_version ON chunks (version_id) WHERE span_kind = 'split'; -- D162 version gate
-CREATE INDEX ix_chunks_reuse   ON chunks (deployment_id, doc_id, extraction_input_hash);  -- the D56 reuse lookup
-CREATE INDEX ix_chunks_reuse_identity ON chunks (deployment_id, doc_id, reuse_identity_hash) WHERE reuse_identity_hash IS NOT NULL; -- D140 text-origin lookup
+CREATE INDEX ix_chunks_reuse   ON chunks (doc_id, extraction_input_hash);  -- the D56 reuse lookup
+CREATE INDEX ix_chunks_reuse_identity ON chunks (doc_id, reuse_identity_hash) WHERE reuse_identity_hash IS NOT NULL; -- D140 text-origin lookup
 CREATE INDEX ix_chunks_section ON chunks (section_id);
 
 -- D94 chunk_search is the ONLY P1 sidecar. The reference profile pins
@@ -1837,14 +1784,13 @@ CREATE INDEX ix_chunks_section ON chunks (section_id);
 -- filter fields are copied here; ranked searches confirm index nominations against
 -- chunks and their authority associations in one ranked-read snapshot (D142).
 CREATE TABLE chunk_search (
-  deployment_id uuid NOT NULL,
   chunk_id uuid NOT NULL,
   search_text text NOT NULL,
   embedding vector(1536),                      -- D94 reference profile dimension
   embedding_model text,
   embedding_input_policy_version text,
   embedding_text_hash text,
-  PRIMARY KEY (deployment_id, chunk_id)
+  PRIMARY KEY (chunk_id)
 );
 COMMENT ON TABLE chunk_search IS
   'D94 disposable chunk retrieval state: whitespace-normalized canonical source slice, one current vector, and minimum attestation. No copied entity arrays, temporal state, eligibility, lineage, summaries, neighboring text, or location header.';
@@ -1873,7 +1819,6 @@ CREATE INDEX ix_chunk_search_bm25 ON chunk_search
 -- workers on both fresh extraction and reuse; append-only; monthly-partitioned like chunks.
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE chunk_claims (
-  deployment_id   uuid NOT NULL,               -- LOGICAL FK → deployments
   chunk_id        uuid NOT NULL,               -- LOGICAL FK → chunks (a specific version's chunk row; representation via chunks.representation_id)
   claim_id        uuid NOT NULL,               -- LOGICAL FK → claims
   derivation_kind text,                        -- D65 disclosure, resolved from the manifest's labeled ranges: asr | acoustic_events | vlm_description | ocr | shot_notes | passthrough | …
@@ -1924,7 +1869,6 @@ verbatim `source_span` + offsets + the `added_context` substrings (D32), so grou
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE claims (
   claim_id        uuid NOT NULL,
-  deployment_id   uuid NOT NULL,               -- LOGICAL FK → deployments
   doc_id          uuid NOT NULL,               -- LOGICAL FK → documents (provenance always attached — requirements_v3)
   chunk_id        uuid NOT NULL,               -- LOGICAL FK → chunks (the target chunk of the context bundle)
   section_id      uuid,                        -- LOGICAL FK → document_sections (denormalized role/path; explains a Selection decision)
@@ -1959,7 +1903,6 @@ CREATE TABLE claims (
   embedding_text_hash text,                    -- hash of claim_text embedding input
   ingested_at     timestamptz NOT NULL DEFAULT now(),  -- transaction-time; immutable
   PRIMARY KEY (claim_id),
-  UNIQUE (deployment_id, claim_id),             -- composite identity target; provenance FKs remain logical as documented in §0
   CHECK (char_end >= char_start),
   CHECK (anchor_ok AND window_membership_ok),  -- a claims row is an ACCEPTED claim; the deterministic grounding gate passed (D32)
   -- D41 precision/bounds coherence (claim validity carries no status/invalidated_at — it is immutable):
@@ -1973,11 +1916,11 @@ CREATE TABLE claims (
 );
 COMMENT ON TABLE claims IS
   'E2 immutable verifiable propositions (D31/D32). Stores standalone claim_text + verbatim source_span + offsets + added_context for provenance-and-entailment grounding. Three immutable time axes (D41): asserted_at (assertion event), claim_valid_from/until (+precision/kind = source-asserted world-interval — evidence, not belief), ingested_at (system); never superseded (supersession is on relations, D3). A row here passed the deterministic grounding gate. Non-partitioned under D94 so current-testimony HNSW/BM25 indexes have one global corpus.';
-CREATE INDEX ix_claims_doc      ON claims (deployment_id, doc_id);
+CREATE INDEX ix_claims_doc      ON claims (doc_id);
 CREATE INDEX ix_claims_chunk    ON claims (chunk_id);
-CREATE INDEX ix_claims_flagged  ON claims (deployment_id) WHERE kept_flagged = true;        -- review surface (D35)
-CREATE INDEX ix_claims_current  ON claims (deployment_id, doc_id) WHERE is_current_testimony; -- the D54 hot filter (counts; default claim search)
-CREATE INDEX ix_claims_audit    ON claims (deployment_id) WHERE audit_status = 'sampled_fail'; -- grounding regressions
+CREATE INDEX ix_claims_flagged  ON claims (claim_id) WHERE kept_flagged = true;        -- review surface (D35)
+CREATE INDEX ix_claims_current  ON claims (doc_id) WHERE is_current_testimony; -- the D54 hot filter (counts; default claim search)
+CREATE INDEX ix_claims_audit    ON claims (claim_id) WHERE audit_status = 'sampled_fail'; -- grounding regressions
 -- D41 claim validity remains on claims; ranked retrieval filters it through the
 -- normalized row in the confirmation step of the HNSW/BM25 nomination loop (D142). Retrieval Batch B
 -- supersedes the original no-default-index stance: `claims_as_of(from,to)` first filters in the
@@ -1986,7 +1929,7 @@ CREATE INDEX ix_claims_audit    ON claims (deployment_id) WHERE audit_status = '
 -- answers "what did sources assert held over T" and is barred from answering "currently true";
 -- fact-as-of stays relations-only (D10).
 CREATE INDEX ix_claims_valid_window ON claims
-  (deployment_id, claim_valid_from, claim_valid_until)
+  (claim_valid_from, claim_valid_until)
   WHERE claim_valid_precision <> 'unknown';
 CREATE INDEX ix_claims_current_embedding_hnsw ON claims
   USING hnsw (embedding vector_cosine_ops)
@@ -2013,7 +1956,6 @@ CREATE INDEX ix_claims_current_bm25 ON claims
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE claim_extraction_decisions (
   decision_id     uuid NOT NULL,
-  deployment_id   uuid NOT NULL,               -- LOGICAL FK → deployments
   doc_id          uuid NOT NULL,               -- LOGICAL FK → documents
   chunk_id        uuid NOT NULL,               -- LOGICAL FK → chunks
   claim_id        uuid,                        -- LOGICAL FK → claims; set for decontext edits + selection_keep_flagged; NULL for selection_drop (no claim produced)
@@ -2029,7 +1971,7 @@ CREATE TABLE claim_extraction_decisions (
 COMMENT ON TABLE claim_extraction_decisions IS
   'Append-only Selection-drop + keep-flag + decontextualization-edit ledger (D33); plain keeps are not recorded. Makes aggressive Selection auditable and recoverable: a better prompt re-examines only the drops; rebuild replays from here without re-calling the model (D7). Monthly-partitioned.';
 CREATE INDEX ix_cxd_chunk ON claim_extraction_decisions (chunk_id);
-CREATE INDEX ix_cxd_drops ON claim_extraction_decisions (deployment_id, reason) WHERE decision_type = 'selection_drop';
+CREATE INDEX ix_cxd_drops ON claim_extraction_decisions (reason) WHERE decision_type = 'selection_drop';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- grounding_audits — the sampled independent entailment audit (D32 layer 4). Not per-claim
@@ -2038,7 +1980,6 @@ CREATE INDEX ix_cxd_drops ON claim_extraction_decisions (deployment_id, reason) 
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE grounding_audits (
   audit_id        uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   claim_id        uuid NOT NULL,               -- LOGICAL FK → claims
   verdict         grounding_audit_status NOT NULL, -- sampled_pass | sampled_fail | escalated
   judge_version   text NOT NULL,               -- LOGICAL FK → pipeline_component_versions (independent judge)
@@ -2059,7 +2000,6 @@ CREATE INDEX ix_grounding_claim ON grounding_audits (claim_id);
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE testimony_currency_events (
   event_id        uuid NOT NULL,
-  deployment_id   uuid NOT NULL,               -- LOGICAL FK → deployments
   claim_id        uuid NOT NULL,               -- LOGICAL FK → claims
   doc_id          uuid NOT NULL,               -- LOGICAL FK → documents (the lineage; the recount scope)
   reconciliation_id uuid NOT NULL,             -- identifies ONE reconciliation run = one completed basis change per lineage (a new version's extraction completing, or a version-bump re-extraction completing). Minted when the run starts and stored in processing_state, so a RETRIED run reuses it — its re-emitted events hit the UNIQUE below as no-ops
@@ -2074,7 +2014,7 @@ CREATE TABLE testimony_currency_events (
 COMMENT ON TABLE testimony_currency_events IS
   'Append-only D54 testimony-currency transitions. Truth for claims.is_current_testimony (cache); replayable (D7). Reasons: reextracted (a newer extraction generation covers the chunk), version_superseded (living-mode lineage moved past the claim''s version), version_archived. Never validity, never supersession — D3 untouched.';
 CREATE INDEX ix_currency_claim ON testimony_currency_events (claim_id);
-CREATE INDEX ix_currency_doc   ON testimony_currency_events (deployment_id, doc_id, occurred_at);
+CREATE INDEX ix_currency_doc   ON testimony_currency_events (doc_id, occurred_at);
 ```
 
 ---
@@ -2108,18 +2048,15 @@ predicate or Date-entity (D18).
 -- is still currently believed. status is a GENERATED mirror of invalidated_at so validity has
 -- exactly one authoritative home (D6) and cannot drift.
 --
--- Uniqueness: a GiST EXCLUSION constraint forbids two BELIEVED, non-contradictory relations with
--- the same (s,p,o) AND OVERLAPPING valid-time windows. This is more correct than a partial unique
--- index: it permits re-occurring facts with non-overlapping windows (Alice worked at Acme twice)
--- and permits contradictions (carved out via contradiction_group), while forbidding duplicate
--- overlapping beliefs. Evidence-collapse (D2) finds the believed relation whose window covers the
--- new claim's time.
+-- Uniqueness: no table constraint (D118). Distinct adjudicated relations with the same (s,p,o)
+-- may overlap in valid time; uniqueness belongs to the fact-application receipts that write them.
+-- Re-occurring facts (Alice worked at Acme twice) and contradictions (carved out via
+-- contradiction_group) are separate rows.
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE relations (
   relation_id     uuid PRIMARY KEY,            -- the fact's identity; provenance handle in graph/P1 projections
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  subject_entity_id uuid NOT NULL,             -- canonical subject (composite FK below; only canonical entities enter relations/graph — p2 §2)
-  predicate       text NOT NULL,               -- governed predicate; composite FK below
+  subject_entity_id uuid NOT NULL,             -- canonical subject (FK below; only canonical entities enter relations/graph — p2 §2)
+  predicate       text NOT NULL,               -- governed predicate; FK below
   object_entity_id uuid NOT NULL,              -- canonical object (entity→entity only; literals stay in claims — D2)
   -- bi-temporality (concepts §5): two clocks, different questions.
   valid_from      timestamptz,                 -- VALID-time start: when the fact began holding in the world (NULL = unknown/always)
@@ -2143,41 +2080,30 @@ CREATE TABLE relations (
   normalizer_version text NOT NULL,            -- LOGICAL FK → pipeline_component_versions (normalizer); replay-on-rebuild
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (deployment_id, relation_id),          -- composite-FK target (tenancy isolation, §0)
-  FOREIGN KEY (deployment_id, predicate) REFERENCES predicates (deployment_id, predicate) ON UPDATE CASCADE,
-  FOREIGN KEY (deployment_id, subject_entity_id) REFERENCES entities (deployment_id, entity_id),
-  FOREIGN KEY (deployment_id, object_entity_id)  REFERENCES entities (deployment_id, entity_id),
+  FOREIGN KEY (predicate) REFERENCES predicates (predicate) ON UPDATE CASCADE,
+  FOREIGN KEY (subject_entity_id) REFERENCES entities (entity_id),
+  FOREIGN KEY (object_entity_id)  REFERENCES entities (entity_id),
   CHECK (valid_until IS NULL OR valid_from IS NULL OR valid_until >= valid_from),
   CHECK (invalidated_at IS NULL OR invalidated_at >= ingested_at),  -- can't un-learn before learning
-  CHECK (num_nonnulls(embedding, embedding_model, embedding_input_policy_version, embedding_text_hash) IN (0, 4) AND (embedding IS NULL OR fact_label IS NOT NULL)),
-  -- SUPERSEDED BY D118: do not copy this EXCLUDE into the replacement schema.
-  -- Distinct adjudicated identities may overlap; uniqueness belongs to application receipts.
-  -- At most one BELIEVED, non-contradictory relation per (s,p,o) with overlapping world-time:
-  EXCLUDE USING gist (
-    deployment_id WITH =, subject_entity_id WITH =, predicate WITH =, object_entity_id WITH =,
-    tstzrange(valid_from, valid_until) WITH &&
-  ) WHERE (invalidated_at IS NULL AND contradiction_group IS NULL)
+  CHECK (num_nonnulls(embedding, embedding_model, embedding_input_policy_version, embedding_text_hash) IN (0, 4) AND (embedding IS NULL OR fact_label IS NOT NULL))
 );
 COMMENT ON TABLE relations IS
-  'E3 distinct bi-temporal facts (D2/D3). Identity = (subject,predicate,object) + validity interval; the unit of supersession/contradiction. evidence_count caches corpus redundancy as a confidence signal (D2). status is a generated mirror of invalidated_at (validity has one home, D6). The GiST EXCLUDE forbids overlapping duplicate beliefs while allowing re-occurring facts and carved-out contradictions. fact_label is authority metadata; its one current derived embedding is stored on this row (D94).';
+  'E3 distinct bi-temporal facts (D2/D3). Identity = (subject,predicate,object) + validity interval; the unit of supersession/contradiction. evidence_count caches corpus redundancy as a confidence signal (D2). status is a generated mirror of invalidated_at (validity has one home, D6). fact_label is authority metadata; its one current derived embedding is stored on this row (D94).';
 -- The supersession blocking key (D4) — small, distinct facts; THE index that makes supersession
 -- detection affordable (concepts §6):
-CREATE INDEX ix_relations_block_subj ON relations (deployment_id, subject_entity_id, predicate, object_entity_id);
-CREATE INDEX ix_relations_block_obj  ON relations (deployment_id, object_entity_id, predicate);  -- reverse blocking ("who works_at acme?")
-CREATE INDEX ix_relations_predicate  ON relations (deployment_id, predicate);
+CREATE INDEX ix_relations_block_subj ON relations (subject_entity_id, predicate, object_entity_id);
+CREATE INDEX ix_relations_block_obj  ON relations (object_entity_id, predicate);  -- reverse blocking ("who works_at acme?")
+CREATE INDEX ix_relations_predicate  ON relations (predicate);
 CREATE INDEX ix_relations_contradiction ON relations (contradiction_group) WHERE contradiction_group IS NOT NULL;
-CREATE INDEX ix_relations_live       ON relations (deployment_id, subject_entity_id) WHERE invalidated_at IS NULL;
+CREATE INDEX ix_relations_live       ON relations (subject_entity_id) WHERE invalidated_at IS NULL;
 CREATE INDEX ix_relations_embedding_hnsw ON relations
   USING hnsw (embedding vector_cosine_ops);
 ```
 
-> **Contradiction insert protocol (concepts §4; resolves the §17 spike on the EXCLUDE WHERE
-> clause).** When the adjudicator cannot resolve a conflict between two same-`(s,p,o)` facts with
-> overlapping windows (murky dates), both stay live with a shared `contradiction_group`. Because the
-> EXCLUDE constraint ignores rows where `contradiction_group IS NOT NULL`, the second open row must
-> be inserted **with its `contradiction_group` already set** (assigned in the same transaction that
-> detects the conflict and stamps the group onto the existing row too). The constraint therefore
-> never sees two live `contradiction_group IS NULL` rows for the same overlapping `(s,p,o)`.
+> **Contradiction insert protocol (concepts §4).** When the adjudicator cannot resolve a conflict
+> between two same-`(s,p,o)` facts with overlapping windows (murky dates), both stay live with a
+> shared `contradiction_group`, assigned in the same transaction that detects the conflict and
+> stamps the group onto the existing row too. No table constraint polices overlap (D118).
 
 ```sql
 -- ─────────────────────────────────────────────────────────────────────────
@@ -2195,7 +2121,6 @@ CREATE INDEX ix_relations_embedding_hnsw ON relations
 -- scans all partitions but is the cold path. FKs remain logical (D23 btree-only/write-amplification).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE relation_evidence (
-  deployment_id   uuid NOT NULL,               -- LOGICAL FK → deployments
   relation_id     uuid NOT NULL,               -- LOGICAL FK → relations; HASH partition key
   claim_id        uuid NOT NULL,               -- LOGICAL FK → claims; the asserting claim (immutable evidence). One claim may evidence MANY relations.
   doc_id          uuid NOT NULL,               -- LOGICAL FK → documents (the claim's LINEAGE, denormalized write-once) — makes the D54 recount a single-table scan per fact (F7)
@@ -2219,14 +2144,13 @@ CREATE INDEX ix_relevidence_claim ON relation_evidence (claim_id);  -- reverse l
 -- relation_adjudications — append-only supersession/contradiction transcript (D3/D4). Records WHY a
 -- relation's window closed, a contradiction was flagged, or a merge proposed — by which cascade
 -- rung, with what confidence/evidence. Makes the non-deterministic adjudication replayable on
--- rebuild (D7) and answers "why did valid_until close on 2026-01-15?". Real composite FK; the
+-- rebuild (D7) and answers "why did valid_until close on 2026-01-15?". Real FKs; the
 -- deletion GC retires (not deletes) relations referenced here so the audit trail survives (§13).
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE relation_adjudications (
   adjudication_id uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  relation_id     uuid NOT NULL,               -- the relation acted upon (composite FK below)
-  related_relation_id uuid,                    -- the other relation in a supersede/contradict pair, if any (composite FK below)
+  relation_id     uuid NOT NULL,               -- the relation acted upon (FK below)
+  related_relation_id uuid,                    -- the other relation in a supersede/contradict pair, if any (FK below)
   outcome         adjudication_outcome NOT NULL, -- add | noop | supersede | contradict | same_as_merge_proposal (D4 write-time outcomes)
   method          adjudication_method NOT NULL,  -- novelty_gate | exact | fuzzy | embedding | small_model | frontier_llm (cheap-first cascade, D4)
   confidence      real,
@@ -2236,8 +2160,8 @@ CREATE TABLE relation_adjudications (
   decided_by      decision_actor NOT NULL DEFAULT 'auto',
   decided_at      timestamptz NOT NULL DEFAULT now(),
   superseded_by   uuid REFERENCES relation_adjudications, -- a later adjudication that overrode this one
-  FOREIGN KEY (deployment_id, relation_id)         REFERENCES relations (deployment_id, relation_id),
-  FOREIGN KEY (deployment_id, related_relation_id) REFERENCES relations (deployment_id, relation_id)
+  FOREIGN KEY (relation_id)         REFERENCES relations (relation_id),
+  FOREIGN KEY (related_relation_id) REFERENCES relations (relation_id)
 );
 COMMENT ON TABLE relation_adjudications IS
   'Append-only supersession/contradiction decision log (D3/D4). Explains every window closure / contradiction flag / merge proposal, by cascade rung + evidence; read directly by live history/graph views for "what did we believe at T / why" audits.';
@@ -2296,7 +2220,6 @@ The contrast with `relations` is deliberate and is the whole point of D43:
 -- model answer once it exists; reused by retries and duplicate jobs, deleted when applied, and
 -- deleted for the touched facts by forget's sweep (which also clears their period_basis).
 CREATE TABLE fact_window_review_attempts (
-  deployment_id uuid NOT NULL REFERENCES deployments ON DELETE CASCADE,
   fact_kind     text NOT NULL CHECK (fact_kind IN ('relation', 'observation')),
   fact_id       uuid NOT NULL,
   input_digest  text NOT NULL,
@@ -2304,14 +2227,13 @@ CREATE TABLE fact_window_review_attempts (
   claimed_at    timestamptz NOT NULL DEFAULT now(),
   answer        jsonb,
   answered_at   timestamptz,
-  PRIMARY KEY (deployment_id, fact_kind, fact_id, input_digest),
+  PRIMARY KEY (fact_kind, fact_id, input_digest),
   CHECK ((answer IS NULL) = (answered_at IS NULL))
 );
 
 CREATE TABLE observations (
   observation_id  uuid PRIMARY KEY,            -- the observation's identity; provenance handle in P1
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  subject_entity_id uuid NOT NULL,            -- the ANCHOR + supersession blocking key (a resolved canonical entity); composite FK below
+  subject_entity_id uuid NOT NULL,            -- the ANCHOR + supersession blocking key (a resolved canonical entity); FK below
   statement       text NOT NULL,              -- canonical NL form of the observed fact ("Acme's headcount is 600", "Acme's FY2023 revenue was $5M"); natural semantic-search text (D94). The VALUE and any reporting period live HERE — there is no structured value/period column (D43 lean); the adjudicator reads them semantically, like the property.
   -- bi-temporality (concepts §5): two clocks, WORLD-VALIDITY OF THE BELIEF.
   valid_from      timestamptz,                 -- VALID-time start: when the belief began holding in the world (NULL = unknown/always); seeded from the claim's asserted validity (D41)
@@ -2335,8 +2257,7 @@ CREATE TABLE observations (
   adjudicator_version text,                    -- LOGICAL FK → pipeline_component_versions (supersession/contradiction adjudicator, D4)
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (deployment_id, observation_id),       -- composite-FK target (tenancy isolation, §0)
-  FOREIGN KEY (deployment_id, subject_entity_id) REFERENCES entities (deployment_id, entity_id),
+  FOREIGN KEY (subject_entity_id) REFERENCES entities (entity_id),
   CHECK (valid_until IS NULL OR valid_from IS NULL OR valid_until >= valid_from),
   CHECK (invalidated_at IS NULL OR invalidated_at >= ingested_at), -- can't un-learn before learning
   CHECK (num_nonnulls(embedding, embedding_model, embedding_input_policy_version, embedding_text_hash) IN (0, 4))
@@ -2347,8 +2268,8 @@ CREATE TABLE observations (
 COMMENT ON TABLE observations IS
   'D43 non-graph fact layer: a believed value/statement about ONE entity (entity-anchored, bi-temporal, UNTYPED). Sibling of relations; never projects to the graph (D18). The value AND any reporting period live in `statement` (no structured value/period columns); the adjudicator matches same-entity + same-property + same-period + value-compatibility SEMANTICALLY. Supersession is adjudicated by entity-blocking + the D4 cascade (no typed slot, no EXCLUDE); "never silently resolve" is a binding adjudicator contract (supersede only on a positively-matched prior above margin, with a persisted reason; else coexist) + an eval gate, NOT a schema invariant. NO-CAP RULE: only a changing effective state is capped on valid-time; a measurement/fixed-period figure is never capped and conflicting same-period figures coexist. status is a generated mirror of invalidated_at (one validity home, D6); the label is authority metadata and its one current derived embedding is stored on this row (D94).';
 -- The supersession blocking key (D4): all live observations for an entity (exact + exhaustive per entity):
-CREATE INDEX ix_observations_block ON observations (deployment_id, subject_entity_id) WHERE invalidated_at IS NULL;
-CREATE INDEX ix_observations_entity ON observations (deployment_id, subject_entity_id);  -- full history incl. capped/invalidated
+CREATE INDEX ix_observations_block ON observations (subject_entity_id) WHERE invalidated_at IS NULL;
+CREATE INDEX ix_observations_entity ON observations (subject_entity_id);  -- full history incl. capped/invalidated
 CREATE INDEX ix_observations_contradiction ON observations (contradiction_group) WHERE contradiction_group IS NOT NULL;
 CREATE INDEX ix_observations_embedding_hnsw ON observations
   USING hnsw (embedding vector_cosine_ops);
@@ -2362,7 +2283,6 @@ CREATE INDEX ix_observations_embedding_hnsw ON observations
 -- dedups a given (observation, claim) pair.)
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE observation_evidence (
-  deployment_id   uuid NOT NULL,               -- LOGICAL FK → deployments
   observation_id  uuid NOT NULL,               -- LOGICAL FK → observations; HASH partition key
   claim_id        uuid NOT NULL,               -- LOGICAL FK → claims; the asserting claim (immutable evidence). One claim may evidence many observations.
   stance          evidence_stance NOT NULL,    -- supports | contradicts (concepts §3/§4)
@@ -2389,9 +2309,8 @@ CREATE INDEX ix_obsevidence_claim ON observation_evidence (claim_id);  -- revers
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE observation_adjudications (
   adjudication_id uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  observation_id  uuid NOT NULL,               -- the observation acted upon (composite FK below)
-  related_observation_id uuid,                 -- the other observation in a supersede/contradict pair, if any (composite FK below)
+  observation_id  uuid NOT NULL,               -- the observation acted upon (FK below)
+  related_observation_id uuid,                 -- the other observation in a supersede/contradict pair, if any (FK below)
   outcome         adjudication_outcome NOT NULL, -- add | noop | supersede | contradict | same_as_merge_proposal (D4)
   method          adjudication_method NOT NULL,  -- novelty_gate | exact | fuzzy | embedding | small_model | frontier_llm (cheap-first cascade, D4)
   confidence      real,
@@ -2401,8 +2320,8 @@ CREATE TABLE observation_adjudications (
   decided_by      decision_actor NOT NULL DEFAULT 'auto',
   decided_at      timestamptz NOT NULL DEFAULT now(),
   superseded_by   uuid REFERENCES observation_adjudications, -- a later adjudication that overrode this one
-  FOREIGN KEY (deployment_id, observation_id)         REFERENCES observations (deployment_id, observation_id),
-  FOREIGN KEY (deployment_id, related_observation_id) REFERENCES observations (deployment_id, observation_id)
+  FOREIGN KEY (observation_id)         REFERENCES observations (observation_id),
+  FOREIGN KEY (related_observation_id) REFERENCES observations (observation_id)
 );
 COMMENT ON TABLE observation_adjudications IS
   'Append-only supersession/contradiction decision log for observations (D3/D4/D43), mirroring relation_adjudications. Explains every window closure / contradiction flag by cascade rung + evidence; replayed on rebuild and used for "what did we believe at T / why" audits.';
@@ -2467,10 +2386,11 @@ scan. It leaves surviving original/media objects in place. A retry or
 
 The graph schema consists of private current/history node and edge views
 (`rememberstack_graph_internal`), the normalized `memory_v1` hydration views,
-and deployment-scoped work-bounded traversal functions. There are no property
+and work-bounded traversal functions. There are no property
 graphs: PostgreSQL 18 has no SQL/PGQ. The retired cleanup revision
-`p9_44_0065` is a no-op; no PG19 compatibility path remains. Composite graph keys and all source/destination
-references include `deployment_id`. Current views capture
+`p9_44_0065` is a no-op; no PG19 compatibility path remains. Graph keys and
+source/destination references are the node and edge identifiers alone; the
+database is the deployment (§0). Current views capture
 one `statement_timestamp()` per statement; history views expose both half-open
 time windows for explicit as-of filtering. The complete view shapes,
 privileges, indexes, function signatures, limits, failure behavior, and catalog
@@ -2510,11 +2430,10 @@ holds only content. Binding design: `k_layers_design.md`.
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE knowledge_artifacts (
   artifact_id     uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   layer           knowledge_layer NOT NULL,    -- built-in configuration uses K1/K2; K3 is an inert legacy enum label (D73)
   page_kind       knowledge_page_kind NOT NULL, -- compiled | authored (D46)
-  scope_id        uuid,                        -- non-null for K2 scope artifacts (composite FK below)
-  parent_artifact_id uuid,                     -- tree/DAG position (composite FK below)
+  scope_id        uuid,                        -- non-null for K2 scope artifacts (FK below)
+  parent_artifact_id uuid,                     -- tree/DAG position (FK below)
   git_path        text NOT NULL,               -- path of the markdown file in the K repo
   curation_path   text,                        -- compiled pages: the human curation sidecar file (D46)
   kind            text,                        -- 'summary' | 'profile' | 'principle' | 'decision_log' | 'model_page' | ...
@@ -2525,17 +2444,16 @@ CREATE TABLE knowledge_artifacts (
   writer_version  text,                        -- LOGICAL FK → pipeline_component_versions (knowledge_writer); NULL on authored pages
   last_compiled_at timestamptz,
   status          knowledge_artifact_status NOT NULL DEFAULT 'active', -- active | stale | quarantined | tombstoned
-  UNIQUE (deployment_id, git_path),
-  UNIQUE (deployment_id, artifact_id),          -- composite-FK target
-  FOREIGN KEY (deployment_id, scope_id) REFERENCES scopes (deployment_id, scope_id) ON DELETE SET NULL (scope_id),
-  FOREIGN KEY (deployment_id, parent_artifact_id) REFERENCES knowledge_artifacts (deployment_id, artifact_id),
+  UNIQUE (git_path),
+  FOREIGN KEY (scope_id) REFERENCES scopes (scope_id) ON DELETE SET NULL (scope_id),
+  FOREIGN KEY (parent_artifact_id) REFERENCES knowledge_artifacts (artifact_id),
   CHECK (page_kind = 'compiled' OR writer_version IS NULL)  -- authored bodies are never machine-written (D46)
 );
 COMMENT ON TABLE knowledge_artifacts IS
   'PG handle + compile state per K-plane git file (D45–D47). page_kind = the D46 ownership contract (compiled: machine-owned, regenerated; authored: human-owned, review-flagged). inputs_hash = the D45 mechanical staleness key (stale iff recomputed hash differs). parent_artifact_id = the compile DAG. Git holds content; PG holds control.';
 CREATE INDEX ix_kartifacts_scope  ON knowledge_artifacts (scope_id);
 CREATE INDEX ix_kartifacts_parent ON knowledge_artifacts (parent_artifact_id) WHERE parent_artifact_id IS NOT NULL;
-CREATE INDEX ix_kartifacts_stale  ON knowledge_artifacts (deployment_id) WHERE status = 'stale';
+CREATE INDEX ix_kartifacts_stale  ON knowledge_artifacts (artifact_id) WHERE status = 'stale';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- knowledge_plan_runs — one terminal row per stock-harness planner or reflection session.
@@ -2545,7 +2463,6 @@ CREATE INDEX ix_kartifacts_stale  ON knowledge_artifacts (deployment_id) WHERE s
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE knowledge_plan_runs (
   run_id                 uuid PRIMARY KEY,
-  deployment_id          uuid NOT NULL REFERENCES deployments,
   scope_id               uuid,
   run_kind               text NOT NULL CHECK (run_kind IN ('planner','reflection')),
   trigger                plan_trigger NOT NULL,
@@ -2557,10 +2474,10 @@ CREATE TABLE knowledge_plan_runs (
   tokens                 integer CHECK (tokens IS NULL OR tokens >= 0),
   cost_usd               numeric CHECK (cost_usd IS NULL OR cost_usd >= 0),
   completed_at           timestamptz NOT NULL DEFAULT now(),
-  FOREIGN KEY (deployment_id, scope_id) REFERENCES scopes (deployment_id, scope_id) ON DELETE CASCADE,
+  FOREIGN KEY (scope_id) REFERENCES scopes (scope_id) ON DELETE CASCADE,
   CHECK ((status = 'failed') = (failure IS NOT NULL))
 );
-CREATE INDEX ix_kplan_runs_deployment ON knowledge_plan_runs (deployment_id, completed_at DESC);
+CREATE INDEX ix_kplan_runs_deployment ON knowledge_plan_runs (completed_at DESC);
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- knowledge_plan_decisions — the planner's append-only STRUCTURE transcript (D45; the D33
@@ -2571,8 +2488,7 @@ CREATE INDEX ix_kplan_runs_deployment ON knowledge_plan_runs (deployment_id, com
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE knowledge_plan_decisions (
   decision_id     uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  scope_id        uuid,                        -- composite FK below
+  scope_id        uuid,                        -- FK below
   action          plan_action NOT NULL,        -- create_page | split_page | merge_pages | move_page | retire_page | adjust_rule | convert_kind
   payload         jsonb NOT NULL,              -- paths, rule diffs, rationale text
   trigger         plan_trigger NOT NULL,       -- orphan_evidence | size_overflow | reflection | writer_suggestion | human
@@ -2586,12 +2502,12 @@ CREATE TABLE knowledge_plan_decisions (
   reviewed_at     timestamptz,
   application_commit text,                     -- git revision first reflecting an applied decision; NULL while pending
   decided_at      timestamptz NOT NULL DEFAULT now(),
-  FOREIGN KEY (deployment_id, scope_id) REFERENCES scopes (deployment_id, scope_id) ON DELETE CASCADE,
+  FOREIGN KEY (scope_id) REFERENCES scopes (scope_id) ON DELETE CASCADE,
   CHECK ((reviewed_by IS NULL) = (reviewed_at IS NULL))
 );
 COMMENT ON TABLE knowledge_plan_decisions IS
   'Append-only planner transcript (D45): every create/split/merge/move/retire/rule change with trigger + rationale. Reviewable, revertible structure — the opposite of emergent session behavior. Blast-radius-gated auto-apply (D24 pattern).';
-CREATE INDEX ix_kplan_proposed ON knowledge_plan_decisions (deployment_id, decided_at) WHERE status = 'proposed';
+CREATE INDEX ix_kplan_proposed ON knowledge_plan_decisions (decided_at) WHERE status = 'proposed';
 
 -- ─────────────────────────────────────────────────────────────────────────
 -- knowledge_quarantines — a direct edit to a compiled body is retained verbatim as proposed
@@ -2603,7 +2519,6 @@ CREATE INDEX ix_kplan_proposed ON knowledge_plan_decisions (deployment_id, decid
 CREATE TABLE knowledge_quarantines (
   quarantine_id          uuid PRIMARY KEY,
   decision_id            uuid NOT NULL UNIQUE REFERENCES knowledge_plan_decisions (decision_id),
-  deployment_id          uuid NOT NULL REFERENCES deployments,
   artifact_id            uuid NOT NULL,
   recorded_content_hash  text NOT NULL,
   detected_content_hash  text NOT NULL,
@@ -2614,8 +2529,8 @@ CREATE TABLE knowledge_quarantines (
   curation_content_hash  text,
   detected_at            timestamptz NOT NULL DEFAULT now(),
   resolved_at            timestamptz,
-  FOREIGN KEY (deployment_id, artifact_id)
-    REFERENCES knowledge_artifacts (deployment_id, artifact_id) ON DELETE CASCADE,
+  FOREIGN KEY (artifact_id)
+    REFERENCES knowledge_artifacts (artifact_id) ON DELETE CASCADE,
   CHECK ((status = 'proposed') = (resolved_at IS NULL)),
   CHECK (status <> 'curation_accepted' OR curation_content_hash IS NOT NULL)
 );
@@ -2633,16 +2548,15 @@ CREATE UNIQUE INDEX ux_kquarantine_open_artifact
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE knowledge_subscriptions (
   subscription_id uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  scope_id        uuid,                        -- optional owning scope (composite FK below)
+  scope_id        uuid,                        -- optional owning scope (FK below)
   name            text NOT NULL,               -- e.g. 'planning-module-replan'
   workflow_endpoint text NOT NULL,             -- the agentic workflow invoked on dispatch (Cloud Tasks target)
   debounce_seconds integer NOT NULL,           -- per-subscription batch window (starting point, measure — k_layers §11 spike 7)
   status          subscription_status NOT NULL DEFAULT 'active', -- active | paused | retired
   created_by      text,                        -- registering agent/human
   created_at      timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (deployment_id, name),
-  FOREIGN KEY (deployment_id, scope_id) REFERENCES scopes (deployment_id, scope_id) ON DELETE CASCADE
+  UNIQUE (name),
+  FOREIGN KEY (scope_id) REFERENCES scopes (scope_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE knowledge_subscriptions IS
   'Dispatch consumers of the K trigger surface (k_layers §5). Match criteria = owned routing rules and/or page watches; consequence = debounced workflow invocation carrying the evidence delta. The E→K signal channel D42 deferred.';
@@ -2659,8 +2573,7 @@ COMMENT ON TABLE knowledge_subscriptions IS
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE knowledge_page_rules (
   rule_id         uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  artifact_id     uuid,                        -- the page this rule feeds (XOR subscription_id; composite FK below)
+  artifact_id     uuid,                        -- the page this rule feeds (XOR subscription_id; FK below)
   subscription_id uuid REFERENCES knowledge_subscriptions (subscription_id) ON DELETE CASCADE,
   rule_kind       knowledge_rule_kind NOT NULL,
   params          jsonb NOT NULL,              -- e.g. {"entity_id": …, "predicates": ["works_for"], "layers": ["relations","observations","claims"]}
@@ -2669,7 +2582,7 @@ CREATE TABLE knowledge_page_rules (
   created_at      timestamptz NOT NULL DEFAULT now(),
   CHECK (num_nonnulls(artifact_id, subscription_id) = 1),          -- exactly one owner
   CHECK ((artifact_id IS NOT NULL) = (plan_decision_id IS NOT NULL)), -- plan-decided iff page-owned
-  FOREIGN KEY (deployment_id, artifact_id) REFERENCES knowledge_artifacts (deployment_id, artifact_id) ON DELETE CASCADE
+  FOREIGN KEY (artifact_id) REFERENCES knowledge_artifacts (artifact_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE knowledge_page_rules IS
   'D45 routing rules, owned by a page XOR a subscription (the trigger surface, k_layers §5). Closed kind set; params per kind; union across an owner''s rules. manual = the editorial escape hatch. Evidence matching NO rule in a scope = orphan → a planner trigger.';
@@ -2682,13 +2595,12 @@ COMMENT ON TABLE knowledge_page_rules IS
 -- change; both arrive as ordinary evidence events.
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE knowledge_rule_keys (
-  deployment_id   uuid NOT NULL,               -- LOGICAL FK → deployments (tenancy-leading lookup index below)
   rule_id         uuid NOT NULL REFERENCES knowledge_page_rules (rule_id) ON DELETE CASCADE,
   key_kind        rule_key_kind NOT NULL,      -- entity | predicate | doc_source
   key_value       text NOT NULL,               -- uuid-as-text for entity; predicate name; doc source
   PRIMARY KEY (rule_id, key_kind, key_value)
 );
-CREATE INDEX ix_krule_keys_lookup ON knowledge_rule_keys (deployment_id, key_kind, key_value);
+CREATE INDEX ix_krule_keys_lookup ON knowledge_rule_keys (key_kind, key_value);
 COMMENT ON TABLE knowledge_rule_keys IS
   'Inverted index over rule match keys (D45): new evidence → its E-plane labels (entities, predicate, doc source) → the rules (page- or subscription-owned) it affects, in one lookup. The key set of a derived-membership rule is re-materialized when its inputs change.';
 
@@ -2702,13 +2614,12 @@ COMMENT ON TABLE knowledge_rule_keys IS
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE knowledge_page_watches (
   watch_id        uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL,
   watcher_artifact_id uuid,                    -- an authored page … (XOR subscription_id)
   subscription_id uuid REFERENCES knowledge_subscriptions (subscription_id) ON DELETE CASCADE,
   watched_artifact_id uuid NOT NULL,           -- the page whose recompiles are watched
   CHECK (num_nonnulls(watcher_artifact_id, subscription_id) = 1),
-  FOREIGN KEY (deployment_id, watcher_artifact_id) REFERENCES knowledge_artifacts (deployment_id, artifact_id) ON DELETE CASCADE,
-  FOREIGN KEY (deployment_id, watched_artifact_id) REFERENCES knowledge_artifacts (deployment_id, artifact_id) ON DELETE CASCADE
+  FOREIGN KEY (watcher_artifact_id) REFERENCES knowledge_artifacts (artifact_id) ON DELETE CASCADE,
+  FOREIGN KEY (watched_artifact_id) REFERENCES knowledge_artifacts (artifact_id) ON DELETE CASCADE
 );
 CREATE UNIQUE INDEX ux_kwatch ON knowledge_page_watches (watcher_artifact_id, subscription_id, watched_artifact_id) NULLS NOT DISTINCT;
 CREATE INDEX ix_kwatch_watched ON knowledge_page_watches (watched_artifact_id);
@@ -2724,14 +2635,13 @@ COMMENT ON TABLE knowledge_page_watches IS
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE knowledge_dispatches (
   dispatch_id     uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   subscription_id uuid NOT NULL REFERENCES knowledge_subscriptions (subscription_id) ON DELETE CASCADE,
   payload         jsonb NOT NULL,              -- {matched_evidence_ids, deltas, page_refs} — the delta, never a bare ping
   status          refresh_status NOT NULL DEFAULT 'pending', -- pending | running | done | failed
   enqueued_at     timestamptz NOT NULL DEFAULT now(),
   delivered_at    timestamptz
 );
-CREATE INDEX ix_kdispatch_pending ON knowledge_dispatches (deployment_id, status) WHERE status = 'pending';
+CREATE INDEX ix_kdispatch_pending ON knowledge_dispatches (status) WHERE status = 'pending';
 COMMENT ON TABLE knowledge_dispatches IS
   'Append-only dispatch transcript (k_layers §5): one debounce-coalesced row per subscription window, delta-carrying payload, at-least-once delivery with idempotent consumers (keyed by dispatch_id). Makes the E→K trigger surface auditable like every other non-deterministic boundary (D33 discipline).';
 
@@ -2744,8 +2654,7 @@ COMMENT ON TABLE knowledge_dispatches IS
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE knowledge_compilations (
   compilation_id  uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  artifact_id     uuid NOT NULL,               -- composite FK below
+  artifact_id     uuid NOT NULL,               -- FK below
   inputs_hash     text NOT NULL,               -- the candidate snapshot this compile consumed (D45 idempotency)
   candidate_count int NOT NULL,                -- rule-matched evidence offered to the writer
   cited_count     int NOT NULL,                -- offered fact/claim-coordinate candidates covered by accepted citations
@@ -2760,7 +2669,7 @@ CREATE TABLE knowledge_compilations (
   session_transcript_uri text,                 -- archived writer-session transcript (GCS) — the residual read-audit log for stock-harness writers (k_layers §7); NULL when a session left no transcript
   git_commit      text,
   compiled_at     timestamptz NOT NULL DEFAULT now(),
-  FOREIGN KEY (deployment_id, artifact_id) REFERENCES knowledge_artifacts (deployment_id, artifact_id) ON DELETE CASCADE
+  FOREIGN KEY (artifact_id) REFERENCES knowledge_artifacts (artifact_id) ON DELETE CASCADE
 );
 CREATE INDEX ix_kcompilations_artifact ON knowledge_compilations (artifact_id, compiled_at DESC);
 COMMENT ON TABLE knowledge_compilations IS
@@ -2779,17 +2688,16 @@ COMMENT ON TABLE knowledge_compilations IS
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE knowledge_artifact_evidence (
   evidence_link_id uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  artifact_id     uuid NOT NULL,               -- composite FK below, ON DELETE CASCADE
+  artifact_id     uuid NOT NULL,               -- FK below, ON DELETE CASCADE
   claim_lineage_id uuid,                       -- document lineage half of the D54-stable claim coordinate
   claim_chunk_content_hash text,               -- chunk-content half; required iff claim_lineage_id is present
-  relation_id     uuid,                        -- composite FK below, ON DELETE CASCADE (real, relations is not partitioned)
+  relation_id     uuid,                        -- FK below, ON DELETE CASCADE (real, relations is not partitioned)
   doc_id          uuid,                        -- LOGICAL FK → documents
   role            knowledge_evidence_role NOT NULL, -- supports | contradicts | cites; generic provenance roles for any page
   CHECK ((claim_lineage_id IS NULL) = (claim_chunk_content_hash IS NULL)),
   CHECK (num_nonnulls(claim_lineage_id, relation_id, doc_id) = 1), -- claim pair counts as one target
-  FOREIGN KEY (deployment_id, artifact_id) REFERENCES knowledge_artifacts (deployment_id, artifact_id) ON DELETE CASCADE,
-  FOREIGN KEY (deployment_id, relation_id) REFERENCES relations (deployment_id, relation_id) ON DELETE CASCADE
+  FOREIGN KEY (artifact_id) REFERENCES knowledge_artifacts (artifact_id) ON DELETE CASCADE,
+  FOREIGN KEY (relation_id) REFERENCES relations (relation_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE knowledge_artifact_evidence IS
   'Citations (D45/D46/D54): the ONE stable claim coordinate/relation/document each link rests on, role supports|contradicts|cites. Binding writer output on compiled pages (replaced per compile); frontmatter-synced on authored pages. Drives exact incremental refresh (D12), authored review flags (D46), and the deletion cascade. Exactly-one-target enforced by CHECK; surrogate PK because the targets are nullable alternatives.';
@@ -2813,21 +2721,20 @@ CREATE INDEX ix_kae_doc      ON knowledge_artifact_evidence (doc_id)      WHERE 
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE knowledge_refresh_queue (
   refresh_id      uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
-  artifact_id     uuid,                        -- composite FK below (nullable); NULL on evidence batches — routing via rule keys (D45)
-  scope_id        uuid,                        -- composite FK below
+  artifact_id     uuid,                        -- FK below (nullable); NULL on evidence batches — routing via rule keys (D45)
+  scope_id        uuid,                        -- FK below
   trigger         knowledge_trigger NOT NULL,  -- evidence_changed | debounce_timer | manual | tombstone | authored_review
   payload         jsonb,                       -- e.g. {changed_relation_ids:[…]} | {changed_claim_ids:[…]} | {deleted_doc_id:…}
   not_before      timestamptz,                 -- debounce delay — don't process before this
   status          refresh_status NOT NULL DEFAULT 'pending', -- pending | running | done | failed
   enqueued_at     timestamptz NOT NULL DEFAULT now(),
   processed_at    timestamptz,
-  FOREIGN KEY (deployment_id, artifact_id) REFERENCES knowledge_artifacts (deployment_id, artifact_id) ON DELETE CASCADE,
-  FOREIGN KEY (deployment_id, scope_id)    REFERENCES scopes (deployment_id, scope_id) ON DELETE CASCADE
+  FOREIGN KEY (artifact_id) REFERENCES knowledge_artifacts (artifact_id) ON DELETE CASCADE,
+  FOREIGN KEY (scope_id)    REFERENCES scopes (scope_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE knowledge_refresh_queue IS
   'Debounced domain-trigger queue for the K compile driver (D12/D45), not D61 delivery state. Evidence batches route mechanically; authored_review surfaces D46 flags; this not_before coalesces triggers, while a materialized K job is delivered only from its unlaned processing_state row (D67).';
-CREATE INDEX ix_krefresh_runnable ON knowledge_refresh_queue (deployment_id, status, not_before) WHERE status = 'pending';
+CREATE INDEX ix_krefresh_runnable ON knowledge_refresh_queue (status, not_before) WHERE status = 'pending';
 ```
 
 ---
@@ -2860,7 +2767,6 @@ identity registry is an authority, not source testimony.
 -- ─────────────────────────────────────────────────────────────────────────
 CREATE TABLE assured_operations (
   operation_id    uuid PRIMARY KEY,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   name            assured_operation_name NOT NULL,
   description     text NOT NULL,               -- rendered into the MCP tool description (D50)
   parameters      jsonb NOT NULL,              -- typed parameter schema (JSON-Schema form)
@@ -2872,7 +2778,7 @@ CREATE TABLE assured_operations (
   version         integer NOT NULL DEFAULT 1,  -- recall@k measured per (name, version) — regressions attributable (D22)
   status          ontology_status NOT NULL DEFAULT 'active',
   created_at      timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (deployment_id, name, version),
+  UNIQUE (name, version),
   CHECK (
     (name = 'resolve_entity' AND result_contract = 'envelope'
       AND output_grain = 'fact' AND answer_intent = 'identity') OR
@@ -2887,7 +2793,7 @@ CREATE TABLE assured_operations (
 COMMENT ON TABLE assured_operations IS
   'D50/D87: exactly four platform-owned assured operations. MCP renders the active canonical versions; customer patterns live in saved_queries. Name/contract/intent/grain tuples are mechanically closed and the registration linter validates each execution plan.';
 CREATE UNIQUE INDEX uq_assured_operation_active
-  ON assured_operations (deployment_id, name) WHERE status = 'active';
+  ON assured_operations (name) WHERE status = 'active';
 ```
 
 ---
@@ -2910,7 +2816,7 @@ documented revision to the monthly cadence or the measured HASH starting count o
 | `chunk_claims` | monthly RANGE (`created_at`) | (`chunk_id`, `claim_id`, `created_at`) | `pg_partman` | logical |
 | `claim_extraction_decisions` | monthly RANGE (`decided_at`) | (`decision_id`, `decided_at`) | `pg_partman` | logical |
 | `testimony_currency_events` | monthly RANGE (`occurred_at`) | (`event_id`, `occurred_at`) | `pg_partman` | logical |
-| `document_entity_bindings` | HASH (`doc_id`) | (`deployment_id`, `doc_id`, `canonical_lemma`, `entity_id`) | 64 static migration-created children | real document/entity; logical source decision |
+| `document_entity_bindings` | HASH (`doc_id`) | (`doc_id`, `canonical_lemma`, `entity_id`) | 64 static migration-created children | real document/entity; logical source decision |
 | `relation_evidence` | HASH (`relation_id`) | (`relation_id`, `claim_id`) | 64 static migration-created children | logical |
 | `observation_evidence` | HASH (`observation_id`) | (`observation_id`, `claim_id`) | 64 static migration-created children | logical |
 
@@ -2961,7 +2867,7 @@ Removing an input propagates through every derived layer. A caller has two verbs
 contract in the [archive and forget design](archive_and_forget_design.md)): **archive** ends the
 document's testimony and keeps it readable as history; **forget** erases the document and
 everything derived only from it (GDPR erasure, D37). This section owns only the PostgreSQL part.
-The real composite FKs on the smaller tables are the integrity backstop; the large tables are
+The real FKs on the smaller tables are the integrity backstop; the large tables are
 partitioned and logical-FK, so neither verb relies on one giant `ON DELETE CASCADE`.
 
 ### 13.1 Archive (end testimony; retain the document as history)
@@ -3062,8 +2968,7 @@ Labs."*
    each sub-worker; `cost_ledger` logs the OCR/structure calls (idempotent per
    `(processing_id, attempt, call_key)`).
 2. **E1** `chunks` rows with offsets + `location_header`; normalized search
-   text and one current vector land in `chunk_search`, keyed by deployment and
-   `chunk_id`.
+   text and one current vector land in `chunk_search`, keyed by `chunk_id`.
 3. **E2 Selection** keeps the two verifiable propositions (any drop/edit → `claim_extraction_decisions`).
    Kept propositions → `claims` (`c3`, `c4`) with `source_span`, offsets, `added_context`,
    `anchor_ok`/`window_membership_ok` true (the CHECK); mentions of "Alice Novak", "Acme", "Beacon
@@ -3079,8 +2984,7 @@ Labs."*
    `(relation_id, claim_id)` (a re-link is an `ON CONFLICT` no-op). `c3` triggers **supersession** on `(alice, works_for, acme)`: the
    blocking index `ix_relations_block_subj` finds it, the cascade adjudicates `supersede`, a
    `relation_adjudications` row records why, and the relation's `valid_until`/`invalidated_at` close
-   (the GiST EXCLUDE permits this — the closed window no longer overlaps a live one; `c1`,`c2` claims
-   untouched, D3). `status` flips to `invalidated` automatically (generated column).
+   (`c1`,`c2` claims untouched, D3). `status` flips to `invalidated` automatically (generated column).
 6. **Derived reads**: the commit is visible immediately through P1 and the live graph; survivor
    endpoint resolution happens in the normalized graph views and no P2 rebuild or analytics
    writeback exists. `knowledge_refresh_queue` gets an `evidence_changed` event with the changed
@@ -3179,7 +3083,7 @@ Labs."*
 | D58 chunk packing + multi-granularity retrieval | `chunks.block_start/end` + `chunk_content_hash` (= ordered block hashes); role filter joins chunk/section authority; no-overlap invariant is worker discipline, not DDL |
 | D67 normalized queue route, due time, parking, retry/DLQ, and lane costs | `processing_lane` / `processing_defer_reason`; `processing_state.lane/not_before/defer_reason/attempts/max_attempts`; transactional `tr_processing_state_initial_wake`; `ix_procstate_due`; `cost_ledger.processing_id/attempt/call_key/lane` + per-call UNIQUE; `ix_cost_budget_window`; `payload` explicitly non-authoritative |
 | D145 claim leases and the reaper | `processing_state.lease_until` + running-requires-lease CHECK; `ix_procstate_running_lease`; attempt-conditional renew/complete/fail |
-| D68 schema-/database-per-deployment | §0 tenancy contract; one deployment identity row; composite scoped keys retained as defense in depth; single-column `ix_entities_name_trgm`, `ix_aliases_lemma_trgm`, `ix_aliases_lemma_dm`; no `btree_gin` |
+| D68/D182 database-per-deployment | §0 tenancy contract; one `deployments` row and no `deployment_id` on any other table; single-column `ix_entities_name_trgm`, `ix_aliases_lemma_trgm`, `ix_aliases_lemma_dm`; no `btree_gin` |
 | D133/D138 format families and extraction eligibility | `chunks.extraction_eligible` + policy version; `computed` evidence mode; formats themselves need no new table |
 | D134 document metadata and search | `document_metadata`, `document_people` (general fields per version), `document_names` (every observed name, trigram + BM25 indexes); `claims.own_document_name_span`; search filters join them; no new search sidecar (content channel reuses `chunk_search`) |
 | D69 unbounded graph-edge retention + post-head deployment bootstrap | `memory_v1.graph_edges_visible_history` in `p2_graph_design.md` (endpoint-bounded, no invalidation-age filter); §2 typed input map, sequence, transaction/idempotency/conflict contract; §3 bootstrap-owned universal core cross-link |
@@ -3195,11 +3099,11 @@ Per CLAUDE.md, numbers are starting points. Items that may move the schema or a 
    children. Relation hydration prunes to one partition and evidence-once is DB-enforced. The
    partition count remains a measured starting point in the registries §11 corpus-slice load test.
 2. ~~**GIN blocking index shape — reconcile tenancy and D23.**~~ **RESOLVED (D68, D23,
-   `registries_design.md` §§1 and 9).** Each deployment has its own Postgres instance/schema;
-   `deployment_id` is constant and remains structural defense in depth. The three blocking GIN
-   indexes are single-column, and `btree_gin` is not required. The rejected shared-database
-   alternative and its deployment-leading composite indexes are recorded in D68 rather than left
-   as an implementer choice.
+   `registries_design.md` §§1 and 9).** Each deployment has its own PostgreSQL database, and no
+   data table carries `deployment_id` (D182). The three blocking GIN indexes are single-column,
+   and `btree_gin` is not required. The rejected shared-database alternative and its
+   deployment-leading composite indexes are recorded in D68 rather than left as an implementer
+   choice.
 3. **Embedding dimension** (questions Q3): pins `pipeline_component_versions.embedding_dim` and the
    re-embedding batch path — the hardest thing to change later.
 4. **Logical-FK auditor cost**: confirm the periodic orphan and worker-owned logical-uniqueness

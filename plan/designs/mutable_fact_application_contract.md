@@ -20,13 +20,13 @@ it must not adjudicate those assertions a second time.
 Two new internal tables have distinct purposes:
 
 - `normalization_outputs`: the complete first published response for
-  `(deployment, claim, normalizer generation)`. Publish before resolving/applying
+  `(claim, normalizer generation)`. Publish before resolving/applying
   its outputs. The same publication freezes `accepted_outputs`, a sorted list of
   `{kind, ordinal}` pairs surviving the normalizer's deterministic gates. Retrying
   uses the same response and dispositions, including empty responses; later
   predicate changes cannot silently change which outputs that receipt admitted.
 - `fact_applications`: one resolved output's staging, prepared inference and
-  completion receipt. The natural unique key is deployment, claim, normalizer
+  completion receipt. The natural unique key is claim, normalizer
   generation, output shape (relation/observation), zero-based output ordinal and
   adjudicator generation. A UUID application ID addresses the row; text, triples
   and dates never establish retry identity.
@@ -52,7 +52,7 @@ it cannot propagate one claim date indiscriminately to every extracted assertion
 
 Keep existing claim/version barriers and entity units. Extend
 `normalize_observation_staging` with `application_id` and use
-`(deployment_id, version_id, application_id)` as its primary key; retain its
+`(version_id, application_id)` as its primary key; retain its
 existing routing columns. Stage every accepted resolved output, including
 relations. Filtering invalid/bare-head-noun outputs happens before registration
 and is frozen in the publication's accepted-output list, with ordinary processing

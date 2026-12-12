@@ -57,7 +57,7 @@ existing.
 1. **Worker spend stays on `cost_ledger`.** D67 is unchanged in identity:
    `processing_id` remains `NOT NULL`, attribution is copied from a locked
    running `processing_state` row, uniqueness is
-   `(deployment_id, processing_id, attempt, call_key)`. D91 **adds** an
+   `(processing_id, attempt, call_key)`. D91 **adds** an
    export index on that table. It does not null `processing_id` or change
    the money scale of worker rows.
 2. **Request-path spend lives on `surface_cost_ledger`.** Interactive
@@ -148,7 +148,6 @@ CREATE TYPE surface_cost_outcome AS ENUM ('ok', 'provider_error');
 
 CREATE TABLE surface_cost_ledger (
   cost_id         uuid NOT NULL,
-  deployment_id   uuid NOT NULL REFERENCES deployments,
   request_id      uuid NOT NULL,
   surface         surface_cost_kind NOT NULL,
   call_site       text NOT NULL,          -- closed vocabulary, see §4.3
@@ -170,7 +169,7 @@ COMMENT ON TABLE surface_cost_ledger IS
   'vectors, or memory content. Distinct from cost_ledger (D67 worker attempts).';
 
 CREATE INDEX ix_surface_cost_export
-  ON surface_cost_ledger (deployment_id, occurred_at, cost_id);
+  ON surface_cost_ledger (occurred_at, cost_id);
 ```
 
 Register the parent with **pg_partman** exactly as other monthly ledgers
@@ -195,7 +194,7 @@ uses an enum.
 
 ```sql
 CREATE TABLE surface_cost_meter_state (
-  deployment_id        uuid PRIMARY KEY REFERENCES deployments,
+  singleton            boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   persist_failures     bigint NOT NULL DEFAULT 0 CHECK (persist_failures >= 0),
   scope_missing        bigint NOT NULL DEFAULT 0 CHECK (scope_missing >= 0),
   last_failure_at      timestamptz
@@ -210,22 +209,23 @@ COMMENT ON TABLE surface_cost_meter_state IS
 
 ```sql
 CREATE INDEX ix_cost_export
-  ON cost_ledger (deployment_id, occurred_at, cost_id);
+  ON cost_ledger (occurred_at, cost_id);
 ```
 
-`ix_cost_budget_window (deployment_id, stage, lane, occurred_at)` cannot
+`ix_cost_budget_window (stage, lane, occurred_at)` cannot
 serve a cross-stage union ordered by `(occurred_at, cost_id)`.
 
 ### 3.4 `v_cost_receipts` (the single read model)
 
-Allowlist columns only — the same fields as the v1 receipt. Implementation
-projects:
+Allowlist columns only — the fields of the v1 receipt except
+`deployment_id`, which no ledger row carries; the exporter stamps every
+page and receipt with the deployment's own ID (D182).
+Implementation projects:
 
 | View column | Worker | Surface |
 | --- | --- | --- |
 | `source` | `'worker'` | `'surface'` |
 | `cost_id` | `cost_ledger.cost_id` | `surface_cost_ledger.cost_id` |
-| `deployment_id` | both | both |
 | `work_id` | `processing_id` | `request_id` |
 | `stage` | `stage` | NULL |
 | `lane` | `lane` | NULL |
@@ -263,8 +263,8 @@ Interactive **ceilings** are a non-goal (§1.1). Provider-key limits remain.
 record(*, usage: ProviderCallUsage, outcome: SurfaceCostOutcome) -> None
 ```
 
-The recorder is bound at construction to `deployment_id` plus the current
-request scope (below). It does not accept query text. It uses
+The recorder is bound at construction to the deployment's spine engine
+plus the current request scope (below). It does not accept query text. It uses
 `usage.latency_ms` (one authority; `ProviderCallUsage` already has it).
 
 **Worker `outcome` is written, not inferred.** Add
@@ -330,9 +330,9 @@ Persist algorithm:
    time of this short TX, which commits immediately after).
 3. Commit. Target duration: milliseconds.
 4. On insert failure: in a **second** short TX,
-   `INSERT INTO surface_cost_meter_state (deployment_id, persist_failures, last_failure_at)
-    VALUES (:id, 1, clock_timestamp())
-    ON CONFLICT (deployment_id) DO UPDATE
+   `INSERT INTO surface_cost_meter_state (persist_failures, last_failure_at)
+    VALUES (1, clock_timestamp())
+    ON CONFLICT (singleton) DO UPDATE
     SET persist_failures = surface_cost_meter_state.persist_failures + 1,
         last_failure_at = EXCLUDED.last_failure_at`;
    log the literal `surface_cost_record_failed`; return without raising.
@@ -469,13 +469,9 @@ row.
 installs the async scope middleware. Startup asserts the recorder is
 durable (not a no-op). Tests inject a recording fake.
 
-`QueryEngine` is **not** given a second `deployment_id` on the
-constructor (public methods already take it). The recorder is bound to
-the profile’s deployment; a method call with a different
-`deployment_id` logs `surface_cost_deployment_mismatch` and records
-under the method’s `deployment_id` only if it matches the recorder;
-otherwise it increments `persist_failures` and skips the insert
-(single-deployment process; mismatch is wiring corruption).
+`QueryEngine` is given the recorder and no deployment identifier: the
+recorder writes to the profile’s own database, and that database holds
+one deployment (D182).
 
 ---
 
@@ -827,7 +823,7 @@ Docs describe what the tree runs.
 | --- | --- |
 | DDL | Alembic after `p9_10_0031` (or current head at implement time) |
 | Recorder SQL | `spine/` sibling of `work_ledger`, not a `record_call` overload |
-| QueryEngine | `_embed(..., call_site=)`; recorder injected; no extra constructor `deployment_id` |
+| QueryEngine | `_embed(..., call_site=)`; recorder injected; no `deployment_id` |
 | SQL embed wrap | `selfhost_embed_query` + sandbox `request_id` |
 | Customer HTTP scopes | async middleware in `build_api` |
 | Export HTTP | same process, daemon-thread uvicorn, second bind; not `build_api` |

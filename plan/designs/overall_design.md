@@ -167,7 +167,7 @@ through ordinary engine work and retains full reconcile as repair (D155).
   changing evidence without rewriting it. E3 remains the system's current fact state.
 - **Live graph**: private live PostgreSQL 18 views over normalized authority
   tables are the graph's nodes and edges; a fixed relational join serves the
-  one-hop neighborhood; deployment-scoped, work-bounded frontier
+  one-hop neighborhood; work-bounded frontier
   traversal serves depth-two, variable, and shortest paths. There is no copied graph data,
   generation, build, or reader swap (D98). Full design: `p2_graph_design.md`.
 - **P1**: written inline by plane E (see §4); batch rebuild path exercised for embedding

@@ -170,7 +170,6 @@ of 15 measured proposals were related-but-distinct pairs). See the
 CREATE SEQUENCE identity_check_request_seq;
 
 CREATE TABLE identity_check_requests (
-  deployment_id    uuid NOT NULL REFERENCES deployments,
   entity_id        uuid NOT NULL,     -- LOGICAL reference: entities are retired, never deleted
   request_seq      bigint NOT NULL DEFAULT nextval('identity_check_request_seq'),
   requested_at     timestamptz NOT NULL DEFAULT now(),  -- first request time, kept on coalesce
@@ -179,10 +178,10 @@ CREATE TABLE identity_check_requests (
   retry_after      timestamptz NOT NULL DEFAULT now(),  -- capped backoff after a failure (§4.3)
   outage_backoffs  smallint NOT NULL DEFAULT 0,         -- uncounted outage exponent (§4.3)
   parked_at        timestamptz,                         -- set after max_attempts failures (§4.3)
-  PRIMARY KEY (deployment_id, entity_id)
+  PRIMARY KEY (entity_id)
 );
 CREATE INDEX ix_identity_check_requests_due
-  ON identity_check_requests (deployment_id, retry_after, requested_at, entity_id)
+  ON identity_check_requests (retry_after, requested_at, entity_id)
   WHERE parked_at IS NULL;
 COMMENT ON TABLE identity_check_requests IS
   'D166 needs-identity-check set: one row per active entity whose published profile changed since its last completed identity check. Coalescing; request_seq guards deletion against a newer change.';
@@ -200,11 +199,11 @@ single-entity `_commit_if_current` — for every entity whose row it **wrote**
 (`updated=True` with a non-null vector) and whose status is `active`, it executes:
 
 ```sql
-INSERT INTO identity_check_requests (deployment_id, entity_id)
-SELECT :deployment_id, ids.entity_id
+INSERT INTO identity_check_requests (entity_id)
+SELECT ids.entity_id
 FROM unnest(CAST(:entity_ids AS uuid[])) AS ids(entity_id)
 ORDER BY ids.entity_id                      -- one global row order: no deadlock between writers
-ON CONFLICT (deployment_id, entity_id) DO UPDATE
+ON CONFLICT (entity_id) DO UPDATE
   SET request_seq = nextval('identity_check_request_seq'),
       failed_attempts = 0, last_error_code = NULL, outage_backoffs = 0,
       retry_after = now(), parked_at = NULL;   -- a new profile releases a parked request
@@ -427,10 +426,9 @@ WITH locked AS (
   FROM identity_check_requests r
   JOIN unnest(CAST(:entity_ids AS uuid[]), CAST(:seqs AS bigint[])) AS done(entity_id, seq)
     ON r.entity_id = done.entity_id AND r.request_seq = done.seq
-  WHERE r.deployment_id = :deployment_id
-    AND EXISTS (                  -- only a run of the recorded target generation completes
+  WHERE EXISTS (                  -- only a run of the recorded target generation completes
       SELECT 1 FROM identity_convergence_generations g
-      WHERE g.deployment_id = :deployment_id AND g.generation = :own_generation)
+      WHERE g.generation = :own_generation)
   ORDER BY r.entity_id
   FOR UPDATE OF r                 -- rows are locked in entity_id order, whatever the plan
 )
@@ -575,7 +573,6 @@ symmetric spelling rules.
 
 ```sql
 CREATE TABLE identity_pair_verdicts (
-  deployment_id      uuid NOT NULL REFERENCES deployments,
   entity_id_low      uuid NOT NULL,
   entity_id_high     uuid NOT NULL,
   low_profile_hash   text NOT NULL,   -- entities.embedding_text_hash when asked
@@ -600,7 +597,7 @@ CREATE TABLE identity_pair_verdicts (
   guard_kind         text CHECK (guard_kind IN ('hub','closure')),  -- the guard that fired, if any
   guard_bar          double precision, -- guarded_merge_accept applied when a guard fired; NULL while it is unset (§8.2 rule 5)
   outcome_at         timestamptz,      -- when the outcome was recorded; NULL exactly when outcome is NULL
-  PRIMARY KEY (deployment_id, entity_id_low, entity_id_high),
+  PRIMARY KEY (entity_id_low, entity_id_high),
   CHECK (entity_id_low < entity_id_high),
   -- outcome/guard consistency: a guard kind on every guard outcome and, besides them,
   -- only on a would_merge a guard would have refused but the guarded bar accepts; a
@@ -616,13 +613,13 @@ CREATE TABLE identity_pair_verdicts (
          OR guard_bar IS NOT NULL)
     AND (guard_bar IS NULL OR (guard_bar > 0 AND guard_bar <= 1))
     AND (outcome IS NULL) = (outcome_at IS NULL)),
-  FOREIGN KEY (deployment_id, entity_id_low)  REFERENCES entities (deployment_id, entity_id),
-  FOREIGN KEY (deployment_id, entity_id_high) REFERENCES entities (deployment_id, entity_id)
+  FOREIGN KEY (entity_id_low)  REFERENCES entities (entity_id),
+  FOREIGN KEY (entity_id_high) REFERENCES entities (entity_id)
 );
 COMMENT ON TABLE identity_pair_verdicts IS
   'D166 pair decision log: the latest Jev identity verdict per entity pair and the outcome of applying it. Reused while both profile hashes, model, question version, state fingerprint and decision state are unchanged. Holds ids, hashes, probabilities and outcomes only, never source text.';
 CREATE INDEX ix_identity_pair_verdicts_guard_refused
-  ON identity_pair_verdicts (deployment_id, entity_id_low, entity_id_high)
+  ON identity_pair_verdicts (entity_id_low, entity_id_high)
   WHERE outcome = 'guard_refused';
 ```
 
@@ -1125,7 +1122,7 @@ The merge phase works on the run's merge-worthy pairs with these rules:
 3. **Hub guard, for other-name pairs only.** A *hub* is a root whose closure is
    mentioned in many independent documents. The guard counts distinct documents
    (lineages) with current mentions resolved into each root's closure, from D102's
-   `document_entity_bindings` through an index on `(deployment_id, entity_id, doc_id)`;
+   `document_entity_bindings` through an index on `(entity_id, doc_id)`;
    each member reads at most the cap plus one documents (a per-member `LIMIT`) and the
    union is capped again, so a large closure stops early while the identity epoch is
    held. The table is hash-partitioned, so the index is built online the way
@@ -1548,8 +1545,8 @@ downgrade keeps its refusal of a store that holds identity work.
 
 ## 9. Generation seeding at setup
 
-`identity_convergence_generations(deployment_id PRIMARY KEY, generation text NOT NULL,
-seeded_at timestamptz)` records the deployment's **target generation** and, in
+`identity_convergence_generations(singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+generation text NOT NULL, seeded_at timestamptz)` records the deployment's **target generation** and, in
 `seeded_at`, when its seed completed (NULL while in progress). The generation is the
 SHA-256 of `IDENTITY_CONVERGENCE_VERSION`, `IDENTITY_PAIR_QUESTION_VERSION`, the
 configured `jev_release`, the state fingerprint (including `ask_both_orders`), the
@@ -1709,8 +1706,7 @@ exist for an agent or person who knows better.
 
 - The merge list shows forward merge events and pages with the D154 browse contract
   (opaque cursor, explicit limit), newest first by `(decided_at DESC, merge_id DESC)`
-  through `ix_merge_events_recent` on `merge_events (deployment_id, decided_at DESC,
-  merge_id DESC)`. `decided_at` is the merging transaction's start time, so the order
+  through `ix_merge_events_recent` on `merge_events (decided_at DESC, merge_id DESC)`. `decided_at` is the merging transaction's start time, so the order
   is for display; no operation depends on it.
 - Responses carry ids, canonical names, probabilities, outcomes and timestamps; no
   source text and no caller identity.
