@@ -41,8 +41,8 @@ Graviton, Ampere) runs them natively, without emulation:
 
 | Image | Used by |
 |---|---|
-| `ghcr.io/writeitai/remember-stack:0.22.31` | The API, the workers and `setup` |
-| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.31` | PostgreSQL |
+| `ghcr.io/writeitai/remember-stack:0.22.32` | The API, the workers and `setup` |
+| `ghcr.io/writeitai/remember-stack-postgres:18-0.22.32` | PostgreSQL |
 
 Compose pulls both from GitHub Container Registry. It builds an image from
 source (`Dockerfile` or `Dockerfile.postgres`) only when the pull fails, or
@@ -58,6 +58,8 @@ RememberStack requires **PostgreSQL 18**, the sole supported server major.
 digest for both architectures. Each release selects the newest PostgreSQL
 18 minor and image that have been available for at least two weeks. See the
 [changelog](/docs/project/changelog) for the version bundled in a release.
+The stored entity survivor migration (`p9_79_0100`) needs PostgreSQL 18.7
+or later, because it relies on 18.7's snapshot handling.
 
 Entity neighbourhoods and paths run live as ordinary SQL over the database
 that holds the facts. They need no separate graph store and no prerelease
