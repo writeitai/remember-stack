@@ -383,8 +383,8 @@ it in the engine repository reveals nothing new.
 2. The engine keeps that export's entries, unchanged, in
    `src/rememberstack/spine/query_space/workload/umc_console.json`, together
    with any entry the deployed console still sends while a §7.4 change rolls
-   out. Updating it is an ordinary engine pull request, which runs the
-   growth test.
+   out. Updating it is an ordinary engine pull request, whose author
+   dispatches the growth test (§8.6).
 3. A UMC CI check, run when the console's query builders or the registry
    change, regenerates the export and requires that every entry it contains
    is present, with the same content, in the engine's copy on
@@ -763,8 +763,7 @@ same for the console. A reviewer asks:
 
 | Situation | Behavior |
 |---|---|
-| A pattern fails a gate in a pull request | The check fails; fix the read or the engine. A known-violation entry needs the owner's approval. |
-| A pattern fails in the nightly run | The nightly run fails and alerts; the next release is blocked until it passes or the owner approves an entry. |
+| A pattern fails a gate in a dispatched run | The run fails; fix the read or the engine. A known-violation entry needs the owner's approval. |
 | The generator or harness cannot run (disk, timeout, generator error) | The job fails. It never reports a pass it did not measure. |
 | A stored value drifts in production | Reconciliation repairs it and logs `stored_value_drift`; the write path is fixed as a bug. |
 | A pattern's hourly p95 exceeds 2,500 ms in production | `read_pattern_over_budget` is logged; the pattern gets a ticket and, if the synthetic dataset missed the shape, the dataset gains it. |
@@ -788,12 +787,10 @@ same for the console. A reviewer asks:
 - **Writes.** Each change also updates the stored values it affects, bounded
   by the change. Paid model work is unaffected (`CLAUDE.md` Rule 4).
 - **Storage.** Stored values add a few columns and small tables.
-- **CI.** The pull-request job fits the PR gate's under-ten-minute target
-  and runs only on read-affecting changes; the reference job takes hours
-  nightly. Both run on GitHub-hosted runners, free for this public
-  repository.
-- **Releases.** A release that changed read-affecting paths since the last
-  passing reference run waits for one.
+- **CI.** Both pairs run only when dispatched by hand (§8.6), on
+  GitHub-hosted runners, free for this public repository; the reference
+  pair takes hours and runs only when the owner asks. Releases do not wait
+  for it.
 
 ## 14. Non-goals
 

@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from dataclasses import replace
 import logging
 from pathlib import Path
+import re
 import secrets
 import sys
 import tempfile
@@ -219,18 +220,22 @@ class MeasurementServer:
                 {"dbid": self._dbid},
             )
 
-    def work(self) -> int:
-        """Shared buffers hit plus read by every statement since the reset."""
+    def work(self) -> int | None:
+        """Shared buffers hit plus read by every statement since the reset.
+
+        None when no statement but the harness's own was recorded: the read
+        was not measured, which is not the same as doing no work.
+        """
         with self._engine.connect() as connection:
-            return int(
-                connection.execute(
-                    text(
-                        "SELECT coalesce(sum(shared_blks_hit + shared_blks_read), 0)"
-                        " FROM pg_stat_statements WHERE dbid = CAST(:dbid AS oid)"
-                    ),
-                    {"dbid": self._dbid},
-                ).scalar_one()
-            )
+            recorded, blocks = connection.execute(
+                text(
+                    "SELECT count(*), coalesce(sum(shared_blks_hit + shared_blks_read), 0)"
+                    " FROM pg_stat_statements WHERE dbid = CAST(:dbid AS oid)"
+                    " AND query NOT LIKE '%pg_stat_statements%'"
+                ),
+                {"dbid": self._dbid},
+            ).one()
+        return int(blocks) if recorded else None
 
     def database_bytes(self) -> int:
         """The benchmark database's size on disk."""
@@ -342,8 +347,12 @@ class Reader:
         assert entry.method is not None and entry.route is not None
         path = entry.route
         for name, value in entry.path.items():
-            path = path.replace(
-                f"{{{name}}}", str(substitute(value=value, roles=roles))
+            # A route parameter may carry a converter, such as {section_key:path}.
+            bound = str(substitute(value=value, roles=roles))
+            path = re.sub(
+                rf"\{{{re.escape(name)}(?::[^}}]*)?\}}",
+                lambda _, bound=bound: bound,
+                path,
             )
         query = substitute(value=dict(entry.query), roles=roles)
         body = None if entry.body is None else substitute(value=entry.body, roles=roles)
@@ -656,6 +665,10 @@ def _work_run(
     response = read.execute(entry=entry, roles=binding.roles)
     work = server.work()
     outcome = read.check(entry=entry, binding=binding, response=response)
+    if outcome.ok and work is None:
+        outcome = not_measured(
+            category="work", detail="pg_stat_statements recorded no statement"
+        )
     return WorkRun(outcome=outcome, work=work if outcome.ok else None)
 
 

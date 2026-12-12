@@ -8,6 +8,7 @@ from collections.abc import Callable
 from collections.abc import Sequence
 from dataclasses import replace
 
+from benchmarks.read_growth.outcome import bound_ids
 from benchmarks.read_growth.outcome import CursorPage
 from benchmarks.read_growth.outcome import follow_cursor
 from benchmarks.read_growth.outcome import http_outcome
@@ -38,6 +39,7 @@ from rememberstack.spine.query_space.workload.loader import EntryKind
 from rememberstack.spine.query_space.workload.loader import Expectation
 from rememberstack.spine.query_space.workload.loader import Gate
 from rememberstack.spine.query_space.workload.loader import KnownViolation
+from rememberstack.spine.query_space.workload.loader import load_catalog
 from rememberstack.spine.query_space.workload.loader import Pair
 from rememberstack.spine.query_space.workload.loader import WorkloadEntry
 
@@ -681,3 +683,19 @@ def test_a_next_page_fails_as_its_failed_first_page_without_a_read() -> None:
         entry=page2, outcomes={"console.list:default": _CAPPED}
     ) == Outcome(status=Status.CAPPED, category="first_page_timeout")
     assert _failed_first_page(entry=_entry(), outcomes={"": _BROKEN}) is None
+
+
+class _EveryRole(dict[str, object]):
+    def __missing__(self, key: str) -> object:
+        return key
+
+
+def test_every_item_read_binds_a_row_id() -> None:
+    """An item expectation passes only on a bound ID, so each needs one."""
+    unbound = [
+        entry.pattern_id
+        for entry in load_catalog().entries
+        if entry.expect is Expectation.ITEM
+        and not bound_ids(entry=entry, roles=_EveryRole())
+    ]
+    assert unbound == []

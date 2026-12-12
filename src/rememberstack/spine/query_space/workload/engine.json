@@ -1272,7 +1272,7 @@
       }
     },
     "oracle": {
-      "sql": "SELECT doc_id FROM documents_live WHERE archived_at IS NULL AND current_version_status = 'failed' ORDER BY first_seen_at DESC, doc_id DESC LIMIT 41",
+      "sql": "WITH newest AS (SELECT DISTINCT ON (doc_id) doc_id, status FROM document_versions_visible ORDER BY doc_id, version_no DESC) SELECT d.doc_id FROM documents_live AS d JOIN newest AS n ON n.doc_id = d.doc_id WHERE d.archived_at IS NULL AND n.status = 'failed' ORDER BY d.first_seen_at DESC, d.doc_id DESC LIMIT 41",
       "parameters": []
     },
     "next_page_of": "api.list_documents:status_failed",

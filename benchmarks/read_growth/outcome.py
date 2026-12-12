@@ -50,6 +50,7 @@ _ROW_ROLES: Final = frozenset(
         "relation",
         "claim",
         "chunk",
+        "forget",
     }
 )
 
