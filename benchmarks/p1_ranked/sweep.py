@@ -70,14 +70,15 @@ K = 20
 
 def _reset(engine: Engine) -> None:
     with engine.begin() as connection:
-        # isolated benchmark database only: empties the deployment and every
-        # table the seed writes. No data table references deployments (D182),
-        # so each root is named; the documents cascade reaches versions,
-        # representations, periods, scope, metadata and tag assignments
+        # isolated benchmark database only: empties the deployment, the
+        # registries bootstrap seeds with it, and every table the seed writes.
+        # No data table references deployments (D182), so each root is named;
+        # the documents cascade reaches versions, representations, periods,
+        # scope, metadata and tag assignments
         connection.execute(
             text(
-                "TRUNCATE TABLE deployments, documents, chunks, chunk_search,"
-                " chunk_claims, claims, tags CASCADE"
+                "TRUNCATE TABLE deployments, entity_types, predicates, documents,"
+                " chunks, chunk_search, chunk_claims, claims, tags CASCADE"
             )
         )
 

@@ -4055,16 +4055,15 @@ def _restore_privileges(
         )
     }
     seen: set[str] = set()
-    reset: set[str] = set()
     for row in functions:
+        if row.name not in _DROPPED_NAMES:
+            # CREATE OR REPLACE kept this function's owner and ACL.
+            continue
         signature = signatures[row.name]
         if row.name not in seen:
+            # A dropped and recreated function starts from the creating
+            # role's defaults: reset it to the recorded owner and ACL.
             seen.add(row.name)
-            op.execute(f"ALTER FUNCTION {signature} OWNER TO {row.owner}")
-        if row.name in _DROPPED_NAMES and row.name not in reset:
-            # A function replaced in place keeps its ACL; a dropped and
-            # recreated one starts from the creating role's defaults.
-            reset.add(row.name)
             for grantee in connection.execute(
                 _FUNCTION_GRANTEES, {"signature": signature}
             ).scalars():
@@ -4074,6 +4073,7 @@ def _restore_privileges(
                 op.execute(f"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC")
             else:
                 op.execute(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
+            op.execute(f"ALTER FUNCTION {signature} OWNER TO {row.owner}")
         if row.grantee is None:
             continue
         option = " WITH GRANT OPTION" if row.is_grantable else ""
