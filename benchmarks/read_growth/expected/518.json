@@ -1,0 +1,168 @@
+{
+  "embedded": {
+    "chunks": 50,
+    "claims": 50,
+    "entities": 50,
+    "facts": 50
+  },
+  "roles": {
+    "chunk": "f7e128b2-d8fe-2cec-6092-6e8def6c52ae",
+    "claim": "48ca751c-501d-280b-167d-63bf8a950c6c",
+    "common_term": "anchor",
+    "deployment": "89412be3-5b86-6136-2055-3fb59b71f4c4",
+    "forget": "7fe02586-0294-7527-7aa6-4a36dedcbf44",
+    "heaviest_document": "688ccfb1-4091-f27e-e3c8-ca2d5f20dfed",
+    "hub_entity": "72805a69-10fb-a623-18b4-3abd6f032de3",
+    "hub_entity_name": "Invoice Exporter",
+    "hub_observation": "195a57a2-a0bb-3143-092b-f4298095bda7",
+    "merged_entity": "52417189-1109-bb4c-c93f-a3b3911964e2",
+    "predicate": "works_on",
+    "relation": "e28d6bc8-b6aa-1890-3920-96ef6f81988e",
+    "section": "part-0",
+    "tags": [
+      "14df758f-5098-1f28-d330-04419a69c97f",
+      "78a16c9c-98ce-5202-cb17-10f09f6a7f26"
+    ],
+    "today": "2026-12-01T00:00:00Z",
+    "typical_document": "d5305751-bdd4-c655-5e4a-bab59cc4a5be",
+    "typical_entity": "877d3ae5-3e77-6f51-c59e-bb66d0aef956",
+    "version": "5fab0a45-27fc-58ff-32f0-d25dca340a6c"
+  },
+  "seed": "read-growth-1",
+  "size": 518,
+  "tables": {
+    "aliases": {
+      "checksum": "1a78c64210418a0850ddf54679ba3648",
+      "rows": 53948
+    },
+    "chunk_claims": {
+      "checksum": "eee310d4845a0650b5d9f19e19c76445",
+      "rows": 34083
+    },
+    "chunk_search": {
+      "checksum": "4ee3450f3fcc551962fe1e5601958061",
+      "rows": 6204
+    },
+    "chunks": {
+      "checksum": "1f9cb6d01f5307f3c7eba8e5cfd50baf",
+      "rows": 6204
+    },
+    "claims": {
+      "checksum": "22be38086cde1aadf12b4006d0ca532c",
+      "rows": 34083
+    },
+    "content_objects": {
+      "checksum": "63c4a0f169e540962457566d0c785e2e",
+      "rows": 593
+    },
+    "document_crossrefs": {
+      "checksum": "66ad25c2ee880dbeb830ea1364f3a67b",
+      "rows": 1
+    },
+    "document_metadata": {
+      "checksum": "3c8a75ffbfcec0f8647c2f0891f5a228",
+      "rows": 531
+    },
+    "document_people": {
+      "checksum": "d7ab2501992a9034d89f7ef3fde75da5",
+      "rows": 265
+    },
+    "document_reference_generations": {
+      "checksum": "b29b02a0bf3930281a59d24aa2a46c41",
+      "rows": 1
+    },
+    "document_representations": {
+      "checksum": "0227e7cf1dd62367d817a1689746b94a",
+      "rows": 531
+    },
+    "document_sections": {
+      "checksum": "09b3cba9329bdd54add37b2b0c395683",
+      "rows": 4569
+    },
+    "document_structure_generations": {
+      "checksum": "64a41b0d536eaf3ea39372fb4beda6af",
+      "rows": 531
+    },
+    "document_tags": {
+      "checksum": "750c99732c420dc7dca77ffc739fe8f3",
+      "rows": 1036
+    },
+    "document_version_scope": {
+      "checksum": "761ce856df01e075af92a13f37f8f454",
+      "rows": 587
+    },
+    "document_versions": {
+      "checksum": "4710bb434ab3c609c6de06a6bf2e9107",
+      "rows": 593
+    },
+    "documents": {
+      "checksum": "6424698cfc072f3e7e544ee0d808fd25",
+      "rows": 518
+    },
+    "entities": {
+      "checksum": "4f9962bb54412d52c3f8088f812fbe88",
+      "rows": 25771
+    },
+    "forgets": {
+      "checksum": "a924cfc252962dcc9d14cc81f0014d10",
+      "rows": 6
+    },
+    "knowledge_artifact_evidence": {
+      "checksum": "0eb3040981144d0ebda49efdc287d192",
+      "rows": 20
+    },
+    "knowledge_artifacts": {
+      "checksum": "e44c4ef86277c739f5fb0c12419b6083",
+      "rows": 1
+    },
+    "mentions": {
+      "checksum": "5b70caea33b8ddc48974816d37eee4dc",
+      "rows": 78009
+    },
+    "merge_events": {
+      "checksum": "c7cc8dae0286717c154a6c076a88d54f",
+      "rows": 3781
+    },
+    "observation_adjudications": {
+      "checksum": "dc674b58399b8191748bf187e1715dae",
+      "rows": 8587
+    },
+    "observation_evidence": {
+      "checksum": "5f92cc9e28d660c74d181174cb1874b1",
+      "rows": 39745
+    },
+    "observations": {
+      "checksum": "8fb5e8d1fb364369d5f4c2bf98552daf",
+      "rows": 39740
+    },
+    "predicates": {
+      "checksum": "189d7ec7b303b2f5345351950cf2039f",
+      "rows": 100
+    },
+    "relation_adjudications": {
+      "checksum": "8970260b26fe5c2666789afb32d1beb9",
+      "rows": 1497
+    },
+    "relation_evidence": {
+      "checksum": "20c2d52f967ea5faf08ab356438aaafb",
+      "rows": 6912
+    },
+    "relations": {
+      "checksum": "c292d837d54ce843ee5110b5129a4232",
+      "rows": 6911
+    },
+    "resolution_decisions": {
+      "checksum": "91bfa8ed8415f82f514d35d5359f3695",
+      "rows": 78009
+    },
+    "tags": {
+      "checksum": "e6c5fa822d9f234e5662c74abced62f7",
+      "rows": 60
+    },
+    "testimony_currency_events": {
+      "checksum": "3a16662791b14c6d7384ea398ed7b242",
+      "rows": 7407
+    }
+  },
+  "vectors_per_target": 50
+}
