@@ -122,8 +122,10 @@ jobs:
         if: always()
         run: .github/ci/docker-cleanup.sh
 
+  # The workers and spine suites run side by side: together they took about
+  # 40 minutes of the 45-minute limit.
   integration-workers:
-    name: Integration (workers)
+    name: Integration (${{ matrix.suite }})
     needs: changes
     if: >-
       !cancelled() &&
@@ -132,6 +134,12 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [workers, spine]
+    env:
+      RS_DOCKER_MATRIX: ${{ matrix.suite }}
     steps:
       - uses: actions/checkout@v4
       - name: Start PostgreSQL 18 with required extensions
@@ -144,8 +152,8 @@ jobs:
         run: uv python install 3.13
       - name: Install dependencies (locked)
         run: uv sync --locked --python 3.13
-      - name: Workers + spine integration
-        run: uv run pytest src/tests/workers src/tests/spine -q --tb=short
+      - name: ${{ matrix.suite }} integration
+        run: uv run pytest src/tests/${{ matrix.suite }} -q --tb=short
       - name: Remove this job's Docker resources
         if: always()
         run: .github/ci/docker-cleanup.sh
@@ -567,11 +575,12 @@ jobs:
         if: always()
         run: .github/ci/docker-cleanup.sh
 
-  # Single always-present required check. Integration path jobs are soft.
+  # Single always-present required check. The workers and spine integration
+  # jobs are required; the other integration path jobs are soft.
   pr-gate:
     name: PR gate
     runs-on: ubuntu-latest
-    needs: [changes, quality, unit, contract-smoke, engine-image-arm64]
+    needs: [changes, quality, unit, contract-smoke, integration-workers, engine-image-arm64]
     if: always()
     steps:
       - name: Require applicable hard lanes
@@ -579,10 +588,12 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.changes.result }}
           PYTHON_SCOPE: ${{ needs.changes.outputs.python }}
+          WORKERS_SCOPE: ${{ needs.changes.outputs.workers }}
           ARM64_SCOPE: ${{ needs.changes.outputs.arm64 }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           UNIT_RESULT: ${{ needs.unit.result }}
           CONTRACT_RESULT: ${{ needs.contract-smoke.result }}
+          INTEGRATION_WORKERS_RESULT: ${{ needs.integration-workers.result }}
           ARM64_RESULT: ${{ needs.engine-image-arm64.result }}
         run: |
           require_check() {
@@ -596,4 +607,5 @@ jobs:
           require_check quality "$QUALITY_RESULT" "$PYTHON_SCOPE"
           require_check unit "$UNIT_RESULT" "$PYTHON_SCOPE"
           require_check contract-smoke "$CONTRACT_RESULT" "$PYTHON_SCOPE"
+          require_check integration-workers "$INTEGRATION_WORKERS_RESULT" "$WORKERS_SCOPE"
           require_check engine-image-arm64 "$ARM64_RESULT" "$ARM64_SCOPE"
