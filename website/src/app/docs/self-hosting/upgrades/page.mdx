@@ -331,35 +331,14 @@ embedding reuse carry forward.
 ### Stored entity survivors
 
 The upgrade stores the survivor of every entity
-([Stored values](/docs/self-hosting/operating#stored-values)) in three
-migration revisions, `p9_77_0098` to `p9_79_0100`. The first adds the table
-and keeps it current from then on; the second fills it in short batches
-while the previous release keeps serving (a batch waits for merges and
-forgets in progress, as a merge does); the third switches reads to it.
-Before it switches, it waits until no session of the database holds a
-snapshot taken before the backfill finished (any login, including ones the
-migration role cannot see), because such a snapshot could miss merged
-entities. A write transaction anywhere on the server that was running when
-the wait began also holds back newer snapshots, so the wait lasts until it
-ends too, and so does a standby that reports its queries' snapshots through
-a replication slot (`hot_standby_feedback`). The wait reads PostgreSQL's
-vacuum horizon by vacuuming the `alembic_version` table, so the migrating
-role must own that table, as it does when it created it, or have `MAINTAIN`
-on it. It needs PostgreSQL 18.7 or later, as the release's PostgreSQL image
-is; on an older 18.x server, update the minor version first. Like every lock
-wait during an upgrade, it gives up after the
-lock timeout and retries. If a transaction stays open through every retry,
-such as a long `pg_dump`, the migration fails before switching anything;
-run it again once that transaction has ended.
+([Stored values](/docs/self-hosting/operating#stored-values)) in migration
+revisions `p9_77_0098` to `p9_79_0100`. `setup` runs them, as it runs every
+migration; no other step or ordering is needed. `p9_79_0100` waits on its own
+until no session holds a snapshot taken before its backfill finished.
 
-The switch changes how three views compute their rows, not their columns or
-results, so the SQL surface changes. To keep the previous API online, run
-the incoming release's `alembic upgrade head` first, drain the previous
-readers, then run the incoming release's `setup`. It publishes the new SQL
-surface and moves active saved queries to pending revalidation; revalidate
-them to resume them. Once that `setup` has seeded the new
-`reconcile_stored_values` stage, the previous release's
-`remember ops inspect` fails on it until those processes are replaced.
+It needs PostgreSQL 18.7 or later, as the release's PostgreSQL image is, and
+a migrating role that owns `alembic_version`, as it does when it created the
+table, or has `MAINTAIN` on it.
 
 These three revisions are reversible on their own, but 0.23.0 ships them
 together with `p9_80_0101` (next section), which has no downgrade.
