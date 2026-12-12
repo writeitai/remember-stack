@@ -84,13 +84,12 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
-    # This job runs the WHOLE suite in one process, so its budget must exceed the
-    # sum of CI's split integration jobs — not match any one of them. CI alone
-    # budgets 45 minutes for workers and 50 for surfaces. At 30 minutes this job
-    # was killed mid-run (reported as "cancelled", with pytest terminated as an
-    # orphan process), which silently made the release unpublishable: verify can
-    # never pass, so publish-pypi and publish-ghcr never run.
+    # The job waits for CI on the release commit, so its budget must cover
+    # CI's slowest job plus queueing.
     timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
         with:
@@ -106,9 +105,6 @@ jobs:
           fi
           echo "${{ needs.prepare.outputs.source_sha }} is on main"
 
-      - name: Start PostgreSQL 18 with required extensions
-        run: .github/ci/start-postgres.sh
-
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -123,16 +119,6 @@ jobs:
 
       - name: Validate tag and shared artifact version
         run: uv run python scripts/check_release_contract.py --tag "${{ needs.prepare.outputs.tag }}"
-
-      - name: Verify architecture, style, and types
-        run: |
-          uv run lint-imports
-          uv run ruff check src/ benchmarks/
-          uv run ruff format --check src/ benchmarks/
-          uv run pyright src/ benchmarks/ --pythonversion 3.14
-
-      - name: Run the release test suite
-        run: uv run pytest src/tests -q
 
       - name: Build distributions
         run: |
@@ -173,15 +159,42 @@ jobs:
             exit 1
           fi
 
+      # A push to main, like a manual CI run, runs every CI job on that exact
+      # commit with no path filter, so the release reuses that run instead of
+      # repeating the suite. Its integration suites run on Python 3.13; the
+      # Compose quickstart job builds and exercises the shipped 3.14 image, and
+      # Nightly CI runs the full suite on 3.12-3.14.
+      - name: CI passed on the release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+        run: |
+          missing=0
+          while true; do
+            run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+              --commit "$SOURCE_SHA" --limit 20 --json event,url,status,conclusion \
+              --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0]
+                // empty | "\(.status) \(.conclusion) \(.url)"')" || run=''
+            [[ "$run" == completed* ]] && break
+            if [ -z "$run" ] && (( ++missing > 20 )); then
+              echo "::error::no CI run found for ${SOURCE_SHA}; run CI on the release tag, then rerun this job"
+              exit 1
+            fi
+            echo "CI on ${SOURCE_SHA}: ${run:-not found yet}"
+            sleep 30
+          done
+          echo "CI on ${SOURCE_SHA}: ${run}"
+          if [[ "$run" != "completed success "* ]]; then
+            echo "::error::CI did not pass on ${SOURCE_SHA}; rerun it, then rerun this job"
+            exit 1
+          fi
+
       - name: Upload distributions
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.1
         with:
           name: python-distributions
           path: dist/
           if-no-files-found: error
-      - name: Remove this job's Docker resources
-        if: always()
-        run: .github/ci/docker-cleanup.sh
 
   publish-pypi:
     name: Publish PyPI
