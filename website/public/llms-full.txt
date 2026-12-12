@@ -13218,10 +13218,12 @@ migration revisions, `p9_77_0098` to `p9_79_0100`. The first adds the table
 and keeps it current from then on; the second fills it in short batches
 while the previous release keeps serving (a batch waits for merges and
 forgets in progress, as a merge does); the third switches reads to it.
-Before it switches, it waits for every database transaction that was
-already open and may hold a snapshot (any login, including ones the
-migration role cannot see), because such a transaction could miss merged
-entities. Like every lock wait during an upgrade, it gives up after the
+Before it switches, it waits until no session of the database holds a
+snapshot taken before the backfill finished (any login, including ones the
+migration role cannot see), because such a snapshot could miss merged
+entities. A write transaction anywhere on the server that was running when
+the wait began also holds back newer snapshots, so the wait lasts until it
+ends too. Like every lock wait during an upgrade, it gives up after the
 lock timeout and retries. If a transaction stays open through every retry,
 such as a long `pg_dump`, the migration fails before switching anything;
 run it again once that transaction has ended.
@@ -13236,7 +13238,8 @@ them to resume them. Once that `setup` has seeded the new
 `remember ops inspect` fails on it until those processes are replaced.
 
 The migration is reversible. To go back, stop the incoming API and
-workers, run `alembic downgrade p9_76_0097` with the incoming release, then
+workers, run `alembic downgrade` to the previous release's last revision
+with the incoming release (`p9_75_0096` for 0.22.31), then
 run the previous release's `setup` before restarting its API, and
 revalidate saved queries under the restored surface. This also works after
 an interrupted upgrade, and an interrupted downgrade can be run again or

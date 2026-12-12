@@ -412,12 +412,15 @@ mention them.
 | Graph node view (`rememberstack_graph_internal.entities_live`) | yes | — | it materializes the deployment's provenance on each expansion |
 
 Before this design every pattern above resolved survivors by walking
-redirects across the deployment, so its work grew with the deployment, and
-the walk's cost hid most of the group's own. A pattern marked here as growing
-with the deployment grew with it before as well. A pattern marked as growing
-only with the group no longer grows with the deployment, but it now grows
-with the group, in some cases faster than before, when the walk's cost did
-not depend on the group. Where the walk was already cheap, a read can also
+redirects. Some walks started from the requested entities, as in the
+endpoint lookups, the membership checks and the scopes built from one
+survivor, and grew with the group only. Others walked the deployment and
+grew with it, and that walk's cost hid most of the group's own. A pattern
+marked here as growing with the deployment grew with it before as well. A
+pattern marked as growing only with the group does not walk the deployment
+now, but it grows with the group, in some cases faster than before, when
+the walk's cost did not depend on the group. Where the walk was already
+cheap, a read can also
 cost somewhat more than before: each endpoint or member is probed in the
 mapping and then in `entities`. A check that probes members until one has
 provenance visits them in member-ID order, which can reach the qualifying
@@ -646,21 +649,23 @@ uses it yet:
 
 The third revision switches the readers:
 
-3. **Drain.** It records the transactions open in the database when the
-   drain starts, other than its own, that may hold a snapshot: those whose
-   `pg_stat_activity` row shows a `backend_xmin`, and those of another login
-   whose activity PostgreSQL hides from the migrating role, such as the
-   query role's SQL sandbox sessions. It then waits until each of them has
-   ended, watching the lock every transaction holds on its own virtual
-   transaction ID in `pg_locks`, which every role can read. A transaction
-   that starts later takes its snapshot after the backfill (§7.4). The
-   engine imports a snapshot only for a SQL sandbox request's nested P1
-   calls (D142 §8.2), which end before the exporting request does, so
-   waiting for the exporter covers them. Background processes such as
-   autovacuum have no login and read no view, and are not waited for. A
-   `READ COMMITTED` transaction that shows no `backend_xmin` takes a new
-   snapshot for its next statement, and a statement already running was
-   planned against the old definitions.
+3. **Drain.** It reads the next transaction ID when it starts, after the
+   backfill's last commit. A snapshot that may lack a backfill row has an
+   xmin before that cutoff, and its session shows that xmin as
+   `backend_xmin` in `pg_stat_activity`. PostgreSQL shows `backend_xmin`
+   for every login, including ones whose activity it hides from the
+   migrating role, such as the query role's SQL sandbox sessions. The drain
+   waits until no other session of the database shows a `backend_xmin`
+   before the cutoff, reading the activity again on each pass. A session
+   that imports an older snapshot while the drain waits shows its xmin too,
+   and once no session holds one, none is left to export. The rule is
+   conservative: a write transaction anywhere on the server that was
+   running at the cutoff holds back the xmin of the snapshots taken while
+   it runs, so the drain also waits for it to end and for those snapshots.
+   Background processes such as autovacuum have no login and read no view,
+   and are not waited for. A `READ COMMITTED` transaction shows no
+   `backend_xmin` between statements and takes a new snapshot for its next
+   one.
 4. **Switch.** `v_memory_entity_survivor`, `memory_v1.entities_current` and
    the graph node view change to read the stored mapping, each in its own
    transaction: replacing a view and a view that depends on it in one
@@ -716,8 +721,10 @@ readers, then run the incoming release's `setup`: it publishes the new hash,
 moving active saved-query versions to `pending_revalidation` in the same
 transaction, and seeds the stage. To go back, stop the incoming release's
 API and workers, so no reader of the new hash remains and no process seeds
-the stage again, then run `alembic downgrade p9_76_0097` with the incoming
-release, then the previous release's `setup` before its API serves; that
+the stage again, then run `alembic downgrade` to the previous release's head
+with the incoming release (`p9_76_0097` undoes D181 alone; a previous
+release that predates `p9_76_0097` needs its own head, `p9_75_0096` for
+0.22.31), then the previous release's `setup` before its API serves; that
 setup republishes the previous hash.
 
 **The previous release.** During the rolling upgrade, the previous release's

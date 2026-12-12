@@ -60,28 +60,21 @@ DO $drain$
 DECLARE
   budget interval := current_setting('lock_timeout')::interval;
   started timestamptz := clock_timestamp();
-  waiting text[];
+  -- The next transaction ID, read after the backfill's last commit: a
+  -- snapshot that may lack one of its rows has an xmin before it.
+  cutoff xid := pg_snapshot_xmax(pg_current_snapshot())::xid;
 BEGIN
-  -- Transactions open now that may hold a snapshot: those whose activity
-  -- shows one, and those of another login whose activity is hidden from this
-  -- role (the query role's sandbox, say). Background processes have no login.
-  SELECT coalesce(array_agg(own.virtualxid), '{}') INTO waiting
-  FROM pg_locks AS own
-  JOIN pg_stat_activity AS activity ON activity.pid = own.pid
-  WHERE own.locktype = 'virtualxid'
-    AND own.mode = 'ExclusiveLock'
-    AND own.granted
-    AND own.pid <> pg_backend_pid()
-    AND activity.datname = current_database()
-    AND activity.usesysid IS NOT NULL
-    AND (activity.backend_type IS NULL OR activity.backend_xmin IS NOT NULL);
   LOOP
+    -- Every login shows its backend_xmin, also when its activity is hidden
+    -- from this role (the query role's sandbox, say), and so does a session
+    -- that imports an older snapshot while the drain waits. Background
+    -- processes have no login and read no view.
     EXIT WHEN NOT EXISTS (
-      SELECT 1 FROM pg_locks AS own
-      WHERE own.locktype = 'virtualxid'
-        AND own.mode = 'ExclusiveLock'
-        AND own.granted
-        AND own.virtualxid = ANY (waiting)
+      SELECT 1 FROM pg_stat_activity AS activity
+      WHERE activity.datname = current_database()
+        AND activity.pid <> pg_backend_pid()
+        AND activity.usesysid IS NOT NULL
+        AND age(activity.backend_xmin) > age(cutoff)
     );
     IF budget > interval '0' AND clock_timestamp() - started >= budget THEN
       RAISE EXCEPTION
@@ -89,6 +82,8 @@ BEGIN
         USING ERRCODE = 'lock_not_available';
     END IF;
     PERFORM pg_sleep(0.02);
+    -- A transaction reads the activity once unless told to read it again.
+    PERFORM pg_stat_clear_snapshot();
   END LOOP;
 END
 $drain$

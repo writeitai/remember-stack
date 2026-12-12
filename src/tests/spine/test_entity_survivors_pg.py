@@ -532,11 +532,12 @@ def test_deleting_entities_takes_their_rows_with_them(database_engine: Engine) -
     terminal, first, second = _entities(engine=database_engine, count=3)
     _redirect(engine=database_engine, pairs={first: terminal, second: first})
     with database_engine.begin() as connection:
+        # RETURNING lists the rows in the order the DELETE processed them.
         order = (
             connection.execute(
                 text(
-                    "SELECT entity_id FROM entities WHERE entity_id IN (:t, :f, :s)"
-                    " ORDER BY ctid"
+                    "DELETE FROM entities WHERE entity_id IN (:t, :f, :s)"
+                    " RETURNING entity_id"
                 ),
                 {"t": terminal, "f": first, "s": second},
             )
@@ -544,10 +545,6 @@ def test_deleting_entities_takes_their_rows_with_them(database_engine: Engine) -
             .all()
         )
         assert order[0] == terminal
-        connection.execute(
-            text("DELETE FROM entities WHERE entity_id IN (:t, :f, :s)"),
-            {"t": terminal, "f": first, "s": second},
-        )
     _assert_exact(engine=database_engine)
 
 
@@ -1067,7 +1064,10 @@ def test_an_interrupted_downgrade_can_be_finished_in_either_direction(
 def test_the_drain_waits_for_a_hidden_query_login_snapshot(
     database_engine: Engine,
 ) -> None:
-    """A non-superuser migrator cannot see the query login's activity (§10.1)."""
+    """A non-superuser migrator cannot see the query login's activity (§10.1).
+
+    It still sees the login's ``backend_xmin``, which is what the drain reads.
+    """
     from rememberstack.spine.migrations.versions.p9_02_0023_query_space_roles import (
         query_role_name,
     )
@@ -1093,15 +1093,18 @@ def test_the_drain_waits_for_a_hidden_query_login_snapshot(
             isolation_level="REPEATABLE READ"
         ) as sandbox:
             sandbox.execute(text("SELECT 1"))
+            # A commit after the sandbox's snapshot, as the backfill's batches are.
+            _entities(engine=database_engine, count=1)
             with migrator_engine.connect() as connection:
-                hidden = connection.execute(
+                hidden, xmin = connection.execute(
                     text(
-                        "SELECT backend_type IS NULL FROM pg_stat_activity"
-                        " WHERE usename = :role"
+                        "SELECT backend_type IS NULL, backend_xmin IS NOT NULL"
+                        " FROM pg_stat_activity WHERE usename = :role"
                     ),
                     {"role": query_role},
-                ).scalar_one()
+                ).one()
                 assert hidden, "the query login's activity should be hidden"
+                assert xmin, "the query login's backend_xmin should be visible"
                 connection.execute(text("SET lock_timeout = '200ms'"))
                 connection.commit()
                 with pytest.raises(DBAPIError) as waited:
@@ -1120,3 +1123,56 @@ def test_the_drain_waits_for_a_hidden_query_login_snapshot(
                 text(f'REVOKE CONNECT ON DATABASE "{database}" FROM "{migrator}"')
             )
             admin.execute(text(f'DROP ROLE "{migrator}"'))
+
+
+def test_the_drain_waits_for_a_snapshot_imported_while_it_waits(
+    database_engine: Engine,
+) -> None:
+    """A session that imports an older snapshot outlives its exporter (§10.1)."""
+    from rememberstack.spine.migrations.versions.p9_79_0100_stored_survivor_reads import (
+        DRAIN_OLDER_SNAPSHOTS,
+    )
+
+    def drain() -> None:
+        with database_engine.connect() as connection:
+            connection.execute(text("SET lock_timeout = '30s'"))
+            connection.exec_driver_sql(DRAIN_OLDER_SNAPSHOTS)
+            connection.commit()
+
+    def draining() -> bool:
+        with database_engine.connect() as connection:
+            return bool(
+                connection.execute(
+                    text(
+                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
+                        " WHERE query LIKE '%$drain$%' AND wait_event = 'PgSleep'"
+                        " AND pid <> pg_backend_pid())"
+                    )
+                ).scalar_one()
+            )
+
+    with (
+        database_engine.connect().execution_options(
+            isolation_level="REPEATABLE READ"
+        ) as exporter,
+        database_engine.connect().execution_options(
+            isolation_level="REPEATABLE READ"
+        ) as importer,
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
+        snapshot = exporter.execute(text("SELECT pg_export_snapshot()")).scalar_one()
+        # A commit after the exported snapshot, as the backfill's batches are.
+        _entities(engine=database_engine, count=1)
+        waiting = executor.submit(drain)
+        deadline = monotonic() + 10
+        while not draining():
+            assert not waiting.done(), "the drain did not wait for the exporter"
+            assert monotonic() < deadline, "the drain never started waiting"
+            sleep(0.02)
+        importer.execute(text(f"SET TRANSACTION SNAPSHOT '{snapshot}'"))
+        importer.execute(text("SELECT 1"))
+        exporter.rollback()
+        sleep(0.5)
+        assert not waiting.done(), "the drain ended while an imported snapshot was open"
+        importer.rollback()
+        waiting.result(timeout=10)
