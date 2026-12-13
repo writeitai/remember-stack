@@ -437,6 +437,10 @@ class GraphQueries:
                     connection.exec_driver_sql(
                         "SET LOCAL max_parallel_workers_per_gather = 0"
                     )
+                    # As in the SQL sandbox and retrieval: the view trees'
+                    # cost estimates exceed jit_above_cost, so a keyed read
+                    # would spend seconds compiling.
+                    connection.exec_driver_sql("SET LOCAL jit = off")
                     connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
                     connection.exec_driver_sql(
                         "SET LOCAL search_path = memory_v1, pg_catalog"
