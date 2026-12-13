@@ -17,6 +17,8 @@ from uuid import UUID
 
 from alembic import command
 from alembic.config import Config
+from pglast import parse_sql
+from pglast.ast import SelectStmt
 import psycopg
 from pydantic import ValidationError
 import pytest
@@ -32,10 +34,13 @@ from rememberstack.surfaces.query_sandbox.discovery import search_query_space
 from rememberstack.surfaces.query_sandbox.discovery import TWO_LAYER_HEADLINE_FULL
 from rememberstack.surfaces.query_sandbox.errors import QueryErrorCode
 from rememberstack.surfaces.query_sandbox.errors import SandboxRejection
+from rememberstack.surfaces.query_sandbox.examples import EXAMPLE_QUERIES
 from rememberstack.surfaces.query_sandbox.executor import QuerySandboxExecutor
 from rememberstack.surfaces.query_sandbox.grammar import PUBLIC_SCALAR_FUNCTION_NAMES
 from rememberstack.surfaces.query_sandbox.grammar import PUBLIC_SRF_NAMES
 from rememberstack.surfaces.query_sandbox.grammar import validate_sql
+from rememberstack.surfaces.query_sandbox.grammar import view_reference_count
+from rememberstack.surfaces.query_sandbox.grammar import VIEW_REFERENCES_MAX
 from rememberstack.surfaces.query_sandbox.limits import LimitTier
 from rememberstack.surfaces.query_sandbox.limits import TIER_LIMITS
 from tests.database_reset import reset_database
@@ -254,6 +259,184 @@ def test_srf_invocation_cap() -> None:
             " semantic_chunks($3), lexical_chunks($4)"
         )
     assert caught.value.code == QueryErrorCode.QUOTA_EXCEEDED
+
+
+def _select(sql: str) -> SelectStmt:
+    statement = parse_sql(sql)[0].stmt
+    assert isinstance(statement, SelectStmt)
+    return statement
+
+
+def _views(count: int) -> str:
+    """``count`` comma-joined references to one small view."""
+    return ", ".join(f"documents_live AS d{index}" for index in range(count))
+
+
+def test_view_reference_cap() -> None:
+    """§4.3: planner memory grows with the views joined, so the gate caps them."""
+    validate_sql(f"SELECT 1 FROM {_views(VIEW_REFERENCES_MAX)}")
+    with pytest.raises(SandboxRejection) as caught:
+        validate_sql(f"SELECT 1 FROM {_views(VIEW_REFERENCES_MAX + 1)}")
+    assert caught.value.code == QueryErrorCode.QUOTA_EXCEEDED
+    assert str(VIEW_REFERENCES_MAX) in caught.value.message
+
+
+@pytest.mark.parametrize("materialized", ("", "MATERIALIZED ", "NOT MATERIALIZED "))
+def test_a_cte_counts_its_views_at_each_reference(materialized: str) -> None:
+    """The planner may inline a CTE at every reference, so each one counts."""
+    half = VIEW_REFERENCES_MAX // 2
+    within = f"WITH wide AS {materialized}(SELECT 1 FROM {_views(half)})"
+    validate_sql(f"{within} SELECT 1 FROM wide AS a, wide AS b")
+    with pytest.raises(SandboxRejection) as caught:
+        validate_sql(f"{within} SELECT 1 FROM wide AS a, wide AS b, wide AS c")
+    assert caught.value.code == QueryErrorCode.QUOTA_EXCEEDED
+
+
+def test_view_references_count_nested_ctes_subqueries_and_recursion() -> None:
+    """Nested CTEs expand at their references; a recursive self-reference adds
+    nothing; subqueries and set-operation arms count like any FROM item."""
+    for sql, expected in (
+        ("SELECT 1 FROM documents_live", 1),
+        (
+            "SELECT 1 FROM documents_live WHERE EXISTS"
+            " (SELECT 1 FROM claims_live) UNION ALL SELECT 1 FROM claims_live",
+            4,  # an EXISTS counts twice
+        ),
+        (
+            "WITH a AS (SELECT 1 FROM documents_live, claims_live),"
+            " b AS (SELECT 1 FROM a AS x, a AS y) SELECT 1 FROM b AS p, b AS q",
+            8,
+        ),
+        (
+            "SELECT 1 FROM (WITH inner_cte AS (SELECT 1 FROM claims_live)"
+            " SELECT 1 FROM inner_cte AS i, inner_cte AS j) AS nested",
+            2,
+        ),
+        # The recursive query from the query-space reference page.
+        (
+            "WITH RECURSIVE reach AS ("
+            " SELECT object_entity_id AS entity_id, 0 AS depth"
+            " FROM graph_edges_current WHERE subject_entity_id = $1::uuid"
+            " UNION"
+            " SELECT e.object_entity_id, r.depth + 1"
+            " FROM reach AS r"
+            " JOIN graph_edges_current AS e ON e.subject_entity_id = r.entity_id"
+            " WHERE r.depth < 3"
+            ") SELECT DISTINCT entity_id FROM reach",
+            2,
+        ),
+    ):
+        validate_sql(sql)
+        assert view_reference_count(_select(sql)) == expected, sql
+
+
+def test_a_cte_only_an_unused_sibling_reads_still_counts() -> None:
+    """PostgreSQL plans a materialized CTE as soon as anything references it,
+    even a sibling CTE that is itself never used."""
+    sql = (
+        f"WITH wide AS MATERIALIZED (SELECT 1 FROM {_views(VIEW_REFERENCES_MAX + 1)}),"
+        " unused AS (SELECT 1 FROM wide) SELECT 1"
+    )
+    with pytest.raises(SandboxRejection) as caught:
+        validate_sql(sql)
+    assert caught.value.code == QueryErrorCode.QUOTA_EXCEEDED
+    # `e` is inlined at its three references, copying the nested `w` with it,
+    # so `w`'s view counts three times.
+    nested = (
+        "WITH e AS NOT MATERIALIZED (SELECT 1 FROM (WITH w AS MATERIALIZED"
+        " (SELECT 1 FROM documents_live), u AS (SELECT 1 FROM w) SELECT 1) AS s)"
+        " SELECT 1 FROM e AS e1, e AS e2, e AS e3"
+    )
+    assert view_reference_count(_select(nested)) == 3
+    # PostgreSQL rewrites, and an inlined parent copies, even an unreferenced
+    # CTE's views.
+    unused = (
+        "WITH e AS NOT MATERIALIZED (SELECT 1 FROM (WITH unused AS"
+        " (SELECT 1 FROM documents_live) SELECT 1) AS s)"
+        " SELECT 1 FROM e AS e1, e AS e2"
+    )
+    assert view_reference_count(_select(unused)) == 2
+
+
+def test_a_cte_name_is_defined_once() -> None:
+    """One name, one CTE, at every nesting level: the count resolves names."""
+    with pytest.raises(SandboxRejection) as caught:
+        validate_sql(
+            "WITH a AS (SELECT 1 FROM claims_live)"
+            " SELECT 1 FROM a, (WITH a AS (SELECT 1) SELECT 1 FROM a) AS s"
+        )
+    assert caught.value.code == QueryErrorCode.RELATION_NOT_ALLOWED
+    assert "defined twice" in caught.value.message
+
+
+def test_operands_parse_analysis_copies_count_once_per_copy() -> None:
+    """BETWEEN copies its operands and IN copies its left operand per element;
+    `(subquery).*` copies the subquery per column, so it is refused."""
+    one = "(SELECT 1 FROM documents_live LIMIT 1)"
+    for sql, expected in (
+        (f"SELECT 1 WHERE {one} BETWEEN 1 AND 2", 2),
+        (f"SELECT 1 WHERE {one} NOT BETWEEN 1 AND {one}", 3),
+        (f"SELECT 1 WHERE {one} BETWEEN SYMMETRIC {one} AND 2", 6),
+        (f"SELECT 1 WHERE {one} IN (1, 2, 3)", 3),
+        (f"SELECT 1 WHERE 1 IN ({one}, 2, 3)", 1),
+    ):
+        assert view_reference_count(_select(sql)) == expected, sql
+    for sql in (
+        "SELECT (SELECT d FROM documents_live AS d LIMIT 1).*",
+        "SELECT (ARRAY[ROW(1, 2)])[(SELECT 1 FROM documents_live LIMIT 1)].*",
+    ):
+        with pytest.raises(SandboxRejection) as caught:
+            validate_sql(sql)
+        assert caught.value.code == QueryErrorCode.STATEMENT_NOT_ALLOWED, sql
+
+
+def test_a_correlated_exists_counts_twice() -> None:
+    """PostgreSQL plans an EXISTS twice: as itself and as a hashed IN."""
+    sql = (
+        "SELECT 1 FROM documents_live AS d WHERE EXISTS"
+        " (SELECT 1 FROM claims_live AS c WHERE c.doc_id = d.doc_id AND EXISTS"
+        " (SELECT 1 FROM facts_current))"
+    )
+    assert view_reference_count(_select(sql)) == 1 + 2 + 4
+
+
+def test_a_view_subquery_in_a_pulled_up_select_list_is_refused() -> None:
+    """A FROM subquery or CTE body is pulled up into its parent, which copies
+    each output expression to every use, so a view-reading subquery there is
+    refused; a LATERAL join reads it once, and the top-level select list is
+    not copied."""
+    one = "(SELECT 1 FROM documents_live LIMIT 1)"
+    for sql in (
+        f"SELECT s.x, s.x FROM (SELECT {one} AS x) AS s",
+        f"WITH t AS (SELECT {one} AS x) SELECT x, x FROM t",
+        f"SELECT s.x FROM (SELECT 1 AS x UNION ALL SELECT {one}) AS s",
+    ):
+        with pytest.raises(SandboxRejection) as caught:
+            validate_sql(sql)
+        assert caught.value.code == QueryErrorCode.STATEMENT_NOT_ALLOWED, sql
+        assert "LATERAL" in caught.value.message
+    validate_sql(f"SELECT {one} AS x")
+    validate_sql(
+        "SELECT d.doc_id, c.n FROM documents_live AS d LEFT JOIN LATERAL"
+        " (SELECT count(*) AS n FROM claims_live AS c WHERE c.doc_id = d.doc_id)"
+        " AS c ON true"
+    )
+
+
+def test_a_long_cte_chain_is_counted_without_recursing() -> None:
+    """A chain of CTEs, each reading the one before, is a normal statement."""
+    chain = ["c0 AS (SELECT 1 AS n FROM documents_live)"] + [
+        f"c{index} AS (SELECT n FROM c{index - 1})" for index in range(1, 2000)
+    ]
+    sql = "WITH " + ", ".join(chain) + " SELECT n FROM c1999"
+    validate_sql(sql)
+    assert view_reference_count(_select(sql)) == 1
+
+
+def test_the_shipped_examples_fit_well_inside_the_view_cap() -> None:
+    """The cap leaves room to compose: every shipped example uses at most half."""
+    for name, (_, sql) in EXAMPLE_QUERIES.items():
+        assert view_reference_count(_select(sql)) <= VIEW_REFERENCES_MAX // 2, name
 
 
 # --- §9.5 tenancy sentinels under the real query role -----------------------
