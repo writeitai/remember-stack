@@ -24,6 +24,37 @@ release. What it serves is on
 
 </Cloud>
 
+## 0.24.0 (December 2026)
+
+**Facts carry their evidence count and latest link (D180).**
+`facts_visible_history` has two new columns at its end:
+
+- `claim_count_current` counts the distinct claims linked to the fact in
+  `fact_claim_evidence_live`, of either stance;
+- `last_linked_at_current` is when the latest of those links was recorded, or
+  null when the fact has none.
+
+Both are read now, not reconstructed for a past instant. Sorting facts by how
+many claims mention them, or by when evidence last arrived, now reads each
+fact's own evidence instead of aggregating every evidence row in the
+deployment and joining it back. A query that does not select the columns
+plans as before. Existing `/query` statements and saved queries keep working.
+As on every surface change, `setup` moves active saved queries to pending
+revalidation.
+
+**Carried claims are checked with a join.** The check that a carried claim
+still has an occurrence in its own document ran once per claim, before
+cheaper filters. It is now planned as a join, which makes
+`fact_claim_evidence_live`, and the reads built on it, faster. Results are
+unchanged.
+
+**Self-hosting upgrade.** Migrations run to `p9_84_0105`. To roll back, run
+`alembic downgrade p9_82_0103` with this release, then the previous release's
+`setup`.
+
+`@rememberdev/client` 0.1.7 accompanies this release and runs
+`remember==0.24.0` for `setup`, `doctor` and `mcp`.
+
 ## 0.23.0 (December 2026)
 
 **BREAKING CHANGE: engine rows no longer carry `deployment_id` (D182).** A
