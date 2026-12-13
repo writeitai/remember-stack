@@ -17,6 +17,9 @@ from rememberstack.spine import CANONICAL_OPERATIONS
 from rememberstack.spine.migrations.versions.p9_80_0101_drop_deployment_id import (
     D182_VIEW_DDL,
 )
+from rememberstack.spine.migrations.versions.p9_84_0105_fact_claim_counts import (
+    FACT_CLAIM_COUNTS_DDL,
+)
 from rememberstack.spine.query_space import AUTHORED_AUTHORIZATION_HELPERS
 from rememberstack.spine.query_space import AUTHORED_VIEWS
 from rememberstack.spine.query_space import build_manifest
@@ -454,8 +457,15 @@ def test_latest_mention_survivor_definition_is_part_of_the_surface_identity() ->
 
 def test_latest_fact_view_definition_is_part_of_the_surface_identity() -> None:
     """Publish the exact fact view definition applied by the latest migration."""
+    (latest,) = (
+        statement
+        for statement in _statements(sql=FACT_CLAIM_COUNTS_DDL)
+        if _view_name(statement=statement) == "memory_v1.facts_visible_history"
+    )
     assert AUTHORED_VIEWS[
         "facts_visible_history"
-    ].definition_ast == serialize_definition(
-        authored_definition=_d182_view("memory_v1.facts_visible_history")
+    ].definition_ast == serialize_definition(authored_definition=latest)
+    assert AUTHORED_VIEWS["facts_visible_history"].column_names[-2:] == (
+        "claim_count_current",
+        "last_linked_at_current",
     )

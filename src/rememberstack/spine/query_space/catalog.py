@@ -1095,6 +1095,7 @@ VIEW_CONTRACTS: Final = (
                 "evidence_count_current",
                 "contradict_count_current",
                 "support_state_current",
+                "claim_count_current",
             }
         ),
         enum_values={"fact_kind": _FACT_KIND, "support_state_current": _SUPPORT_STATE},
@@ -1116,6 +1117,8 @@ VIEW_CONTRACTS: Final = (
             "evidence_count_current": "bigint",
             "contradict_count_current": "bigint",
             "support_state_current": "text",
+            "claim_count_current": "bigint",
+            "last_linked_at_current": "timestamp with time zone",
         },
         indexes_used=(
             "relations_pkey",

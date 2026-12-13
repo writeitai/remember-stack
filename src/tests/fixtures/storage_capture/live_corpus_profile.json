@@ -555,13 +555,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "dd8b40a2f16293a2ac850198f351863bbe0f6d66966fbf10c834859ab815b834",
-      "source_digest": "581abaa670569e2e7be2357705cbbb1fde4d1e1a9a9477d3cd6e455fca18604e"
+      "schema_profile_digest": "62c82c593c886cf8dd61b48407fef5df4256273e96488c82bc5e33d454dd7367",
+      "source_digest": "cfa001cb471372b3e4371f8a994b297a703859ebf44201a30c24f7e52e34e673"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "a652b3cad0d0549557aa13c44a47489ccc1bccd4b4bf3ff65499f4f151b87d6c",
+      "classification_digest": "d5d27ad2a0d86c2445a05cc6ccd6332f24583d280214137982461858b7aea56b",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -1240,24 +1240,24 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "d49a2f6d68fbe26c12e9c2be3a09a0c8a0d1b23d9989e796f282fb8d1160bbc7",
+      "profile_digest": "3cde77325ce22407ecf684ebd9c56d78782250642637ed197f4d6a2a0898c43f",
       "release_margin_us": 500000,
-      "schema_digest": "430728f55b3b2a484f9066862d87bb0effbf63f8217df3e796f022c660533518",
-      "schema_profile_digest": "dd8b40a2f16293a2ac850198f351863bbe0f6d66966fbf10c834859ab815b834",
-      "source_digest": "581abaa670569e2e7be2357705cbbb1fde4d1e1a9a9477d3cd6e455fca18604e",
+      "schema_digest": "a236a8b5273be3f5b21ed3eaeb5727d53a84d4ce7b0486f4e45b94481bb7b738",
+      "schema_profile_digest": "62c82c593c886cf8dd61b48407fef5df4256273e96488c82bc5e33d454dd7367",
+      "source_digest": "cfa001cb471372b3e4371f8a994b297a703859ebf44201a30c24f7e52e34e673",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "a652b3cad0d0549557aa13c44a47489ccc1bccd4b4bf3ff65499f4f151b87d6c",
+    "classification_digest": "d5d27ad2a0d86c2445a05cc6ccd6332f24583d280214137982461858b7aea56b",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "d49a2f6d68fbe26c12e9c2be3a09a0c8a0d1b23d9989e796f282fb8d1160bbc7",
-    "operator_mapping_digest": "03a1cc87aa9f78a05a2b15833c1324b1c4553cbd4e532aabb01853df193bda03",
-    "schema_profile_digest": "dd8b40a2f16293a2ac850198f351863bbe0f6d66966fbf10c834859ab815b834",
+    "native_capture_profile_digest": "3cde77325ce22407ecf684ebd9c56d78782250642637ed197f4d6a2a0898c43f",
+    "operator_mapping_digest": "1e0327744264f7ec9a75d15cb6802762337124a3e3b41325c1572ebb7c9d4716",
+    "schema_profile_digest": "62c82c593c886cf8dd61b48407fef5df4256273e96488c82bc5e33d454dd7367",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
@@ -1735,7 +1735,7 @@
       "template_public_testimony_currency_events",
       "testimony_currency_events"
     ],
-    "head": "p9_82_0103",
+    "head": "p9_84_0105",
     "migrations": {
       "__init__.py": "6c0a82ef11830b8d5cb49eac5ac1f0d2e967699377fab1cb34d751585c97366c",
       "p0_02_0001_extensions_enums.py": "d52a438d07c205fe7645249f286f1d7a8edde1215b0298cadc69d34eb999747d",
@@ -1840,7 +1840,9 @@
       "p9_79_0100_stored_survivor_reads.py": "b0fc4fa184a57b6e0955044c154216f9f2d215d68ffbe7c2d38a08423bdb905e",
       "p9_80_0101_drop_deployment_id.py": "b56144262b6e2dac70566d3a466813ebaff9d65c761f686c32c9c4e96f3fabdc",
       "p9_81_0102_keyed_evidence_arms.py": "d2f74f4bf82bcd7552b29ed23f9ebd9d23385b498617554be82cfe36cb977772",
-      "p9_82_0103_database_jit_off.py": "9144fd0a1b4025e8d3c5a54cf67f456cc2025aac7d0dd1b41eb9edc05935b918"
+      "p9_82_0103_database_jit_off.py": "9144fd0a1b4025e8d3c5a54cf67f456cc2025aac7d0dd1b41eb9edc05935b918",
+      "p9_83_0104_carried_occurrence_join.py": "0ffbc6ae6024d2f6e943d65a307999f64555440b6106d23336288520c34163b4",
+      "p9_84_0105_fact_claim_counts.py": "0abcc8632f84a5e95fe230ae8ab3014f7b006e48342720fba0e5ebdf8adf8476"
     },
     "records": {
       "NativeCatalogAcquisition": {
@@ -2570,7 +2572,7 @@
             "type": "string"
           },
           "schema_head": {
-            "const": "p9_82_0103",
+            "const": "p9_84_0105",
             "title": "Schema Head",
             "type": "string"
           },

@@ -4100,3 +4100,57 @@ def test_fact_identity_reads_skip_unrequested_evidence_counts(corpus: _Corpus) -
             plans[name] = json.dumps(plan).lower()
     assert "count(*) filter" not in plans["identity"]
     assert "count(*) filter" in plans["counts"]
+
+
+def test_fact_claim_counts_equal_the_evidence_bridge(corpus: _Corpus) -> None:
+    """D180 (p9_84_0105): each visible fact's claim count and latest link are
+    the aggregate of its own fact_claim_evidence_live rows, which is what the
+    console used to compute over the whole deployment."""
+    with corpus.engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                "SELECT f.fact_kind, f.fact_id,"
+                " f.claim_count_current, f.last_linked_at_current,"
+                " count(DISTINCT e.claim_id) AS claims, max(e.linked_at) AS linked"
+                " FROM memory_v1.facts_visible_history f"
+                " LEFT JOIN memory_v1.fact_claim_evidence_live e"
+                " ON e.fact_kind = f.fact_kind AND e.fact_id = f.fact_id"
+                " GROUP BY 1, 2, 3, 4"
+            )
+        ).all()
+    assert any(row.claims > 0 for row in rows)
+    for row in rows:
+        assert (row.claim_count_current, row.last_linked_at_current) == (
+            row.claims,
+            row.linked,
+        ), row
+
+
+def test_fact_claim_counts_cost_nothing_unless_selected(corpus: _Corpus) -> None:
+    """D180 (p9_84_0105): PostgreSQL drops the unused claim-count lateral, and a
+    page sorted by it reads each fact's own claims rather than every claim."""
+    with corpus.engine.connect() as connection:
+        plans = {
+            columns: json.dumps(
+                connection.execute(
+                    text(
+                        f"EXPLAIN (VERBOSE, FORMAT JSON) SELECT {columns}"
+                        " FROM memory_v1.facts_visible_history"
+                    )
+                ).scalar_one()
+            ).lower()
+            for columns in ("fact_id, statement", "fact_id, claim_count_current")
+        }
+    assert "count(distinct" not in plans["fact_id, statement"]
+    assert "count(distinct" in plans["fact_id, claim_count_current"]
+    nodes = _keyed_plan(
+        corpus=corpus,
+        sql="SELECT fact_id FROM memory_v1.facts_visible_history"
+        " WHERE fact_kind = 'observation'"
+        " ORDER BY claim_count_current DESC, fact_id DESC LIMIT 51",
+    )
+    claim_scans = [node for node in nodes if node.get("Relation Name") == "claims"]
+    assert claim_scans
+    # Every claim read is keyed; none builds the deployment's claim set.
+    assert all("claim_id = " in node.get("Index Cond", "") for node in claim_scans)
+    assert any(_EVIDENCE_KEY.search(node.get("Index Cond", "")) for node in claim_scans)

@@ -146,6 +146,12 @@ from rememberstack.spine.migrations.versions.p9_80_0101_drop_deployment_id impor
 from rememberstack.spine.migrations.versions.p9_81_0102_keyed_evidence_arms import (
     KEYED_EVIDENCE_DDL,
 )
+from rememberstack.spine.migrations.versions.p9_83_0104_carried_occurrence_join import (
+    CARRIED_OCCURRENCE_DDL,
+)
+from rememberstack.spine.migrations.versions.p9_84_0105_fact_claim_counts import (
+    FACT_CLAIM_COUNTS_DDL,
+)
 from rememberstack.spine.query_space.ast_serializer import serialize_definition
 from rememberstack.spine.query_space.canonical import CanonicalValue
 from rememberstack.spine.query_space.catalog import QUERY_SPACE_SCHEMA
@@ -281,6 +287,8 @@ def _authored_parts() -> tuple[
         ENTITIES_STORED_MEMBERS_DDL,
         D182_VIEW_DDL,
         KEYED_EVIDENCE_DDL,
+        CARRIED_OCCURRENCE_DDL,
+        FACT_CLAIM_COUNTS_DDL,
     ):
         statements.extend(_statements(sql=block))
         for view, column, comment in view_column_comments(sql=block):
