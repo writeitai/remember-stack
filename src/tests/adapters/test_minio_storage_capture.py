@@ -1041,7 +1041,7 @@ def test_d163_collector_handoff(
                     old.setattr(
                         module,
                         "_BODY",
-                        module._BODY.replace("p9_80_0101", "p9_55_0076"),
+                        module._BODY.replace("p9_81_0102", "p9_55_0076"),
                     )
                 install_native_relation_guard(
                     connection=admin,
