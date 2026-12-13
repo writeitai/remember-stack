@@ -483,7 +483,16 @@ def test_collector_temporary_catalog_cannot_execute_as_definer(
 
 
 @pytest.mark.parametrize(
-    "stamp", ["p9_81_0102", "p9_80_0101", "p9_79_0100", "p9_78_0099", "p9_76_0097"]
+    "stamp",
+    [
+        "p9_83_0104",
+        "p9_82_0103",
+        "p9_81_0102",
+        "p9_80_0101",
+        "p9_79_0100",
+        "p9_78_0099",
+        "p9_76_0097",
+    ],
 )
 def test_guard_refuses_any_other_schema_head(native_scope: _Scope, stamp: str) -> None:
     """D181 §10.3: a half-migrated or previous schema never yields a sample."""

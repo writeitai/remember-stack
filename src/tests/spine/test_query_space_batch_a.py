@@ -18,6 +18,7 @@ all of them.
 from collections.abc import Iterator
 from collections.abc import Mapping
 from datetime import datetime
+from datetime import timedelta
 from datetime import UTC
 import json
 from pathlib import Path
@@ -4100,3 +4101,75 @@ def test_fact_identity_reads_skip_unrequested_evidence_counts(corpus: _Corpus) -
             plans[name] = json.dumps(plan).lower()
     assert "count(*) filter" not in plans["identity"]
     assert "count(*) filter" in plans["counts"]
+
+
+def test_fact_claim_counts_equal_the_evidence_bridge(corpus: _Corpus) -> None:
+    """D180 (p9_84_0105): each visible fact's claim count and latest link are
+    the aggregate of its own fact_claim_evidence_live rows, which is what the
+    console used to compute over the whole deployment."""
+    later = _PAST + timedelta(days=1)
+    with corpus.engine.connect() as connection:
+        transaction = connection.begin()
+        # A second, later link on one relation, so the latest is not the first.
+        connection.execute(
+            text(
+                "INSERT INTO relation_evidence (relation_id, claim_id, doc_id,"
+                " stance, normalizer_version, created_at)"
+                " VALUES (:fact, :claim, :doc, 'supports', 'normalizer-1', :at)"
+            ),
+            {
+                "fact": corpus.fact["open_ended"],
+                "claim": corpus.claim["b"],
+                "doc": corpus.doc[corpus._claim_lineage(claim_key="b")],
+                "at": later,
+            },
+        )
+        rows = connection.execute(
+            text(
+                "SELECT f.fact_kind, f.fact_id,"
+                " f.claim_count_current, f.last_linked_at_current,"
+                " count(DISTINCT e.claim_id) AS claims, max(e.linked_at) AS linked"
+                " FROM memory_v1.facts_visible_history f"
+                " LEFT JOIN memory_v1.fact_claim_evidence_live e"
+                " ON e.fact_kind = f.fact_kind AND e.fact_id = f.fact_id"
+                " GROUP BY 1, 2, 3, 4"
+            )
+        ).all()
+        transaction.rollback()
+    (linked,) = (row for row in rows if row.fact_id == corpus.fact["open_ended"])
+    assert (linked.claim_count_current, linked.last_linked_at_current) == (2, later)
+    for row in rows:
+        assert (row.claim_count_current, row.last_linked_at_current) == (
+            row.claims,
+            row.linked,
+        ), row
+
+
+def test_fact_claim_counts_cost_nothing_unless_selected(corpus: _Corpus) -> None:
+    """D180 (p9_84_0105): PostgreSQL drops the unused claim-count lateral, and a
+    page sorted by it reads each fact's own claims rather than every claim."""
+    with corpus.engine.connect() as connection:
+        plans = {
+            columns: json.dumps(
+                connection.execute(
+                    text(
+                        f"EXPLAIN (VERBOSE, FORMAT JSON) SELECT {columns}"
+                        " FROM memory_v1.facts_visible_history"
+                    )
+                ).scalar_one()
+            ).lower()
+            for columns in ("fact_id, statement", "fact_id, claim_count_current")
+        }
+    assert "count(distinct" not in plans["fact_id, statement"]
+    assert "count(distinct" in plans["fact_id, claim_count_current"]
+    nodes = _keyed_plan(
+        corpus=corpus,
+        sql="SELECT fact_id FROM memory_v1.facts_visible_history"
+        " WHERE fact_kind = 'observation'"
+        " ORDER BY claim_count_current DESC, fact_id DESC LIMIT 51",
+    )
+    claim_scans = [node for node in nodes if node.get("Relation Name") == "claims"]
+    assert claim_scans
+    # Every claim read probes an index key; none scans the deployment's claims.
+    assert all(node.get("Index Cond") for node in claim_scans), claim_scans
+    assert any(_EVIDENCE_KEY.search(node.get("Index Cond", "")) for node in claim_scans)

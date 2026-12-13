@@ -196,6 +196,8 @@ def test_revision_graph_is_one_linear_structural_chain() -> None:
         "p9_80_0101",
         "p9_81_0102",
         "p9_82_0103",
+        "p9_83_0104",
+        "p9_84_0105",
     )
     assert len(script.get_heads()) == 1
 
@@ -323,7 +325,7 @@ def test_upgrade_retries_contended_revision_after_autocommit() -> None:
                 reader.rollback()
                 resume.set()
             pending.result(timeout=15)
-        assert _head_revision(database_url=database_url) == "p9_82_0103"
+        assert _head_revision(database_url=database_url) == "p9_84_0105"
     finally:
         logger.removeHandler(notice)
         engine.dispose()
@@ -787,7 +789,7 @@ def test_postgresql_fresh_downgrade_reupgrade_mutation_and_noop_lifecycle() -> N
     head_before_noop = _head_revision(database_url=database_url)
     command.upgrade(config=config, revision="head")
     head_after_noop = _head_revision(database_url=database_url)
-    assert head_before_noop == head_after_noop == "p9_82_0103"
+    assert head_before_noop == head_after_noop == "p9_84_0105"
     assert _inventory(database_url=database_url) == restored_inventory
 
 
@@ -1405,7 +1407,7 @@ def test_fresh_setup_runs_on_a_server_without_sql_pgq() -> None:
             assert graph_catalog_problems(connection=connection) == ()
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_citation_projection_migration_round_trips_graph_metadata() -> None:
@@ -1563,7 +1565,7 @@ def test_d122_refuses_a_populated_store() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_d150_refuses_to_drop_staged_originals() -> None:
@@ -1607,7 +1609,7 @@ def test_d150_refuses_to_drop_staged_originals() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 _BACKFILL_MIMES = (
@@ -1816,7 +1818,7 @@ def test_d134_backfills_metadata_and_names_for_existing_versions() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_d134_own_document_name_span_downgrade_guard() -> None:
@@ -1875,7 +1877,7 @@ def test_d134_own_document_name_span_downgrade_guard() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_d138_downgrade_guard_protects_search_only_readings() -> None:
@@ -2011,7 +2013,7 @@ def test_d138_downgrade_guard_protects_search_only_readings() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
@@ -2165,7 +2167,7 @@ def test_d159_upgrade_turns_d74_manifests_into_forget_records() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
@@ -2250,7 +2252,7 @@ def test_d159_upgrade_guards_a_preparing_named_upload() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 _INSERT_D162_SPLIT_CHUNK = text("""
@@ -2534,7 +2536,7 @@ def test_d166_hub_guard_index_builds_online_resumes_and_refuses_offline_sql() ->
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_d180_keyed_evidence_arms_build_online_resume_and_downgrade() -> None:
@@ -2656,7 +2658,7 @@ def test_d180_keyed_evidence_arms_build_online_resume_and_downgrade() -> None:
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_d180_plain_sessions_of_every_role_read_with_jit_off() -> None:
@@ -2704,7 +2706,91 @@ def test_d180_plain_sessions_of_every_role_read_with_jit_off() -> None:
             assert connection.execute(database_default).scalar_one() == 1
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
+
+
+def test_d180_carried_occurrence_check_is_planned_as_a_join() -> None:
+    """p9_83_0104 moves the carried view's document condition into its
+    occurrence ``EXISTS``'s ``WHERE``, so PostgreSQL joins the check instead of
+    running it per claim as a subplan. The downgrade brings the subplan back
+    and a rerun removes it again.
+    """
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="head")
+    engine = create_engine(database_url)
+    plan = text(
+        "EXPLAIN (COSTS OFF) SELECT claim_id FROM v_memory_claim_carried_periodised"
+    )
+
+    def subplans() -> int:
+        with engine.connect() as connection:
+            lines = connection.execute(plan).scalars().all()
+        return sum("SubPlan" in line for line in lines)
+
+    try:
+        joined = subplans()
+        command.downgrade(config=config, revision="p9_82_0103")
+        assert subplans() > joined
+        command.upgrade(config=config, revision="head")
+        assert subplans() == joined
+    finally:
+        engine.dispose()
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
+
+
+def test_d180_fact_claim_counts_downgrade_restores_the_fact_views() -> None:
+    """p9_84_0105 appends two columns to ``facts_visible_history``. PostgreSQL
+    cannot drop them in place, so the downgrade recreates the view and the four
+    built on it; they come back with the same definitions, comments, owners
+    and grants, and a rerun appends the columns again.
+    """
+    database_url = _database_url()
+    config = _alembic_config(database_url=database_url)
+    reset_database(config=config)
+    command.upgrade(config=config, revision="p9_83_0104")
+    engine = create_engine(database_url)
+    state = text(
+        "SELECT c.relname, pg_get_userbyid(c.relowner) AS owner,"
+        " (SELECT array_agg(item::text ORDER BY item::text)"
+        "  FROM unnest(c.relacl) AS item) AS acl,"
+        " pg_get_viewdef(c.oid) AS definition,"
+        " obj_description(c.oid, 'pg_class') AS comment,"
+        " (SELECT array_agg(a.attname || ':' || coalesce(col_description(c.oid,"
+        "  a.attnum), '') || ':' || coalesce((SELECT string_agg(item::text, ','"
+        "  ORDER BY item::text) FROM unnest(a.attacl) AS item), '')"
+        "  ORDER BY a.attnum) FROM pg_attribute a"
+        "  WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)"
+        " AS columns"
+        " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " WHERE n.nspname = 'memory_v1' AND c.relname IN ('facts_visible_history',"
+        " 'facts_current', 'contradiction_members_current',"
+        " 'graph_edges_current', 'graph_edges_visible_history')"
+        " ORDER BY c.relname"
+    )
+    columns = text(
+        "SELECT column_name FROM information_schema.columns"
+        " WHERE table_schema = 'memory_v1'"
+        " AND table_name = 'facts_visible_history' ORDER BY ordinal_position"
+    )
+    try:
+        with engine.connect() as connection:
+            before = connection.execute(state).all()
+        assert len(before) == 5
+        command.upgrade(config=config, revision="head")
+        with engine.connect() as connection:
+            added = connection.execute(columns).scalars().all()[-2:]
+        assert added == ["claim_count_current", "last_linked_at_current"]
+        command.downgrade(config=config, revision="p9_83_0104")
+        with engine.connect() as connection:
+            assert connection.execute(state).all() == before
+        command.upgrade(config=config, revision="head")
+        with engine.connect() as connection:
+            assert connection.execute(columns).scalars().all()[-2:] == added
+    finally:
+        engine.dispose()
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_d166_downgrade_refuses_persisted_identity_work() -> None:
@@ -2811,7 +2897,7 @@ def test_d166_downgrade_refuses_persisted_identity_work() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_d166_downgrade_sees_a_request_committed_during_its_lock_wait() -> None:
@@ -3129,7 +3215,7 @@ def test_d166_outcome_indexes_build_online_resume_and_refuse_offline_sql() -> No
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -> None:
@@ -3194,7 +3280,7 @@ def test_d166_merge_list_index_builds_online_resumes_and_refuses_offline_sql() -
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 def test_d180_review_support_index_builds_online_and_serves_the_probes() -> None:
@@ -3306,7 +3392,7 @@ def test_d180_review_support_index_builds_online_and_serves_the_probes() -> None
         ), flags_plan
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 # --- D166 slice 2: transactional revisions (§8.4 schema and migration) --------
@@ -3498,7 +3584,7 @@ def test_d166_slice2_revisions_rewrite_nothing_and_set_their_comments() -> None:
         engine.dispose()
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
 
 
 @pytest.mark.parametrize(
@@ -4073,4 +4159,4 @@ def test_d167_contract_column_shared_upsert_and_explicit_index(
         command.upgrade(config=config, revision="head")
     finally:
         engine.dispose()
-    assert _head_revision(database_url=database_url) == "p9_82_0103"
+    assert _head_revision(database_url=database_url) == "p9_84_0105"
