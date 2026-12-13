@@ -71,7 +71,7 @@ _ROOT = Path(__file__).resolve().parents[3]
 #: The schema these eligibility proofs run on. D182 removed ``deployment_id``
 #: from every data table and cannot be downgraded, so the current engine no
 #: longer runs on the D163 qualification heads; the proofs follow the head.
-_HEAD = "p9_82_0103"
+_HEAD = "p9_83_0104"
 
 
 def migration_config(engine: Engine) -> Config:

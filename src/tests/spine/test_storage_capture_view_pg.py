@@ -491,7 +491,15 @@ def test_past_cut_and_borrowed_transaction_refuse(capture_scope: _Scope) -> None
 
 
 @pytest.mark.parametrize(
-    "stamp", ["p9_81_0102", "p9_80_0101", "p9_79_0100", "p9_78_0099", "p9_76_0097"]
+    "stamp",
+    [
+        "p9_82_0103",
+        "p9_81_0102",
+        "p9_80_0101",
+        "p9_79_0100",
+        "p9_78_0099",
+        "p9_76_0097",
+    ],
 )
 def test_reader_refuses_any_other_schema_head(
     capture_scope: _Scope, stamp: str
