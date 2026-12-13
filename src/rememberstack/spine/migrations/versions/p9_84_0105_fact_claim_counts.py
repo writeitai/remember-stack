@@ -55,6 +55,7 @@ _DEPENDENTS = (
     "memory_v1.graph_edges_current",
 )
 """Every view built on ``facts_visible_history``; the downgrade recreates them."""
+_ADDED = ("claim_count_current", "last_linked_at_current")
 
 
 def _d182_views(names: Sequence[str]) -> list[str]:
@@ -140,9 +141,14 @@ def downgrade() -> None:
     statements = _d182_views([_VIEW, *_DEPENDENTS])
     names = _created(statements)
     views = list(connection.execute(text(_RECORD_VIEW_PRIVILEGES), {"names": names}))
-    view_columns = list(
-        connection.execute(text(_RECORD_VIEW_COLUMN_PRIVILEGES), {"names": names})
-    )
+    # A grant on an appended column has nothing to return to.
+    view_columns = [
+        row
+        for row in connection.execute(
+            text(_RECORD_VIEW_COLUMN_PRIVILEGES), {"names": names}
+        )
+        if not (row.name == _VIEW and row.column_name in _ADDED)
+    ]
     if {row.name for row in views} != set(names):
         raise RuntimeError("D180 found a different set of fact views than expected")
     for name in reversed(names):  # dependents first

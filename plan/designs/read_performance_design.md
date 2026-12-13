@@ -233,6 +233,15 @@ the indexed temporal inputs of §5.1.
   order, the engine adds it under the existing additive rule (open query
   space §3.2: a nullable column at the end of a view, or a new view), which
   rolls the manifest hash. Existing columns keep their meaning.
+
+  > **Applied 2026-12-13 (ticket c096c716):** `facts_visible_history` gained
+  > `claim_count_current` and `last_linked_at_current` at its end
+  > (p9_84_0105), for the console's "most mentioned" and "recently linked"
+  > orders. For now each is a lateral aggregate keyed by the fact, so a
+  > sorted page still reads every visible fact's own evidence, as the
+  > recorded order reads every fact. Storing both values under §5 (ticket
+  > 2e7b8248) only changes the view's definition: the columns and their
+  > meaning stay.
 - `memory_v1` stays the public and semantic authority. The engine's assured
   operations keep consuming it (D83); their existing bounded internal
   lookups, such as archive annotation, are unchanged, and D89's prohibition

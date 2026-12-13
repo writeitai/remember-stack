@@ -171,6 +171,13 @@ def pre_d153_pair() -> Iterator[_Pair]:
 _AFTER_ORACLE: Final = frozenset({"tags_current", "document_tags_live"})
 
 
+#: A row as JSON without the columns only one of the two heads has.
+_SHARED: Final = (
+    "to_jsonb(row)-'evaluated_at'-'archived_at'-'deployment_id'"
+    "-'claim_count_current'-'last_linked_at_current'"
+)
+
+
 def _snapshot(*, connection: Connection) -> dict[str, list[str]]:
     """Read every public row/column, without limits or a truncated denominator."""
     result: dict[str, list[str]] = {}
@@ -183,13 +190,14 @@ def _snapshot(*, connection: Connection) -> dict[str, list[str]]:
             connection.execute(
                 text(
                     # D159 appended documents_live.archived_at after the old
-                    # head and D182 removed deployment_id; the oracle compares
-                    # the columns both heads have.
-                    "SELECT (to_jsonb(row)-'evaluated_at'-'archived_at'-'deployment_id')::text"
+                    # head, D182 removed deployment_id and D180 appended the
+                    # fact claim counts; the oracle compares the columns both
+                    # heads have.
+                    f"SELECT ({_SHARED})::text"
                     " AS value, (NOT (to_jsonb(row) ? 'evaluated_at') OR"
                     " (to_jsonb(row)->>'evaluated_at')::timestamptz=statement_timestamp()) AS clock_matches"
                     f" FROM memory_v1.{contract.name} row"
-                    " ORDER BY (to_jsonb(row)-'evaluated_at'-'archived_at'-'deployment_id')::text"
+                    f" ORDER BY ({_SHARED})::text"
                 )
             )
             .mappings()

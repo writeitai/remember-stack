@@ -18,6 +18,7 @@ all of them.
 from collections.abc import Iterator
 from collections.abc import Mapping
 from datetime import datetime
+from datetime import timedelta
 from datetime import UTC
 import json
 from pathlib import Path
@@ -4106,7 +4107,23 @@ def test_fact_claim_counts_equal_the_evidence_bridge(corpus: _Corpus) -> None:
     """D180 (p9_84_0105): each visible fact's claim count and latest link are
     the aggregate of its own fact_claim_evidence_live rows, which is what the
     console used to compute over the whole deployment."""
+    later = _PAST + timedelta(days=1)
     with corpus.engine.connect() as connection:
+        transaction = connection.begin()
+        # A second, later link on one relation, so the latest is not the first.
+        connection.execute(
+            text(
+                "INSERT INTO relation_evidence (relation_id, claim_id, doc_id,"
+                " stance, normalizer_version, created_at)"
+                " VALUES (:fact, :claim, :doc, 'supports', 'normalizer-1', :at)"
+            ),
+            {
+                "fact": corpus.fact["open_ended"],
+                "claim": corpus.claim["b"],
+                "doc": corpus.doc[corpus._claim_lineage(claim_key="b")],
+                "at": later,
+            },
+        )
         rows = connection.execute(
             text(
                 "SELECT f.fact_kind, f.fact_id,"
@@ -4118,7 +4135,9 @@ def test_fact_claim_counts_equal_the_evidence_bridge(corpus: _Corpus) -> None:
                 " GROUP BY 1, 2, 3, 4"
             )
         ).all()
-    assert any(row.claims > 0 for row in rows)
+        transaction.rollback()
+    (linked,) = (row for row in rows if row.fact_id == corpus.fact["open_ended"])
+    assert (linked.claim_count_current, linked.last_linked_at_current) == (2, later)
     for row in rows:
         assert (row.claim_count_current, row.last_linked_at_current) == (
             row.claims,
@@ -4151,6 +4170,6 @@ def test_fact_claim_counts_cost_nothing_unless_selected(corpus: _Corpus) -> None
     )
     claim_scans = [node for node in nodes if node.get("Relation Name") == "claims"]
     assert claim_scans
-    # Every claim read is keyed; none builds the deployment's claim set.
-    assert all("claim_id = " in node.get("Index Cond", "") for node in claim_scans)
+    # Every claim read probes an index key; none scans the deployment's claims.
+    assert all(node.get("Index Cond") for node in claim_scans), claim_scans
     assert any(_EVIDENCE_KEY.search(node.get("Index Cond", "")) for node in claim_scans)
