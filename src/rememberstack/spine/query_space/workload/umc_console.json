@@ -2340,6 +2340,15 @@
     "expect": "more"
   },
   {
+    "id": "console.factSearch:observation:sort=mentions:fact-columns",
+    "kind": "sql",
+    "sql": "with fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      f.claim_count_current as sort_key from (select * from facts_visible_history where invalidated_at is null) f where f.fact_kind = $1 order by f.claim_count_current desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
+    "parameters": [
+      "observation"
+    ],
+    "expect": "more"
+  },
+  {
     "id": "console.factSearch:observation:sort=mentions:page2",
     "kind": "sql",
     "sql": "with observation_evidence as materialized (\n    select fact_id, count(distinct claim_id) as mentions, max(linked_at) as updated_at\n    from fact_claim_evidence_live where fact_kind = 'observation'\n    group by fact_id\n  ), fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      coalesce(evidence.mentions, 0) as sort_key from (select * from facts_visible_history where invalidated_at is null) f left join observation_evidence evidence on evidence.fact_id = f.fact_id where f.fact_kind = $1 and (coalesce(evidence.mentions, 0), f.fact_id) < ($2, $3::uuid) order by coalesce(evidence.mentions, 0) desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
@@ -2358,9 +2367,36 @@
     "expect": "rows"
   },
   {
+    "id": "console.factSearch:observation:sort=mentions:fact-columns:page2",
+    "kind": "sql",
+    "sql": "with fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      f.claim_count_current as sort_key from (select * from facts_visible_history where invalidated_at is null) f where f.fact_kind = $1 and (f.claim_count_current, f.fact_id) < ($2, $3::uuid) order by f.claim_count_current desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
+    "parameters": [
+      "observation",
+      {
+        "role": "after_sort"
+      },
+      {
+        "role": "after_id"
+      }
+    ],
+    "next_page_of": "console.factSearch:observation:sort=mentions:fact-columns",
+    "page_by": "fact_id",
+    "page_size": 50,
+    "expect": "rows"
+  },
+  {
     "id": "console.factSearch:observation:sort=updated",
     "kind": "sql",
     "sql": "with observation_evidence as materialized (\n    select fact_id, count(distinct claim_id) as mentions, max(linked_at) as updated_at\n    from fact_claim_evidence_live where fact_kind = 'observation'\n    group by fact_id\n  ), fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      greatest(evidence.updated_at, f.ingested_at) as sort_key from (select * from facts_visible_history where invalidated_at is null) f left join observation_evidence evidence on evidence.fact_id = f.fact_id where f.fact_kind = $1 order by greatest(evidence.updated_at, f.ingested_at) desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
+    "parameters": [
+      "observation"
+    ],
+    "expect": "more"
+  },
+  {
+    "id": "console.factSearch:observation:sort=updated:fact-columns",
+    "kind": "sql",
+    "sql": "with fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      greatest(f.last_linked_at_current, f.ingested_at) as sort_key from (select * from facts_visible_history where invalidated_at is null) f where f.fact_kind = $1 order by greatest(f.last_linked_at_current, f.ingested_at) desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
     "parameters": [
       "observation"
     ],
@@ -2380,6 +2416,24 @@
       }
     ],
     "next_page_of": "console.factSearch:observation:sort=updated",
+    "page_by": "fact_id",
+    "page_size": 50,
+    "expect": "rows"
+  },
+  {
+    "id": "console.factSearch:observation:sort=updated:fact-columns:page2",
+    "kind": "sql",
+    "sql": "with fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      greatest(f.last_linked_at_current, f.ingested_at) as sort_key from (select * from facts_visible_history where invalidated_at is null) f where f.fact_kind = $1 and (greatest(f.last_linked_at_current, f.ingested_at), f.fact_id) < ($2, $3::uuid) order by greatest(f.last_linked_at_current, f.ingested_at) desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
+    "parameters": [
+      "observation",
+      {
+        "role": "after_sort"
+      },
+      {
+        "role": "after_id"
+      }
+    ],
+    "next_page_of": "console.factSearch:observation:sort=updated:fact-columns",
     "page_by": "fact_id",
     "page_size": 50,
     "expect": "rows"
@@ -2405,9 +2459,29 @@
     "expect": "empty"
   },
   {
+    "id": "console.factSearch:observation:term=no-match:sort=mentions:fact-columns",
+    "kind": "sql",
+    "sql": "with fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      f.claim_count_current as sort_key from (select * from facts_visible_history where invalidated_at is null) f where f.fact_kind = $1 and (f.statement ilike $2 or f.fact_label ilike $2 or f.predicate ilike $2\n      or f.subject_entity_id in (select e.entity_id from entities_current e\n      where e.canonical_name ilike $2)) order by f.claim_count_current desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
+    "parameters": [
+      "observation",
+      "%zq-brain-check-no-match%"
+    ],
+    "expect": "empty"
+  },
+  {
     "id": "console.factSearch:observation:term=no-match:sort=updated",
     "kind": "sql",
     "sql": "with observation_evidence as materialized (\n    select fact_id, count(distinct claim_id) as mentions, max(linked_at) as updated_at\n    from fact_claim_evidence_live where fact_kind = 'observation'\n    group by fact_id\n  ), fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      greatest(evidence.updated_at, f.ingested_at) as sort_key from (select * from facts_visible_history where invalidated_at is null) f left join observation_evidence evidence on evidence.fact_id = f.fact_id where f.fact_kind = $1 and (f.statement ilike $2 or f.fact_label ilike $2 or f.predicate ilike $2\n      or f.subject_entity_id in (select e.entity_id from entities_current e\n      where e.canonical_name ilike $2)) order by greatest(evidence.updated_at, f.ingested_at) desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
+    "parameters": [
+      "observation",
+      "%zq-brain-check-no-match%"
+    ],
+    "expect": "empty"
+  },
+  {
+    "id": "console.factSearch:observation:term=no-match:sort=updated:fact-columns",
+    "kind": "sql",
+    "sql": "with fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      greatest(f.last_linked_at_current, f.ingested_at) as sort_key from (select * from facts_visible_history where invalidated_at is null) f where f.fact_kind = $1 and (f.statement ilike $2 or f.fact_label ilike $2 or f.predicate ilike $2\n      or f.subject_entity_id in (select e.entity_id from entities_current e\n      where e.canonical_name ilike $2)) order by greatest(f.last_linked_at_current, f.ingested_at) desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
     "parameters": [
       "observation",
       "%zq-brain-check-no-match%"
@@ -2454,6 +2528,16 @@
     "expect": "more"
   },
   {
+    "id": "console.factSearch:observation:term=common:sort=mentions:fact-columns",
+    "kind": "sql",
+    "sql": "with fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      f.claim_count_current as sort_key from (select * from facts_visible_history where invalidated_at is null) f where f.fact_kind = $1 and (f.statement ilike $2 or f.fact_label ilike $2 or f.predicate ilike $2\n      or f.subject_entity_id in (select e.entity_id from entities_current e\n      where e.canonical_name ilike $2)) order by f.claim_count_current desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
+    "parameters": [
+      "observation",
+      "%e%"
+    ],
+    "expect": "more"
+  },
+  {
     "id": "console.factSearch:observation:term=common:sort=mentions:page2",
     "kind": "sql",
     "sql": "with observation_evidence as materialized (\n    select fact_id, count(distinct claim_id) as mentions, max(linked_at) as updated_at\n    from fact_claim_evidence_live where fact_kind = 'observation'\n    group by fact_id\n  ), fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      coalesce(evidence.mentions, 0) as sort_key from (select * from facts_visible_history where invalidated_at is null) f left join observation_evidence evidence on evidence.fact_id = f.fact_id where f.fact_kind = $1 and (f.statement ilike $2 or f.fact_label ilike $2 or f.predicate ilike $2\n      or f.subject_entity_id in (select e.entity_id from entities_current e\n      where e.canonical_name ilike $2)) and (coalesce(evidence.mentions, 0), f.fact_id) < ($3, $4::uuid) order by coalesce(evidence.mentions, 0) desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
@@ -2473,9 +2557,38 @@
     "expect": "rows"
   },
   {
+    "id": "console.factSearch:observation:term=common:sort=mentions:fact-columns:page2",
+    "kind": "sql",
+    "sql": "with fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      f.claim_count_current as sort_key from (select * from facts_visible_history where invalidated_at is null) f where f.fact_kind = $1 and (f.statement ilike $2 or f.fact_label ilike $2 or f.predicate ilike $2\n      or f.subject_entity_id in (select e.entity_id from entities_current e\n      where e.canonical_name ilike $2)) and (f.claim_count_current, f.fact_id) < ($3, $4::uuid) order by f.claim_count_current desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
+    "parameters": [
+      "observation",
+      "%e%",
+      {
+        "role": "after_sort"
+      },
+      {
+        "role": "after_id"
+      }
+    ],
+    "next_page_of": "console.factSearch:observation:term=common:sort=mentions:fact-columns",
+    "page_by": "fact_id",
+    "page_size": 50,
+    "expect": "rows"
+  },
+  {
     "id": "console.factSearch:observation:term=common:sort=updated",
     "kind": "sql",
     "sql": "with observation_evidence as materialized (\n    select fact_id, count(distinct claim_id) as mentions, max(linked_at) as updated_at\n    from fact_claim_evidence_live where fact_kind = 'observation'\n    group by fact_id\n  ), fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      greatest(evidence.updated_at, f.ingested_at) as sort_key from (select * from facts_visible_history where invalidated_at is null) f left join observation_evidence evidence on evidence.fact_id = f.fact_id where f.fact_kind = $1 and (f.statement ilike $2 or f.fact_label ilike $2 or f.predicate ilike $2\n      or f.subject_entity_id in (select e.entity_id from entities_current e\n      where e.canonical_name ilike $2)) order by greatest(evidence.updated_at, f.ingested_at) desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
+    "parameters": [
+      "observation",
+      "%e%"
+    ],
+    "expect": "more"
+  },
+  {
+    "id": "console.factSearch:observation:term=common:sort=updated:fact-columns",
+    "kind": "sql",
+    "sql": "with fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      greatest(f.last_linked_at_current, f.ingested_at) as sort_key from (select * from facts_visible_history where invalidated_at is null) f where f.fact_kind = $1 and (f.statement ilike $2 or f.fact_label ilike $2 or f.predicate ilike $2\n      or f.subject_entity_id in (select e.entity_id from entities_current e\n      where e.canonical_name ilike $2)) order by greatest(f.last_linked_at_current, f.ingested_at) desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
     "parameters": [
       "observation",
       "%e%"
@@ -2497,6 +2610,25 @@
       }
     ],
     "next_page_of": "console.factSearch:observation:term=common:sort=updated",
+    "page_by": "fact_id",
+    "page_size": 50,
+    "expect": "rows"
+  },
+  {
+    "id": "console.factSearch:observation:term=common:sort=updated:fact-columns:page2",
+    "kind": "sql",
+    "sql": "with fact_page as materialized (select f.fact_id, f.statement, f.fact_label, f.predicate, f.subject_entity_id, f.object_entity_id,\n      f.support_state_current as support_state, f.valid_from, f.valid_until, null as invalidated_at,\n      greatest(f.last_linked_at_current, f.ingested_at) as sort_key from (select * from facts_visible_history where invalidated_at is null) f where f.fact_kind = $1 and (f.statement ilike $2 or f.fact_label ilike $2 or f.predicate ilike $2\n      or f.subject_entity_id in (select e.entity_id from entities_current e\n      where e.canonical_name ilike $2)) and (greatest(f.last_linked_at_current, f.ingested_at), f.fact_id) < ($3, $4::uuid) order by greatest(f.last_linked_at_current, f.ingested_at) desc, f.fact_id desc limit 51)\n      select f.fact_id, f.statement, f.fact_label, f.predicate, f.support_state, f.valid_from, f.valid_until,\n        f.invalidated_at, f.sort_key, s.canonical_name as subject_name, null as object_name\n      from fact_page f\n      left join entities_current s on s.entity_id = f.subject_entity_id\n      \n      order by f.sort_key desc, f.fact_id desc limit 51",
+    "parameters": [
+      "observation",
+      "%e%",
+      {
+        "role": "after_sort"
+      },
+      {
+        "role": "after_id"
+      }
+    ],
+    "next_page_of": "console.factSearch:observation:term=common:sort=updated:fact-columns",
     "page_by": "fact_id",
     "page_size": 50,
     "expect": "rows"
