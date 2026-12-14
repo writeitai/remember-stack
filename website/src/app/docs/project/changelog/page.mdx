@@ -38,16 +38,16 @@ Both are read now, not reconstructed for a past instant. Sorting facts by how
 many claims mention them, or by when evidence last arrived, now reads each
 fact's own evidence instead of aggregating every evidence row in the
 deployment and joining it back. PostgreSQL computes the two values only for
-a query that uses one of them. Existing `/query` statements keep working,
-except one that joins `facts_visible_history` to another relation with a
-column of the same name and selects that name unqualified: qualify it with
-the relation's alias.
+a query that uses one of them. Existing `/query` statements keep working
+unless they depend on the view's exact column list, such as `SELECT *` in a
+`UNION`, or now name a column that two joined relations share. Qualify such
+names with the relation's alias.
 
 **Action needed for saved queries you wrote.** As on every surface change,
-`setup` moves their active versions to pending revalidation. Their runs
-return `409 saved_query_revalidation_pending` until you revalidate and
-reactivate them. `setup` installs fresh versions of the shipped `examples.*`
-queries, so calls that do not pin a version keep running.
+`setup` moves their active versions to pending revalidation, and they do
+not run until you revalidate and reactivate them. `setup` installs fresh
+versions of the shipped `examples.*` queries, so calls that do not pin a
+version keep running.
 
 **Carried claims are checked with a join.** The check that a carried claim
 still has an occurrence in its own document ran once per claim, before
