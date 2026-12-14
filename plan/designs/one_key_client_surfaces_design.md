@@ -744,7 +744,8 @@ and resolves the target:
    The large-file upload's part uploads and its complete repeat only under
    [D183's rules](large_file_client_upload_design.md#4-what-is-repeated-and-when),
    never after a `421`.
-   Timeout/abort never triggers retry. This is a safety contract, not a
+   Timeout/abort never triggers a re-resolution or a moved-host retry. This
+   is a safety contract, not a
    statement that a 421 proves no admission or billing took place.
 
 3. Failure is explicit: an unknown project, a project outside the key, or an
@@ -857,7 +858,7 @@ such as remember.dev (Autoboard D55, cloud D117).
 | Bridge `--read-only`: remote tool not annotated `readOnlyHint: true` | Omitted and refused locally |
 | Engine: revocation document with lower `seq`, other audience, or retired signer | Rejected; last accepted document kept; logged |
 | Engine: credential signed by a `kid` absent from `active_kids` | `401` |
-| Client: deployment moved (connection failure, `421`, non-engine `404`) | Re-resolve pinned project; retry eligible reads once only if URL changed; never replay writes |
+| Client: deployment moved (connection failure, `421`, non-engine `404`) | Re-resolve pinned project; retry eligible reads once only if URL changed; never replay writes (D183's large-file repeats are not moved-host retries and never follow a `421`) |
 | Re-login: revocation of the old key unconfirmed | New key kept; old key journalled and retried |
 | HTTP transport: non-loopback `--bind` | Refuses to start |
 | HTTP transport: bad `Origin` | `403` |

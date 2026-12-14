@@ -266,12 +266,13 @@ Provide a finite request timeout (300 seconds by default) and AbortSignal.
 Cancellation covers issuer discovery, routing, requests and polling waits.
 The HTTP timeout is a total operation deadline including routing, upload and
 response buffering, unlike httpx's per-phase idle timeout. On the D183
-large-file upload path it bounds each request instead (each part attempt, the
-start, each complete attempt and the abort), because no total default fits a
-multi-gigabyte upload; the caller's signal still bounds the whole call. Raise timeoutMs for
-large/slow uploads (a 50 MB upload at 5 Mbit/s exceeds the default 30 seconds).
-Expiry after an upload may have arrived leaves an unknown write outcome; never
-replay it automatically.
+large-file upload path it bounds each request instead, as
+[that design's §8](large_file_client_upload_design.md#8-language-specifics)
+sets out, because no total default fits a multi-gigabyte upload; the caller's
+signal still bounds the whole call. Raise timeoutMs for large/slow uploads
+below that path (a 50 MB upload at 5 Mbit/s exceeds the default 30 seconds).
+Expiry after a `POST /ingest` body may have arrived leaves an unknown write
+outcome; never replay it automatically.
 Readiness waits poll immediately, including after `created=false`, validate
 every report, continue through retry-scheduled `failed` stages and stop on
 `dead_letter`. Default wait timeout is 1800 seconds and interval 15 seconds;
@@ -301,7 +302,8 @@ detection and success or error fallbacks, including rate limiting, query and
 readiness. It requires HTTP `503`, the exact structured envelope, a non-empty
 message and a boolean `retryable`. The client preserves the wire boolean.
 Malformed envelopes produce a plain `MemoryApiError` with the actual status
-and no code or retry hint. Writes are sent once. Transport errors expose
+and no code or retry hint. Writes are sent once, except the D183 large-file
+upload's parts and complete. Transport errors expose
 their retryability for readiness polling.
 
 ## 5. Uploads, queries and input contracts
@@ -423,7 +425,7 @@ pollIntervalMs=15000. Fixtures normalize equivalent UTC encodings.
 | Typed request timestamps require an aware datetime or a string with an explicit offset and are normalized to UTC | Convert ISO 8601 strings with `Z` or a numeric offset to UTC before HTTP. For example, `2026-11-20T14:03:11+01:00` is sent as `2026-11-20T13:03:11+00:00`. Keep up to six fractional digits so submillisecond periods retain their ordering. A timestamp with no offset raises `InputValidationError`. UTC wire values also work with engines that require a zero offset | Python and TypeScript wire parity for offset inputs to ingest, periods, filters and as-of reads. Local refusal of naive inputs. Direct HTTP normalization and temporal compatibility fixtures |
 | Pydantic lax coercion | JSON Schema types, no numeric-string/bool coercion; fill defaults | Invalid types and complete outputs |
 | Arbitrary-size integers | Refuse unsafe integer values before JSON.parse rounding or sending; NumericPrecisionError. Query parameters above MAX_SAFE_INTEGER require an explicit SQL string/cast | 2^53 boundary responses/parameters |
-| Method-based replay and write replay on 421/connect errors | _READ_ROUTES-derived read eligibility; never write replay. Refresh for next call only | POST readiness and 421/network writes |
+| Method-based replay and write replay on 421/connect errors | _READ_ROUTES-derived read eligibility; never write replay (the D183 large-file upload repeats parts and its complete under its own rules, identically in both SDKs, never after 421). Refresh for next call only | POST readiness and 421/network writes |
 | Pin never refreshes merely on TTL expiry | Refresh pinned project mapping every 600 seconds; never changed default | Expiry and concurrency |
 | Secure cross-origin metadata endpoints allowed | Issuer-origin authenticated endpoints required | Hostile metadata |
 | Arbitrary account path strings | Relative paths without traversal/absolute origin | Encoded/double-encoded traversal |
@@ -433,7 +435,8 @@ pollIntervalMs=15000. Fixtures normalize equivalent UTC encodings.
 | Unknown MIME uses host database | Known Python map plus fixed mime-db version; octet-stream for unknown | Known/unknown/name override |
 | Windows file mode rejects stored credentials | Refuse automatic stored files. Argument or environment key plus URL bypasses the file; argument or environment signed keys without a URL route via their issuer without file reads, in Python too. Unsigned keys without a URL refuse an existing file; absent file retains localhost default | Windows argument/environment keys, present/absent file, signed/unsigned cases |
 | HTTP_PROXY/HTTPS_PROXY/NO_PROXY and SSL_CERT_FILE supported by httpx | SDK-owned agents never use environment proxies, including NODE_USE_ENV_PROXY; Node TLS defaults/NODE_EXTRA_CA_CERTS apply; supplied agents or a conforming request transport handle custom proxy/CA | Agent ownership, HTTPS/custom-CA and documented settings |
-| httpx per-phase idle timeout; constructor timeout ignored with injected client | timeoutMs bounds every operation including injected calls, routing/upload/body reads; raise it for large/slow uploads | Injected deadline, slow continuous-response deadline and distinct readiness timeout |
+| httpx per-phase idle timeout; constructor timeout ignored with injected client | timeoutMs bounds every operation including injected calls, routing/upload/body reads; raise it for large/slow uploads. On the D183 large-file path it bounds each request instead, and the abort has its own 30 s deadline | Injected deadline, slow continuous-response deadline, distinct readiness timeout and per-request large-file deadline |
+| `on_progress(sent_bytes, total_bytes)` callback on `ingest` | `onProgress({sentBytes, totalBytes})`, the named-object convention | Same call sequence as Python for one large file |
 
 Use process-wide issuer/project caches keyed by issuer, SHA-256 key fingerprint
 and project; a client pins project identity separately. Completed successful results may be reused across transports. In-flight issuer

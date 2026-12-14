@@ -11703,7 +11703,7 @@ split such a file, which stores the pieces as separate documents.
    `MAX_SINGLE_REQUEST_BYTES` (100,000,000) in one `POST /ingest`, as before.
    A larger body starts the host's large-file upload.
 2. **Self-hosted engines are unchanged.** If the start answers the engine's
-   JSON `404`, the host has no such route. That is the stock self-hosted
+   exact JSON `404` (`{"detail": "Not Found"}`), the host has no such route. That is the stock self-hosted
    engine, which has no body cap. The client then sends one `POST /ingest`
    with every option.
 3. **One-shot uploads only.** The upload carries filename, title, source
@@ -11731,7 +11731,10 @@ split such a file, which stores the pieces as separate documents.
    - Part uploads never carry the API key or a caller's client headers, and a
      pre-signed URL is never printed.
    - In TypeScript, `timeoutMs` bounds each request of the large-file path,
-     not the whole call.
+     not the whole call. The abort has its own 30-second deadline.
+   - The CLIs' and MCP's shared error mapping keeps the upload's error codes,
+     so an unknown outcome is never reported as safe to retry and a storage
+     refusal never blames the API key.
 
 **Alternatives.**
 

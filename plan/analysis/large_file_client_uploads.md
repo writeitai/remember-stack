@@ -200,7 +200,8 @@ client stops and aborts.
 ### 4.4 Retrying a part
 
 A part `PUT` is repeated only after a failure that may be temporary: a
-connection error, a timeout, `408`, `429`, `500`, `502`, `503` or `504`. Up
+connection error, a timeout, `408`, `429`, `500`, `502`, `503`, `504` or
+`524` (a Cloudflare timeout, if storage sits behind one). Up
 to 5 attempts, waiting 1, 2, 4 and 8 seconds between them, or the
 `Retry-After` the storage gives (at most 60 seconds). Storage replaces a part
 number's earlier bytes (§2), and nothing is stored as a file until the
@@ -295,14 +296,19 @@ only on the large-file path, after each stored part.
 
 Python's `httpx` timeouts are per phase (connect, read, write, pool) and
 apply to each request, so the existing 300 s setting already fits each start,
-part, complete and abort.
+part and complete.
 
 TypeScript's `timeoutMs` today is a total deadline for the whole operation.
 At 5 Mbit/s, a 5 GiB file takes more than two hours, so no single total
 default fits. On the large-file path `timeoutMs` therefore bounds each request
-(each part attempt, the start, each complete attempt, the abort). The
-caller's `signal` still bounds the whole upload. The binding design records
-this as a TypeScript adaptation.
+(the start, each part attempt, each complete attempt). The caller's `signal`
+still bounds the whole upload. The binding design records this as a
+TypeScript adaptation.
+
+The abort is different in both languages. It runs after a failure or a
+cancellation, when the caller's signal may already have fired, and Ctrl-C
+should not wait five minutes on a broken network. So it gets its own short
+deadline (30 seconds), independent of both settings.
 
 ### 4.9 Credentials
 
