@@ -59,7 +59,9 @@ resolution, the same key and the same error decoding.
    - A `404` whose JSON body is exactly `{"detail": "Not Found"}` (the
      engine's answer for a route it does not have) means the deployment has
      no large-file upload. This check runs on the raw response, before error
-     decoding. Go to the single request of §2.
+     decoding. Go to the single request of §2. (The hosted runtime gives the
+     same answer for a deployment that serves no ingest at all; the
+     `POST /ingest` that follows then fails as it always did there.)
    - Any other `404` is raised. A non-JSON one means the deployment's host
      moved (D136 §8.3).
    - Any other refusal is raised as `POST /ingest` would raise it, keeping its
@@ -138,8 +140,8 @@ start, the abort and every `POST /ingest`.
 | Request | Repeated after | Attempts and waits | Why repeating is safe |
 |---|---|---|---|
 | Part `PUT` to storage | connection error, timeout, `408`, `429`, `500`, `502`, `503`, `504`, `524` | up to 5 attempts; waits 1, 2, 4, 8 s, or the answer's `Retry-After` when present, at most 60 s | Storage replaces an earlier upload of the same part number, and nothing becomes a file until the complete |
-| Complete, refused with `429` | `Retry-After`, between 1 and 60 s (5 s if absent) | until 30 minutes after the first complete attempt | The host refuses it before reserving, completing or registering anything |
-| Complete, outcome unknown | `502`, `503`, `504`, `524`, connection error, timeout | up to 4 more attempts; waits 2, 4, 8, 16 s; within the same 30 minutes | The host registers only the object its `upload_id` names; a second registration answers the same version |
+| Complete, refused | `429` | until 30 minutes after the first complete attempt; waits are `Retry-After` kept between 1 and 60 s (5 s if absent) | The host refuses it before reserving, completing or registering anything |
+| Complete, outcome unknown | `502`, `503`, `504`, `524`, connection error, timeout | up to 4 more attempts; waits 2, 4, 8, 16 s; within the same 30 minutes. A `429` in between does not use up these 4 | The host registers only the object its `upload_id` names; a second registration answers the same version |
 
 - A `Retry-After` that is not a non-negative number of seconds counts as
   absent.
@@ -188,10 +190,11 @@ envelope, so no progress is printed. Both CLIs print the same text:
 
 `<file>` is the last component of the path argument. `<size>` is the byte
 count with comma thousands separators, for example `1,073,741,824`. `<sent>`
-and `<total>` are decimal megabytes (1 MB = 1,000,000 bytes) rounded to a
-whole number with comma separators. `<percent>` is
-`floor(100 × sent / total)`. On a terminal, a line left open is ended with a
-newline before the registering line or any error.
+and `<total>` are decimal megabytes (1 MB = 1,000,000 bytes), rounded half up
+to a whole number (`floor((bytes + 500,000) / 1,000,000)`), with comma
+separators. `<percent>` is `floor(100 × sent_bytes / total_bytes)`. On a
+terminal, a line left open is ended with a newline before the registering
+line or any error.
 
 ## 6. Errors
 
@@ -200,20 +203,25 @@ newline before the registering line or any error.
 | Options the upload cannot carry (§3 step 2) | `ValueError` (CLI: usage failure, exit 2) | `InputValidationError` | Which options, why, and for tags the `documents tag` follow-up |
 | A malformed start answer (§3 step 1) | `MemoryApiError` with the answer's status | same | `POST /uploads` returned an invalid answer; never a part URL |
 | A part failed after its retries | `MemoryApiError` with the part's status (0 for a network failure), code `upload_part_failed` | same | The part number, the storage host and the status or error class, never the URL; nothing was stored |
-| The file changed or became unreadable during the upload | `OSError` (CLI: `file_unreadable`) | the file-system error | The file changed while it was being sent; nothing was stored |
-| The complete's outcome is unknown after its retries | `MemoryApiError` with the last status (0 for a network failure), code `upload_outcome_unknown`, `retryable` false | same | The file was uploaded and may still appear as a document; check `remember documents list` before sending it again |
-| The host refused the upload (`413` `upload_too_large`, `404` `upload_not_found`, `422` `upload_parts_refused`) | `MemoryApiError` keeping the code | same | The host's message |
+| The file changed or became unreadable during the upload | `OSError` (CLI: `file_unreadable`) | the file-system error; for a short read, an `Error` with `syscall` `read` and the path (CLI: `file_unreadable`) | The file changed while it was being sent; nothing was stored |
+| The complete's outcome is unknown after its retries | `MemoryApiError` with the status of the last attempt whose outcome was unknown (0 for a network failure), code `upload_outcome_unknown`, `retryable` false | same | The file was uploaded and may still appear as a document; check `remember documents list` before sending it again |
+| The host refused the upload (`413` `upload_too_large`, `404` `upload_not_found`, `422` `upload_parts_refused` or `upload_refused`) | `MemoryApiError` keeping the code | same | The host's message |
 | The complete was refused (`409` forgotten, `422` unsupported type, …) | the same error `POST /ingest` raises for that answer | same | Unchanged |
 | Cancelled (Ctrl-C, `AbortSignal`) | `KeyboardInterrupt`, raised again after the abort | `AbortError` with the signal's reason | The CLIs report `interrupted` (exit 130) with their existing message, which says to check the operation's outcome before rerunning it |
 
-**Keeping the codes.** Both SDKs decode the host's refusals on the
-`/uploads` routes into their codes: a `detail` object with `code` and
-`message`, and a `detail` string such as `upload_not_found`.
+**Keeping the codes.** On the `/uploads` routes both SDKs keep exactly these
+codes (§9): a `detail` object with a string `message` and `code`
+`upload_too_large` or `upload_parts_refused`, and a `detail` string
+`upload_not_found`, `upload_refused` or `object_store_unavailable`. Any other
+`detail` is decoded as on every other route. `429` `concurrency_limited` and
+the registration's refusals, such as `document_forgotten`, already keep
+their codes.
 
 **The shared error mapping.** Both CLIs and MCP hosts turn errors into the
 tool-error envelope with `map_error` / `mapError`. That mapping keeps these
-codes before its status-based rules (transport, `401`, `403`, `413`, `5xx`),
-so a storage `403` is never reported as the API key's fault:
+codes before every status-based rule (transport, `401`, `403`, `413`, `429`,
+`5xx`), so a storage `403` is never reported as the API key's fault and a
+storage `429` is never reported as the deployment's rate limit:
 
 | Code | `retryable` | Agent action |
 |---|---|---|
@@ -318,6 +326,7 @@ revision `e8c706fac`):
   - `429` with `{"detail": {"code": "concurrency_limited", "message": …}}`
     and `Retry-After`;
   - `404` with `{"detail": "upload_not_found"}`;
+  - `422` with `{"detail": "upload_refused"}`;
   - `503` with `{"detail": "object_store_unavailable"}`.
 
   The registration's refusals are mapped as `POST /ingest` maps them, for
@@ -383,7 +392,10 @@ routes and storage:
     run cheap.
 - **Error mapping.** `map_error` / `mapError` keep `upload_outcome_unknown`
   (not retryable) for status `0` and `5xx`, `upload_part_failed` for a
-  storage `403`, and `upload_too_large` for `413`, with the §6 actions.
+  storage `403` and `429`, and `upload_too_large` for `413`, with the §6
+  actions.
+- **Decoding.** Only the §6 codes are kept on `/uploads`; any other `detail`
+  string there, such as `Forbidden`, is not a code.
 - **Secrets.** No error, log line or callback value contains a part URL or
   the API key.
 
