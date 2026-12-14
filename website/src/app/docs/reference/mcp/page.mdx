@@ -242,7 +242,9 @@ instead of polling readiness.
 
 The server does not check body size itself. The deployment refuses a body
 over its limit, and the tool returns `body_too_large`.<Cloud> remember.dev's limit is
-in [Limits](/docs/cloud/limits).</Cloud>
+in [Limits](/docs/cloud/limits). A file over 100,000,000 bytes read from a
+`path` goes through the SDK's [large-file upload](/docs/guides/ingest-files#large-files),
+which cannot carry lineage, version or tag arguments.</Cloud>
 
 #### Ingest from a path
 

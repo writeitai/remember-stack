@@ -244,6 +244,24 @@ def _transport_error(*, detail: str) -> ToolError:
     )
 
 
+# The large-file upload's codes (D183), kept before the status rules so an
+# unknown outcome is never "retry" and a storage refusal never blames the key.
+_UPLOAD_ERRORS: Final[dict[str, tuple[bool, str]]] = {
+    "upload_outcome_unknown": (
+        False,
+        "The file may already be stored: check `remember documents list` before"
+        " sending it again.",
+    ),
+    "upload_part_failed": (True, "Nothing was stored; run the same ingest again."),
+    "upload_not_found": (True, "Nothing was stored; run the same ingest again."),
+    "upload_parts_refused": (True, "Nothing was stored; run the same ingest again."),
+    "upload_too_large": (
+        False,
+        "The file is over 5 GiB, the largest file a deployment stores.",
+    ),
+}
+
+
 def _map_http_error(
     *,
     status_code: int,
@@ -252,6 +270,15 @@ def _map_http_error(
     retry_after: float | None,
 ) -> ToolError:
     """Map an engine (or cloud) HTTP failure to the envelope."""
+    if explicit_code in _UPLOAD_ERRORS:
+        retryable, action = _UPLOAD_ERRORS[explicit_code]
+        return ToolError(
+            code=explicit_code,
+            detail=detail,
+            status_code=status_code,
+            retryable=retryable,
+            agent_action=action,
+        )
     code, reason_code = _split_detail_code(detail=detail)
     if explicit_code is not None:
         code = explicit_code

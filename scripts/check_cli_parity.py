@@ -12,6 +12,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import signal
@@ -885,6 +886,151 @@ def interrupt_case(
                 os.killpg(process.pid, signal.SIGKILL)
 
 
+UPLOAD_PART_SIZE = 20_000_000
+UPLOAD_VERSION = {
+    "deployment_id": ID,
+    "doc_id": OTHER_ID,
+    "version_id": ID,
+    "content_hash": "a" * 64,
+    "created": True,
+    "mime": "application/pdf",
+    "title": "big",
+    "versioning_mode": "snapshot",
+}
+
+
+@contextmanager
+def upload_host(calls: list[dict[str, Any]], *, refused_part: int) -> Iterator[str]:
+    """A loopback fake of the hosted large-file upload and its storage (D183)."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self) -> None:
+            path, _, query = self.path.partition("?")
+            remaining = int(self.headers.get("Content-Length", "0"))
+            body = b""
+            while remaining:
+                chunk = self.rfile.read(min(remaining, 1 << 20))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                if not path.startswith("/storage"):
+                    body += chunk
+            call: dict[str, Any] = {
+                "method": self.command,
+                "path": path,
+                "authorization": self.headers.get("Authorization"),
+            }
+            status, answer, headers = 404, {"detail": "Not Found"}, {}
+            if path == "/uploads" and self.command == "POST":
+                call["body"] = json.loads(body)
+                size = call["body"]["size"]
+                origin = f"http://127.0.0.1:{self.server.server_port}"
+                status, answer = (
+                    200,
+                    {
+                        "upload_id": "descriptor.mac",
+                        "part_size": UPLOAD_PART_SIZE,
+                        "expires_at": "2026-12-14T18:00:00Z",
+                        "parts": [
+                            {
+                                "part_number": number,
+                                "url": f"{origin}/storage/raw?partNumber={number}"
+                                "&X-Amz-Signature=fixture",
+                            }
+                            for number in range(1, -(-size // UPLOAD_PART_SIZE) + 1)
+                        ],
+                    },
+                )
+            elif path == "/storage/raw" and self.command == "PUT":
+                number = int(parse_qs(query)["partNumber"][0])
+                call["part"] = number
+                if number == refused_part:
+                    status, answer = 403, {"detail": "signature expired"}
+                else:
+                    status, answer = 200, {}
+                    headers = {"ETag": f'"etag-{number}"'}
+            elif path == "/uploads/descriptor.mac/complete":
+                call["body"] = json.loads(body)
+                status, answer = 200, UPLOAD_VERSION
+            elif path == "/uploads/descriptor.mac" and self.command == "DELETE":
+                status, answer = 204, None
+            calls.append(call)
+            content = b"" if answer is None else json.dumps(answer).encode()
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        do_POST = do_PUT = do_DELETE = answer
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def large_upload_cases(commands: tuple[list[str], list[str]], directory: Path) -> None:
+    """A sparse file one byte over the cap goes through the large-file upload (D183)."""
+    big = directory / "big.pdf"
+    with big.open("wb") as file:
+        file.truncate(100_000_001)
+    env = {**environment(directory), "REMEMBER_API_KEY": CREDENTIAL}
+    for json_mode, refused_part, code in ((False, 0, 0), (True, 3, 1)):
+        results = []
+        for command in commands:
+            calls: list[dict[str, Any]] = []
+            with upload_host(calls, refused_part=refused_part) as origin:
+                argv = ["ingest", str(big), "--api-url", origin]
+                process = invoke(command, ["--json", *argv] if json_mode else argv, env)
+            assert process.returncode == code, (command[0], process.stderr)
+            assert CREDENTIAL not in process.stderr
+            parts = sorted(call["part"] for call in calls if "part" in call)
+            assert all(
+                call["authorization"] is None for call in calls if "part" in call
+            ), calls
+            api = [
+                {key: value for key, value in call.items() if key != "authorization"}
+                | {"authorized": call["authorization"] == f"Bearer {CREDENTIAL}"}
+                for call in calls
+                if "part" not in call
+            ]
+            if json_mode:
+                stderr: Any = observed(process)[2]
+            else:
+                # Parts finish in any order, so the steps between may differ.
+                lines = process.stderr.splitlines()
+                steps = lines[1:-1]
+                assert 1 <= len(steps) <= 10, lines
+                assert all(
+                    re.fullmatch(r"Uploaded \d+ of 100 MB \(\d+%\)", step)
+                    for step in steps
+                ), lines
+                stderr = [lines[0], steps[-1], lines[-1]]
+            if refused_part:
+                # Which other parts started before the refusal depends on timing.
+                assert parts.count(refused_part) == 1, parts
+                parts = [refused_part]
+            results.append((observed(process)[1], stderr, api, parts))
+        assert results[0] == results[1], results
+        if json_mode:
+            assert results[0][1]["error"]["code"] == "upload_part_failed", results[0]
+            assert results[0][2][-1]["method"] == "DELETE", results[0]
+        else:
+            assert results[0][1][0] == "Uploading big.pdf (100,000,001 bytes) in parts."
+            assert results[0][3] == [1, 2, 3, 4, 5, 6], results[0]
+    print("Large-file upload CLI parity passed (progress, parts, abort).")
+
+
 def windows_mount_shim(node: list[str], directory: Path) -> None:
     """Exercise npm's Windows mountable layout without evaluating its command shim."""
     if sys.platform != "win32":
@@ -948,6 +1094,7 @@ def main() -> None:
         responses = json.loads(TARGET.read_text(encoding="utf-8"))["responses"]
         usage_cases(commands, directory)
         memory_cases(commands, directory, responses)
+        large_upload_cases(commands, directory)
         account_cases(commands, directory)
         device_cases(commands, directory)
         credential_recovery(commands, directory)

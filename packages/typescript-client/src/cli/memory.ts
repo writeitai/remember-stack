@@ -1,13 +1,15 @@
 import { readFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Client } from '../client';
 import { loadCredentials } from '../credentials';
 import { CredentialError, InputValidationError, PipelineDeadLettered, TimeoutError } from '../errors';
+import type { UploadProgress } from '../large-upload';
 import type { DocumentSearchFilters, JsonValue, ReferenceInput } from '../generated';
 import { parseJson } from '../json';
 import { modelDump, validateModel } from '../validation';
 import { Arguments, UsageError } from './arguments';
-import { failure, json, warn } from './output';
+import { failure, interrupted, json, warn } from './output';
 
 type MemoryCommand = (client: Client, args: Arguments, machine: boolean) => Promise<void>;
 
@@ -91,8 +93,63 @@ function unreadable(file: string, error: unknown) {
     'Check that the file exists and is readable, then rerun.');
 }
 
-async function ingest(client: Client, a: Arguments): Promise<void> {
+let stopIngest: (() => void) | undefined;
+
+/** Ctrl-C during `remember ingest` aborts its upload before the process exits (D183); a second one exits at once. */
+export function interruptIngest(): boolean {
+  if (!stopIngest) return false;
+  stopIngest();
+  stopIngest = undefined;
+  return true;
+}
+
+/** Group thousands with commas, independent of the locale. */
+function grouped(value: number): string {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/** Decimal megabytes rounded half up, as the Python CLI rounds them. */
+function megabytes(size: number): number {
+  return Math.floor((size + 500_000) / 1_000_000);
+}
+
+/** A large-file upload's progress on stderr (D183): one line rewritten on a terminal, else one per 10% step. */
+function uploadProgress(name: string): ((progress: UploadProgress) => void) & { close(): void } {
+  const stream = process.stderr;
+  const terminal = Boolean(stream.isTTY);
+  let step = 0;
+  let open = false;
+  const close = (): void => {
+    if (!open) return;
+    open = false;
+    stream.write('\n');
+  };
+  const report = ({ sentBytes: sent, totalBytes: total }: UploadProgress): void => {
+    if (sent === 0) {
+      stream.write(`Uploading ${name} (${grouped(total)} bytes) in parts.\n`);
+      return;
+    }
+    const line = `Uploaded ${grouped(megabytes(sent))} of ${grouped(megabytes(total))} MB (${Math.floor((sent * 100) / total)}%)`;
+    if (terminal) {
+      stream.write(`\r${line}`);
+      open = true;
+    } else if (Math.floor((sent * 10) / total) > step) {
+      step = Math.floor((sent * 10) / total);
+      stream.write(`${line}\n`);
+    }
+    if (sent === total) {
+      close();
+      stream.write(`Registering ${name} with the deployment; this can take a few minutes for a large file.\n`);
+    }
+  };
+  return Object.assign(report, { close });
+}
+
+async function ingest(client: Client, a: Arguments, machine: boolean): Promise<void> {
   const file = a.get<string>('file');
+  const progress = machine ? undefined : uploadProgress(basename(file));
+  const controller = new AbortController();
+  stopIngest = () => controller.abort();
   let result;
   try {
     result = await client.ingestFile({
@@ -102,11 +159,16 @@ async function ingest(client: Client, a: Arguments): Promise<void> {
       sourceVersionRef: a.get('source_version_ref'), versionKey: a.get('version_key'),
       effectiveFrom: a.get('effective_from'), effectiveUntil: a.get('effective_until'),
       tags: a.get('tag'), allowForgotten: a.get('allow_forgotten'),
+      onProgress: progress, signal: controller.signal,
     });
   } catch (error) {
+    if (controller.signal.aborted) throw interrupted();
     if (error instanceof InputValidationError) throw new UsageError(error.message);
     if (error instanceof Error && 'syscall' in error) throw unreadable(file, error);
     throw error;
+  } finally {
+    stopIngest = undefined;
+    progress?.close();
   }
   // The Python receipt excludes this private processing admission field.
   const { processing_admission: _admission, ...receipt } = result;

@@ -32,6 +32,14 @@ export function errorResult({error}:{error:ToolError}):{content:{type:'text';tex
 const retryableQuery=new Set(['quota_exceeded','concurrency_exceeded','saved_query_revalidation_pending','statement_timeout','lock_timeout','pg_unavailable','p1_unavailable','graph_unavailable','corpus_body_unavailable','generation_unavailable']);
 const spend=new Set(['spend_safety','reservation_refused','spend_cap','budget_exceeded','spend_reservation_refused']);
 const prefixes=new Set([...spend,'dispatch_refused','dispatch_parked','body_too_large','empty_body']);
+/** The large-file upload's codes (D183) and what an agent does about each. */
+const uploadErrors:Record<string,{retryable:boolean;action:string}|undefined>={
+  upload_outcome_unknown:{retryable:false,action:'The file may already be stored: check `remember documents list` before sending it again.'},
+  upload_part_failed:{retryable:true,action:'Nothing was stored; run the same ingest again.'},
+  upload_not_found:{retryable:true,action:'Nothing was stored; run the same ingest again.'},
+  upload_parts_refused:{retryable:true,action:'Nothing was stored; run the same ingest again.'},
+  upload_too_large:{retryable:false,action:'The file is over 5 GiB, the largest file a deployment stores.'},
+};
 /** Map SDK failures to source-compatible errors without exposing unexpected exception text. */
 export function mapError({error}:{error:unknown}):ToolError {
   if(error instanceof NumericPrecisionError) return new ToolError({code:'local_backend_error',detail:error.detail,status_code:null,retryable:false,agent_action:'Report a composition/contract defect; do not retry the same call.'});
@@ -50,6 +58,9 @@ export function mapError({error}:{error:unknown}):ToolError {
     const reason_code=separator>=0&&prefixes.has(head)?detail.slice(separator+1)||undefined:undefined;
     if(error.code)code=error.code;
     const base={detail,status_code:status,reason_code,request_id:error.requestId};
+    // D183: kept before every status rule, so an unknown outcome is never "retry" and a storage refusal never blames the key.
+    const upload=uploadErrors[code];
+    if(error.code&&upload)return new ToolError({...base,code,retryable:upload.retryable,agent_action:upload.action});
     if(status===0) return new ToolError({...base,code:'transport_error',retryable:true,agent_action:'Retry with back-off; check the deployment URL and network.'});
     if(spend.has(code)||detail.startsWith('spend_safety')) return new ToolError({...base,code:'spend_safety',detail:detail||'Spend or reservation safety refused this work.',retryable:false,agent_action:'Surface the spend/reservation refusal to the user/operator; do not busy-retry. Adjust budgets or wait for a new reservation.'});
     if(status===429) return new ToolError({...base,code:['rate_limited','concurrency_limited'].includes(code)?code:'rate_limited',detail:detail||'Too many requests.',retryable:true,retry_after:error instanceof RateLimited?error.retryAfter:undefined,agent_action:'Wait retry_after seconds (if given), then retry; do not retry sooner. Lower the request rate or run fewer calls at once.'});

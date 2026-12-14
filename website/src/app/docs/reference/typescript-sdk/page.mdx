@@ -180,6 +180,25 @@ without it such content is refused with `MemoryApiError` code
 `document_forgotten`, and while that forget is still erasing with
 `forget_not_complete`.
 
+<Cloud>
+
+A body over `MAX_SINGLE_REQUEST_BYTES` (100,000,000 bytes), up to 5 GiB,
+goes through remember.dev's
+[large-file upload](/docs/guides/ingest-files#large-files), exactly as in
+Python: parts straight to storage, four at a time, read from the file as
+they are sent. `onProgress({sentBytes, totalBytes})` reports it, with `0` at
+the start and after each stored part. Only `filename`, `title`,
+`sourcePath`, `mime` and `allowForgotten` can ride it; any other lineage,
+version, period or tag option raises `InputValidationError` before a part is
+sent. On this path `timeoutMs` bounds each request, not the whole call, and
+aborting the `signal` or closing the client cancels the upload. A failed
+part raises `MemoryApiError` with `code` `upload_part_failed`; a
+registration the deployment never confirmed raises it with `code`
+`upload_outcome_unknown`, and the file may already be stored. A self-hosted
+engine takes every body in one request.
+
+</Cloud>
+
 `forgetDocument({docId})` erases a document for good and returns its `Forget`
 record; `listForgets()` and `getForget({forgetId})` follow the erasure. See
 [`POST /documents/{doc_id}/forget`](/docs/reference/http-api/ingest#post-documentsdoc_idforget).
@@ -404,7 +423,8 @@ after four seconds; 421 connections are retired before they can serve queued
 requests. An active response may take longer than four seconds.
 
 `timeoutMs` is a total operation deadline including routing/upload/body reads,
-and bounds injected calls too. Raise the 30-second default for slow or large
+and bounds injected calls too<Cloud> (except the large-file upload, where it
+bounds each request)</Cloud>. Raise the 30-second default for slow or large
 uploads (50 MB at 5 Mbit/s takes about 80 seconds). Timeouts can leave an unknown
 write outcome and never authorize replay. Close destroys only SDK-owned engine
 agents and cancels this client's waiters/requests; borrowed resources and shared
@@ -417,7 +437,8 @@ optional retryable/requestId diagnostics (including HTTP `503`
 `object_store_unavailable` on any route, decoded with `code: 'object_store_unavailable'`
 and `retryable` from the wire boolean). RateLimited also has retryAfter in
 seconds. Hints are carried for callers; the client does not interpret them as
-permission to retry writes. Callers may safely retry `ingest` with back-off after
+permission to retry writes<Cloud>, except the parts and registration of a
+[large-file upload](/docs/guides/ingest-files#large-files)</Cloud>. Callers may safely retry `ingest` with back-off after
 an `object_store_unavailable` `503`: nothing was committed. After a network error
 the outcome is unknown; a `versionKey` makes a retry of a sourced ingest
 exactly-once. ProjectResolutionError, StoredKeyRefused,

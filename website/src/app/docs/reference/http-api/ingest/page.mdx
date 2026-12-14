@@ -290,7 +290,9 @@ for it; it will not become ready on its own.
 
 remember.dev caps a request body at 100,000,000 bytes and requires
 `Content-Length`; a larger body is refused with `413` `body_too_large`. A
-file of up to 5 GiB goes through a direct multipart upload instead; see
+file of up to 5 GiB goes through the large-file upload instead, which
+`remember ingest` and the SDKs use on their own; see
+[Large files](/docs/guides/ingest-files#large-files) and
 [Limits](/docs/cloud/limits#ingest).
 
 On remember.dev each new version is measured while it is converted. A file

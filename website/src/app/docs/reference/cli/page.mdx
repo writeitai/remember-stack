@@ -222,6 +222,18 @@ Uploads one file and prints the new version as JSON:
 `created` is `false` when these exact bytes are already stored for the same
 document; nothing is processed again.
 
+<Cloud>
+
+A file over 100,000,000 bytes, up to 5 GiB, is sent in parts straight to
+storage, with progress on stderr unless you pass `--json`. Ctrl-C cancels it
+and exits with status 130. Such a file can take only `--filename`, `--mime`,
+`--title` and `--allow-forgotten`: the other options are refused with exit
+status 2, and tags are added afterwards with
+[`remember documents tag`](#remember-documents-tag). See
+[Large files](/docs/guides/ingest-files#large-files).
+
+</Cloud>
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `FILE` | required | Path of the file to upload. |

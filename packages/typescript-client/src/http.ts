@@ -394,11 +394,22 @@ export async function checkedResponse({response, path, authorization = ''}: {
       } else if (detailObject.code === 'invalid_parameter' && typeof detailObject.message === 'string') {
         // The structured 422 of operation arguments and of a D143 layers selection keeps its code.
         code = 'invalid_parameter'; detail = detailObject.message;
+      } else if (path.startsWith('/uploads') && uploadErrorCodes.has(String(detailObject.code)) && typeof detailObject.message === 'string') {
+        // The large-file upload's structured refusals (D183) keep their code.
+        code = String(detailObject.code); detail = detailObject.message;
       } else detail = JSON.stringify(detailObject);
-    } else detail = typeof envelope.detail==='object' ? JSON.stringify(envelope.detail) : String(envelope.detail);
+    } else {
+      detail = typeof envelope.detail==='object' ? JSON.stringify(envelope.detail) : String(envelope.detail);
+      // The large-file upload's plain string refusals (D183) keep their code.
+      if (path.startsWith('/uploads') && uploadDetailCodes.has(detail)) code = detail;
+    }
   }
   throw new MemoryApiError({ statusCode: response.status, detail, code, retryable, requestId, response });
 }
+
+/** The large-file upload's refusals (D183) that keep their code, as Python keeps them. */
+const uploadErrorCodes = new Set(['upload_too_large', 'upload_parts_refused']);
+const uploadDetailCodes = new Set(['upload_not_found', 'upload_refused', 'object_store_unavailable']);
 
 /** D166 identity refusal codes; each keeps its code on every surface. */
 const identityErrorCodes = new Set(['unknown_merge', 'is_reversal', 'absorbed_not_merged_into_survivor', 'survivor_unrooted', 'reversed_concurrently',

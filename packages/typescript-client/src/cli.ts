@@ -4,7 +4,7 @@ import { accountCommands, runAccountCommand } from './cli/account';
 import { authCommands, recoverSignIn } from './cli/auth';
 import { interruptMount, mountCommands } from './cli/mount';
 import { type Arguments, parseArguments, rootHelp, UsageError, wantsJson } from './cli/arguments';
-import { memoryCommands, runMemoryCommand } from './cli/memory';
+import { interruptIngest, memoryCommands, runMemoryCommand } from './cli/memory';
 import { failure, interrupted, json, report } from './cli/output';
 import { pythonCommands, runPythonTool } from './cli/python-tools';
 import rawGrammar from './cli/grammar.generated.json';
@@ -60,7 +60,7 @@ async function main(argv: string[]): Promise<number> {
 
 const argv = process.argv.slice(2);
 function interrupt(): void {
-  if (!interruptMount()) process.exit(report(interrupted(), wantsJson(argv)));
+  if (!interruptMount() && !interruptIngest()) process.exit(report(interrupted(), wantsJson(argv)));
 }
 process.on('SIGINT', interrupt);
 process.exitCode = await main(argv);
