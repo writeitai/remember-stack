@@ -17,6 +17,8 @@
  * A pre-signed part URL is a credential for writing that part: it never
  * appears in an error, and part requests never carry the API's Authorization.
  */
+import type { OutputIngestedVersion } from './generated';
+import { validateModel } from './validation';
 import type { FileHandle } from 'node:fs/promises';
 import { bounded, transportError, type HttpTransport } from './http';
 import { AbortError, InputValidationError, MemoryApiError, RateLimited, RequestTimeoutError } from './errors';
@@ -94,7 +96,7 @@ interface StartedPart {part_number:number;url:string;}
 export async function uploadLargeFile({exchange,checked,storage,source,mime,filename,title,sourcePath,allowForgotten,unsupported,onProgress,signal,timeoutMs,controllers}:{
   exchange:Exchange;checked:Checked;storage:HttpTransport;source:UploadSource;mime:string;filename:string;title?:string|null;sourcePath?:string|null;allowForgotten:boolean;
   unsupported:readonly string[];onProgress?:((progress:UploadProgress)=>void)|undefined;signal?:AbortSignal|undefined;timeoutMs:number;controllers:Set<AbortController>;
-}):Promise<unknown|null> {
+}):Promise<OutputIngestedVersion|null> {
   if(signal?.aborted)throw new AbortError({cause:signal.reason});
   // The caller's signal and close() end the whole upload; timeoutMs bounds each request.
   const upload=new AbortController();
@@ -121,7 +123,9 @@ export async function uploadLargeFile({exchange,checked,storage,source,mime,file
       if(title!=null)body.title=title;
       if(sourcePath!=null)body.source_path=sourcePath;
       if(allowForgotten)body.allow_forgotten=true;
-      return await complete({exchange,checked,path:`${uploadPath}/complete`,body,signal:upload.signal,timeoutMs});
+      const value=await complete({exchange,checked,path:`${uploadPath}/complete`,body,signal:upload.signal,timeoutMs});
+      // Only a missing start route can signal fallback to a single POST.
+      return validateModel({name:'IngestedVersion',value,response:true});
     } catch(error) {
       await abortUpload({exchange,checked,path:uploadPath});
       throw error;
@@ -177,6 +181,7 @@ async function sendParts({storage,source,parts:{parts,partSize},onProgress,signa
   storage:HttpTransport;source:UploadSource;parts:{parts:StartedPart[];partSize:number};onProgress?:((progress:UploadProgress)=>void)|undefined;signal:AbortSignal;timeoutMs:number;
 }):Promise<Map<number,string>> {
   // One part failing for good, or the upload ending, stops every other part.
+  if(signal.aborted)throw signal.reason;
   const stop=new AbortController();
   const relay=():void=>stop.abort(signal.reason);
   signal.addEventListener('abort',relay,{once:true});
@@ -215,7 +220,10 @@ async function sendPart({storage,source,part,count,offset,length,signal,timeoutM
     let status=0;let cause:string;let waitMs:number|undefined;
     try {
       // No Authorization, cookies or Content-Type: the URL itself is the credential.
-      const response=await bounded({signal,timeoutMs,work:active=>storage.request({method:'PUT',url:part.url,headers:{'Content-Length':String(length)},body:data,signal:active})});
+      // Deliver cancellation to storage, then wait for the PUT to settle
+      // before cleanup. The request deadline still bounds a stuck transport.
+      const response=await bounded({timeoutMs,work:active=>storage.request({method:'PUT',url:part.url,headers:{'Content-Length':String(length)},body:data,signal:AbortSignal.any([signal,active])})});
+      if(signal.aborted)throw signal.reason;
       status=response.status;
       await response.body?.cancel();
       if(response.ok) {

@@ -1144,10 +1144,8 @@ class MemoryClient:
             # file is opened first, so an unreadable one fails here.
             with source.open("rb") as file:
                 size = os.fstat(file.fileno()).st_size
+                payload_bytes = None if size > MAX_SINGLE_REQUEST_BYTES else file.read()
             body = FileSource(path=source, size=size)
-            payload_bytes = (
-                None if body.size > MAX_SINGLE_REQUEST_BYTES else source.read_bytes()
-            )
             filename = filename or source.name
             mime = mime or infer_upload_mime(source.name)
         elif isinstance(source, bytes):
@@ -1211,6 +1209,11 @@ class MemoryClient:
                 uploaded = upload_large_file(
                     send=self._send,
                     decoded=self._decoded,
+                    validate=lambda value: _validated(
+                        IngestedVersion,
+                        value,
+                        endpoint="POST /uploads/{upload_id}/complete",
+                    ),
                     storage=storage,
                     source=body,
                     mime=mime,
@@ -1222,11 +1225,7 @@ class MemoryClient:
                     on_progress=on_progress,
                 )
             if uploaded is not None:
-                return _validated(
-                    IngestedVersion,
-                    uploaded,
-                    endpoint="POST /uploads/{upload_id}/complete",
-                )
+                return uploaded
         if payload_bytes is None:
             # No large-file upload here (a self-hosted engine): one request.
             payload_bytes = body.read(offset=0, length=body.size)
@@ -1818,6 +1817,7 @@ class MemoryClient:
         content: bytes | None = None,
         headers: dict[str, str] | None = None,
         deadline: float | None = None,
+        timeout_s: float | None = None,
     ) -> httpx.Response:
         """Send once; only classified reads may replay after a changed host.
 
@@ -1828,7 +1828,11 @@ class MemoryClient:
         merged: dict[str, str] = dict(headers or {})
 
         def request_once(url: str) -> httpx.Response:
-            timeout = httpx.USE_CLIENT_DEFAULT
+            timeout = (
+                httpx.USE_CLIENT_DEFAULT
+                if timeout_s is None
+                else httpx.Timeout(timeout_s)
+            )
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:

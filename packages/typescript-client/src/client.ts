@@ -107,7 +107,8 @@ export class MemoryClient {
   }
   /** One routed request under one deadline; read decodes the final response. */
   async #exchange<T>({method,path,params,body,content,headers,signal,timeoutMs=this.timeoutMs,read:decode}:{method:string;path:string;params?:Params;body?:unknown;content?:Uint8Array;headers?:Record<string,string>;signal?:AbortSignal;timeoutMs?:number;read:(exchanged:{response:Response;authorization:string})=>Promise<T>}):Promise<T> {
-    this.assertOpen();
+    // A close during an upload still owes the host one cleanup request.
+    if(method!=='DELETE'||!path.startsWith('/uploads/'))this.assertOpen();
     if(body!==undefined)assertJson({value:body});
     const query=queryParams({params});const merged={Accept:'application/json',...headers};
     const payload=content!==undefined?new Uint8Array(content):body!==undefined?JSON.stringify(body):undefined;
@@ -329,7 +330,7 @@ export class MemoryClient {
             source:request.file?fileSource({handle:request.file,path:String(options.source),size:request.size}):bytesSource({content:request.bytes!}),
             mime:request.mime,filename:request.filename,title,sourcePath,allowForgotten,unsupported:request.unsupported,onProgress,signal,timeoutMs:this.timeoutMs,controllers:this.controllers,
           });
-          if(uploaded!==null)return validateModel({name:'IngestedVersion',value:uploaded,response:true});
+          if(uploaded!==null)return uploaded;
         } finally {owned?.close();}
       }
       return await bounded({signal:options.signal,timeoutMs:this.timeoutMs,controllers:this.controllers,work:async signal=>{

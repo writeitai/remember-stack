@@ -184,6 +184,35 @@ test('complete waits out a busy deployment and repeats unknown outcomes',async()
   assert.deepEqual(waits,[5000,2000]);
 });
 
+test('invalid completion never falls back to ingest',async()=>{
+  const state=host({complete:()=>Response.json(null)});const memory=client(state);
+  try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER)}),MemoryApiError);}
+  finally {memory.close();}
+  assert.equal(state.completeBodies.length,1);
+  assert.equal(state.aborts,1);
+  assert.deepEqual(state.ingestQueries,[]);
+});
+
+test('aborting the signal waits for each PUT before the DELETE',async()=>{
+  const controller=new AbortController();
+  const state=host({part:number=>{if(number===1)controller.abort();}});
+  const request=state.request;let pendingAtDelete;
+  state.request=async options=>{
+    if(options.method==='DELETE')pendingAtDelete=state.inFlight;
+    return request(options);
+  };
+  const memory=client(state);
+  try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER),signal:controller.signal}),AbortError);}
+  finally {memory.close();}
+  assert.equal(pendingAtDelete,0);
+});
+
+test('closing the client from initial progress aborts before any part',async()=>{
+  const state=host();const memory=client(state);
+  await assert.rejects(memory.ingestFile({filePath:sparse(OVER),onProgress:()=>memory.close()}),AbortError);
+  assert.deepEqual(state.log,[['POST','/uploads'],['DELETE','/uploads/descriptor.mac']]);
+});
+
 test('complete gives up with an unknown outcome',async()=>{
   const state=host({complete:()=>new Response('bad gateway',{status:502})});const memory=client(state);
   try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER)}),error=>error.code==='upload_outcome_unknown'&&error.retryable===false&&error.statusCode===502);}

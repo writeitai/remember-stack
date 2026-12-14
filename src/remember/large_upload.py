@@ -27,6 +27,7 @@ from concurrent.futures import as_completed
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import logging
 import math
 from pathlib import Path
 import re
@@ -46,6 +47,7 @@ from pydantic import ValidationError
 
 from remember.errors import MemoryApiError
 from remember.errors import RateLimited
+from remember.models import IngestedVersion
 
 #: The largest body either client sends in one request: remember.dev's
 #: request cap (its engine cap and Cloudflare's 100 MB proxy limit).
@@ -89,7 +91,7 @@ class _Send(Protocol):
         path: str,
         *,
         json: object | None = None,
-        deadline: float | None = None,
+        timeout_s: float | None = None,
     ) -> httpx.Response:
         """Send one request to the API base URL with the SDK's credential."""
         ...
@@ -170,6 +172,7 @@ def upload_large_file(
     *,
     send: _Send,
     decoded: _Decoded,
+    validate: Callable[[object], IngestedVersion],
     storage: httpx.Client,
     source: FileSource | BytesSource,
     mime: str,
@@ -179,7 +182,7 @@ def upload_large_file(
     allow_forgotten: bool,
     unsupported: Sequence[str],
     on_progress: Callable[[int, int], None] | None,
-) -> object | None:
+) -> IngestedVersion | None:
     """Send ``source`` through the host's large-file upload.
 
     Returns the complete's JSON answer (an ``IngestedVersion``), or ``None``
@@ -227,7 +230,10 @@ def upload_large_file(
             body["source_path"] = source_path
         if allow_forgotten:
             body["allow_forgotten"] = True
-        return _complete(send=send, decoded=decoded, path=upload_path, body=body)
+        # Only a missing start route can signal fallback to a single POST.
+        return validate(
+            _complete(send=send, decoded=decoded, path=upload_path, body=body)
+        )
     except BaseException as error:
         _abort(send=send, path=upload_path, error=error)
         raise
@@ -280,9 +286,9 @@ def _started(payload: object, *, status: int, size: int) -> _Started:
         # Not chained: the validation error quotes the input's part URLs.
         raise _invalid_start(status) from None
     count = math.ceil(size / started.part_size)
-    numbers = [part.part_number for part in started.parts]
-    if numbers != list(range(1, count + 1)) or not all(
-        _storage_url(part.url) for part in started.parts
+    if len(started.parts) != count or not all(
+        part.part_number == number and _storage_url(part.url)
+        for number, part in enumerate(started.parts, 1)
     ):
         raise _invalid_start(status)
     return started
@@ -293,7 +299,8 @@ def _storage_url(url: str) -> bool:
     try:
         parts = urlsplit(url)
         hostname = parts.hostname
-    except ValueError:
+        httpx.URL(url)
+    except (ValueError, httpx.InvalidURL):
         return False
     if not hostname or parts.username is not None or parts.password is not None:
         return False
@@ -318,22 +325,34 @@ def _send_parts(
         max_workers=PARTS_IN_FLIGHT, thread_name_prefix="remember-upload"
     )
     futures: dict[Future[str], tuple[int, int]] = {}
-    for part in started.parts:
-        offset = (part.part_number - 1) * started.part_size
-        length = min(started.part_size, source.size - offset)
-        future = executor.submit(
-            _send_part,
-            storage=storage,
-            source=source,
-            url=part.url,
-            number=part.part_number,
-            count=count,
-            offset=offset,
-            length=length,
-            cancelled=cancelled,
+    # HTTPX logs a full request URL at INFO. Filter only this upload's signed
+    # URLs, leaving the application's other HTTP logs and log levels alone.
+    signed_urls = {httpx.URL(part.url) for part in started.parts}
+    logger = logging.getLogger("httpx")
+
+    def safe_log(record: logging.LogRecord) -> bool:
+        return not any(
+            isinstance(arg, httpx.URL) and arg in signed_urls
+            for arg in record.args or ()
         )
-        futures[future] = (part.part_number, length)
+
+    logger.addFilter(safe_log)
     try:
+        for part in started.parts:
+            offset = (part.part_number - 1) * started.part_size
+            length = min(started.part_size, source.size - offset)
+            future = executor.submit(
+                _send_part,
+                storage=storage,
+                source=source,
+                url=part.url,
+                number=part.part_number,
+                count=count,
+                offset=offset,
+                length=length,
+                cancelled=cancelled,
+            )
+            futures[future] = (part.part_number, length)
         for future in as_completed(futures):
             number, length = futures[future]
             etags[number] = future.result()
@@ -346,9 +365,10 @@ def _send_parts(
         cancelled.set()
         for future in futures:
             future.cancel()
-        executor.shutdown(wait=True)
         raise
-    executor.shutdown(wait=True)
+    finally:
+        executor.shutdown(wait=True)
+        logger.removeFilter(safe_log)
     return etags
 
 
@@ -504,7 +524,7 @@ def _outcome_unknown(error: MemoryApiError) -> MemoryApiError:
 def _abort(*, send: _Send, path: str, error: BaseException) -> None:
     """Abort the upload once; the original error stays the one raised."""
     try:
-        response = send("DELETE", path, deadline=time.monotonic() + _ABORT_TIMEOUT_S)
+        response = send("DELETE", path, timeout_s=_ABORT_TIMEOUT_S)
         response.close()
         if response.is_success:
             return

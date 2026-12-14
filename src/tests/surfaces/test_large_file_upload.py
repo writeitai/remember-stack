@@ -204,9 +204,14 @@ def test_a_large_file_is_sent_in_parts_and_never_read_whole(
     assert start == "POST"
 
 
-def test_parts_carry_no_credential(tmp_path: Path) -> None:
+def test_parts_carry_no_credential(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     host = Host()
-    _client(host).ingest(_file(tmp_path, b"x" * 20))
+    with caplog.at_level("INFO", logger="httpx"):
+        _client(host).ingest(_file(tmp_path, b"x" * 20))
+    assert "/uploads" in caplog.text
+    assert SIGNATURE not in caplog.text
     assert host.part_headers
     for headers in host.part_headers:
         assert "authorization" not in headers
@@ -480,6 +485,15 @@ def test_a_file_that_shrinks_during_the_upload_aborts(tmp_path: Path) -> None:
     assert not host.complete_bodies
 
 
+def test_invalid_completion_never_falls_back_to_ingest(tmp_path: Path) -> None:
+    host = Host(complete=lambda _: httpx.Response(200, content=b"null"))
+    with pytest.raises(MemoryApiError, match="invalid response body"):
+        _client(host).ingest(_file(tmp_path, b"x" * 12))
+    assert len(host.complete_bodies) == 1
+    assert host.aborts == 1
+    assert not host.ingest_params
+
+
 def test_complete_waits_out_concurrency_limits(tmp_path: Path) -> None:
     def complete(attempt: int) -> httpx.Response | None:
         if attempt < 3:
@@ -605,6 +619,23 @@ def test_a_refused_complete_is_not_repeated(tmp_path: Path) -> None:
     assert raised.value.status_code == 422
     assert len(host.complete_bodies) == 1
     assert host.aborts == 1
+
+
+def test_abort_has_an_independent_timeout(tmp_path: Path) -> None:
+    host = Host(part=lambda *_: httpx.Response(403))
+    timeouts: dict[str, float] = {}
+
+    def record_timeout(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            timeouts.update(request.extensions["timeout"])
+        return host(request)
+
+    with MemoryClient(
+        base_url=API, timeout=0.1, transport=httpx.MockTransport(record_timeout)
+    ) as client:
+        with pytest.raises(MemoryApiError):
+            client.ingest(_file(tmp_path, b"x" * 12))
+    assert set(timeouts.values()) == {30.0}
 
 
 def test_a_failed_abort_keeps_the_original_error(tmp_path: Path) -> None:

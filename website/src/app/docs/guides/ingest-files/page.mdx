@@ -456,9 +456,10 @@ ordinary ingest does. The largest file is 5 GiB.
   timeout, `429` or `5xx`) is sent again, up to five times. Registering is
   repeated when the deployment is busy (`429`) or its answer was lost.
   Registering a large file can take a few minutes.
-- **Stopping.** A part that keeps failing, Ctrl-C or an aborted signal
-  cancels the upload before registration, and nothing is stored. After
-  Ctrl-C, `remember ingest` exits with status 130.
+- **Stopping.** If a part keeps failing, the client cancels the upload.
+  Ctrl-C or an aborted signal also stops the client. If registration has
+  begun, the file may already be stored. Check `remember documents list`
+  before sending it again. Ctrl-C exits with status 130.
 - **What it records.** The file name, title, source path and media type,
   and `--allow-forgotten`. It cannot carry a source pair, a revision, living
   mode, a version key, an effective period or tags. A call that sets any of
