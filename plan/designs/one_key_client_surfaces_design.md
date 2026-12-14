@@ -629,7 +629,9 @@ and 150 above.
 - **Refusal.** `429`, error code `rate_limited` or `concurrency_limited`, and
   `Retry-After` in whole seconds (time until a token is available; 1 for an
   in-flight refusal). The SDK raises `RateLimited` with `retry_after` and does
-  not retry by itself; MCP hosts return the same code as a tool error.
+  not retry by itself, except the large-file upload's complete under
+  [D183](large_file_client_upload_design.md#4-what-is-repeated-and-when); MCP
+  hosts return the same code as a tool error.
 - **In process, per API replica.** Counters live in each API process's
   memory. Postgres-backed counters were rejected: a write on every request,
   contention on hot rows, and a slow database refusing healthy reads. With N
@@ -741,7 +743,11 @@ and resolves the target:
    D141: retries apply only to source-classified reads, including body-carrying
    POST reads. A write is never replayed after connection failure or 421;
    refresh its host for the next call and surface the original failure.
-   Timeout/abort never triggers retry. This is a safety contract, not a
+   The large-file upload's part uploads and its complete repeat only under
+   [D183's rules](large_file_client_upload_design.md#4-what-is-repeated-and-when),
+   never after a `421`.
+   Timeout/abort never triggers a re-resolution or a moved-host retry. This
+   is a safety contract, not a
    statement that a 421 proves no admission or billing took place.
 
 3. Failure is explicit: an unknown project, a project outside the key, or an
@@ -854,7 +860,7 @@ such as remember.dev (Autoboard D55, cloud D117).
 | Bridge `--read-only`: remote tool not annotated `readOnlyHint: true` | Omitted and refused locally |
 | Engine: revocation document with lower `seq`, other audience, or retired signer | Rejected; last accepted document kept; logged |
 | Engine: credential signed by a `kid` absent from `active_kids` | `401` |
-| Client: deployment moved (connection failure, `421`, non-engine `404`) | Re-resolve pinned project; retry eligible reads once only if URL changed; never replay writes |
+| Client: deployment moved (connection failure, `421`, non-engine `404`) | Re-resolve pinned project; retry eligible reads once only if URL changed; never replay writes (D183's large-file repeats are not moved-host retries and never follow a `421`) |
 | Re-login: revocation of the old key unconfirmed | New key kept; old key journalled and retried |
 | HTTP transport: non-loopback `--bind` | Refuses to start |
 | HTTP transport: bad `Origin` | `403` |

@@ -7678,6 +7678,10 @@ only through D118 adjudication.
 > SDK API and transport contracts and the separate MCP host.
 > **Publication amended by [D178](#d178-a-new-typescript-client-version-on-main-publishes-itself-to-npm) (2026-12-10).**
 > A new SDK version merged to `main` now publishes itself to npm.
+> **Safety clause amended by [D183](#d183-the-clis-and-sdks-send-files-over-100000000-bytes-through-the-hosts-large-file-upload) (2026-12-14).**
+> On the large-file upload path only, both SDKs repeat a part upload to
+> storage and the host's upload complete, under that design's rules. Every
+> other write, including `POST /ingest`, is still sent once.
 
 - **Status:** owner-selected, binding on approved design merge; implementation/publishing are not implied.
 - **Date:** 2026-10-02.
@@ -11672,3 +11676,90 @@ removed: that topology no longer exists, and D147's two-database test still
 proves separation. Saved queries that name the removed column fail
 revalidation and must be saved again. The binding designs drop the column from
 their DDL, keys, signatures and examples together with this decision.
+
+## D183. The CLIs and SDKs send files over 100,000,000 bytes through the host's large-file upload
+
+**Date.** 2026-12-14. **Status.** Accepted on reviewed merge. **Authority.**
+Autoboard ticket cdb41cb7; AGENTS.md and Autoboard D55 require the CLIs and
+SDKs to cover every public API operation. **Amends.** D141's safety clause
+(no repeated writes) for the large-file path only, marked in its entry.
+**Design.** [Large-file uploads from the CLIs and SDKs](plan/designs/large_file_client_upload_design.md).
+**Analysis.** [Sending files over 100,000,000 bytes](plan/analysis/large_file_client_uploads.md).
+**Proposal.** [Lineage and tags for large uploads](plan/proposals/large_upload_lineage_and_tags.md).
+
+**Context.** remember.dev refuses a request body over 100,000,000 bytes. That
+is both its engine cap and Cloudflare's 100 MB proxy limit. Its runtime
+already serves a large-file upload on each deployment's API, under D147 items
+4–5: a client starts a multipart upload, sends the parts straight to storage
+with pre-signed URLs, and the host completes the upload and registers the
+object, up to 5 GiB. Neither SDK nor either CLI used it, so `remember ingest`
+could not send a file over 100 MB to remember.dev. The docs told users to
+split such a file, which stores the pieces as separate documents.
+
+**Decision.**
+
+1. **The same call, two paths.** `remember ingest <file>` and the SDKs'
+   `ingest`/`ingest_file` (`ingestFile`) send a body of at most
+   `MAX_SINGLE_REQUEST_BYTES` (100,000,000) in one `POST /ingest`, as before.
+   A larger body starts the host's large-file upload.
+2. **Self-hosted engines are unchanged.** If the start answers the engine's
+   exact JSON `404` (`{"detail": "Not Found"}`), the host has no such route. That is the stock self-hosted
+   engine, which has no body cap. The client then sends one `POST /ingest`
+   with every option.
+3. **One-shot uploads only.** The upload carries filename, title, source
+   path, MIME type and `allow_forgotten`. A call that also asks for lineage,
+   version, effective-period or tag options aborts the upload it started and
+   is refused with an input error that names the options. For tags, the error
+   points to `remember documents tag` after the upload. Carrying those options
+   is an unchosen proposal with an adoption trigger.
+4. **Bounded and repeatable.** At most four parts are in flight at once. The
+   whole file is never held in memory. Only these requests are repeated:
+   - a part, after a temporary failure (up to 5 attempts). Storage replaces a
+     part number's earlier bytes.
+   - the complete, after `429` (for up to 30 minutes), and after an unknown
+     outcome (up to 4 more attempts). The host registers only the object its
+     upload ID names, and registering it again answers the same version.
+
+   The start, the abort and `POST /ingest` are still sent once.
+5. **Abort on failure or cancellation.** After a successful start, a
+   failure, Ctrl-C or an aborted signal stops the client's own part requests.
+   The client then sends one `DELETE` for the upload. The error says whether
+   anything may have been stored.
+6. **Progress, credentials and timeouts.**
+   - SDK callers can pass a progress callback, which counts bytes stored. The
+     CLIs print progress on stderr in human mode only.
+   - Part uploads never carry the API key or a caller's client headers, and a
+     pre-signed URL is never printed.
+   - In TypeScript, `timeoutMs` bounds each request of the large-file path,
+     not the whole call. The abort has its own 30-second deadline.
+   - The CLIs' and MCP's shared error mapping keeps the upload's error codes,
+     so an unknown outcome is never reported as safe to retry and a storage
+     refusal never blames the API key.
+
+**Alternatives.**
+
+- *Raise the single-request limit with a Cloudflare plan.* It still caps
+  below 5 GiB except on Enterprise, and a single request cannot retry part of
+  itself.
+- *Split the file into documents.* This changes what is stored.
+- *Resume across processes.* Needs a journal for a rare case.
+- *Large-upload routes in the self-hosted engine.* There is no cap there to
+  work around. This is a non-goal.
+- *Carry every option through the complete.* Needs coordinated engine and
+  runtime changes; this is the proposal.
+- *Add tags with a second call.* Breaks the rule that an unknown tag stores
+  nothing.
+
+**Consequences.**
+
+- No engine or runtime change. Reuse keys (Rule 4) and reads (Rule 5) are
+  untouched.
+- The clients now depend on the host's upload wire shape, which the design
+  states and the clients' tests pin. A change to it needs a coordinated
+  client release.
+- **Proxy timeout risk.** A complete that takes longer than Cloudflare's
+  125-second proxy read timeout answers `524` while the registration finishes.
+  The client then reports an unknown outcome after its retries. The live check
+  with a file over 100 MB measures registration time. If the largest files
+  exceed the timeout, the hosted runtime needs a complete that answers before
+  registration finishes.
