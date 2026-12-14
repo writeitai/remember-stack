@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from datetime import UTC
 import json
@@ -218,6 +219,28 @@ def test_parts_carry_no_credential(
         assert "cookie" not in headers
         assert "content-type" not in headers
         assert "transfer-encoding" not in headers
+
+
+def test_parallel_uploads_keep_signed_urls_out_of_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    overlap = threading.Barrier(2, timeout=5)
+
+    def upload(index: int) -> None:
+        def wait_for_peer(number: int, _attempt: int) -> None:
+            if number == 1:
+                overlap.wait()
+
+        with _client(Host(part=wait_for_peer)) as client:
+            client.ingest(content=b"x" * 12, filename=f"{index}.bin")
+
+    with (
+        caplog.at_level("INFO", logger="httpx"),
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        list(pool.map(upload, range(2)))
+    assert caplog.text.count("/complete") == 2
+    assert SIGNATURE not in caplog.text
 
 
 def test_start_sends_size_and_inferred_mime(tmp_path: Path) -> None:

@@ -309,6 +309,17 @@ def _storage_url(url: str) -> bool:
     )
 
 
+# HTTPX logs the full request URL at INFO. Each dedicated upload worker
+# holds only its current URL, which disappears when the worker exits.
+_part_worker = threading.local()
+
+
+def _safe_http_log(record: logging.LogRecord) -> bool:
+    """Suppress only HTTPX request lines containing this worker's signed URL."""
+    url = getattr(_part_worker, "url", None)
+    return url is None or url not in (record.args or ())
+
+
 def _send_parts(
     *,
     storage: httpx.Client,
@@ -325,18 +336,9 @@ def _send_parts(
         max_workers=PARTS_IN_FLIGHT, thread_name_prefix="remember-upload"
     )
     futures: dict[Future[str], tuple[int, int]] = {}
-    # HTTPX logs a full request URL at INFO. Filter only this upload's signed
-    # URLs, leaving the application's other HTTP logs and log levels alone.
-    signed_urls = {httpx.URL(part.url) for part in started.parts}
-    logger = logging.getLogger("httpx")
-
-    def safe_log(record: logging.LogRecord) -> bool:
-        return not any(
-            isinstance(arg, httpx.URL) and arg in signed_urls
-            for arg in record.args or ()
-        )
-
-    logger.addFilter(safe_log)
+    # addFilter deduplicates this single function. Never remove another
+    # upload's protection while its worker is logging a signed request.
+    logging.getLogger("httpx").addFilter(_safe_http_log)
     try:
         for part in started.parts:
             offset = (part.part_number - 1) * started.part_size
@@ -368,7 +370,6 @@ def _send_parts(
         raise
     finally:
         executor.shutdown(wait=True)
-        logger.removeFilter(safe_log)
     return etags
 
 
@@ -387,6 +388,7 @@ def _send_part(
     if cancelled.is_set():
         raise _Cancelled()
     data = source.read(offset=offset, length=length)
+    _part_worker.url = httpx.URL(url)
     host = urlsplit(url).hostname or "storage"
     for attempt in range(1, _PART_ATTEMPTS + 1):
         if cancelled.is_set():
