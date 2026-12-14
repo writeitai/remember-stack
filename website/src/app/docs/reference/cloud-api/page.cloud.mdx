@@ -288,10 +288,16 @@ Owners get `scope: "organisation"` with every project and an `owner_money`
 block (balance, reserved credits, cap, billing state). Members get
 `scope: "visible_projects"` with only their projects. Each meter total
 carries a `completeness` of `complete`, `partial`, `unavailable` or
-`stale`. The retained storage meter includes `storage_classes` for split-rated
-usage when class measurements are available. It gives
-`original_files_gib_days` and `searchable_memory_gib_days` alongside the
-aggregate quantity and charge.
+`stale`. The retained storage meter gives the total quantity and charge.
+It also reports measured split usage by the rates in effect at the time.
+
+- `file_database_classes` gives `file_storage_gib_days` and
+  `database_storage_gib_days`.
+- `storage_classes` gives `original_files_gib_days` and
+  `searchable_memory_gib_days` for the original/searchable split.
+
+Both can appear in the same period. Each breakdown is part of the total.
+Combined-rate usage appears only in the total.
 
 ## Spend safety
 
