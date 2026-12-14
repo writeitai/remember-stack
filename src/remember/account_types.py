@@ -42,7 +42,6 @@ class AutoTopUpSettings(TypedDict):
     disable_reason: NotRequired[str | None]
     last_attempt_at: NotRequired[str | None]
     last_top_up_at: NotRequired[str | None]
-    monthly_cap_required: NotRequired[bool]
     stripe_payment_method_id: NotRequired[str | None]
 
 

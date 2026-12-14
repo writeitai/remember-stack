@@ -26,7 +26,6 @@ export interface AutoTopUpSettings {
   disable_reason?: string | null;
   last_attempt_at?: string | null;
   last_top_up_at?: string | null;
-  monthly_cap_required?: boolean;
   stripe_payment_method_id?: string | null;
 }
 
