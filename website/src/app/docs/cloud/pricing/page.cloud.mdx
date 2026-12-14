@@ -115,11 +115,10 @@ See [unused Credit refunds](/docs/cloud/leaving#unused-credit).
 
 ## Read rates over HTTP
 
-You can query published USD rates. Set `REMEMBER_ORIGIN` to the HTTPS
-origin of your console. In Sandbox, use `https://sandbox.remember.dev`.
+You can query the published USD rates without signing in:
 
 ```bash
-curl --silent --show-error --fail-with-body "$REMEMBER_ORIGIN/app/api/v1/pricing/rates"
+curl --silent --show-error --fail-with-body "https://remember.dev/app/api/v1/pricing/rates"
 ```
 
 The response gives the effective version and the published USD rows. The
