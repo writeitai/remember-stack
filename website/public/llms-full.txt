@@ -27423,6 +27423,21 @@ published as `rememberstack`.
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
 
+## 0.24.2 (December 2026)
+
+**A remember.dev key can list up to 100 Projects.** The engine accepted a
+key token listing at most 20 Projects. It now accepts up to 100, the bound
+the control plane uses for explicit keys and grants. An `org:*` key still
+covers every Project. The HTTP API and the database schema are unchanged;
+migrations stay at `p9_84_0105`.
+
+- `AutoTopUpSettings.monthly_ceiling_cash` can be null in the Python and
+  TypeScript clients (null means no ceiling), and `monthly_cap_required` is
+  gone from both.
+
+`@rememberdev/client` 0.1.9 accompanies this release and runs
+`remember==0.24.2` for `setup`, `doctor` and `mcp`.
+
 ## 0.24.1 (December 2026)
 
 **Documentation only.** The engine, the HTTP API and the database schema are
