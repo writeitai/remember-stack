@@ -38,6 +38,7 @@ export interface BillingStatus {
   billing_state: BillingState;
   currency: BillingCurrency | null;
   org_id: string;
+  free_trial_ends_at?: string | null;
   monthly_cap_credits?: string | null;
   stripe_customer_id?: string | null;
 }
