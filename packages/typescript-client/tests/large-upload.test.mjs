@@ -1,0 +1,264 @@
+/** D183: bodies over the single-request cap go through the host's large-file upload. */
+import {test,beforeEach,afterEach} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,writeFileSync,truncateSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Client,MemoryClient,MemoryApiError,RateLimited,InputValidationError,AbortError,mapError,MAX_SINGLE_REQUEST_BYTES,PARTS_IN_FLIGHT,uploadTiming} from '../.test-build/internal.js';
+
+const API='https://memory.test';
+const STORAGE='storage.test';
+const OVER=MAX_SINGLE_REQUEST_BYTES+1;
+const version={deployment_id:'10000000-0000-0000-0000-000000000001',doc_id:'10000000-0000-0000-0000-000000000002',version_id:'10000000-0000-0000-0000-000000000003',
+  content_hash:'a'.repeat(64),created:true,mime:'application/pdf',title:'big',versioning_mode:'snapshot'};
+let directory;
+const realTiming={...uploadTiming};
+beforeEach(()=>{
+  directory=mkdtempSync(join(tmpdir(),'remember-large-'));
+  uploadTiming.sleep=async()=>undefined;
+});
+afterEach(()=>{rmSync(directory,{recursive:true,force:true});Object.assign(uploadTiming,realTiming);});
+
+/** A sparse file of size bytes, cheap at any size. */
+function sparse(size,name='big.pdf'){const path=join(directory,name);writeFileSync(path,'');truncateSync(path,size);return path;}
+
+/** An in-process fake of the hosted upload routes and their storage. */
+function host({partSize=10_000_000,start,part,complete}={}) {
+  const state={log:[],partHeaders:[],stored:new Map(),attempts:new Map(),inFlight:0,mostInFlight:0,completeBodies:[],ingestQueries:[],aborts:0};
+  state.request=async({method,url,query,headers,body,signal})=>{
+    const target=new URL(url);for(const [name,value] of query??[])target.searchParams.append(name,value);
+    state.log.push([method,target.pathname]);
+    if(target.hostname===STORAGE) {
+      const number=Number(target.searchParams.get('partNumber'));
+      state.partHeaders.push(new Headers(headers));
+      state.inFlight++;state.mostInFlight=Math.max(state.mostInFlight,state.inFlight);
+      const attempt=(state.attempts.get(number)??0)+1;state.attempts.set(number,attempt);
+      try {
+        await new Promise(resolve=>setTimeout(resolve,2));
+        if(signal?.aborted)throw signal.reason;
+        const answer=part?.(number,attempt);
+        if(answer)return answer;
+        assert.equal(Number(new Headers(headers).get('content-length')),body.byteLength);
+        state.stored.set(number,body.byteLength);
+        return new Response(null,{status:200,headers:{ETag:`"etag-${number}"`}});
+      } finally {state.inFlight--;}
+    }
+    if(method==='POST'&&target.pathname==='/uploads') {
+      const request=JSON.parse(body);state.start=request;
+      if(start)return start(request);
+      const count=Math.ceil(request.size/partSize);
+      return Response.json({upload_id:'descriptor.mac',part_size:partSize,expires_at:'2026-12-14T18:00:00Z',
+        parts:Array.from({length:count},(_,index)=>({part_number:index+1,url:`https://${STORAGE}/raw/k?partNumber=${index+1}&X-Amz-Signature=presigned-secret`}))});
+    }
+    if(method==='POST'&&target.pathname==='/uploads/descriptor.mac/complete') {
+      state.completeBodies.push(JSON.parse(body));
+      const answer=complete?.(state.completeBodies.length);
+      return answer??Response.json(version);
+    }
+    if(method==='DELETE'&&target.pathname==='/uploads/descriptor.mac'){state.aborts++;return new Response(null,{status:204});}
+    if(method==='POST'&&target.pathname==='/ingest'){state.ingestQueries.push([...target.searchParams]);return Response.json(version);}
+    return Response.json({detail:'Not Found'},{status:404});
+  };
+  return state;
+}
+
+/** A client whose API and storage requests both reach the fake. */
+function client(state,options={}) {return new Client({apiKey:'rmb_test-key',baseUrl:API,transport:{request:options=>state.request(options)},...options});}
+
+test('the cap is remember.dev request limit, four parts in flight',()=>{
+  assert.equal(MAX_SINGLE_REQUEST_BYTES,100_000_000);
+  assert.equal(PARTS_IN_FLIGHT,4);
+});
+
+test('a body at the cap takes one request',async()=>{
+  const state=host();const memory=client(state);
+  try {await memory.ingest({content:new Uint8Array(MAX_SINGLE_REQUEST_BYTES),filename:'at-cap.bin'});}
+  finally {memory.close();}
+  assert.deepEqual(state.log,[['POST','/ingest']]);
+});
+
+test('a large file is sent in parts with progress and no credential',async()=>{
+  const state=host();const memory=client(state);const progress=[];
+  let result;
+  try {result=await memory.ingestFile({filePath:sparse(OVER),title:'Big',sourcePath:'docs/',onProgress:value=>progress.push(value)});}
+  finally {memory.close();}
+  assert.equal(result.version_id,version.version_id);
+  assert.deepEqual(state.start,{size:OVER,mime:'application/pdf'});
+  assert.equal(state.stored.size,11);
+  assert.equal([...state.stored.values()].reduce((a,b)=>a+b,0),OVER);
+  assert.ok(state.mostInFlight<=PARTS_IN_FLIGHT);
+  for(const headers of state.partHeaders) {
+    assert.equal(headers.get('authorization'),null);
+    assert.equal(headers.get('cookie'),null);
+    assert.equal(headers.get('content-type'),null);
+  }
+  assert.deepEqual(state.completeBodies,[{parts:Array.from({length:11},(_,index)=>({part_number:index+1,etag:`"etag-${index+1}"`})),filename:'big.pdf',title:'Big',source_path:'docs/'}]);
+  assert.equal(state.aborts,0);
+  assert.deepEqual(progress[0],{sentBytes:0,totalBytes:OVER});
+  assert.deepEqual(progress.at(-1),{sentBytes:OVER,totalBytes:OVER});
+  assert.equal(progress.length,12);
+  assert.ok(progress.every((value,index)=>index===0||value.sentBytes>progress[index-1].sentBytes));
+});
+
+test('a host without the route takes one request with every option',async()=>{
+  const state=host({start:()=>Response.json({detail:'Not Found'},{status:404})});const memory=client(state);
+  try {await memory.ingestFile({filePath:sparse(OVER),sourceKind:'contracts',sourceRef:'acme',versionKey:'v1',tags:['project:x']});}
+  finally {memory.close();}
+  assert.deepEqual(state.log.map(([method,path])=>`${method} ${path}`),['POST /uploads','POST /ingest']);
+  const query=Object.fromEntries(state.ingestQueries[0]);
+  assert.equal(query.source_ref,'acme');assert.equal(query.version_key,'v1');assert.equal(query.tags,'project:x');
+});
+
+for(const answer of [()=>new Response('<html>moved</html>',{status:404}),()=>Response.json({detail:'deployment_not_found'},{status:404}),()=>Response.json({detail:'Not Found',extra:1},{status:404})]) {
+  test('any other 404 on start is raised',async()=>{
+    const state=host({start:answer});const memory=client(state);
+    try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER)}),error=>error instanceof MemoryApiError&&error.statusCode===404);}
+    finally {memory.close();}
+    assert.ok(!state.log.some(([,path])=>path==='/ingest'));
+  });
+}
+
+test('upload_too_large keeps its code',async()=>{
+  const state=host({start:()=>Response.json({detail:{code:'upload_too_large',message:'over 5 GiB'}},{status:413})});const memory=client(state);
+  try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER)}),error=>error.code==='upload_too_large'&&error.detail==='over 5 GiB');}
+  finally {memory.close();}
+  assert.equal(mapError({error:new MemoryApiError({statusCode:413,detail:'d',code:'upload_too_large'})}).code,'upload_too_large');
+});
+
+for(const [option,value] of [['tags',['project:x']],['versionKey','v1'],['versioningMode','living'],['sourceRef','acme']]) {
+  test(`${option} cannot ride the upload: it aborts and is refused`,async()=>{
+    const state=host();const memory=client(state);
+    const options={filePath:sparse(OVER),[option]:value,...(option==='tags'?{}:{sourceKind:'contracts',sourceRef:'acme'})};
+    try {await assert.rejects(memory.ingestFile(options),error=>error instanceof InputValidationError&&error.message.includes(option)&&(option!=='tags'||error.message.includes('documents tag')));}
+    finally {memory.close();}
+    assert.equal(state.aborts,1);
+    assert.equal(state.stored.size,0);
+  });
+}
+
+test('a part is retried after a temporary failure',async()=>{
+  const state=host({part:(number,attempt)=>number===2&&attempt<3?new Response(null,{status:503,headers:{'Retry-After':'0'}}):undefined});const memory=client(state);
+  try {await memory.ingestFile({filePath:sparse(OVER)});}
+  finally {memory.close();}
+  assert.equal(state.attempts.get(2),3);
+  assert.equal(state.aborts,0);
+});
+
+for(const status of [403,404]) {
+  test(`a part answered ${status} aborts without a retry`,async()=>{
+    const state=host({part:number=>number===1?new Response('denied',{status}):undefined});const memory=client(state);
+    try {
+      await assert.rejects(memory.ingestFile({filePath:sparse(OVER)}),error=>error.code==='upload_part_failed'&&error.statusCode===status
+        &&!error.message.includes('presigned-secret')&&error.message.includes(STORAGE));
+    } finally {memory.close();}
+    assert.equal(state.attempts.get(1),1);
+    assert.equal(state.aborts,1);
+    assert.equal(state.completeBodies.length,0);
+    assert.deepEqual(state.log.at(-1),['DELETE','/uploads/descriptor.mac']);
+  });
+}
+
+test('a part failing five times aborts',async()=>{
+  const state=host({part:number=>number===1?new Response(null,{status:500}):undefined});const memory=client(state);
+  try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER)}),error=>error.code==='upload_part_failed');}
+  finally {memory.close();}
+  assert.equal(state.attempts.get(1),5);
+  assert.equal(state.aborts,1);
+});
+
+test('a network failure on a part is retried',async()=>{
+  const state=host({part:(number,attempt)=>{if(number===3&&attempt===1)throw Object.assign(new Error('reset'),{code:'ECONNRESET'});}});const memory=client(state);
+  try {await memory.ingestFile({filePath:sparse(OVER)});}
+  finally {memory.close();}
+  assert.equal(state.attempts.get(3),2);
+});
+
+test('complete waits out a busy deployment and repeats unknown outcomes',async()=>{
+  const waits=[];uploadTiming.sleep=async({milliseconds})=>{waits.push(milliseconds);};
+  const state=host({complete:attempt=>attempt===1?Response.json({detail:{code:'concurrency_limited',message:'busy'}},{status:429,headers:{'Retry-After':'-5'}})
+    :attempt===2?new Response('timeout',{status:524}):undefined});
+  const memory=client(state);
+  try {await memory.ingestFile({filePath:sparse(OVER)});}
+  finally {memory.close();}
+  assert.equal(state.completeBodies.length,3);
+  assert.deepEqual(waits,[5000,2000]);
+});
+
+test('complete gives up with an unknown outcome',async()=>{
+  const state=host({complete:()=>new Response('bad gateway',{status:502})});const memory=client(state);
+  try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER)}),error=>error.code==='upload_outcome_unknown'&&error.retryable===false&&error.statusCode===502);}
+  finally {memory.close();}
+  assert.equal(state.completeBodies.length,5);
+  const mapped=mapError({error:new MemoryApiError({statusCode:0,detail:'d',code:'upload_outcome_unknown'})});
+  assert.equal(mapped.code,'upload_outcome_unknown');assert.equal(mapped.retryable,false);
+});
+
+test('a busy deployment after an unknown outcome is still unknown',async()=>{
+  let now=0;uploadTiming.now=()=>now;uploadTiming.sleep=async({milliseconds})=>{now+=milliseconds;};
+  const state=host({complete:attempt=>attempt===1?new Response('timeout',{status:524}):Response.json({detail:{code:'concurrency_limited',message:'busy'}},{status:429,headers:{'Retry-After':'600'}})});
+  const memory=client(state);
+  try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER)}),error=>error.code==='upload_outcome_unknown'&&error.statusCode===524);}
+  finally {memory.close();}
+});
+
+test('a refused complete is not repeated',async()=>{
+  const state=host({complete:()=>Response.json({detail:'upload_not_found'},{status:404})});const memory=client(state);
+  try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER)}),error=>error.code==='upload_not_found');}
+  finally {memory.close();}
+  assert.equal(state.completeBodies.length,1);
+  assert.equal(state.aborts,1);
+});
+
+for(const fields of [{part_size:0},{part_size:true},{parts:[{part_number:'1',url:`https://${STORAGE}/p`}]},{parts:[{part_number:1,url:`http://${STORAGE}/p`}]},{parts:[{part_number:1,url:`https://u:p@${STORAGE}/p`}]}]) {
+  test(`a malformed start answer aborts: ${JSON.stringify(fields)}`,async()=>{
+    const state=host({start:()=>Response.json({upload_id:'descriptor.mac',part_size:OVER,parts:[{part_number:1,url:`https://${STORAGE}/p?partNumber=1`}],...fields})});const memory=client(state);
+    try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER)}),error=>error instanceof MemoryApiError&&error.detail==='POST /uploads returned an invalid answer');}
+    finally {memory.close();}
+    assert.equal(state.aborts,1);
+  });
+}
+
+test('an invalid upload ID raises without an abort',async()=>{
+  const state=host({start:()=>Response.json({upload_id:'../x',part_size:OVER,parts:[]})});const memory=client(state);
+  try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER)}),/invalid answer/);}
+  finally {memory.close();}
+  assert.deepEqual(state.log.map(([method])=>method),['POST']);
+});
+
+test('a file that shrinks during the upload aborts',async()=>{
+  const path=sparse(OVER);
+  const state=host({part:number=>{if(number===1)truncateSync(path,5);}});const memory=client(state);
+  try {await assert.rejects(memory.ingestFile({filePath:path}),error=>'syscall' in error&&/changed while it was being uploaded/.test(error.message));}
+  finally {memory.close();}
+  assert.equal(state.aborts,1);
+  assert.equal(state.completeBodies.length,0);
+});
+
+test('aborting the signal stops the parts, aborts and raises AbortError',async()=>{
+  const controller=new AbortController();
+  const state=host({part:number=>{if(number===2)controller.abort();}});const memory=client(state);
+  try {await assert.rejects(memory.ingestFile({filePath:sparse(OVER),signal:controller.signal}),AbortError);}
+  finally {memory.close();}
+  assert.equal(state.aborts,1);
+  assert.equal(state.completeBodies.length,0);
+  assert.deepEqual(state.log.at(-1),['DELETE','/uploads/descriptor.mac']);
+});
+
+test('parts never use an injected client',async()=>{
+  const state=host();const seen=[];
+  const memory=new MemoryClient({client:{request:async({method,path,query,headers,body,signal})=>{
+    seen.push(path);
+    return state.request({method,url:API+path,query,headers,body,signal});
+  }}});
+  // The default Node transport cannot reach storage.test: the parts fail there, never through the injected client.
+  try {await assert.rejects(memory.ingest({content:new Uint8Array(OVER),filename:'z.bin'}),error=>error.code==='upload_part_failed'&&error.statusCode===0);}
+  finally {memory.close();}
+  assert.deepEqual(seen,['/uploads','/uploads/descriptor.mac']);
+});
+
+test('the shared error mapping keeps upload codes ahead of status rules',()=>{
+  for(const [code,status,retryable] of [['upload_part_failed',403,true],['upload_part_failed',429,true],['upload_outcome_unknown',429,false],['upload_parts_refused',422,true]]) {
+    const mapped=mapError({error:new MemoryApiError({statusCode:status,detail:'d',code})});
+    assert.equal(mapped.code,code);assert.equal(mapped.retryable,retryable);
+  }
+});

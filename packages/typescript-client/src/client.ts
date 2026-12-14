@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { open, readFile, type FileHandle } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type * as AccountTypes from './account-types';
 import type * as Models from './generated';
@@ -12,10 +12,11 @@ import { inferUploadMime } from './mime';
 import { utcTimestamp } from './timestamps';
 import { uuid, validateSavedQueryIdentifier, validateArguments, OPEN_QUERY_TOOL_NAMES } from './catalogue';
 import { fetchIssuerMetadata, sendSameOrigin, sameOrigin } from './issuer';
+import { MAX_SINGLE_REQUEST_BYTES, bytesSource, fileSource, uploadLargeFile, type UploadProgress } from './large-upload';
 
 export interface RequestOptions {signal?:AbortSignal;}
 export interface ClientOptions {apiKey?:string|null;baseUrl?:string|null;project?:string|null;timeoutMs?:number;client?:HttpClient;transport?:HttpTransport;agents?:ClientAgents;}
-export interface IngestOptions extends RequestOptions {source?:Uint8Array|string;content?:Uint8Array;filename?:string;mime?:string;title?:string|null;sourceKind?:string|null;sourceRef?:string|null;sourceModifiedAt?:string|Date|null;versioningMode?:'snapshot'|'living';sourceVersionRef?:string|null;sourcePath?:string|null;versionKey?:string|null;effectiveFrom?:string|Date|null;effectiveUntil?:string|Date|null;tags?:readonly string[]|null;allowForgotten?:boolean;}
+export interface IngestOptions extends RequestOptions {source?:Uint8Array|string;content?:Uint8Array;filename?:string;mime?:string;title?:string|null;sourceKind?:string|null;sourceRef?:string|null;sourceModifiedAt?:string|Date|null;versioningMode?:'snapshot'|'living';sourceVersionRef?:string|null;sourcePath?:string|null;versionKey?:string|null;effectiveFrom?:string|Date|null;effectiveUntil?:string|Date|null;tags?:readonly string[]|null;allowForgotten?:boolean;onProgress?:(progress:UploadProgress)=>void;}
 export type QueryResultDict = Models.OutputQueryResult;
 type Envelope = Models.OutputEnvelope;
 type ContextBundle = Models.OutputContextBundleV2;
@@ -102,6 +103,10 @@ export class MemoryClient {
   async [Symbol.asyncDispose]():Promise<void> {this.close();}
   /** Bound routing, transmission and body consumption with one operation deadline. */
   protected async json({method,path,params,body,content,headers,signal,timeoutMs=this.timeoutMs}:{method:string;path:string;params?:Params;body?:unknown;content?:Uint8Array;headers?:Record<string,string>;signal?:AbortSignal;timeoutMs?:number}):Promise<unknown> {
+    return this.#exchange({method,path,params,body,content,headers,signal,timeoutMs,read:({response,authorization})=>checkedResponse({response,path,authorization})});
+  }
+  /** One routed request under one deadline; read decodes the final response. */
+  async #exchange<T>({method,path,params,body,content,headers,signal,timeoutMs=this.timeoutMs,read:decode}:{method:string;path:string;params?:Params;body?:unknown;content?:Uint8Array;headers?:Record<string,string>;signal?:AbortSignal;timeoutMs?:number;read:(exchanged:{response:Response;authorization:string})=>Promise<T>}):Promise<T> {
     this.assertOpen();
     if(body!==undefined)assertJson({value:body});
     const query=queryParams({params});const merged={Accept:'application/json',...headers};
@@ -133,7 +138,7 @@ export class MemoryClient {
           const changed=await this.#route.reResolve({signal:activeSignal,previousUrl:target!.url});
           if(read&&changed) {await response.body?.cancel();continue;}
         }
-        return checkedResponse({response, path, authorization});
+        return decode({response, authorization});
       }
       throw new Error('unreachable request state');
     }});
@@ -295,13 +300,46 @@ export class MemoryClient {
       throw error;
     }
   }
-  /** Ingest bytes or a file path with optional stable document lineage. */
+  /**
+   * Ingest bytes or a file path with optional stable document lineage.
+   *
+   * A body over MAX_SINGLE_REQUEST_BYTES (100,000,000 bytes) is sent with the
+   * deployment's large-file upload when it has one (D183): in parts straight to
+   * storage, at most four at once, read from the file as they are sent, with
+   * onProgress({sentBytes,totalBytes}) called with 0 once it starts and after each
+   * stored part. timeoutMs then bounds each request rather than the whole call.
+   * That upload carries the filename, title, source path and MIME type only: a
+   * call that also sets lineage, version, effective-period or tag options is
+   * refused with InputValidationError. A deployment without it (a self-hosted
+   * engine) takes the body in one request, as before. Aborting the signal
+   * aborts the upload.
+   */
   async ingest(options:IngestOptions):Promise<Models.OutputIngestedVersion> {
     this.assertOpen();
-    return bounded({signal:options.signal,timeoutMs:this.timeoutMs,controllers:this.controllers,work:signal=>this.#ingest({...options,signal})});
+    // A cancelled call refuses before it opens the file.
+    if(options.signal?.aborted)throw new AbortError({cause:options.signal.reason});
+    const request=await this.#ingestRequest(options);
+    try {
+      if(request.size>MAX_SINGLE_REQUEST_BYTES) {
+        const {title,sourcePath,allowForgotten=false,onProgress,signal}=options;
+        const owned=this.http?null:nodeHttp();
+        try {
+          const uploaded=await uploadLargeFile({
+            exchange:options=>this.#exchange(options),checked:checkedResponse,storage:this.http??owned!.transport,
+            source:request.file?fileSource({handle:request.file,path:String(options.source),size:request.size}):bytesSource({content:request.bytes!}),
+            mime:request.mime,filename:request.filename,title,sourcePath,allowForgotten,unsupported:request.unsupported,onProgress,signal,timeoutMs:this.timeoutMs,controllers:this.controllers,
+          });
+          if(uploaded!==null)return validateModel({name:'IngestedVersion',value:uploaded,response:true});
+        } finally {owned?.close();}
+      }
+      return await bounded({signal:options.signal,timeoutMs:this.timeoutMs,controllers:this.controllers,work:async signal=>{
+        const bytes=request.bytes??await readFile(request.file!,{signal});
+        return validateModel({name:'IngestedVersion',value:await this.json({method:'POST',path:'/ingest',params:request.params,content:bytes,headers:{'Content-Type':'application/octet-stream'},signal}),response:true});
+      }});
+    } finally {await request.file?.close();}
   }
-  /** Include local file loading in the ingest operation's cancellation and deadline. */
-  async #ingest({source,content,filename,mime,title,sourceKind,sourceRef,sourceModifiedAt,versioningMode='snapshot',sourceVersionRef,sourcePath,versionKey,effectiveFrom,effectiveUntil,tags,allowForgotten=false,signal}:IngestOptions):Promise<Models.OutputIngestedVersion> {
+  /** Validate an ingest and open its file; the size decides the path before anything is read (D183). */
+  async #ingestRequest({source,content,filename,mime,title,sourceKind,sourceRef,sourceModifiedAt,versioningMode='snapshot',sourceVersionRef,sourcePath,versionKey,effectiveFrom,effectiveUntil,tags,allowForgotten=false}:IngestOptions):Promise<{params:(readonly [string,string])[];filename:string;mime:string;size:number;bytes?:Uint8Array;file?:FileHandle;unsupported:string[]}> {
     const tagParams=tagList({value:tags,field:'tags'}).map(tag=>['tags',tag] as const);
     if(typeof allowForgotten!=='boolean')throw new InputValidationError({detail:'allowForgotten must be a boolean'});
     if((sourceKind==null)!==(sourceRef==null))throw new InputValidationError({detail:'sourceKind and sourceRef must be supplied together'});
@@ -314,14 +352,21 @@ export class MemoryClient {
       if(versioningMode!=='snapshot')throw new InputValidationError({detail:'effective periods require snapshot mode'});
       validateModel({name:'EffectivePeriodInput',value:{effective_from:start,effective_until:end??null}});
     }
-    let bytes=content;
+    let bytes=content;let file:FileHandle|undefined;let size=0;
     if(bytes!==undefined&&source!==undefined&&!filename)filename=typeof source==='string'?source:undefined;
-    else if(bytes===undefined&&typeof source==='string') {bytes=await readFile(source,{signal});filename=filename||basename(source);mime=mime||inferUploadMime({filename:source});}
+    else if(bytes===undefined&&typeof source==='string') {
+      // Opened first, so an unreadable file fails before anything is sent.
+      file=await open(source,'r');
+      try {size=(await file.stat()).size;} catch(error) {await file.close();throw error;}
+      filename=filename||basename(source);mime=mime||inferUploadMime({filename:source});
+    }
     else if(bytes===undefined&&source instanceof Uint8Array)bytes=source;
-    if(!(bytes instanceof Uint8Array)||!filename)throw new InputValidationError({detail:'content and filename are required when ingesting bytes'});
+    if(!(bytes instanceof Uint8Array||file)||!filename) {await file?.close();throw new InputValidationError({detail:'content and filename are required when ingesting bytes'});}
     const params={filename,mime:mime||inferUploadMime({filename}),versioning_mode:versioningMode,title,source_kind:sourceKind,source_ref:sourceRef,source_modified_at:modifiedAt,source_version_ref:sourceVersionRef,source_path:sourcePath,version_key:versionKey,effective_from:start,effective_until:end};
     const ordered=[...Object.entries(params).filter((entry):entry is [string,string]=>entry[1]!=null),...tagParams,...(allowForgotten?[['allow_forgotten','true'] as const]:[])];
-    return validateModel({name:'IngestedVersion',value:await this.json({method:'POST',path:'/ingest',params:ordered,content:bytes,headers:{'Content-Type':'application/octet-stream'},signal}),response:true});
+    // The options the large-file upload cannot carry (D183).
+    const unsupported=Object.entries({sourceKind,sourceRef,sourceModifiedAt,versioningMode:versioningMode==='snapshot'?null:versioningMode,sourceVersionRef,versionKey,effectiveFrom,effectiveUntil,tags:tagParams.length?tags:null}).filter(([,value])=>value!=null).map(([name])=>name);
+    return {params:ordered,filename,mime:params.mime,size:bytes?bytes.byteLength:size,bytes,file,unsupported};
   }
   /** Read a page of the deployment's documents; archived ones only with includeArchived. */
   async listDocuments({limit=50,cursor,status,includeArchived=false,signal}:{limit?:number;cursor?:string|null;status?:Models.DocumentStatusFilter|null;includeArchived?:boolean;signal?:AbortSignal}={}):Promise<Models.OutputDocumentPage> {return validateModel({name:'DocumentPage',value:await this.json({method:'GET',path:'/documents',params:{limit,cursor,status,include_archived:includeArchived?'true':null,include_pending_quote:true},signal}),response:true});}

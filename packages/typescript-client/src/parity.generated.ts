@@ -161,7 +161,7 @@ export default {
         "returns": "Self"
       },
       "ingest_file": {
-        "arguments": "self, file_path: str | Path, *, filename: str | None=None, mime: str | None=None, title: str | None=None, source_kind: str | None=None, source_ref: str | None=None, source_modified_at: datetime | None=None, versioning_mode: Literal['snapshot', 'living']='snapshot', source_version_ref: str | None=None, source_path: str | None=None, version_key: str | None=None, effective_from: datetime | None=None, effective_until: datetime | None=None, tags: Sequence[str] | None=None, allow_forgotten: bool=False",
+        "arguments": "self, file_path: str | Path, *, filename: str | None=None, mime: str | None=None, title: str | None=None, source_kind: str | None=None, source_ref: str | None=None, source_modified_at: datetime | None=None, versioning_mode: Literal['snapshot', 'living']='snapshot', source_version_ref: str | None=None, source_path: str | None=None, version_key: str | None=None, effective_from: datetime | None=None, effective_until: datetime | None=None, tags: Sequence[str] | None=None, allow_forgotten: bool=False, on_progress: Callable[[int, int], None] | None=None",
         "property": false,
         "returns": "IngestedVersion"
       }
@@ -309,7 +309,7 @@ export default {
         "returns": "Envelope"
       },
       "ingest": {
-        "arguments": "self, source: bytes | Path | str | None=None, *, content: bytes | None=None, filename: str | None=None, mime: str | None=None, title: str | None=None, source_kind: str | None=None, source_ref: str | None=None, source_modified_at: datetime | None=None, versioning_mode: Literal['snapshot', 'living']='snapshot', source_version_ref: str | None=None, source_path: str | None=None, version_key: str | None=None, effective_from: datetime | None=None, effective_until: datetime | None=None, tags: Sequence[str] | None=None, allow_forgotten: bool=False",
+        "arguments": "self, source: bytes | Path | str | None=None, *, content: bytes | None=None, filename: str | None=None, mime: str | None=None, title: str | None=None, source_kind: str | None=None, source_ref: str | None=None, source_modified_at: datetime | None=None, versioning_mode: Literal['snapshot', 'living']='snapshot', source_version_ref: str | None=None, source_path: str | None=None, version_key: str | None=None, effective_from: datetime | None=None, effective_until: datetime | None=None, tags: Sequence[str] | None=None, allow_forgotten: bool=False, on_progress: Callable[[int, int], None] | None=None",
         "property": false,
         "returns": "IngestedVersion"
       },
@@ -527,6 +527,7 @@ export default {
     "IdentityUnmerge",
     "IngestedVersion",
     "LayerUnavailable",
+    "MAX_SINGLE_REQUEST_BYTES",
     "MatchingEdition",
     "MemoryApiError",
     "MemoryClient",

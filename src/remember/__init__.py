@@ -25,6 +25,7 @@ from remember.errors import ProjectResolutionError
 from remember.errors import RateLimited
 from remember.errors import StoredKeyRefused
 from remember.errors import UnknownTag
+from remember.large_upload import MAX_SINGLE_REQUEST_BYTES
 from remember.models import CapabilityReadiness
 from remember.models import ClaimOccurrence
 from remember.models import ClaimValidPrecision
@@ -166,6 +167,7 @@ __all__ = (
     "IdentityUnmerge",
     "IngestedVersion",
     "LayerUnavailable",
+    "MAX_SINGLE_REQUEST_BYTES",
     "MemoryApiError",
     "MemoryClient",
     "NegativeKind",
