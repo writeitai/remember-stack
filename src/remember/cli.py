@@ -1170,6 +1170,11 @@ def _json_list(raw: str | None) -> list[object]:
     return value
 
 
+def _megabytes(size: int) -> int:
+    """Decimal megabytes rounded half up, as the TypeScript CLI rounds them."""
+    return (size + 500_000) // 1_000_000
+
+
 class _UploadProgress:
     """A large-file upload's progress on stderr, in human mode only (D183).
 
@@ -1191,7 +1196,7 @@ class _UploadProgress:
             self._write(f"Uploading {self._name} ({total:,} bytes) in parts.\n")
             return
         line = (
-            f"Uploaded {sent / 1_000_000:,.0f} of {total / 1_000_000:,.0f} MB"
+            f"Uploaded {_megabytes(sent):,} of {_megabytes(total):,} MB"
             f" ({sent * 100 // total}%)"
         )
         if self._terminal:

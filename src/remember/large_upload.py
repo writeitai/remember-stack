@@ -451,6 +451,7 @@ def _complete(
     complete_path = f"{path}/complete"
     give_up_at = _clock() + _COMPLETE_BUDGET_S
     unknown = 0
+    last_unknown: MemoryApiError | None = None
     while True:
         try:
             response = send("POST", complete_path, json=body)
@@ -473,14 +474,15 @@ def _complete(
                 error.status_code == 503 and error.retryable is False
             ):
                 raise
-            last = error
+            last = last_unknown = error
             if unknown == _COMPLETE_UNKNOWN_RETRIES:
                 raise _outcome_unknown(error) from error
             unknown += 1
             wait = float(2**unknown)
         if _clock() + wait > give_up_at:
-            if unknown:
-                raise _outcome_unknown(last) from last
+            if last_unknown is not None:
+                # An earlier attempt may have registered the file.
+                raise _outcome_unknown(last_unknown) from last
             raise last
         _sleep(wait)
 

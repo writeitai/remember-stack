@@ -127,7 +127,9 @@ _ModelT = TypeVar("_ModelT", bound=BaseModel)
 #: D156 refusals that keep their code: a duplicate name and a tag limit.
 _TAG_ERROR_CODES: Final = frozenset({"conflict", "tag_limit_exceeded"})
 _FORGET_ERROR_CODES: Final = frozenset({"document_forgotten", "forget_not_complete"})
-#: The large-file upload's string refusals (D183) that keep their code.
+#: The large-file upload's refusals (D183) that keep their code: structured
+#: ``{"code", "message"}`` details, and plain string details.
+_UPLOAD_ERROR_CODES: Final = frozenset({"upload_too_large", "upload_parts_refused"})
 _UPLOAD_DETAIL_CODES: Final = frozenset(
     {"upload_not_found", "upload_refused", "object_store_unavailable"}
 )
@@ -2002,7 +2004,7 @@ class MemoryClient:
                         detail = str(public_detail["message"])
                     elif (
                         path.startswith("/uploads")
-                        and isinstance(public_detail.get("code"), str)
+                        and public_detail.get("code") in _UPLOAD_ERROR_CODES
                         and isinstance(public_detail.get("message"), str)
                     ):
                         # The large-file upload's refusals (D183), such as

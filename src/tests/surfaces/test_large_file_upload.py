@@ -559,6 +559,7 @@ def test_a_busy_deployment_after_an_unknown_outcome_is_still_unknown(
     with pytest.raises(MemoryApiError) as raised:
         _client(host).ingest(_file(tmp_path, b"x" * 12))
     assert raised.value.code == "upload_outcome_unknown"
+    assert raised.value.status_code == 524
 
 
 @pytest.mark.parametrize("header", ["-5", "soon", "nan"])
@@ -779,6 +780,8 @@ def test_the_upload_never_closes_a_callers_transport(tmp_path: Path) -> None:
         ("upload_outcome_unknown", 0, False, "documents list"),
         ("upload_outcome_unknown", 524, False, "documents list"),
         ("upload_part_failed", 403, True, "run the same ingest again"),
+        ("upload_part_failed", 429, True, "run the same ingest again"),
+        ("upload_outcome_unknown", 429, False, "documents list"),
         ("upload_too_large", 413, False, "5 GiB"),
         ("upload_parts_refused", 422, True, "run the same ingest again"),
     ],
@@ -792,3 +795,31 @@ def test_the_shared_error_mapping_keeps_upload_codes(
     assert mapped.code == code
     assert mapped.retryable is retryable
     assert action in mapped.agent_action
+
+
+def test_other_upload_refusals_are_not_codes(tmp_path: Path) -> None:
+    host = Host(
+        complete=lambda _attempt: httpx.Response(
+            422, json={"detail": {"code": "made_up", "message": "no"}}
+        )
+    )
+    with pytest.raises(MemoryApiError) as raised:
+        _client(host).ingest(_file(tmp_path, b"x" * 12))
+    assert raised.value.code is None
+    host = Host(
+        complete=lambda _attempt: httpx.Response(403, json={"detail": "Forbidden"})
+    )
+    with pytest.raises(MemoryApiError) as raised:
+        _client(host).ingest(_file(tmp_path, b"x" * 12))
+    assert raised.value.code is None
+
+
+def test_megabytes_round_half_up() -> None:
+    from remember.cli import _megabytes
+
+    assert [_megabytes(n) for n in (499_999, 500_000, 1_500_000, 2_500_000)] == [
+        0,
+        1,
+        2,
+        3,
+    ]
