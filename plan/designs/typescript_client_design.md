@@ -228,7 +228,7 @@ exercise these; JSON Schema generation alone is insufficient.
 
 `MemoryApiError` includes HTTP status (0 for network failure), detail, code
 and an optional response. `RateLimited` carries the server's Retry-After hint,
-without retrying. Match the published query-error code/status map and refuse
+without retrying (except the D183 large-file upload's complete, as in Python). Match the published query-error code/status map and refuse
 malformed structured errors. Account/project/unavailable/stored-key failures
 use their named error subclasses. `PipelineDeadLettered` holds stage identities
 and the last validated report. ConnectorNotFoundError remains exported. Constructor/resolveConnection and

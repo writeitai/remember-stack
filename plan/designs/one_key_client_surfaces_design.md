@@ -629,7 +629,9 @@ and 150 above.
 - **Refusal.** `429`, error code `rate_limited` or `concurrency_limited`, and
   `Retry-After` in whole seconds (time until a token is available; 1 for an
   in-flight refusal). The SDK raises `RateLimited` with `retry_after` and does
-  not retry by itself; MCP hosts return the same code as a tool error.
+  not retry by itself, except the large-file upload's complete under
+  [D183](large_file_client_upload_design.md#4-what-is-repeated-and-when); MCP
+  hosts return the same code as a tool error.
 - **In process, per API replica.** Counters live in each API process's
   memory. Postgres-backed counters were rejected: a write on every request,
   contention on hot rows, and a slow database refusing healthy reads. With N
