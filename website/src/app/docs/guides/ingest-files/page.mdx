@@ -397,9 +397,11 @@ text, Markdown, code, HTML, EPUB, Word, PowerPoint, Excel, CSV, email,
 notebooks and PDF, with every PDF page read through OCR. Raster images
 (PNG, JPEG and the like), audio, video and archives are stored and
 described by a file card, not read; see
-[Supported file types](/docs/guides/file-types). A request body over
-100,000,000 bytes is refused with HTTP 413 `body_too_large` before it is
-read. See [What remember.dev serves](/docs/cloud/compatibility) and
+[Supported file types](/docs/guides/file-types). `remember ingest` and the
+SDKs send a file over 100,000,000 bytes, up to 5 GiB, in parts; see
+[Large files](#large-files). A single HTTP request body over 100,000,000
+bytes is refused with HTTP 413 `body_too_large` before it is read. See
+[What remember.dev serves](/docs/cloud/compatibility) and
 [Limits](/docs/cloud/limits).
 
 </Tab>
@@ -423,6 +425,8 @@ There is no body size limit unless the operator sets
 `REMEMBERSTACK_SELFHOST_INGEST_BODY_MAX_BYTES`. Over that limit the API
 answers HTTP 413 `body_too_large`. A request without a
 `Content-Length` header is refused with HTTP 411 when a limit is set.
+A self-hosted engine has no large-file upload, so `remember ingest` and the
+SDKs send every file in one request, with every option.
 
 </Tab>
 </Tabs>
@@ -431,11 +435,46 @@ A parked version never becomes ready, so a readiness wait on it runs until
 its timeout. Check `parked` in the ingest result before you wait;
 `remember ingest` prints a warning when it is set.
 
+<Cloud>
+
+## Large files
+
+On remember.dev, `remember ingest` and both SDKs send a file over
+100,000,000 bytes through the large-file upload, with the same command or
+call. The deployment hands out one upload address per part, and the client
+sends the parts straight to storage, four at a time. It reads each part from
+the file only when it sends it, so it never holds the whole file in memory.
+Then it asks the deployment to register the file, which answers as an
+ordinary ingest does. The largest file is 5 GiB.
+
+- **Progress.** `remember ingest` prints progress on stderr: one line
+  rewritten in place on a terminal, otherwise a line for each 10%. With
+  `--json` it prints none. The SDKs take a callback:
+  `on_progress(sent_bytes, total_bytes)` in Python and
+  `onProgress({sentBytes, totalBytes})` in TypeScript.
+- **Retries.** A part that fails for a temporary reason (a network error, a
+  timeout, `429` or `5xx`) is sent again, up to five times. Registering is
+  repeated when the deployment is busy (`429`) or its answer was lost.
+  Registering a large file can take a few minutes.
+- **Stopping.** A part that keeps failing, Ctrl-C or an aborted signal
+  cancels the upload before registration, and nothing is stored. After
+  Ctrl-C, `remember ingest` exits with status 130.
+- **What it records.** The file name, title, source path and media type,
+  and `--allow-forgotten`. It cannot carry a source pair, a revision, living
+  mode, a version key, an effective period or tags. A call that sets any of
+  them is refused before any part is sent. Send the file without them, then
+  add tags with [`remember documents tag`](/docs/reference/cli#remember-documents-tag).
+- **Unknown outcome.** If the deployment never confirms the registration,
+  the error is `upload_outcome_unknown`. The file may already be stored, so
+  check `remember documents list` before you send it again.
+
+</Cloud>
+
 ## Errors
 
 | Status | When |
 |---|---|
-| 413 | Body over the deployment limit (`body_too_large`). Split the file. |
+| 413 | Body over the deployment limit (`body_too_large`). <Cloud>On remember.dev, send the file with `remember ingest` or an SDK, which send large files in parts ([Large files](#large-files)). </Cloud>On a self-hosted deployment with a limit, split the file. |
 | 422 | Missing half of the source pair, a non-UTC `source_modified_at`, or living mode or a revision without a source pair. |
 | 401, 403 | Missing or wrong token, or a token without write access. |
 

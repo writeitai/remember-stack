@@ -192,6 +192,8 @@ once when the address changed, after a network failure, `421`, or a `404` that
 is not the engine's error envelope. This includes read-only POST requests such
 as SQL queries, graphs and readiness. Writes are never repeated, including
 connect errors and `421`; movement refreshes their mapping for the next call.
+<Cloud>The one exception is the [large-file upload](/docs/guides/ingest-files#large-files),
+whose parts and registration are repeated under its own rules.</Cloud>
 Timeouts never cause re-resolution or replay.
 When the project cannot be resolved it raises `ProjectResolutionError`; it
 never falls back to a local engine.
@@ -364,6 +366,7 @@ Client.ingest_file(
     effective_until: datetime | None = None,
     tags: Sequence[str] | None = None,
     allow_forgotten: bool = False,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> IngestedVersion
 ```
 
@@ -486,6 +489,7 @@ MemoryClient.ingest(
     effective_until: datetime | None = None,
     tags: Sequence[str] | None = None,
     allow_forgotten: bool = False,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> IngestedVersion
 ```
 
@@ -511,6 +515,23 @@ results.
 | `effective_until` | End (excluded) of that period, as a timezone-aware `datetime` later than `effective_from`. Omit it for a period that lasts until the next declared start. |
 | `tags` | Registered tags, each a name (any letter case) or `tag_id`, added to the document's tags; at most 64. Ingest only adds tags and they never decide whether a version is created. See [Tags](/docs/reference/http-api/ingest#tags). |
 | `allow_forgotten` | Add back content of a [forgotten](#forget_document) document, for this call only. Without it such content raises `MemoryApiError` 409 with `code` `"document_forgotten"`; while that forget is still erasing, 409 with `code` `"forget_not_complete"`. The content comes back under a new `doc_id`. See [Adding forgotten content back](/docs/reference/http-api/ingest#adding-forgotten-content-back). |
+| `on_progress` | Called as `on_progress(sent_bytes, total_bytes)` while a body over `MAX_SINGLE_REQUEST_BYTES` is sent in parts: with `0` when the upload starts, then after each stored part, on the calling thread. Not called for a body sent in one request. |
+
+<Cloud>
+
+A body over `remember.MAX_SINGLE_REQUEST_BYTES` (100,000,000 bytes), up to
+5 GiB, goes through remember.dev's
+[large-file upload](/docs/guides/ingest-files#large-files): in parts straight
+to storage, four at a time, read from the file as they are sent. Only
+`filename`, `title`, `source_path`, `mime` and `allow_forgotten` can ride it.
+Any other lineage, version, period or tag argument raises `ValueError` before
+a part is sent. Ctrl-C (`KeyboardInterrupt`) or a failure cancels the
+upload. A failed part raises `MemoryApiError` with `code`
+`"upload_part_failed"`; a registration the deployment never confirmed raises
+it with `code` `"upload_outcome_unknown"`, and the file may already be
+stored. A self-hosted engine takes every body in one request.
+
+</Cloud>
 
 The SDK converts timezone-aware ingest dates, as-of times and date filters
 to UTC. For example, pass `datetime.fromisoformat("2026-11-20T14:03:11+01:00")`
@@ -1738,7 +1759,8 @@ Raised when the deployment refuses a request with `429` because a key or the
 deployment has reached its request-rate or in-flight limit. `code` is
 `rate_limited` or `concurrency_limited`; `retry_after` is the `Retry-After`
 the deployment sent, in seconds (a `float`), or `None`. The client does not
-retry by itself.
+retry by itself<Cloud>, except while registering a
+[large file](/docs/guides/ingest-files#large-files)</Cloud>.
 
 ```python
 import time

@@ -471,7 +471,9 @@ request without `Content-Length` gets `411` `length_required`.
 <Cloud>
 
 remember.dev caps bodies at 100,000,000 bytes and always requires
-`Content-Length`; a larger body is refused with `413` `body_too_large`. See
+`Content-Length`; a larger body is refused with `413` `body_too_large`.
+`remember ingest` and the SDKs send larger files in parts; see
+[Large files](/docs/guides/ingest-files#large-files) and
 [Ingest](/docs/reference/http-api/ingest#errors).
 
 </Cloud>

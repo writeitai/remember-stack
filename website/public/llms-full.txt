@@ -5086,6 +5086,8 @@ There is no body size limit unless the operator sets
 `REMEMBERSTACK_SELFHOST_INGEST_BODY_MAX_BYTES`. Over that limit the API
 answers HTTP 413 `body_too_large`. A request without a
 `Content-Length` header is refused with HTTP 411 when a limit is set.
+A self-hosted engine has no large-file upload, so `remember ingest` and the
+SDKs send every file in one request, with every option.
 
 A parked version never becomes ready, so a readiness wait on it runs until
 its timeout. Check `parked` in the ingest result before you wait;
@@ -5095,7 +5097,7 @@ its timeout. Check `parked` in the ingest result before you wait;
 
 | Status | When |
 |---|---|
-| 413 | Body over the deployment limit (`body_too_large`). Split the file. |
+| 413 | Body over the deployment limit (`body_too_large`). On a self-hosted deployment with a limit, split the file. |
 | 422 | Missing half of the source pair, a non-UTC `source_modified_at`, or living mode or a revision without a source pair. |
 | 401, 403 | Missing or wrong token, or a token without write access. |
 
@@ -22370,6 +22372,7 @@ Client.ingest_file(
     effective_until: datetime | None = None,
     tags: Sequence[str] | None = None,
     allow_forgotten: bool = False,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> IngestedVersion
 ```
 
@@ -22492,6 +22495,7 @@ MemoryClient.ingest(
     effective_until: datetime | None = None,
     tags: Sequence[str] | None = None,
     allow_forgotten: bool = False,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> IngestedVersion
 ```
 
@@ -22517,6 +22521,7 @@ results.
 | `effective_until` | End (excluded) of that period, as a timezone-aware `datetime` later than `effective_from`. Omit it for a period that lasts until the next declared start. |
 | `tags` | Registered tags, each a name (any letter case) or `tag_id`, added to the document's tags; at most 64. Ingest only adds tags and they never decide whether a version is created. See [Tags](https://remember.dev/docs/reference/http-api/ingest#tags). |
 | `allow_forgotten` | Add back content of a [forgotten](#forget_document) document, for this call only. Without it such content raises `MemoryApiError` 409 with `code` `"document_forgotten"`; while that forget is still erasing, 409 with `code` `"forget_not_complete"`. The content comes back under a new `doc_id`. See [Adding forgotten content back](https://remember.dev/docs/reference/http-api/ingest#adding-forgotten-content-back). |
+| `on_progress` | Called as `on_progress(sent_bytes, total_bytes)` while a body over `MAX_SINGLE_REQUEST_BYTES` is sent in parts: with `0` when the upload starts, then after each stored part, on the calling thread. Not called for a body sent in one request. |
 
 The SDK converts timezone-aware ingest dates, as-of times and date filters
 to UTC. For example, pass `datetime.fromisoformat("2026-11-20T14:03:11+01:00")`
@@ -26729,6 +26734,10 @@ deployment sent its own code — a SQL query code from the tables above, or
 | `chunk_not_found` | 404 | no | Do not retry. Check the id. (`document_references` with a `chunk_id`.) |
 | `layer_unavailable` | 409 | no | This deployment does not process the `<layer>` layer. Use the tools tools/list offers, such as claims_and_sources_context. |
 | `body_too_large` | 413 | no | Split or shorten the document; do not retry the same payload. |
+| `upload_outcome_unknown` | the last status, `0` when no answer arrived | no | The file may already be stored: check `remember documents list` before sending it again. (A [large-file upload](https://remember.dev/docs/guides/ingest-files#large-files) whose registration was never confirmed.) |
+| `upload_part_failed` | the storage's status, `0` when no answer arrived | yes | Nothing was stored; run the same ingest again. |
+| `upload_not_found`, `upload_parts_refused` | 404, 422 | yes | Nothing was stored; run the same ingest again. |
+| `upload_too_large` | 413 | no | The file is over 5 GiB, the largest file a deployment stores. |
 | `unauthorized` | 401 | no | The key is missing, expired or revoked: run `remember login` or replace REMEMBER_API_KEY. |
 | `insufficient_permission` | 403 | no | The key may not do this here: use a key with the needed permission for this deployment. |
 | `rate_limited`, `concurrency_limited` | 429 | yes | Wait retry_after seconds (if given), then retry; do not retry sooner. Lower the request rate or run fewer calls at once. |
