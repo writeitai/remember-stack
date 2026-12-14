@@ -31,9 +31,11 @@ is funded.
 | Request body | 100,000,000 bytes | `413`, `body_too_large` |
 | One file | 5 GiB (5,368,709,120 bytes) | `413`, `upload_too_large`, when the upload starts |
 
-A file larger than one request body goes through a direct multipart upload
-instead. Keep your originals; see
-[Data handling and security](/docs/cloud/data-and-security).
+A file larger than one request body goes through the large-file upload
+instead: `remember ingest` and the SDKs send it in parts straight to
+storage, with the same command; see
+[Large files](/docs/guides/ingest-files#large-files). Keep your originals;
+see [Data handling and security](/docs/cloud/data-and-security).
 
 ## Storage
 

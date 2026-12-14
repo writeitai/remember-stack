@@ -6,13 +6,13 @@
     "GET /v1/keys/self": "9791b9fffa8423c526202a4c3aa2b78815d3dae5dd8cfc5e423a8e6613f76e29",
     "GET /v1/keys/self/project": "167e7008bf01cf0514bcedf33f8dc156e899dd787ebf8e0444b92409cfb3e1e2",
     "GET /v1/orgs/{org_id}": "c99dde033860373749b56839e668b87f79c15858f1014fc01707aa2a558c2e39",
-    "GET /v1/orgs/{org_id}/billing/auto-top-up": "503348192e0c6103fae854704e726fb2c04d574e026cb0e10432b9a4e555e4e9",
+    "GET /v1/orgs/{org_id}/billing/auto-top-up": "9a6948722f4859f894e198069dc942f422f0641fac9b5012524aa434fbfb6293",
     "GET /v1/orgs/{org_id}/billing/grants": "e5e1b55672bba44663a727ad317a9bedbf5732b13b9555c3a8eedcc459378941",
     "GET /v1/orgs/{org_id}/billing/ledger": "8b0bd20b67278d89e0e6cb898b674b75ff684219e058ca657b1d3384c9ef0d89",
     "GET /v1/orgs/{org_id}/billing/purchase-options": "7bc89bcd133fd1f77d72378a31cd405ff8c02daa8cd0ac875e9f23a833d5c3d0",
     "GET /v1/orgs/{org_id}/billing/statements": "e45496d4b1a704832abcf1fe0a67971a75c4b59f71a9c82b5128afc25f8fb7da",
     "GET /v1/orgs/{org_id}/billing/statements/{statement_id}": "9b4e3814bbeaa5b6f259613319cbbee2f3dca72a5df34ddd8a54b93c448ed028",
-    "GET /v1/orgs/{org_id}/billing/status": "c833c582ce43bde965aafad8ace8becfb46ede353e476beedefb758bff972ea3",
+    "GET /v1/orgs/{org_id}/billing/status": "09213e14bf456d085cbae1064c2e4895e9ff2828ca175b6676c36dc1c206a20b",
     "GET /v1/orgs/{org_id}/deployments/{deployment_id}/spend-safety/gate": "bd482ed3c75cca5083c5a7c7c7c4e4ca62c93e09202302ad980fa29efe91d2e7",
     "GET /v1/orgs/{org_id}/deployments/{deployment_id}/spend-safety/usage": "cc10287b27746c143a62d7fddc6e24d62b5fe6d98084a3d6b1d06f91e2365144",
     "GET /v1/orgs/{org_id}/keys": "0e5450cb173b51bc517eed2cecfd6e5eb74d97c1f68bfc47f1ebef1d3b8a8f7c",
@@ -31,5 +31,5 @@
     "POST /v1/orgs/{org_id}/projects/{project_id}/provision": "27ceb640e135f53e91da884f9bedfd7ef7e4321188b918eef7ce6446507760ae",
     "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap": "0079997b0e15dd586b1a8256e2c73332460473d2cbbdd550218880190d7692ee"
   },
-  "umc_revision": "6a2c714e0a6dd35c4ccb785c3b57ca7712df8ba0"
+  "umc_revision": "d93bf9a8f945b8eec4aa56d5d7fb56f0d3e572c5"
 }

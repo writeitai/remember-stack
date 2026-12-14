@@ -10,10 +10,16 @@ stored credential file — exactly as the CLI does.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextlib import contextmanager
 from datetime import datetime
+from http.cookiejar import CookieJar
+from http.cookiejar import DefaultCookiePolicy
 import json
+import os
 from pathlib import Path
 import time
 from typing import cast
@@ -52,6 +58,10 @@ from remember.issuer import fetch_issuer_metadata
 from remember.issuer import IssuerError
 from remember.issuer import same_origin
 from remember.issuer import send_same_origin
+from remember.large_upload import BytesSource
+from remember.large_upload import FileSource
+from remember.large_upload import MAX_SINGLE_REQUEST_BYTES
+from remember.large_upload import upload_large_file
 from remember.mcp_tools import OPEN_QUERY_TOOL_NAMES
 from remember.mcp_tools import validate_arguments
 from remember.mcp_tools import validate_saved_query_identifier
@@ -117,6 +127,12 @@ _ModelT = TypeVar("_ModelT", bound=BaseModel)
 #: D156 refusals that keep their code: a duplicate name and a tag limit.
 _TAG_ERROR_CODES: Final = frozenset({"conflict", "tag_limit_exceeded"})
 _FORGET_ERROR_CODES: Final = frozenset({"document_forgotten", "forget_not_complete"})
+#: The large-file upload's refusals (D183) that keep their code: structured
+#: ``{"code", "message"}`` details, and plain string details.
+_UPLOAD_ERROR_CODES: Final = frozenset({"upload_too_large", "upload_parts_refused"})
+_UPLOAD_DETAIL_CODES: Final = frozenset(
+    {"upload_not_found", "upload_refused", "object_store_unavailable"}
+)
 #: D166 identity refusals; each keeps its code (``already_merged`` its merges).
 _IDENTITY_ERROR_CODES: Final = frozenset(
     {
@@ -233,10 +249,13 @@ class MemoryClient:
                 )
             self._owned = False
             self._http = client
+            # Part uploads never go through a caller's client (D183).
+            self._transport: httpx.BaseTransport | None = None
             self._connection: Connection | None = None
             self._route: EngineRoute | None = None
             return
         self._owned = True
+        self._transport = transport
         self._http = httpx.Client(
             timeout=timeout, transport=transport, follow_redirects=False
         )
@@ -1035,6 +1054,7 @@ class MemoryClient:
         effective_until: datetime | None = None,
         tags: Sequence[str] | None = None,
         allow_forgotten: bool = False,
+        on_progress: Callable[[int, int], None] | None = None,
     ) -> IngestedVersion:
         """Push bytes through E0, optionally as a stable document lineage.
 
@@ -1064,6 +1084,17 @@ class MemoryClient:
         this call only, once that forget is no longer erasing (409
         ``forget_not_complete`` until then); it returns under a new
         ``doc_id``.
+
+        A body over :data:`MAX_SINGLE_REQUEST_BYTES` (100,000,000 bytes) is
+        sent with the deployment's large-file upload when it has one (D183):
+        in parts straight to storage, at most four at once, read from the
+        file as they are sent. ``on_progress(sent_bytes, total_bytes)`` is
+        called then, with ``0`` once the upload starts and after each stored
+        part. That upload carries the filename, title, source path and MIME
+        type only: a call that also sets lineage, version, effective-period
+        or tag options is refused with ``ValueError``. A deployment without
+        it (a self-hosted engine) takes the file in one request, as before.
+        Ctrl-C (``KeyboardInterrupt``) or a failure aborts the upload.
         """
         if not isinstance(allow_forgotten, bool):
             raise ValueError("allow_forgotten must be a boolean")
@@ -1099,19 +1130,27 @@ class MemoryClient:
         # An explicit mime always wins. Otherwise a file path's type comes
         # from the real path name (an overridden filename does not change
         # it), and bytes take the type of the filename they are sent under.
-        payload_bytes: bytes
+        payload_bytes: bytes | None
+        body: FileSource | BytesSource
         if isinstance(source, str):
             source = Path(source)  # a missing path raises FileNotFoundError
         if content is not None:
             payload_bytes = content
+            body = BytesSource(content)
             if source is not None and filename is None:
                 filename = str(source)
         elif isinstance(source, Path):
-            payload_bytes = source.read_bytes()
+            # The size decides the path before anything is read (D183); the
+            # file is opened first, so an unreadable one fails here.
+            with source.open("rb") as file:
+                size = os.fstat(file.fileno()).st_size
+                payload_bytes = None if size > MAX_SINGLE_REQUEST_BYTES else file.read()
+            body = FileSource(path=source, size=size)
             filename = filename or source.name
             mime = mime or infer_upload_mime(source.name)
         elif isinstance(source, bytes):
             payload_bytes = source
+            body = BytesSource(source)
         else:
             raise ValueError("either source or content must be provided to ingest")
 
@@ -1147,6 +1186,49 @@ class MemoryClient:
         params.extend(("tags", str(tag)) for tag in tags or ())
         if allow_forgotten:
             params.append(("allow_forgotten", "true"))
+        if body.size > MAX_SINGLE_REQUEST_BYTES:
+            unsupported = [
+                name
+                for name, value in (
+                    ("source_kind", source_kind),
+                    ("source_ref", source_ref),
+                    ("source_modified_at", source_modified_at),
+                    (
+                        "versioning_mode",
+                        None if versioning_mode == "snapshot" else versioning_mode,
+                    ),
+                    ("source_version_ref", source_version_ref),
+                    ("version_key", version_key),
+                    ("effective_from", effective_from),
+                    ("effective_until", effective_until),
+                    ("tags", tuple(tags or ()) or None),
+                )
+                if value is not None
+            ]
+            with self._storage_client() as storage:
+                uploaded = upload_large_file(
+                    send=self._send,
+                    decoded=self._decoded,
+                    validate=lambda value: _validated(
+                        IngestedVersion,
+                        value,
+                        endpoint="POST /uploads/{upload_id}/complete",
+                    ),
+                    storage=storage,
+                    source=body,
+                    mime=mime,
+                    filename=filename,
+                    title=title,
+                    source_path=source_path,
+                    allow_forgotten=allow_forgotten,
+                    unsupported=unsupported,
+                    on_progress=on_progress,
+                )
+            if uploaded is not None:
+                return uploaded
+        if payload_bytes is None:
+            # No large-file upload here (a self-hosted engine): one request.
+            payload_bytes = body.read(offset=0, length=body.size)
         return _validated(
             IngestedVersion,
             self._json(
@@ -1158,6 +1240,26 @@ class MemoryClient:
             ),
             endpoint="POST /ingest",
         )
+
+    @contextmanager
+    def _storage_client(self) -> Iterator[httpx.Client]:
+        """A client for part uploads: no API credential, no caller headers (D183).
+
+        It uses the transport this client was built with, so tests and
+        proxies see the part requests, and closes only what it created.
+        """
+        storage = httpx.Client(
+            transport=self._transport,
+            timeout=self._http.timeout,
+            follow_redirects=False,
+            # Storage answers set no cookie on later parts.
+            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+        )
+        try:
+            yield storage
+        finally:
+            if self._transport is None:
+                storage.close()
 
     def list_documents(
         self,
@@ -1715,6 +1817,7 @@ class MemoryClient:
         content: bytes | None = None,
         headers: dict[str, str] | None = None,
         deadline: float | None = None,
+        timeout_s: float | None = None,
     ) -> httpx.Response:
         """Send once; only classified reads may replay after a changed host.
 
@@ -1725,7 +1828,11 @@ class MemoryClient:
         merged: dict[str, str] = dict(headers or {})
 
         def request_once(url: str) -> httpx.Response:
-            timeout = httpx.USE_CLIENT_DEFAULT
+            timeout = (
+                httpx.USE_CLIENT_DEFAULT
+                if timeout_s is None
+                else httpx.Timeout(timeout_s)
+            )
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -1809,6 +1916,10 @@ class MemoryClient:
             headers=headers,
             deadline=deadline,
         )
+        return self._decoded(response, method=method, path=path)
+
+    def _decoded(self, response: httpx.Response, *, method: str, path: str) -> object:
+        """Map one response's typed HTTP failure, or decode its JSON body."""
         body = _response_json(response, method=method, path=path)
         if response.status_code == 429:
             raise _rate_limited(response, body=body)
@@ -1895,10 +2006,21 @@ class MemoryClient:
                         # D143 layers selection keeps its code.
                         code = "invalid_parameter"
                         detail = str(public_detail["message"])
+                    elif (
+                        path.startswith("/uploads")
+                        and public_detail.get("code") in _UPLOAD_ERROR_CODES
+                        and isinstance(public_detail.get("message"), str)
+                    ):
+                        # The large-file upload's refusals (D183), such as
+                        # upload_too_large and upload_parts_refused, keep their code.
+                        code = str(public_detail["code"])
+                        detail = str(public_detail["message"])
                     else:
                         detail = str(public_detail)
                 else:
                     detail = str(public_detail)
+                    if path.startswith("/uploads") and detail in _UPLOAD_DETAIL_CODES:
+                        code = detail
             elif isinstance(body, dict) and "detail" in body:
                 detail = "deployment API returned a malformed error envelope"
             raise MemoryApiError(
@@ -2105,6 +2227,7 @@ class Client(MemoryClient):
         effective_until: datetime | None = None,
         tags: Sequence[str] | None = None,
         allow_forgotten: bool = False,
+        on_progress: Callable[[int, int], None] | None = None,
     ) -> IngestedVersion:
         """Alias for :meth:`ingest` accepting a string file path or :class:`pathlib.Path`."""
         return self.ingest(
@@ -2123,6 +2246,7 @@ class Client(MemoryClient):
             effective_until=effective_until,
             tags=tags,
             allow_forgotten=allow_forgotten,
+            on_progress=on_progress,
         )
 
     def __enter__(self) -> Self:

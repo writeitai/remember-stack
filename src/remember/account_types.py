@@ -50,6 +50,7 @@ class BillingStatus(TypedDict):
     billing_state: BillingState
     currency: BillingCurrency | None
     org_id: str
+    free_trial_ends_at: NotRequired[str | None]
     monthly_cap_credits: NotRequired[str | None]
     stripe_customer_id: NotRequired[str | None]
 

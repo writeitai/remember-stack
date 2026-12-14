@@ -76,7 +76,7 @@ refused by the deployment; see
 
 | Situation | Response |
 |---|---|
-| Body over 100,000,000 bytes | `413`, `body_too_large` |
+| Body over 100,000,000 bytes | `413`, `body_too_large`; `remember ingest` and the SDKs send such a file in parts instead, see [Large files](/docs/guides/ingest-files#large-files) |
 | Balance at zero, a cap reached, billing suspended, or the project parked | `423`, `dispatch_parked:<reason>`, for ingest and every memory read; see [Spend caps](/docs/cloud/spend-controls#what-stops-when-money-or-a-cap-runs-out) |
 | Provider-cost safeguard reached | `423`, `dispatch_parked:<reason>`, or `403`, `dispatch_refused:<reason>` |
 | Safeguard service unreachable | `503`, `spend_lease_unavailable` |

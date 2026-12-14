@@ -96,7 +96,7 @@ their code in `code`. A refusal of an
 | `409` | `{"code": "saved_query_…", …}` | A saved query cannot run. See [SQL query codes](#sql-query-codes). | See the code. |
 | `411` | `length_required` | `POST /ingest` without `Content-Length` on a deployment that caps bodies. | Send the length (curl and the `remember` client do). |
 | `413` | `{"code": "reference_set_too_large", "limit_bytes": 67108864}` | A `PUT …/references` body over 64 MiB. | Send a smaller set: the limit applies to one version's complete set. |
-| `413` | `body_too_large` | The ingest body is over the cap<Cloud> (100,000,000 bytes on remember.dev)</Cloud>. | Split the document. |
+| `413` | `body_too_large` | The ingest body is over the cap<Cloud> (100,000,000 bytes on remember.dev)</Cloud>. | Split the document.<Cloud> Or send it with `remember ingest` or an SDK, which send a large file in parts.</Cloud> |
 | `422` | validation list | A parameter or body field is missing, of the wrong type, out of range, or not declared. Includes a `valid_at` or `believed_at` without a UTC offset, and an unknown `status` on `GET /query/saved`. | Check the field named by `loc`. |
 | `422` | `content_type_mismatch` | The ingest MIME hint contradicts the detected byte class. Nothing was stored. | Send the correct file and a compatible MIME hint. |
 | `422` | `ambiguous_office_format` | A legacy Office container names no single Word, Excel or PowerPoint document. | Save the file again from its Office application, or in a current format. |
@@ -249,6 +249,10 @@ deployment sent its own code — a SQL query code from the tables above, or
 | `chunk_not_found` | 404 | no | Do not retry. Check the id. (`document_references` with a `chunk_id`.) |
 | `layer_unavailable` | 409 | no | This deployment does not process the `<layer>` layer. Use the tools tools/list offers, such as claims_and_sources_context. |
 | `body_too_large` | 413 | no | Split or shorten the document; do not retry the same payload. |
+| `upload_outcome_unknown` | the last status, `0` when no answer arrived | no | The file may already be stored: check `remember documents list` before sending it again. (A [large-file upload](/docs/guides/ingest-files#large-files) whose registration was never confirmed.) |
+| `upload_part_failed` | the storage's status, `0` when no answer arrived | yes | Nothing was stored; run the same ingest again. |
+| `upload_not_found`, `upload_parts_refused` | 404, 422 | yes | Nothing was stored; run the same ingest again. |
+| `upload_too_large` | 413 | no | The file is over 5 GiB, the largest file a deployment stores. |
 | `unauthorized` | 401 | no | The key is missing, expired or revoked: run `remember login` or replace REMEMBER_API_KEY. |
 | `insufficient_permission` | 403 | no | The key may not do this here: use a key with the needed permission for this deployment. |
 | `rate_limited`, `concurrency_limited` | 429 | yes | Wait retry_after seconds (if given), then retry; do not retry sooner. Lower the request rate or run fewer calls at once. |
