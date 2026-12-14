@@ -153,7 +153,7 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
                 "is_enabled": False,
                 "threshold_credits": "1.00",
                 "top_up_amount_credits": "10.00",
-                "monthly_ceiling_cash": "50.00",
+                "monthly_ceiling_cash": None,
                 "has_payment_method": True,
                 "settings_version": 1,
                 "can_enable": True,

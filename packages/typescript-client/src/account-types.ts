@@ -17,7 +17,7 @@ export interface AutoTopUpSettings {
   currency: BillingCurrency | null;
   has_payment_method: boolean;
   is_enabled: boolean;
-  monthly_ceiling_cash: string;
+  monthly_ceiling_cash: string | null;
   org_id: string;
   settings_version: number;
   threshold_credits: string;
