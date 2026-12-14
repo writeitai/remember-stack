@@ -24,9 +24,8 @@ An owner sets the cap under **Billing → Monthly hard cap**, in credits.
 - Without a cap, spending is limited only by the balance.
 
 You can set, raise, lower or remove the cap at any time; no approval is
-needed. Auto top-up needs a cap above zero, so while auto top-up is on,
-removing the cap or setting it to 0 is refused with `409`
-(`auto_top_up_requires_monthly_cap`). Turn auto top-up off first.
+needed, and auto top-up works with or without one. A cap of 0 pauses all
+chargeable work, and auto top-up does not buy while it is 0.
 
 If you set a cap below what your active projects need for the rest of the
 day, they stop at the next daily funding point.
@@ -206,6 +205,7 @@ total. You can still add Credits manually.
 It does not charge when:
 
 - the charge would take the month's auto top-ups over the ceiling;
+- the organisation's monthly cap is 0;
 - another top-up for the organisation is already in progress;
 - the last attempt was less than 60 seconds ago;
 - billing is not active, or no card is saved.
