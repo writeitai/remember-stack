@@ -2132,8 +2132,6 @@ def account_method_fixtures() -> list[dict[str, Any]]:
             {},
             {
                 "projects": [project],
-                "project_limit": 4,
-                "slots_used": 2,
                 "is_owner": True,
             },
         ),

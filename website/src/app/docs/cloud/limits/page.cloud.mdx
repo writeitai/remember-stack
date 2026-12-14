@@ -68,9 +68,8 @@ Reads stop when the balance reaches zero or a cap is reached. See
 | Limit | Value | Refusal |
 |---|---|---|
 | Lifetime | 7, 30, 90 (default), 180 or 365 days | expired keys get `401` |
-| Projects listed in one key | 1 to 20 | `422`, `key.invalid_projects` |
+| Projects listed in one key | 1 to 100 | `422`, `key.invalid_projects` |
 | Keys created | 60 per hour, per person per organisation | `429`, `key.mint_rate_limited` |
-| Live keys | 50 per person per organisation; 1,000 per organisation | `409`, `key.too_many_active` |
 | Account API requests | 60 per minute per key | `429`, `key.rate_limited`, with `Retry-After` |
 | Self-revocation | 30 per 5 minutes per key | `429` |
 | Requests with an invalid or revoked key | 20 per 15 minutes per address | `429`, `key.too_many_failures` |
@@ -120,7 +119,7 @@ A rate-limited poll gets the device-flow error `temporarily_unavailable`.
 
 | Limit | Value |
 |---|---|
-| Projects per organisation | 1 slot by default; [support](/docs/cloud/support) can raise it |
+| Projects per organisation | no limit; each is paid from the organisation's Credits |
 | Project name | up to 100 characters |
 | Offboarding cancel window | 30 days by default, 0 to 180 when requested through the API |
 

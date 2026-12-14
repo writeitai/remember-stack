@@ -279,7 +279,7 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 
 | Method | Result |
 |---|---|
-| `list_projects()` | `projects`, `project_limit`, `slots_used` and `is_owner`. |
+| `list_projects()` | `projects` and `is_owner`. |
 | `get_project(project_id=…)` | A project's details, cap and deployment. |
 | `create_project(name=…, monthly_subcap_credits=None, idempotency_key=None)` | The new project under `project`. |
 | `set_project_spend_cap(project_id=…, monthly_subcap_credits=…)` | The updated project. Pass a decimal string to set the cap or `None` to clear it. |
