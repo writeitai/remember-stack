@@ -269,7 +269,7 @@ An API key cannot obtain either.
 | `GET` | `/v1/orgs/{org_id}/billing/grants` | session member, key `account:read` owner | Credit grants from purchases, with `status` |
 | `GET` | `/v1/orgs/{org_id}/billing/statements` | session member, key `account:read` owner | Published statements |
 | `GET` | `/v1/orgs/{org_id}/billing/statements/{statement_id}` | session member, key `account:read` owner | One statement with `line_items` and `closing_balance` |
-| `PUT` | `/v1/orgs/{org_id}/billing/cap` | session owner | Body `monthly_cap_credits`. Raising or clearing an existing cap answers `403` |
+| `PUT` | `/v1/orgs/{org_id}/billing/cap` | session owner | Body `monthly_cap_credits`: a number with at most six decimal places, or `null` for no cap. Owners set, raise, lower or clear it without approval |
 | `POST` | `/v1/orgs/{org_id}/billing/portal-session` | session owner, key `account:manage` owner | Returns `{url}` for the short-lived Stripe Customer Portal session. |
 | `GET` | `/v1/orgs/{org_id}/billing/auto-top-up` | session member, key `account:read` owner | Settings, `can_enable` and `disable_reason` |
 | `PUT` | `/v1/orgs/{org_id}/billing/auto-top-up` | session owner | Body `is_enabled`, `threshold_credits`, `top_up_amount_credits`, `monthly_ceiling_cash`. Charges use the customer’s current Stripe default payment method. |
