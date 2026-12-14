@@ -27428,10 +27428,6 @@ need action from you are marked **Action needed**.
 **Documentation only.** The engine, the HTTP API and the database schema are
 unchanged; migrations stay at `p9_84_0105`.
 
-- [Pricing and credits](https://remember.dev/docs/cloud/pricing) describes the purchase flow:
-  you pay in Stripe Checkout, and a business name or tax ID there makes the
-  purchase a business purchase. Consumer purchases get the confirmation and
-  withdrawal email.
 - The 0.24.0 entry states its compatibility limits more precisely.
 - The read-growth workload catalog follows the remember.dev console's new
   observation sorts.
