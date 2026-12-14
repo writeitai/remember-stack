@@ -23,9 +23,10 @@ An owner sets the cap under **Billing → Monthly hard cap**, in credits.
   hold: it is admitted while the cap has room left.
 - Without a cap, spending is limited only by the balance.
 
-You can set a first cap and lower it at any time. **Raising or removing a
-cap needs remember.dev's approval**: the request is refused with `403`, and
-you ask [support](/docs/cloud/support) to make the change.
+You can set, raise, lower or remove the cap at any time; no approval is
+needed. Auto top-up needs a cap above zero, so while auto top-up is on,
+removing the cap or setting it to 0 is refused with `409`
+(`auto_top_up_requires_monthly_cap`). Turn auto top-up off first.
 
 If you set a cap below what your active projects need for the rest of the
 day, they stop at the next daily funding point.
