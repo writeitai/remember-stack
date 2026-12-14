@@ -27434,6 +27434,10 @@ need action from you are marked **Action needed**.
 
 ## 0.24.3 (December 2026)
 
+This client update pairs `remember` 0.24.3 with `@rememberdev/client`
+0.1.10. The self-hosted engine, its HTTP API and the database schema
+are unchanged.
+
 ## 0.24.2 (December 2026)
 
 **A remember.dev key can list up to 100 Projects.** The engine accepted a
