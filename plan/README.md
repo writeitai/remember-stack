@@ -25,6 +25,12 @@ contract — start with [D136's design](designs/one_key_client_surfaces_design.m
 and its [analysis](analysis/one_key_client_surfaces_analysis.md). It amends the
 credential and login parts of D92/D108.
 
+For how `remember ingest` and both SDKs send a file over 100,000,000 bytes —
+the host's large-file upload, bounded part concurrency, which requests repeat,
+abort and progress — see [D183's design](designs/large_file_client_upload_design.md),
+its [analysis](analysis/large_file_client_uploads.md) and the unchosen
+[lineage and tags proposal](proposals/large_upload_lineage_and_tags.md).
+
 For the temporal program, start with [D118 mutable fact windows](designs/mutable_fact_windows_design.md)
 and the [implementation sequence](plans/temporal_clocks.md). The
 [analysis](analysis/lean_mutable_fact_windows.md) explains the independent audits

@@ -741,6 +741,9 @@ and resolves the target:
    D141: retries apply only to source-classified reads, including body-carrying
    POST reads. A write is never replayed after connection failure or 421;
    refresh its host for the next call and surface the original failure.
+   The large-file upload's part uploads and its complete repeat only under
+   [D183's rules](large_file_client_upload_design.md#4-what-is-repeated-and-when),
+   never after a `421`.
    Timeout/abort never triggers retry. This is a safety contract, not a
    statement that a 421 proves no admission or billing took place.
 

@@ -235,7 +235,12 @@ and the last validated report. ConnectorNotFoundError remains exported. Construc
 its redacting Connection type are public APIs; no secret-holding object has
 an unredacted inspect/toJSON representation.
 
-No generic automatic retry is permitted. A key-routed eligible read may re-resolve on
+No generic automatic retry is permitted. The one exception is the large-file
+upload of [D183](../../decisions.md#d183-the-clis-and-sdks-send-files-over-100000000-bytes-through-the-hosts-large-file-upload):
+its part uploads to storage and the host's upload complete repeat under
+[that design's rules](large_file_client_upload_design.md#4-what-is-repeated-and-when),
+identically in Python. Its start and abort are sent once, like every other
+write. A key-routed eligible read may re-resolve on
 network failure, 421 or a non-engine 404, and retry once only if the URL changed.
 Never replay ingest, connector creation, mutating operations, archive, unarchive,
 forget or DELETE, including on 421. Refresh the host mapping after a write network failure/421
@@ -260,7 +265,10 @@ surfaces the original failure rather than silently selecting a fallback.
 Provide a finite request timeout (300 seconds by default) and AbortSignal.
 Cancellation covers issuer discovery, routing, requests and polling waits.
 The HTTP timeout is a total operation deadline including routing, upload and
-response buffering, unlike httpx's per-phase idle timeout. Raise timeoutMs for
+response buffering, unlike httpx's per-phase idle timeout. On the D183
+large-file upload path it bounds each request instead (each part attempt, the
+start, each complete attempt and the abort), because no total default fits a
+multi-gigabyte upload; the caller's signal still bounds the whole call. Raise timeoutMs for
 large/slow uploads (a 50 MB upload at 5 Mbit/s exceeds the default 30 seconds).
 Expiry after an upload may have arrived leaves an unknown write outcome; never
 replay it automatically.
@@ -306,8 +314,12 @@ MIME mapping as generated data; unknown types use a deterministic portable
 mapping from the fixed mime-db version, then `application/octet-stream` when
 unknown, not a host-specific conversion promise.
 Validate paired source kind/ref, UTC modified/effective times, ordered effective periods, snapshot-only periods,
-and lineage requirements for revisions, version keys and living mode before sending. Never replay an upload to hide a
-failed acknowledgement or progress uncertainty.
+and lineage requirements for revisions, version keys and living mode before sending. Never replay a `POST /ingest` to
+hide a failed acknowledgement or progress uncertainty. A body over
+`MAX_SINGLE_REQUEST_BYTES` (100,000,000) takes the host's large-file upload
+when the deployment has one, with bounded part concurrency, progress, abort
+and the repeat rules of the
+[large-file upload design](large_file_client_upload_design.md) (D183).
 
 Keep Python's GET for unfiltered claims/chunks searches and POST for document-
 filtered or time-scoped searches. A coordinated Python/TypeScript POST-only change is a
