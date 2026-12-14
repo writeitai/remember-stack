@@ -272,7 +272,7 @@ An API key cannot obtain either.
 | `PUT` | `/v1/orgs/{org_id}/billing/cap` | session owner | Body `monthly_cap_credits`: a number with at most six decimal places, or `null` for no cap. Owners set, raise, lower or clear it without approval |
 | `POST` | `/v1/orgs/{org_id}/billing/portal-session` | session owner, key `account:manage` owner | Returns `{url}` for the short-lived Stripe Customer Portal session. |
 | `GET` | `/v1/orgs/{org_id}/billing/auto-top-up` | session member, key `account:read` owner | Settings, `can_enable` and `disable_reason` |
-| `PUT` | `/v1/orgs/{org_id}/billing/auto-top-up` | session owner | Body `is_enabled`, `threshold_credits`, `top_up_amount_credits`, `monthly_ceiling_cash`. Charges use the customer’s current Stripe default payment method. |
+| `PUT` | `/v1/orgs/{org_id}/billing/auto-top-up` | session owner | Body `is_enabled`, `threshold_credits`, `top_up_amount_credits`, and an optional `monthly_ceiling_cash` (`null` or absent: no monthly limit of its own; a monthly cap that is reached stops auto top-up). Charges use the customer’s current Stripe default payment method. |
 | `POST` | `/v1/orgs/{org_id}/billing/auto-top-up/evaluate` | session owner | Run the auto top-up check now. Returns `status` (`skipped`, `pending`, `fulfilled`, `failed`, `needs_reconciliation`) and `detail` |
 
 Auto top-up `PUT` errors: `threshold_invalid`, `top_up_amount_out_of_range`,

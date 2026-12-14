@@ -33,7 +33,7 @@ class AutoTopUpSettings(TypedDict):
     currency: BillingCurrency | None
     has_payment_method: bool
     is_enabled: bool
-    monthly_ceiling_cash: str
+    monthly_ceiling_cash: str | None
     org_id: str
     settings_version: int
     threshold_credits: str

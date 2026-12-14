@@ -1,6 +1,6 @@
 export const metadata = {
   title: "Spend caps and auto top-up",
-  description: "Set a monthly cap for the organisation and a sub-cap per project, understand exactly what stops, reads included, when money or a cap runs out, and refill the balance automatically within a ceiling.",
+  description: "Set a monthly cap for the organisation and a sub-cap per project, understand exactly what stops, reads included, when money or a cap runs out, and refill the balance automatically.",
 };
 
 # Spend caps and auto top-up
@@ -25,7 +25,7 @@ An owner sets the cap under **Billing → Monthly hard cap**, in credits.
 
 You can set, raise, lower or remove the cap at any time; no approval is
 needed, and auto top-up works with or without one. A cap of 0 pauses all
-chargeable work, and auto top-up does not buy while it is 0.
+chargeable work. Auto top-up does not buy while the cap is reached.
 
 If you set a cap below what your active projects need for the rest of the
 day, they stop at the next daily funding point.
@@ -172,9 +172,10 @@ scheduled job, or turn on auto top-up.
 
 ## Auto top-up
 
-Auto top-up buys credits for you when the balance runs low, within a
-monthly ceiling you set. It is off by default, and only an owner can turn
-it on.
+Auto top-up buys credits for you when the balance runs low. It has no
+monthly limit of its own: the monthly cap is the only limit, and auto
+top-up stops while the cap is reached. It is off by default, and only an
+owner can turn it on.
 
 ### Turn it on
 
@@ -184,10 +185,7 @@ it on.
     - **Threshold:** the balance, in whole credits, below which a top-up is
       bought (default 5);
     - **Amount:** how many credits each top-up buys, within the same minimum
-      and maximum as a manual purchase (default 25);
-    - **Monthly ceiling:** the most auto top-up may charge in a calendar
-      month, in your organisation's billing currency (default 200). It must
-      cover the Credits, top-up fee and applicable tax for a purchase.
+      and maximum as a manual purchase (default 25).
 3. Enable it.
 
 If the card cannot be saved or billing is not active yet, the card says so
@@ -204,8 +202,8 @@ total. You can still add Credits manually.
 
 It does not charge when:
 
-- the charge would take the month's auto top-ups over the ceiling;
-- the organisation's monthly cap is 0;
+- the organisation's monthly cap is reached: it is 0, or this month's
+  charges and open holds have reached it;
 - another top-up for the organisation is already in progress;
 - the last attempt was less than 60 seconds ago;
 - billing is not active, or no card is saved.
