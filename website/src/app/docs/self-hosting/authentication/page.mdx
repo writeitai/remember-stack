@@ -180,7 +180,7 @@ public key is still in the JWKS.
 
 | `kind` | `aud` | `org` | `projects` | `sub` |
 |---|---|---|---|---|
-| `key` (a long-lived key a person created) | `org:<tenant id>` | the tenant id | `"org:*"` (every project), or a list of 1 to 20 project ids that includes this deployment's project id | the person |
+| `key` (a long-lived key a person created) | `org:<tenant id>` | the tenant id | `"org:*"` (every project), or a list of 1 to 100 project ids that includes this deployment's project id | the person |
 | `session` (a short-lived key for this one deployment) | this deployment's id | the tenant id | exactly `[<project id>]` | the person |
 | `service` (a machine credential) | this deployment's id | — | — | exactly `dpcred:<jti>` |
 

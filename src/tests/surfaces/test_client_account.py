@@ -73,7 +73,7 @@ ROUTES = (
         ("projects", "list"),
         "GET",
         "/projects",
-        {"projects": [PROJECT], "project_limit": 4, "slots_used": 2, "is_owner": True},
+        {"projects": [PROJECT], "is_owner": True},
     ),
     AccountRoute(
         "get_project",

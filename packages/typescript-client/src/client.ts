@@ -511,7 +511,7 @@ export class AccountApi {
     return this.#request({method: 'GET', path, params, signal});
   }
 
-  /** List the key's visible projects and the organisation's slot usage. */
+  /** List the key's visible projects and whether the caller is an owner. */
   async listProjects({signal}: RequestOptions = {}): Promise<AccountObject> {
     return this.#object({method: 'GET', path: this.#orgPath('projects'), signal});
   }

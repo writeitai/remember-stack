@@ -152,7 +152,7 @@ def test_a_key_is_accepted_with_its_exact_claim_set() -> None:
         "org:*",
         None,
         ["other-project", "PROJECT"],
-        ["PROJECT"] + [f"p{i}" for i in range(19)],
+        ["PROJECT"] + [f"p{i}" for i in range(99)],
     ],
 )
 def test_a_key_covering_this_project_is_accepted(projects: object) -> None:
@@ -203,7 +203,7 @@ def test_a_service_credential_names_no_person() -> None:
         ("service", {"aud": f"org:{TENANT}"}),
         ("key", {"aud": [f"org:{TENANT}"]}),
         # Coverage.
-        ("key", {"projects": [f"p{i}" for i in range(20)] + ["PROJECT"]}),
+        ("key", {"projects": [f"p{i}" for i in range(100)] + ["PROJECT"]}),
         ("key", {"projects": []}),
         ("key", {"projects": ["another-project"]}),
         ("key", {"projects": "org:other"}),

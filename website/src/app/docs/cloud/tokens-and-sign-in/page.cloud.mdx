@@ -30,7 +30,7 @@ belongs to one organisation and acts for the person who created it.
 A key records, when it is created:
 
 - **Projects.** Either all projects you can access, or a selection of 1 to
-  20 projects. For an owner, "all projects" means every project in the
+  100 projects. For an owner, "all projects" means every project in the
   organisation, including ones created later. For a member it means the
   projects they are assigned to at that moment; projects assigned later are
   not added.
@@ -212,9 +212,8 @@ keeps working for the others.
 | Limit | Value | Refusal |
 |---|---|---|
 | Key name | 1 to 100 characters | `422` |
-| Projects listed in one key | 1 to 20 | `422`, `key.invalid_projects` |
+| Projects listed in one key | 1 to 100 | `422`, `key.invalid_projects` |
 | Keys created | 60 per hour, per person per organisation | `429`, `key.mint_rate_limited` |
-| Live keys | 50 per person per organisation; 1,000 per organisation | `409`, `key.too_many_active` |
 | Account API requests | 60 per minute per key | `429`, `key.rate_limited`, with `Retry-After` |
 | Self-revocation | 30 per 5 minutes per key | `429` |
 | Requests with an invalid or revoked key | 20 per 15 minutes per address | `429`, `key.too_many_failures` |

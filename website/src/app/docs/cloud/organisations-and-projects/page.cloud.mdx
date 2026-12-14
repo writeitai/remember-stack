@@ -54,10 +54,9 @@ toward setup.
 
 ### Creating another project
 
-An organisation owner creates another project from **Projects** when the
-organisation has a free Project slot. New organisations have one slot.
-See [Project limits](/docs/cloud/limits#projects) for how to request more.
-Setup depends on available Credits, spending limits and capacity. Use
+An organisation owner creates another project from **Projects**. There is no
+limit on the number of projects: each one is paid from the organisation's
+Credits. Setup depends on available Credits, spending limits and capacity. Use
 **Billing** if you need to add Credits.
 
 ### Deployment states
@@ -104,7 +103,8 @@ assigned to.
 
 An owner gives a member access to a project by assigning them to it
 (`POST /v1/orgs/{org_id}/projects/{project_id}/members` with the member's
-`user_id`). A member can be assigned to at most 20 projects.
+`user_id`). A member can be assigned to at most 100 projects, the most one
+key can list.
 
 Revoking the assignment takes access away at once: the member's API keys
 that list the project are revoked, and their MCP connections lose the
@@ -157,7 +157,7 @@ The last owner of an organisation cannot be removed. Ask
 
 ## Archiving a project
 
-An owner can archive a project that has no deployment or setup in progress, which frees its slot. A project with a deployment is
+An owner can archive a project that has no deployment or setup in progress. A project with a deployment is
 archived as the last step of [offboarding](/docs/cloud/leaving); archiving never
 stops a deployment or its charges on its own.
 

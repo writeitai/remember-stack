@@ -128,7 +128,7 @@ takes a user ID or email.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/v1/orgs/{org_id}/projects` | session member, key `account:read` | Projects visible to you and covered by your key, plus `project_limit`, `slots_used`, `is_owner` |
+| `GET` | `/v1/orgs/{org_id}/projects` | session member, key `account:read` | Projects visible to you and covered by your key, plus `is_owner` |
 | `POST` | `/v1/orgs/{org_id}/projects` | session owner, owner key `account:manage` | Create a project. Body `name` (≤100) and optional `monthly_subcap_credits` (decimal string ≥0 or `null`) |
 | `GET` | `/v1/orgs/{org_id}/projects/{project_id}` | session member, key `account:read` | One project, with its deployment, member count and monthly sub-cap |
 | `PATCH` | `/v1/orgs/{org_id}/projects/{project_id}` | session owner | Rename. Body `name` (1–100). The slug does not change |
@@ -161,8 +161,7 @@ depends on the balance and caps. If the API returns `409` with
 quotes again before accepting a new one.
 
 Project creation returns `200` with Project metadata under `project`.
-It returns `409` when the organisation's Project slots are full. Session
-clients send `X-Remember-Project-Contract: metadata-v1` when creating a
+There is no limit on the number of Projects. Session clients send `X-Remember-Project-Contract: metadata-v1` when creating a
 Project.
 
 Use a separate `Idempotency-Key` (1–160 characters) for creation and the
@@ -190,7 +189,7 @@ A deployment has `id`, `org_id`, `project_id`, `state` (`requested`,
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `POST` | `/v1/orgs/{org_id}/keys` | session member, key `account:manage` | Create a key for yourself. Body `name` (1–100), optional `projects` (`"org:*"` for owners, or 1–20 project ids), `permissions`, `default_project_id`, `lifetime_days` (7, 30, 90, 180 or 365; default 90). `201` with `Cache-Control: no-store`, returning `key` (the secret, once), `id`, `org_id`, `name`, `projects`, `permissions`, `default_project_id`, `parent_key_id`, `expires_at` |
+| `POST` | `/v1/orgs/{org_id}/keys` | session member, key `account:manage` | Create a key for yourself. Body `name` (1–100), optional `projects` (`"org:*"` for owners, or 1–100 project ids), `permissions`, `default_project_id`, `lifetime_days` (7, 30, 90, 180 or 365; default 90). `201` with `Cache-Control: no-store`, returning `key` (the secret, once), `id`, `org_id`, `name`, `projects`, `permissions`, `default_project_id`, `parent_key_id`, `expires_at` |
 | `GET` | `/v1/orgs/{org_id}/keys` | session member, key `account:manage` | Key metadata, never secrets: every key for an owner, your own for a member |
 | `DELETE` | `/v1/orgs/{org_id}/keys/{key_id}` | session member, key `account:manage` | Revoke a key and every key created from it. Members revoke their own keys; owners any. Repeating it is harmless. Returns the key's metadata |
 | `GET` | `/v1/keys/self` | key `account:read` | The presenting key: `key` (`id`, `name`, `permissions`, `projects`, `default_project`, `expires_at`, `parent`), `user`, `organisation`, `role`, and `projects` it covers that its person may use, each with `id`, `name`, `slug`, `api_url` |
@@ -218,8 +217,8 @@ says how it was created:
 | `key` | Another key, named in `parent_key_id` |
 | `grant` | The `create_api_key` tool on an MCP connection, named in `oauth_grant_id`. It is revoked when that connection ends |
 
-Creating answers `409` `key.too_many_active` at 50 live keys per person or
-1,000 per organisation, and `429` `key.mint_rate_limited` above 60 an hour.
+There is no limit on the number of live keys. Creating answers `429`
+`key.mint_rate_limited` above 60 an hour.
 Every key route answers `429` `key.rate_limited` above 60 requests a minute
 per key.
 
