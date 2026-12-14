@@ -27436,10 +27436,12 @@ need action from you are marked **Action needed**.
 Both are read now, not reconstructed for a past instant. Sorting facts by how
 many claims mention them, or by when evidence last arrived, now reads each
 fact's own evidence instead of aggregating every evidence row in the
-deployment and joining it back. A query that does not select the columns
-plans as before. Existing `/query` statements and saved queries keep working.
-As on every surface change, `setup` moves active saved queries to pending
-revalidation.
+deployment and joining it back. PostgreSQL computes the two values only for
+a query that uses one of them. Existing `/query` statements keep working.
+
+**Action needed for saved queries.** As on every surface change, `setup`
+moves active saved queries to pending revalidation. Their runs return `409
+saved_query_revalidation_pending` until you revalidate and reactivate them.
 
 **Carried claims are checked with a join.** The check that a carried claim
 still has an occurrence in its own document ran once per claim, before
