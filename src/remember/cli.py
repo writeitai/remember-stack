@@ -20,6 +20,7 @@ from pathlib import Path
 import sys
 from typing import get_args
 from typing import NoReturn
+from typing import TextIO
 from uuid import UUID
 
 import httpx
@@ -1169,8 +1170,59 @@ def _json_list(raw: str | None) -> list[object]:
     return value
 
 
+class _UploadProgress:
+    """A large-file upload's progress on stderr, in human mode only (D183).
+
+    On a terminal one line is rewritten in place; otherwise a line is
+    printed once per 10% step, so an agent's log stays short.
+    """
+
+    def __init__(self, *, name: str, stream: TextIO) -> None:
+        """Report on ``stream`` for the file called ``name``."""
+        self._name = name
+        self._stream = stream
+        self._terminal = stream.isatty()
+        self._step = 0
+        self._open_line = False
+
+    def __call__(self, sent: int, total: int) -> None:
+        """Report ``sent`` of ``total`` bytes stored."""
+        if sent == 0:
+            self._write(f"Uploading {self._name} ({total:,} bytes) in parts.\n")
+            return
+        line = (
+            f"Uploaded {sent / 1_000_000:,.0f} of {total / 1_000_000:,.0f} MB"
+            f" ({sent * 100 // total}%)"
+        )
+        if self._terminal:
+            self._write(f"\r{line}")
+            self._open_line = True
+        elif sent * 10 // total > self._step:
+            self._step = sent * 10 // total
+            self._write(f"{line}\n")
+        if sent == total:
+            self.close()
+            self._write(
+                f"Registering {self._name} with the deployment; this can take"
+                " a few minutes for a large file.\n"
+            )
+
+    def close(self) -> None:
+        """End a line left open on a terminal."""
+        if self._open_line:
+            self._open_line = False
+            self._write("\n")
+
+    def _write(self, text: str) -> None:
+        self._stream.write(text)
+        self._stream.flush()
+
+
 def _run_ingest(args: argparse.Namespace) -> int:
     """Send one local file to the deployment."""
+    progress = (
+        None if args.json else _UploadProgress(name=args.file.name, stream=sys.stderr)
+    )
     try:
         with _cli_memory_client(args) as client:
             result = client.ingest(
@@ -1188,6 +1240,7 @@ def _run_ingest(args: argparse.Namespace) -> int:
                 effective_until=args.effective_until,
                 tags=args.tag,
                 allow_forgotten=args.allow_forgotten,
+                on_progress=progress,
             )
     except OSError as error:
         raise failure(
@@ -1197,6 +1250,9 @@ def _run_ingest(args: argparse.Namespace) -> int:
         ) from error
     except ValueError as error:
         raise usage_failure(str(error)) from error
+    finally:
+        if progress is not None:
+            progress.close()
     print(result.model_dump_json())
     if result.parked == "no_route":
         print(
