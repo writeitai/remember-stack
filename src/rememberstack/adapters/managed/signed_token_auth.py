@@ -25,7 +25,7 @@ strings) and ``kind``. Per kind:
 ========  ========================  =====================================  ==========
 kind      ``aud``                   ``projects``                           ``sub``
 ========  ========================  =====================================  ==========
-key       ``org:<tenant>``          ``"org:*"`` or 1–20 ids incl. this one a person
+key       ``org:<tenant>``          ``"org:*"`` or 1–100 ids incl. this one a person
 session   this deployment's id      exactly ``[this project]``             a person
 service   this deployment's id      —                                      ``dpcred:<jti>``
 ========  ========================  =====================================  ==========
@@ -78,7 +78,8 @@ _MACHINE_SUBJECT_PREFIX = "dpcred:"
 #: created after the key was minted.
 _ALL_PROJECTS = "org:*"
 
-_MAX_PROJECTS = 20
+#: The control plane's explicit-coverage bound: the key token carries the IDs.
+_MAX_PROJECTS = 100
 
 _COMMON_CLAIMS = (
     "iss",

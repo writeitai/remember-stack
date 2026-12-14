@@ -2155,7 +2155,7 @@ class AccountApi:
         return self._request("GET", path, params=params)
 
     def list_projects(self) -> dict[str, object]:
-        """List the key's visible projects and the organisation's slot usage."""
+        """List the key's visible projects and whether the caller is an owner."""
         return self._object("GET", self._org_path("projects"))
 
     def get_project(self, *, project_id: str) -> dict[str, object]:

@@ -314,7 +314,7 @@ The results use the account API's snake_case JSON fields.
 
 | Method | Result |
 |---|---|
-| `listProjects()` | Visible projects and slot usage. |
+| `listProjects()` | Visible projects and whether you are an owner. |
 | `getProject({ projectId })` | A project's details, cap and deployment. |
 | `createProject({ name, monthlySubcapCredits?, idempotencyKey? })` | The new project under `project`. |
 | `setProjectSpendCap({ projectId, monthlySubcapCredits })` | The updated project. Use a decimal string for credits or `null` to clear the cap. |

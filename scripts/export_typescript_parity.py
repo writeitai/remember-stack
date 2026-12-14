@@ -2127,14 +2127,7 @@ def account_method_fixtures() -> list[dict[str, Any]]:
     requested = {"deployment_id": OTHER_ID, "request_id": ID}
     key_info = {"id": "key-fixture", "name": "Memory", "state": "active"}
     scenarios = [
-        (
-            "list_projects",
-            {},
-            {
-                "projects": [project],
-                "is_owner": True,
-            },
-        ),
+        ("list_projects", {}, {"projects": [project], "is_owner": True}),
         ("get_project", {"project_id": OTHER_ID}, project),
         (
             "create_project",
