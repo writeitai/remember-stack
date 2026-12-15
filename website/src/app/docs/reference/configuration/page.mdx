@@ -158,7 +158,7 @@ default; see [Processing layers](/docs/concepts/pipeline#processing-layers).
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
 | `REMEMBERSTACK_SELFHOST_CLAIMS_LAYER` | `true` | bool | Extract, embed and serve claims. Turning it off also requires `REMEMBERSTACK_SELFHOST_FACTS_LAYER=false`. |
-| `REMEMBERSTACK_SELFHOST_FACTS_LAYER` | `true` | bool | Build and serve entities, facts, the entity graph and knowledge pages. Requires the claims layer. |
+| `REMEMBERSTACK_SELFHOST_FACTS_LAYER` | `true` | bool | Build and serve entities, facts and the entity graph. Requires the claims layer. |
 | `REMEMBERSTACK_SELFHOST_LAYER_SEED_BATCH_SIZE` | `500` | int ≥ 1 | Documents `setup` queues per batch when it starts processing a layer that was switched on. |
 
 ## Pools and workers

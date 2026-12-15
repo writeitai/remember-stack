@@ -7,10 +7,6 @@ export const metadata = {
 
 <AppliesTo products={["remember.dev", "self-hosted"]} />
 
-This page is for anyone, technical or not. It explains the problem a memory
-system solves and what one does. If you already build AI agents, you can
-skip to [Why RememberStack](/docs).
-
 ## Two kinds of assistant
 
 Imagine two assistants helping your team.
@@ -29,19 +25,16 @@ told them different things, they tell you so. When they don't know, they
 say "I don't know" rather than guessing. And when you ask how they know
 something, they can point you to the email or the meeting where it came up.
 
-Today's AI assistants are the first kind. A memory system turns them into
-the second.
+An assistant can search your notes or pick up a previous chat. A memory
+system helps it also tell which decision is current and show where it
+came from.
 
 ## Why AI assistants forget
 
-An AI model does not learn from your conversations. Everything it knows
-about your work has to be put in front of it, as text, every time you ask
-something. That text is called the *context*, and it has a size limit. When
-the conversation ends, the context is thrown away.
-
-So every session starts from zero. The usual workarounds are to paste the
-same notes in again, to keep ever-longer instructions, or to let the
-assistant search your files. Each helps a little. None of them is memory.
+An assistant can use only the information available to it when it answers.
+Notes, saved chat history and file search give it more to work with. A new
+session still needs to know which of those records applies to the question,
+especially when the team has updated the plan.
 
 ## Why searching your documents is not remembering
 
@@ -58,9 +51,9 @@ to say which one still holds.
 someone said at one moment. People change their minds, correct each other,
 and get things wrong. Search treats every sentence as equally current.
 
-**It always answers.** Ask about something that was never written down and
-search still returns the closest text it can find. The assistant then
-answers from that, confidently, and nobody notices the gap.
+**A close match can leave the question unanswered.** Ask about a decision
+that was never written down and search may return related text. Your agent
+still needs to recognise that the result contains no evidence for an answer.
 
 ![Asked who leads the billing migration, search returns three passages that look equally relevant; a memory system returns one current fact with its date and source, and keeps the older statements as history.](/docs/diagrams/search-vs-memory.svg)
 
@@ -104,9 +97,6 @@ since 1 June, according to the June retro. Ask "who led it in March?" and
 the answer is John. Ask "when is the launch?" and you get October, with a
 note that it was planned for June until April.
 
-A search over the same four documents would return all of them and leave
-the rest to chance.
-
 ## Where a memory system helps
 
 - **Teams.** Decisions, owners and plans that survive staff changes and
@@ -133,14 +123,8 @@ the rest to chance.
 
 ## RememberStack
 
-RememberStack is a memory system for AI agents.
-
-<LeadBlock>
-<Lead>Centralize all your information in a single place.</Lead>
-<Lead>Expose that information to AI agents in the best possible way.</Lead>
-</LeadBlock>
-
-It is open source<Cloud>, and remember.dev runs it for you</Cloud>. Continue with
-[Why RememberStack](/docs), or take the
-[five-minute tour](/docs/start/how-it-works) to see what happens to a document once
-you send it.
+RememberStack is an open-source memory engine for AI agents.<Cloud> You
+can use it on remember.dev or run it yourself.</Cloud> In the example above,
+its answer for August gives Dana as the lead and points to the June retro.
+The [five-minute tour](/docs/start/how-it-works) follows one note from upload
+to a cited answer.

@@ -48,8 +48,7 @@ The machine-readable schema is attached to every GitHub release:
 
 ## Base URL
 
-Each deployment answers on its own address. There is no shared gateway in
-front of the memory routes: requests go straight to the deployment.
+Use the base URL for the deployment you want to query.
 
 <Tabs>
 
@@ -59,7 +58,9 @@ front of the memory routes: requests go straight to the deployment.
 export REMEMBER_API_URL=https://api.remember.dev/d/DEPLOYMENT_ID
 ```
 
-One project has one deployment, and the console shows its hostname.
+Use the URL from Project detail or the `api_url` from
+[Project discovery](/docs/cloud/tokens-and-sign-in#use-a-key). Requests reach
+the selected Project on the shared memory API.
 
 </Tab>
 

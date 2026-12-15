@@ -19,6 +19,13 @@ video, archives and unknown files with a short **file card**. Formats that
 need LibreOffice are stored and wait when the engine runs without it; the
 ingest response says so at once with `"parked": "no_route"`.
 
+## Markdown tables and line endings
+
+Blockizer `07c` handles Markdown table rows with LF, CRLF or CR endings.
+A Unicode line separator such as U+2028 inside a cell stays part of that
+cell when a large table is split into searchable passages. A saved reading
+keeps its existing block grid when chunked after an upgrade.
+
 ## How a file's family is chosen
 
 The server first checks bytes for recognizable PDF, image, audio, video and
