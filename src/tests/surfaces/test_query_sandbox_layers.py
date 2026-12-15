@@ -239,15 +239,23 @@ def test_source_mode_console_catalog_passes_with_claims_and_facts_disabled() -> 
         assert refusal is None, f"{entry.pattern_id} refused in sources mode: {refusal}"
         assert warnings == (), f"{entry.pattern_id} warned in sources mode: {warnings}"
 
-    # Contrast: full-mode document list and detail touch disabled layers and are refused.
-    for full_id in (
-        "console.documentSearch:sort=newest",
-        "console.itemDetail:document",
-    ):
+    # Contrast: every full-mode document list twin and detail statement touches
+    # disabled layers and must be refused when claims and facts are disabled.
+    full_twins = [
+        entry.pattern_id.replace(
+            "console.documentSearch:sources:", "console.documentSearch:", 1
+        )
+        for entry in source_console_entries
+        if entry.pattern_id.startswith("console.documentSearch:sources:")
+    ]
+    full_twins.append("console.itemDetail:document")
+    assert len(full_twins) == 154
+
+    for full_id in full_twins:
         full_sql = by_id[full_id].sql
         assert full_sql is not None
         refusal, _warnings = sources_only._gate_layers(  # noqa: SLF001
             validated=validate_sql(full_sql), parameters=(), requested=None
         )
-        assert refusal is not None
+        assert refusal is not None, f"{full_id} should be refused in sources mode"
         assert refusal[0] is QueryErrorCode.RELATION_NOT_ALLOWED
