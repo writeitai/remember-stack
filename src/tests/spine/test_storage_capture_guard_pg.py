@@ -485,6 +485,7 @@ def test_collector_temporary_catalog_cannot_execute_as_definer(
 @pytest.mark.parametrize(
     "stamp",
     [
+        "p9_84_0105",
         "p9_83_0104",
         "p9_82_0103",
         "p9_81_0102",

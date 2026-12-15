@@ -1017,7 +1017,10 @@ _LOCK_APPLICATION_MEASUREMENTS = text(f"""
            m.processing_profile_id
     FROM managed_ingest_measurements m
     JOIN document_versions v ON v.version_id = COALESCE(m.version_id, m.upgrade_version_id)
-    WHERE COALESCE(m.version_id, m.upgrade_version_id) = ANY(CAST(:versions AS uuid[]))
+    WHERE (
+      m.version_id = ANY(CAST(:versions AS uuid[]))
+      OR m.upgrade_version_id = ANY(CAST(:versions AS uuid[]))
+    )
       AND {_FACTS_GOVERNING_MEASUREMENT}
     ORDER BY COALESCE(m.version_id, m.upgrade_version_id) FOR NO KEY UPDATE OF m
 """)
@@ -1134,7 +1137,7 @@ _BIND_PROJECTION = text(f"""
         (application_id, measurement_id, chargeable)
     SELECT :application_id, m.measurement_id, :chargeable AND m.provider_cost_tariffs IS NOT NULL
     FROM managed_ingest_measurements m
-    WHERE COALESCE(m.version_id, m.upgrade_version_id)=ANY(:version_ids)
+    WHERE (m.version_id = ANY(:version_ids) OR m.upgrade_version_id = ANY(:version_ids))
       AND {_FACTS_GOVERNING_MEASUREMENT}
       AND m.delivery_state='accepted'
       AND NOT EXISTS (
@@ -1176,7 +1179,7 @@ _REUSED_PROJECTION_APPLICATIONS_SQL = """
     FROM normalize_observation_staging staged
     JOIN fact_applications app USING (application_id)
     JOIN managed_ingest_measurements m
-      ON COALESCE(m.version_id, m.upgrade_version_id) = staged.version_id
+      ON (m.version_id = staged.version_id OR m.upgrade_version_id = staged.version_id)
     WHERE staged.version_id=ANY(:version_ids)
       AND staged.normalizer_version=:normalizer_version AND app.applied_at IS NOT NULL
       AND m.provider_cost_tariffs IS NOT NULL AND m.provider_cost_closed_at IS NULL
@@ -1243,22 +1246,30 @@ _PROJECTION_DEPENDENCIES = """
     )
 """
 _VERSION_PROJECTION_STATES = text(f"""
-    WITH dependencies AS ({_PROJECTION_DEPENDENCIES})
-    SELECT COALESCE(m.version_id, m.upgrade_version_id) AS version_id,
+    WITH target_measurements AS (
+      SELECT measurement_id, version_id
+      FROM managed_ingest_measurements
+      WHERE version_id = ANY(:version_ids)
+      UNION ALL
+      SELECT measurement_id, upgrade_version_id AS version_id
+      FROM managed_ingest_measurements
+      WHERE upgrade_version_id = ANY(:version_ids)
+    ),
+    dependencies AS ({_PROJECTION_DEPENDENCIES})
+    SELECT m.version_id,
         CASE
           WHEN bool_or(work.status='dead_letter') THEN 'dead_letter'
           WHEN bool_or(work.status IS NULL OR work.status NOT IN ('succeeded','skipped')) THEN 'pending'
           ELSE 'succeeded'
         END AS status,
         max(work.finished_at) AS finished_at
-    FROM managed_ingest_measurements m
+    FROM target_measurements m
     JOIN dependencies source USING (measurement_id)
     LEFT JOIN processing_state work
       ON work.target_kind='fact_application' AND work.target_id=source.application_id
       AND work.stage='label_relation'
-    WHERE COALESCE(m.version_id, m.upgrade_version_id)=ANY(:version_ids)
-      AND (NOT source.repair_only OR work.status IS DISTINCT FROM 'dead_letter')
-    GROUP BY COALESCE(m.version_id, m.upgrade_version_id)
+    WHERE (NOT source.repair_only OR work.status IS DISTINCT FROM 'dead_letter')
+    GROUP BY m.version_id
 """)
 _PROJECTION_STATE = text(f"""
     WITH dependencies AS ({_PROJECTION_DEPENDENCIES})

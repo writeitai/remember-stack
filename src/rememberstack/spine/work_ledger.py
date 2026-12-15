@@ -1799,7 +1799,8 @@ def recover_shared_normalizations(*, engine: Engine, limit: int) -> None:
 _NORMALIZATION_RECOVERY_JOINS = """
     FROM processing_state work
     JOIN managed_ingest_measurements old
-      ON COALESCE(old.version_id, old.upgrade_version_id)=CAST(work.payload->>'version_id' AS uuid)
+      ON (old.version_id = CAST(work.payload->>'version_id' AS uuid)
+          OR old.upgrade_version_id = CAST(work.payload->>'version_id' AS uuid))
       AND old.provider_cost_tariffs IS NOT NULL
       AND old.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
       AND (
@@ -2003,7 +2004,7 @@ _RELATED_MANAGED_FLUSH_BARRIERS = text("""
       AND unit.normalizer_version=state.normalizer_version
     JOIN processing_state work ON work.target_kind='entity' AND work.target_id=unit.unit_id
       AND work.stage='adjudicate_observations' AND work.component_version=:component_version
-    WHERE COALESCE(current.version_id, current.upgrade_version_id)=:version_id
+    WHERE (current.version_id = :version_id OR current.upgrade_version_id = :version_id)
       AND current.provider_cost_tariffs IS NOT NULL
       AND current.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
       AND legacy.measurement_scope='ingest' AND legacy.provider_cost_tariffs IS NULL

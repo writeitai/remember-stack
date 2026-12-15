@@ -11823,8 +11823,19 @@ for upgrade funding.
    completed v4 `-sources-v1` measurement with verified conversion proof, active `E1_EMBED_VERSION`
    chunks) and explicit skipped counts (`archived`, `superseded_living`, `card_or_unmetered`,
    `sources_incomplete_or_failed`, `incompatible_representation`, `already_full`).
-   `begin_managed_layer_upgrade` enrolls deterministic `uuid5` upgrade rows and enables
+   `begin_managed_layer_upgrade` enrolls deterministic `uuid5` upgrade rows (enforcing snapshot
+   chronological prefix closure and forbidding late enrollment after a newer snapshot edition has
+   entered `claims` or ahead of an older edition still completing `sources`) and enables
    `(claims_enabled=true, facts_enabled=true)` atomically under the exclusive layer fence.
+4. **Two-stage D160 rollout and reservation lifecycle.** This release ships only the migration,
+   scope-aware readers, and explicit library entrypoints with zero automatic callers so running
+   `v0.24.3` workers never encounter `'layer_upgrade'` rows during a rolling deploy; live UMC
+   enrollment is gated until deployments run this scope-aware release. Whenever an upgrade
+   reservation ends (cancellation, quarantine, or accepted dispatch expiry with no active work),
+   `ManagedMeterCatalog` re-verifies state under the canonical `layer fence -> lineage ->
+   measurement` lock order and advances `CLAIMS` and `FACTS` so waiting snapshot successors wake
+   up promptly without risking stale cancellation of a funded upgrade. All readiness and
+   provider-cost lookups avoid `COALESCE` in filter predicates to preserve D180 B-tree index paths.
    Toggling `deployment_processing_layers` alone still refuses historical `-sources-v1` versions.
 4. **Snapshot ordering reservation and living cancellation.** A pending or parked upgrade
    prevents `_VersionState.settled` from treating the version as settled, keeping newer snapshot

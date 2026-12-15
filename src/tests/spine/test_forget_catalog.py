@@ -393,6 +393,7 @@ _KEPT: dict[str, str] = {
     "forgets.version_ids": "the forget record itself (IDs and hashes only)",
     "managed_ingest_measurements.doc_id": "metering receipt: the UUID as billing metadata",
     "managed_ingest_measurements.version_id": "metering receipt: the UUID as billing metadata",
+    "managed_ingest_measurements.upgrade_version_id": "metering receipt: the UUID as billing metadata",
     "testimony_currency_events.claim_id": "content-free currency history",
     "testimony_currency_events.doc_id": "content-free currency history",
     "testimony_currency_events.from_version_id": "content-free currency history",

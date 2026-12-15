@@ -262,7 +262,7 @@ class ControlledReceipts(MeterReceiptPort):
         """Return one-shot parked or an idempotent two-hold approval."""
         if isinstance(measurement, ManagedIngestMeasurementV4):
             self.v4_measurements.append(measurement)
-        else:
+        elif isinstance(measurement, ManagedIngestMeasurement):
             self.measurements.append(measurement)
         if self.fail_next is not None:
             error, self.fail_next = self.fail_next, None

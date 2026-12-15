@@ -193,7 +193,32 @@ def begin_managed_layer_upgrade(
                         message=f"version {version_id} is not eligible for sources-to-full upgrade",
                     )
                 requested_order.append(candidate)
-            targets = tuple(requested_order)
+            covered_ids = set(already_same_request.keys()) | {
+                item.version_id for item in requested_order
+            }
+            for item in requested_order:
+                if item.versioning_mode != "snapshot":
+                    continue
+                for earlier in report.eligible:
+                    if (
+                        earlier.doc_id == item.doc_id
+                        and earlier.version_no < item.version_no
+                        and earlier.version_id not in covered_ids
+                        and earlier.existing_measurement_id is None
+                    ):
+                        raise LayerUpgradeError(
+                            code="snapshot_predecessor_omitted",
+                            message=(
+                                f"snapshot version {item.version_id} cannot enroll "
+                                f"without earlier eligible version {earlier.version_id}"
+                            ),
+                        )
+            targets = tuple(
+                sorted(
+                    requested_order,
+                    key=lambda item: (str(item.doc_id), item.version_no),
+                )
+            )
         else:
             already_enrolled = list(already_same_request.values())
             targets = tuple(
@@ -388,6 +413,49 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
     already_full = 0
     eligible: list[EligibleUpgradeVersion] = []
 
+    max_entered_snapshot_no: dict[UUID, int] = {}
+    min_inflight_snapshot_no: dict[UUID, int] = {}
+    for row in rows:
+        if str(row["versioning_mode"]) == "living":
+            continue
+        doc_id = row["doc_id"]
+        version_no = int(row["version_no"])
+        parent_profile = (
+            str(row["parent_processing_profile_id"])
+            if row["parent_processing_profile_id"] is not None
+            else ""
+        )
+        if row["version_status"] not in {"failed", "deleted"} and (
+            row["claims_gap_entered_at"] is not None
+            or row["upgrade_outcome"] == "succeeded"
+            or (
+                not row["has_claims_gap"]
+                and row["embed_status"] == "succeeded"
+                and row["parent_measurement_id"] is not None
+                and not parent_profile.endswith("-sources-v1")
+            )
+        ):
+            max_entered_snapshot_no[doc_id] = max(
+                max_entered_snapshot_no.get(doc_id, -1), version_no
+            )
+        if (
+            row["archived_at"] is None
+            and row["version_status"] not in {"failed", "deleted"}
+            and row["parent_measurement_id"] is not None
+            and parent_profile.endswith("-sources-v1")
+            and row["has_claims_gap"]
+            and row["claims_gap_entered_at"] is None
+            and row["claims_gap_discharged_at"] is None
+            and (
+                row["parent_outcome"] != "succeeded"
+                or row["parent_cost_closed_at"] is None
+                or row["parent_final_tokens"] is None
+            )
+        ):
+            prev_min = min_inflight_snapshot_no.get(doc_id)
+            if prev_min is None or version_no < prev_min:
+                min_inflight_snapshot_no[doc_id] = version_no
+
     for row in rows:
         if row["archived_at"] is not None:
             archived += 1
@@ -427,6 +495,15 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
         if not row["has_claims_gap"] or row["claims_gap_entered_at"] is not None:
             already_full += 1
             continue
+        if mode != "living":
+            version_no = int(row["version_no"])
+            if version_no < max_entered_snapshot_no.get(row["doc_id"], -1):
+                incompatible_representation += 1
+                continue
+            inflight_no = min_inflight_snapshot_no.get(row["doc_id"])
+            if inflight_no is not None and version_no > inflight_no:
+                sources_incomplete_or_failed += 1
+                continue
 
         parent = ManagedIngestMeasurementV4.model_validate(row["parent_v4_measurement"])
         parent_outcome = ManagedDocumentVersionOutcomeV4.model_validate(

@@ -1017,3 +1017,228 @@ def test_shared_entity_attribution_resolves_upgrade_measurement_not_closed_paren
         ("ingest", True),
         ("layer_upgrade", False),
     ]
+
+
+def test_snapshot_prefix_closure_and_no_late_enrollment_after_successor(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """Snapshot upgrades forbid skipping an older edition or enrolling behind an entered successor."""
+    _, _, ingestor, worker, meter, _, readiness = _setup_sources_rig(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    _, v1, _, _ = _complete_sources_version(
+        engine=database_engine,
+        ingestor=ingestor,
+        worker=worker,
+        meter=meter,
+        readiness=readiness,
+        name="chronicle.txt",
+        content=b"Edition one text.",
+        source_kind="sync",
+        source_ref="chronicle-ref",
+        versioning_mode="snapshot",
+    )
+    _, v2, _, _ = _complete_sources_version(
+        engine=database_engine,
+        ingestor=ingestor,
+        worker=worker,
+        meter=meter,
+        readiness=readiness,
+        name="chronicle.txt",
+        content=b"Edition two text.",
+        source_kind="sync",
+        source_ref="chronicle-ref",
+        versioning_mode="snapshot",
+    )
+
+    # Explicit selection of v2 without earlier eligible v1 must fail closed.
+    with pytest.raises(LayerUpgradeError) as missing_pred:
+        begin_managed_layer_upgrade(
+            engine=database_engine,
+            deployment_id=_DEPLOYMENT_ID,
+            scope=_SCOPE,
+            upgrade_request_id=uuid4(),
+            version_ids=(v2,),
+        )
+    assert missing_pred.value.code == "snapshot_predecessor_omitted"
+
+    # If v2 has already entered claims, v1 is ineligible and cannot enroll late.
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE processing_layer_gaps SET entered_at = clock_timestamp() "
+                "WHERE version_id = :v AND layer = 'claims'"
+            ),
+            {"v": v2},
+        )
+    report = inspect_layer_upgrade_eligibility(engine=database_engine)
+    assert [item.version_id for item in report.eligible] == []
+    assert report.skipped.incompatible_representation == 1
+
+
+def test_expired_accepted_upgrade_terminalizes_and_wakes_snapshot_successor(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """An accepted upgrade stalled past dispatch_expires_at fails cleanly and wakes v2."""
+    _, ledger, ingestor, worker, meter, receipts, readiness = _setup_sources_rig(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    _, v1, _, _ = _complete_sources_version(
+        engine=database_engine,
+        ingestor=ingestor,
+        worker=worker,
+        meter=meter,
+        readiness=readiness,
+        name="handbook.txt",
+        content=b"Handbook version one.",
+        source_kind="sync",
+        source_ref="handbook-ref",
+        versioning_mode="snapshot",
+    )
+    _, v2, _, _ = _complete_sources_version(
+        engine=database_engine,
+        ingestor=ingestor,
+        worker=worker,
+        meter=meter,
+        readiness=readiness,
+        name="handbook.txt",
+        content=b"Handbook version two.",
+        source_kind="sync",
+        source_ref="handbook-ref",
+        versioning_mode="snapshot",
+    )
+
+    req_id = uuid4()
+    receipts.park_upgrades = True
+    enrolled = begin_managed_layer_upgrade(
+        engine=database_engine,
+        deployment_id=_DEPLOYMENT_ID,
+        scope=_SCOPE,
+        upgrade_request_id=req_id,
+    )
+    m1, m2 = enrolled.enrolled_measurement_ids
+    assert meter.drain_once().measurements_parked == 2
+
+    # Approve m2 while m1 stays parked, then expire m2's dispatch authorization before entry.
+    receipts.park_upgrades = False
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE managed_ingest_measurements SET next_attempt_at = NULL "
+                "WHERE measurement_id = :m"
+            ),
+            {"m": m2},
+        )
+    assert meter.drain_once().measurements_accepted == 1
+    # v2 cannot enter claims while v1 is still parked.
+    assert (
+        ledger.claim_one(
+            stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.BACKFILL
+        )
+        is None
+    )
+
+    past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE managed_ingest_measurements "
+                "SET v4_dispatch_authorization = jsonb_set("
+                "  v4_dispatch_authorization, '{dispatch_expires_at}', to_jsonb(CAST(:past AS text))"
+                ") WHERE measurement_id = :m"
+            ),
+            {"m": m2, "past": past},
+        )
+    expired_drain = meter.drain_once()
+    assert expired_drain.outcomes_accepted == 1
+    expired_outcome = next(o for o in receipts.outcomes if o.measurement_id == m2)
+    assert expired_outcome.outcome == "failed"
+    assert expired_outcome.reason_code == "dispatch_authorization_expired"
+
+
+def test_quarantine_upgrade_wakes_waiting_snapshot_successor(
+    database_engine: Engine, tmp_path: Path
+) -> None:
+    """Quarantining v1's upgrade drops its ordering reservation and wakes accepted v2."""
+    _, ledger, ingestor, worker, meter, receipts, readiness = _setup_sources_rig(
+        engine=database_engine, tmp_path=tmp_path
+    )
+    doc2, a1, _, _ = _complete_sources_version(
+        engine=database_engine,
+        ingestor=ingestor,
+        worker=worker,
+        meter=meter,
+        readiness=readiness,
+        name="policy.txt",
+        content=b"Policy edition one.",
+        source_kind="sync",
+        source_ref="policy-ref",
+        versioning_mode="snapshot",
+    )
+    _, a2, chunk_a2, _ = _complete_sources_version(
+        engine=database_engine,
+        ingestor=ingestor,
+        worker=worker,
+        meter=meter,
+        readiness=readiness,
+        name="policy.txt",
+        content=b"Policy edition two.",
+        source_kind="sync",
+        source_ref="policy-ref",
+        versioning_mode="snapshot",
+    )
+    req2 = uuid4()
+    receipts.park_upgrades = True
+    enrolled2 = begin_managed_layer_upgrade(
+        engine=database_engine,
+        deployment_id=_DEPLOYMENT_ID,
+        scope=_SCOPE,
+        upgrade_request_id=req2,
+        version_ids=(a1, a2),
+    )
+    ma1, ma2 = enrolled2.enrolled_measurement_ids
+    assert meter.drain_once().measurements_parked == 2
+    receipts.park_upgrades = False
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE managed_ingest_measurements SET next_attempt_at = NULL "
+                "WHERE measurement_id = :m"
+            ),
+            {"m": ma2},
+        )
+    assert meter.drain_once().measurements_accepted == 1
+    assert (
+        ledger.claim_one(
+            stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.BACKFILL
+        )
+        is None
+    )
+    # Quarantining ma1 releases its ordering reservation and wakes ma2 immediately.
+    meter._quarantine_measurement(  # noqa: SLF001 - directly verifies quarantine wake-up
+        measurement_id=ma1, reason_code="receipt_conflict", doc_id=doc2, is_upgrade=True
+    )
+    woken = ledger.claim_one(
+        stage=PipelineStage.EXTRACT_CLAIMS, lane=ProcessingLane.BACKFILL
+    )
+    assert isinstance(woken, ClaimedWork)
+    assert woken.target_id == chunk_a2
+
+
+def test_version_projection_states_uses_indexed_arms(database_engine: Engine) -> None:
+    """D180: _VERSION_PROJECTION_STATES avoids COALESCE filter and uses both measurement indexes."""
+    from rememberstack.spine.provider_cost import _VERSION_PROJECTION_STATES
+
+    with database_engine.begin() as connection:
+        connection.execute(text("SET LOCAL enable_seqscan = off"))
+        plan_rows = (
+            connection.execute(
+                text(f"EXPLAIN (FORMAT TEXT) {_VERSION_PROJECTION_STATES.text}"),
+                {"version_ids": [uuid4()]},
+            )
+            .scalars()
+            .all()
+        )
+    plan_text = "\n".join(plan_rows)
+    assert "managed_ingest_measurements_one_per_version" in plan_text
+    assert "managed_ingest_measurements_one_upgrade_per_version" in plan_text

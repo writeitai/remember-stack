@@ -163,7 +163,11 @@ unchanged, bound to the upgrade's `measurement_id` and its canonical digest:
      facts_enabled=true`) for idempotent retries or post-setup enrollment;
    - computes the eligible versions (if `version_ids` is provided, refuses any
      version not currently eligible rather than silently skipping or expanding
-     the requested set);
+     the requested set, and for snapshot lineages enforces chronological prefix
+     closure: an explicit selection cannot enroll a newer eligible snapshot
+     edition while omitting an earlier eligible edition of the same lineage,
+     nor enroll an older edition after a newer edition has already entered
+     `claims` or ahead of an older edition still completing `sources`);
    - inserts one `'layer_upgrade'` row per eligible version with deterministic
      `measurement_id = uuid5(_UPGRADE_MEASUREMENT_NAMESPACE, f"{upgrade_request_id}:{version_id}")`,
      `delivery_state = 'pending'`, `lane = 'backfill'`, and `ON CONFLICT DO NOTHING`
@@ -232,15 +236,18 @@ through the same bounded batch loop as `'ingest'` measurements:
 
 - Before calling `admit_measurement`, `_V4_UPGRADE_ADMISSION_STILL_LIVE`
   verifies the version is live, not archived, has an open unentered
-  undischarged `claims` gap, and `deployment_processing_layers` has
+  undischarged `claims` gap, still has a succeeded `embed_chunk` row at the
+  active `E1_EMBED_VERSION`, and `deployment_processing_layers` has
   `claims_enabled = true AND facts_enabled = true`.
 - When the control plane returns `approved`, the acceptance transaction takes
   `layer fence (shared)` -> `lineage lock` -> `measurement lock`:
-  - if the version was deleted, failed, archived, or its gap was discharged in
-    the meantime, it cancels the unadmitted upgrade and writes a terminal
-    `failed` outcome (`source_forgotten`, `source_archived`, `gap_discharged`,
-    or `pipeline_terminal_failure`) so holds are released immediately without
-    entering work;
+  - if the version was deleted, failed, archived, lost active `E1_EMBED_VERSION`
+    compatibility, or its gap was discharged in the meantime, it cancels the
+    unadmitted upgrade, writes a terminal `failed` outcome (`source_forgotten`,
+    `source_archived`, `gap_discharged`, `processing_profile_changed`, or
+    `pipeline_terminal_failure`) so holds are released immediately without
+    entering work, and calls `advance_on` for `CLAIMS` and `FACTS` so waiting
+    snapshot successors wake up;
   - otherwise, it marks the upgrade `accepted`, stores its holds and
     `v4_dispatch_authorization`, and invokes `advance_on(doc_id, CLAIMS)` in
     the same transaction so the version enters `extract_claims` on the
@@ -281,7 +288,32 @@ Every query that resolves a version's measurement chooses by stage layer:
   and advances it without repeating any already-completed versions.
 - **Quote expiry before completion:** provider dispatch checks
   `dispatch_expires_at > clock_timestamp()` before every call and refuses
-  expired quotes with `ProviderDispatchDenied`.
+  expired quotes with `ProviderDispatchDenied`. When an accepted upgrade stalls
+  past `dispatch_expires_at` with no `pending` or `running` work (for example,
+  waiting behind a snapshot predecessor), `_materialize_outcomes` re-verifies
+  expiry under the canonical lineage and measurement locks, emits a terminal
+  `failed` outcome (`dispatch_authorization_expired`), and advances `CLAIMS`
+  and `FACTS` so waiting successors proceed.
+- **Quarantine and stale-cancellation safety:** quarantining an upgrade row
+  takes the lineage lock and wakes waiting snapshot successors via `advance_on`.
+  `_materialize_outcomes` acquires the canonical lock order (`layer fence ->
+  lineage -> measurement`), re-verifies cancellation conditions under lock, and
+  requires `_CANCEL_UNADMITTED` to match the row before persisting a terminal
+  outcome, preventing a stale read (for example before unarchive + approval)
+  from closing a funded upgrade.
+- **D160 rolling-deploy boundary:** this release ships the schema migration
+  (`p9_85_0106`), scope-aware meter/outcome/readiness/provider-cost readers,
+  and the library primitives with zero automatic callers. Previous-release
+  workers (`v0.24.3`) only ever read `measurement_scope = 'ingest'` rows while
+  rolling onto this release; live UMC upgrade enrollment may only emit
+  `'layer_upgrade'` rows after a deployment is running this scope-aware release
+  and verified by capability check.
+- **D180 indexed readiness path:** `_VERSION_PROJECTION_STATES` queries
+  `managed_ingest_measurements` through a two-arm `UNION ALL` over
+  `version_id = ANY(:version_ids)` and `upgrade_version_id = ANY(:version_ids)`
+  (and companion queries avoid `COALESCE` in `WHERE`/`JOIN` filters) so every
+  lookup uses the two unique B-tree indexes rather than scanning deployment-wide
+  measurements.
 - **Archive, forget, or deletion:**
   - Archived documents are never admitted before approval; if archived while
     `pending`/`parked`, `_materialize_outcomes` cancels the upgrade with

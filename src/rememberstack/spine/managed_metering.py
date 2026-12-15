@@ -71,6 +71,21 @@ from rememberstack.spine.work_ledger import release_admission_on
 _logger = logging.getLogger(__name__)
 
 
+def _embed_version() -> str:
+    """Return the active E1 chunk-embedding component version."""
+    from rememberstack.workers.e1 import E1_EMBED_VERSION
+
+    return E1_EMBED_VERSION
+
+
+def _advance_upgrade_lineage_on(*, connection: Connection, doc_id: UUID) -> None:
+    """Wake waiting snapshot successors after an upgrade reservation ends."""
+    if not connection.execute(_LINEAGE_EXISTS, {"doc_id": doc_id}).scalar_one():
+        return
+    advance_on(connection=connection, doc_id=doc_id, layer=ProcessingLayer.CLAIMS)
+    advance_on(connection=connection, doc_id=doc_id, layer=ProcessingLayer.FACTS)
+
+
 @dataclass(frozen=True, slots=True)
 class MeterDrainResult:
     """Bounded work counts from one managed receipt drain."""
@@ -272,14 +287,19 @@ class ManagedMeterCatalog:
                     # Keep the source live across the bounded meter request.
                     # Forget takes the conflicting lineage lock before hiding it.
                     with self._engine.begin() as connection:
-                        live_query = (
-                            _V4_UPGRADE_ADMISSION_STILL_LIVE
-                            if is_upgrade
-                            else _V4_ADMISSION_STILL_LIVE
-                        )
-                        live = connection.execute(
-                            live_query, {"measurement_id": receipt.measurement_id}
-                        ).scalar_one()
+                        if is_upgrade:
+                            live = connection.execute(
+                                _V4_UPGRADE_ADMISSION_STILL_LIVE,
+                                {
+                                    "measurement_id": receipt.measurement_id,
+                                    "embed_version": _embed_version(),
+                                },
+                            ).scalar_one()
+                        else:
+                            live = connection.execute(
+                                _V4_ADMISSION_STILL_LIVE,
+                                {"measurement_id": receipt.measurement_id},
+                            ).scalar_one()
                         if not live:
                             continue
                         decision = self._receipts.admit_measurement(measurement=receipt)
@@ -303,6 +323,8 @@ class ManagedMeterCatalog:
                 self._quarantine_measurement(
                     measurement_id=receipt.measurement_id,
                     reason_code="receipt_conflict",
+                    doc_id=row["doc_id"],
+                    is_upgrade=is_upgrade,
                 )
                 _logger.error(
                     "managed meter measurement quarantined reason=receipt_conflict",
@@ -373,7 +395,11 @@ class ManagedMeterCatalog:
                     )
                 current = (
                     connection.execute(
-                        _LOCK_MEASUREMENT, {"measurement_id": receipt.measurement_id}
+                        _LOCK_MEASUREMENT,
+                        {
+                            "measurement_id": receipt.measurement_id,
+                            "embed_version": _embed_version(),
+                        },
                     )
                     .mappings()
                     .one_or_none()
@@ -409,6 +435,8 @@ class ManagedMeterCatalog:
                         upgrade_cancel_reason = "gap_discharged"
                     elif not current["claims_gap_open"]:
                         upgrade_cancel_reason = "upgrade_cancelled"
+                    elif not current["embed_current"]:
+                        upgrade_cancel_reason = "processing_profile_changed"
                     elif not (cfg.claims_enabled and cfg.facts_enabled):
                         upgrade_cancel_reason = "processing_profile_changed"
                 if upgrade_cancel_reason is not None or (
@@ -447,6 +475,10 @@ class ManagedMeterCatalog:
                         completed_at=datetime.now(timezone.utc),
                         reason_code=reason_code,
                     )
+                    if is_upgrade:
+                        _advance_upgrade_lineage_on(
+                            connection=connection, doc_id=current["doc_id"]
+                        )
                     accepted += 1
                     continue
                 if is_upgrade:
@@ -465,14 +497,24 @@ class ManagedMeterCatalog:
         return accepted, parked
 
     def _quarantine_measurement(
-        self, *, measurement_id: UUID, reason_code: str
+        self,
+        *,
+        measurement_id: UUID,
+        reason_code: str,
+        doc_id: UUID | None = None,
+        is_upgrade: bool = False,
     ) -> None:
         """Durably stop replaying a contradictory canonical receipt."""
         with self._engine.begin() as connection:
-            connection.execute(
+            if is_upgrade and doc_id is not None:
+                # Canonical lock order (D143/D184): layer fence -> lineage -> measurement.
+                lock_lineage_for_layers_on(connection=connection, doc_id=doc_id)
+            updated = connection.execute(
                 _QUARANTINE_MEASUREMENT,
                 {"measurement_id": measurement_id, "reason_code": reason_code[:64]},
             )
+            if is_upgrade and doc_id is not None and updated.rowcount:
+                _advance_upgrade_lineage_on(connection=connection, doc_id=doc_id)
 
     def _record_measurement_retry(
         self,
@@ -574,9 +616,12 @@ class ManagedMeterCatalog:
 
     def _materialize_outcomes(self, *, limit: int) -> int:
         """Turn exact pipeline readiness or terminal failure into durable receipts."""
+        embed_version = _embed_version()
         with self._engine.connect() as connection:
             rows = (
-                connection.execute(_AWAITING_OUTCOMES, {"limit": limit})
+                connection.execute(
+                    _AWAITING_OUTCOMES, {"limit": limit, "embed_version": embed_version}
+                )
                 .mappings()
                 .all()
             )
@@ -586,6 +631,9 @@ class ManagedMeterCatalog:
             is_upgrade = row["measurement_scope"] == "layer_upgrade"
             recheck_normalization = False
             projection_failure_component = None
+            archived_before_entry = False
+            embed_incompatible_before_entry = False
+            upgrade_expired_stalled = False
             if row["version_status"] in {"failed", "deleted"}:
                 outcome = "failed"
                 completed_at = datetime.now(timezone.utc)
@@ -598,13 +646,20 @@ class ManagedMeterCatalog:
             elif (
                 is_upgrade
                 and row["delivery_state"] != "accepted"
-                and (row["lineage_archived"] or row["claims_gap_discharged"])
+                and (
+                    row["lineage_archived"]
+                    or row["claims_gap_discharged"]
+                    or not row["embed_current"]
+                )
             ):
                 outcome = "failed"
                 completed_at = datetime.now(timezone.utc)
-                reason_code = (
-                    "source_archived" if row["lineage_archived"] else "gap_discharged"
-                )
+                if row["lineage_archived"]:
+                    reason_code = "source_archived"
+                elif row["claims_gap_discharged"]:
+                    reason_code = "gap_discharged"
+                else:
+                    reason_code = "processing_profile_changed"
                 sequence = None
             else:
                 # D143 §4.5: certify the profile the version was measured
@@ -634,13 +689,29 @@ class ManagedMeterCatalog:
                 profile_changed = self._profile_unreachable(
                     version_id=version_id, measured_layers=unreachable_layers
                 )
+                claims_never_started = not any(
+                    stage.stage == PipelineStage.EXTRACT_CLAIMS
+                    and stage.status != "missing"
+                    for stage in version.stages
+                )
                 archived_before_entry = (
                     is_upgrade
                     and bool(row["lineage_archived"])
                     and not version.ready
+                    and claims_never_started
+                )
+                embed_incompatible_before_entry = (
+                    is_upgrade
+                    and not bool(row["embed_current"])
+                    and not version.ready
+                    and claims_never_started
+                )
+                upgrade_expired_stalled = (
+                    is_upgrade
+                    and bool(row["upgrade_dispatch_expired"])
+                    and not version.ready
                     and not any(
-                        stage.stage == PipelineStage.EXTRACT_CLAIMS
-                        and stage.status != "missing"
+                        stage.status in {"pending", "running"}
                         for stage in version.stages
                     )
                 )
@@ -648,6 +719,16 @@ class ManagedMeterCatalog:
                     outcome = "failed"
                     completed_at = datetime.now(timezone.utc)
                     reason_code = "source_archived"
+                    sequence = None
+                elif embed_incompatible_before_entry:
+                    outcome = "failed"
+                    completed_at = datetime.now(timezone.utc)
+                    reason_code = "processing_profile_changed"
+                    sequence = None
+                elif upgrade_expired_stalled:
+                    outcome = "failed"
+                    completed_at = datetime.now(timezone.utc)
+                    reason_code = "dispatch_authorization_expired"
                     sequence = None
                 elif profile_changed:
                     outcome = "failed"
@@ -714,14 +795,75 @@ class ManagedMeterCatalog:
                     )
                 ):
                     continue
-                if row["delivery_state"] != "accepted":
-                    connection.execute(
+                if is_upgrade:
+                    # Canonical lock order (D143/D184): layer fence -> lineage -> measurement.
+                    lock_lineage_for_layers_on(
+                        connection=connection, doc_id=row["doc_id"]
+                    )
+                    current = (
+                        connection.execute(
+                            _LOCK_MEASUREMENT,
+                            {
+                                "measurement_id": row["measurement_id"],
+                                "embed_version": embed_version,
+                            },
+                        )
+                        .mappings()
+                        .one_or_none()
+                    )
+                    if current is None:
+                        continue
+                    if row["delivery_state"] != "accepted":
+                        if current["delivery_state"] not in {"pending", "parked"}:
+                            continue
+                        if current["version_status"] == "deleted":
+                            reason_code = "source_forgotten"
+                        elif current["version_status"] == "failed":
+                            reason_code = "pipeline_terminal_failure"
+                        elif current["lineage_archived"]:
+                            reason_code = "source_archived"
+                        elif current["claims_gap_discharged"]:
+                            reason_code = "gap_discharged"
+                        elif not current["embed_current"]:
+                            reason_code = "processing_profile_changed"
+                        else:
+                            # State recovered before lock (e.g. unarchived); do not cancel.
+                            continue
+                        cancelled = connection.execute(
+                            _CANCEL_UNADMITTED,
+                            {
+                                "measurement_id": row["measurement_id"],
+                                "reason_code": reason_code,
+                            },
+                        )
+                        if cancelled.rowcount != 1:
+                            continue
+                    else:
+                        if current["delivery_state"] != "accepted":
+                            continue
+                        if archived_before_entry and not (
+                            current["lineage_archived"] and current["claims_gap_open"]
+                        ):
+                            continue
+                        if embed_incompatible_before_entry and not (
+                            not current["embed_current"] and current["claims_gap_open"]
+                        ):
+                            continue
+                        if upgrade_expired_stalled and not (
+                            current["upgrade_dispatch_expired"]
+                            and not current["has_active_work"]
+                        ):
+                            continue
+                elif row["delivery_state"] != "accepted":
+                    cancelled = connection.execute(
                         _CANCEL_UNADMITTED,
                         {
                             "measurement_id": row["measurement_id"],
                             "reason_code": reason_code,
                         },
                     )
+                    if cancelled.rowcount != 1:
+                        continue
                 created += persist_managed_terminal_on(
                     connection=connection,
                     measurement_id=UUID(str(row["measurement_id"])),
@@ -732,6 +874,10 @@ class ManagedMeterCatalog:
                     sequence=sequence,
                     projection_failure_component=projection_failure_component,
                 )
+                if is_upgrade and outcome == "failed":
+                    _advance_upgrade_lineage_on(
+                        connection=connection, doc_id=row["doc_id"]
+                    )
         return created
 
     def _profile_unreachable(
@@ -1234,7 +1380,24 @@ _V4_UPGRADE_ADMISSION_STILL_LIVE = text(
         AND d.deleted_at IS NULL AND d.archived_at IS NULL
         AND g.entered_at IS NULL AND g.discharged_at IS NULL
         AND cfg.claims_enabled AND cfg.facts_enabled
+        AND EXISTS (
+          SELECT 1
+          FROM processing_state ps
+          WHERE ps.target_kind = 'document_version'
+            AND ps.target_id = m.upgrade_version_id
+            AND ps.stage = 'embed_chunk'
+            AND ps.component_version = :embed_version
+            AND ps.status = 'succeeded'
+        )
       FOR SHARE OF v, d SKIP LOCKED
+    )
+    """
+)
+
+_LINEAGE_EXISTS = text(
+    """
+    SELECT EXISTS (
+      SELECT 1 FROM documents WHERE doc_id = :doc_id
     )
     """
 )
@@ -1273,7 +1436,25 @@ _LOCK_MEASUREMENT = text(
              SELECT 1 FROM processing_layer_gaps g
              WHERE g.version_id = COALESCE(m.version_id, m.upgrade_version_id) AND g.layer = 'claims'
                AND g.discharged_at IS NOT NULL
-           ) AS claims_gap_discharged
+           ) AS claims_gap_discharged,
+           EXISTS (
+             SELECT 1 FROM processing_state ps
+             WHERE ps.target_kind = 'document_version'
+               AND ps.target_id = COALESCE(m.version_id, m.upgrade_version_id)
+               AND ps.stage = 'embed_chunk'
+               AND ps.component_version = :embed_version
+               AND ps.status = 'succeeded'
+           ) AS embed_current,
+           COALESCE(
+             CAST(m.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz),
+             '-infinity'
+           ) <= statement_timestamp() AS upgrade_dispatch_expired,
+           EXISTS (
+             SELECT 1 FROM processing_state ps
+             WHERE ps.target_kind = 'document_version'
+               AND ps.target_id = COALESCE(m.version_id, m.upgrade_version_id)
+               AND ps.status IN ('pending', 'running')
+           ) AS has_active_work
     FROM managed_ingest_measurements m
     WHERE m.measurement_id = :measurement_id
     FOR UPDATE OF m
@@ -1368,17 +1549,27 @@ _QUARANTINE_MEASUREMENT = text(
 
 _AWAITING_OUTCOMES = text(
     f"""
-    SELECT m.measurement_id, m.measurement_scope,
+    SELECT m.measurement_id, m.measurement_scope, m.doc_id,
            COALESCE(m.version_id, m.upgrade_version_id) AS version_id,
            m.processing_profile_id, m.provider_cost_tariffs IS NOT NULL AS cost_scoped,
            state.version_status, m.delivery_state,
            (lineage.archived_at IS NOT NULL) AS lineage_archived,
-           (claims_gap.discharged_at IS NOT NULL) AS claims_gap_discharged
+           (claims_gap.discharged_at IS NOT NULL) AS claims_gap_discharged,
+           (embed_state.status = 'succeeded') AS embed_current,
+           (COALESCE(
+              CAST(m.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz),
+              '-infinity'
+            ) <= statement_timestamp()) AS upgrade_dispatch_expired
     FROM managed_ingest_measurements m
     LEFT JOIN document_versions v
       ON v.version_id = COALESCE(m.version_id, m.upgrade_version_id)
     LEFT JOIN documents lineage ON lineage.doc_id = v.doc_id
     LEFT JOIN processing_state c ON m.measurement_scope = 'ingest' AND {MEASURED_CONVERT_MATCH}
+    LEFT JOIN processing_state embed_state
+      ON embed_state.target_kind = 'document_version'
+     AND embed_state.target_id = COALESCE(m.version_id, m.upgrade_version_id)
+     AND embed_state.stage = 'embed_chunk'
+     AND embed_state.component_version = :embed_version
     LEFT JOIN processing_layer_gaps claims_gap
       ON claims_gap.version_id = COALESCE(m.version_id, m.upgrade_version_id)
      AND claims_gap.layer = 'claims'
@@ -1396,7 +1587,9 @@ _AWAITING_OUTCOMES = text(
         AND (
             state.version_status IN ('failed', 'deleted')
             OR (m.measurement_scope = 'layer_upgrade'
-                AND (lineage.archived_at IS NOT NULL OR claims_gap.discharged_at IS NOT NULL))
+                AND (lineage.archived_at IS NOT NULL
+                     OR claims_gap.discharged_at IS NOT NULL
+                     OR embed_state.status IS DISTINCT FROM 'succeeded'))
         )
     ))
       AND o.measurement_id IS NULL
@@ -1405,7 +1598,17 @@ _AWAITING_OUTCOMES = text(
            OR state.version_status IN ('failed', 'deleted')
            OR (m.measurement_scope = 'layer_upgrade'
                AND m.delivery_state IN ('pending', 'parked')
-               AND (lineage.archived_at IS NOT NULL OR claims_gap.discharged_at IS NOT NULL)))
+               AND (lineage.archived_at IS NOT NULL
+                    OR claims_gap.discharged_at IS NOT NULL
+                    OR embed_state.status IS DISTINCT FROM 'succeeded'))
+           OR (m.measurement_scope = 'layer_upgrade'
+               AND m.delivery_state = 'accepted'
+               AND (COALESCE(
+                      CAST(m.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz),
+                      '-infinity'
+                    ) <= statement_timestamp()
+                    OR (claims_gap.entered_at IS NULL
+                        AND embed_state.status IS DISTINCT FROM 'succeeded'))))
     ORDER BY m.accepted_at NULLS FIRST, m.measurement_id
     LIMIT :limit
     """

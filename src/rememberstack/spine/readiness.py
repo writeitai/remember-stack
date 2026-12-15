@@ -984,8 +984,9 @@ _NORMALIZE_CLAIM_STATUS = text(
       AND CAST(mine.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
           > statement_timestamp()
     LEFT JOIN managed_ingest_measurements prior
-      ON COALESCE(prior.version_id, prior.upgrade_version_id)<>v.version_id
-      AND COALESCE(prior.version_id, prior.upgrade_version_id)=CAST(p.payload->>'version_id' AS uuid)
+      ON (prior.version_id = CAST(p.payload->>'version_id' AS uuid)
+          OR prior.upgrade_version_id = CAST(p.payload->>'version_id' AS uuid))
+      AND COALESCE(prior.version_id, prior.upgrade_version_id)<>v.version_id
       AND prior.provider_cost_tariffs IS NOT NULL
       AND prior.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
     -- A funded sibling can take over a terminal job after the earlier quote
