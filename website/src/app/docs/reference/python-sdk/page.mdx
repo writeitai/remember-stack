@@ -283,7 +283,7 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 |---|---|
 | `list_projects()` | `projects` and `is_owner`. |
 | `get_project(project_id=…)` | A project's details, cap and deployment. |
-| `create_project(name=…, monthly_subcap_credits=None, idempotency_key=None)` | The new project under `project`. |
+| `create_project(name=…, monthly_subcap_credits=None, memory_mode=None, idempotency_key=None)` | The new project under `project`. Choose `"sources"` for searchable files or `"full"` for full memory (default). |
 | `set_project_spend_cap(project_id=…, monthly_subcap_credits=…)` | The updated project. Pass a decimal string to set the cap or `None` to clear it. |
 | `request_project_provisioning(project_id=…, idempotency_key=None)` | Wallet-funded setup receipt with `request_id` and `deployment_id`. |
 | `list_keys()` | Visible key metadata. |

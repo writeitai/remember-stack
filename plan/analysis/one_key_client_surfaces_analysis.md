@@ -331,6 +331,21 @@ saved card and can tie the payment to the activation attempt through the
 caller's idempotency key. Each client can use the issuer's response to tell
 the caller what comes next.
 
+### 3.11 Choosing how a Project processes files
+
+An agent that needs only the original and a searchable passage should be
+able to request that scope before it uploads anything. Filtering the
+answer after ingestion cannot avoid extraction costs. The [processing
+layer analysis](processing_layer_toggles.md) explains the difference.
+
+The issuer already separates creation from funded setup. Carry an explicit
+choice on creation and preserve the original request when callers omit it.
+An older issuer might ignore an unfamiliar field, or a retry might return
+a Project created with another mode. Checking the returned mode lets the
+caller catch either case before requesting setup. Retrying under a new key
+could create a second Project, so direct the caller to inspect the first
+one instead. This needs no additional permissions or engine endpoint.
+
 ## 4. Library-boundary check (CLAUDE.md Rule 3, D60/D61)
 
 - The engine gains no organisation, member, billing or project-directory

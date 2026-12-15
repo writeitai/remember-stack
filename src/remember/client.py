@@ -2291,15 +2291,33 @@ class AccountApi:
         *,
         name: str,
         monthly_subcap_credits: str | None = None,
+        memory_mode: Literal["full", "sources"] | None = None,
         idempotency_key: str | None = None,
     ) -> ProjectCreateResult:
-        """Create Project metadata and return the issuer response."""
+        """Create Project metadata and verify any explicitly requested memory mode."""
+        body: dict[str, object] = {
+            "name": name,
+            "monthly_subcap_credits": monthly_subcap_credits,
+        }
+        if memory_mode is not None:
+            if memory_mode not in ("full", "sources"):
+                raise ValueError("memory_mode must be full or sources")
+            body["memory_mode"] = memory_mode
         result = self._object(
             "POST",
             self._org_path("projects"),
-            json_body={"name": name, "monthly_subcap_credits": monthly_subcap_credits},
+            json_body=body,
             idempotency_key=_project_idempotency_key(idempotency_key),
         )
+        project = result.get("project")
+        if memory_mode is not None and (
+            not isinstance(project, dict) or project.get("memory_mode") != memory_mode
+        ):
+            raise MemoryApiError(
+                status_code=200,
+                detail="The issuer did not confirm the requested memory mode. "
+                "Check the Project before retrying or requesting setup.",
+            )
         return cast(ProjectCreateResult, result)
 
     def set_project_spend_cap(

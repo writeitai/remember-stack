@@ -39,7 +39,7 @@ export default {
         "returns": "AccountTypes.MountSessionStart"
       },
       "create_project": {
-        "arguments": "self, *, name: str, monthly_subcap_credits: str | None=None, idempotency_key: str | None=None",
+        "arguments": "self, *, name: str, monthly_subcap_credits: str | None=None, memory_mode: Literal['full', 'sources'] | None=None, idempotency_key: str | None=None",
         "property": false,
         "returns": "ProjectCreateResult"
       },

@@ -783,6 +783,15 @@ When a project write is blocked by an owner switch, the clients surface the
 issuer's action and Settings URL. These are issuer operations for clients
 such as remember.dev (Autoboard D55, cloud D117).
 
+On Project creation, both CLIs accept `--memory-mode full|sources`.
+The SDK options are `memory_mode` in Python and `memoryMode` in TypeScript.
+Send the selected value as `memory_mode` to the issuer. Omit the field for
+an unspecified mode, preserving remember.dev's full processing default.
+An explicit choice requires a matching `project.memory_mode` in the
+response. If the issuer does not confirm it, report the uncertainty and
+ask the caller to inspect the Project before provisioning or retrying.
+This choice only applies to creation. See the [request and retry rationale](../analysis/one_key_client_surfaces_analysis.md#311-choosing-how-a-project-processes-files).
+
 ### 8.4 `remember login`, `logout`, `switch`
 
 - `remember login [--issuer URL]` runs the RFC 8628 device grant against the
