@@ -1801,6 +1801,7 @@ _NORMALIZATION_RECOVERY_JOINS = """
     JOIN managed_ingest_measurements old
       ON old.version_id=CAST(work.payload->>'version_id' AS uuid)
       AND old.provider_cost_tariffs IS NOT NULL
+      AND old.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
       AND (
         old.provider_cost_closed_at IS NOT NULL OR EXISTS (
           SELECT 1 FROM managed_ingest_outcomes terminal WHERE terminal.measurement_id=old.measurement_id
@@ -1936,6 +1937,7 @@ _LOCK_TERMINAL_MANAGED_MEMBERSHIP = text("""
     JOIN managed_ingest_measurements measurement USING (version_id)
     WHERE unit.unit_id=:target_id
       AND app.applied_at IS NULL AND measurement.provider_cost_tariffs IS NOT NULL
+      AND measurement.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
     ORDER BY app.application_id FOR UPDATE OF app
 """)
 _LOCK_HISTORICAL_FLUSH_UNITS = text("""
@@ -1954,6 +1956,7 @@ _LOCK_HISTORICAL_FLUSH_UNITS = text("""
         WHERE staged.version_id<>:version_id
           AND staged.application_id=ANY(:application_ids)
           AND state.fanout_status='materialized' AND version.status NOT IN ('failed','deleted')
+          AND measurement.measurement_scope='ingest'
           AND measurement.provider_cost_tariffs IS NULL AND measurement.delivery_state='accepted'
       )
     ORDER BY work.processing_id FOR UPDATE
@@ -1997,7 +2000,9 @@ _RELATED_MANAGED_FLUSH_BARRIERS = text("""
     JOIN processing_state work ON work.target_kind='entity' AND work.target_id=unit.unit_id
       AND work.stage='adjudicate_observations' AND work.component_version=:component_version
     WHERE current.version_id=:version_id
-      AND current.provider_cost_tariffs IS NOT NULL AND legacy.provider_cost_tariffs IS NULL
+      AND current.provider_cost_tariffs IS NOT NULL
+      AND current.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
+      AND legacy.measurement_scope='ingest' AND legacy.provider_cost_tariffs IS NULL
       AND state.normalizer_version=:normalizer_version AND state.fanout_status='materialized'
     ORDER BY state.version_id, work.processing_id
 """)
@@ -2364,7 +2369,8 @@ _PARK_ADMISSION = text(
     WITH measured AS (
         SELECT m.accepted_at
         FROM processing_state p
-        JOIN managed_ingest_measurements m ON m.version_id = p.target_id
+        JOIN managed_ingest_measurements m
+          ON m.version_id = p.target_id AND m.measurement_scope = 'ingest'
         WHERE p.processing_id = :processing_id
         FOR SHARE OF m
     )

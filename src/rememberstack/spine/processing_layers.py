@@ -547,6 +547,7 @@ class _VersionState:
     facts_frontier: bool
     claims_reconcile_status: str | None
     admitted_layers: frozenset[ProcessingLayer]
+    pending_upgrade_layers: frozenset[ProcessingLayer]
     gaps: Mapping[ProcessingLayer, _Gap]
 
     def frontier(self, *, layer: ProcessingLayer) -> bool:
@@ -556,13 +557,21 @@ class _VersionState:
         return self.facts_frontier
 
     def settled(self, *, layer: ProcessingLayer) -> bool:
-        """Reached the frontier, or will never be processed by the layer."""
+        """Reached the frontier, or will never be processed by the layer.
+
+        A pending or parked D184 layer upgrade reserves this version's place in
+        snapshot ordering so a newly ingested full edition cannot run ahead of
+        it before funding completes. Discharging a superseded living gap
+        releases that reservation immediately.
+        """
         gap = self.gaps.get(layer)
-        return (
-            layer not in self.admitted_layers
-            or self.frontier(layer=layer)
-            or (gap is not None and gap.discharged)
-        )
+        if gap is not None and gap.discharged:
+            return True
+        if self.frontier(layer=layer):
+            return True
+        if layer in self.pending_upgrade_layers:
+            return False
+        return layer not in self.admitted_layers
 
     def facts_settled(self) -> bool:
         """No fact work of this version is in flight (§4.3)."""
@@ -685,6 +694,12 @@ def _read_lineage(*, connection: Connection, doc_id: UUID) -> _Lineage:
                 claims_reconcile_status=row["claims_reconcile_status"],
                 admitted_layers=profile_layers(
                     processing_profile_id=row["admitted_profile"] or ""
+                ),
+                pending_upgrade_layers=(
+                    profile_layers(processing_profile_id=row["pending_upgrade_profile"])
+                    - {ProcessingLayer.SOURCES}
+                    if row["pending_upgrade_profile"]
+                    else frozenset()
                 ),
                 gaps=gaps.get(version_id, {}),
             )
@@ -1099,11 +1114,29 @@ _LOCK_LINEAGE = text("SELECT doc_id FROM documents WHERE doc_id = :doc_id FOR UP
 
 _SELECT_VERSION_LINEAGE = text("""
     SELECT version.doc_id,
-           CASE WHEN measurement.provider_cost_tariffs IS NOT NULL
-                THEN measurement.processing_profile_id END AS admitted_profile
+           CASE
+             WHEN ingest.provider_cost_tariffs IS NULL THEN NULL
+             WHEN upgrade.measurement_id IS NOT NULL
+                  AND upgrade.delivery_state = 'accepted'
+                  AND upgrade.provider_cost_closed_at IS NULL
+                  AND upgrade_outcome.measurement_id IS NULL
+                  AND COALESCE(
+                        CAST(upgrade.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz),
+                        '-infinity'
+                      ) > clock_timestamp()
+               THEN upgrade.processing_profile_id
+             ELSE ingest.processing_profile_id
+           END AS admitted_profile
     FROM document_versions version
-    LEFT JOIN managed_ingest_measurements measurement USING (version_id)
-    WHERE version.version_id=:version_id
+    LEFT JOIN managed_ingest_measurements ingest
+      ON ingest.version_id = version.version_id
+     AND ingest.measurement_scope = 'ingest'
+    LEFT JOIN managed_ingest_measurements upgrade
+      ON upgrade.version_id = version.version_id
+     AND upgrade.measurement_scope = 'layer_upgrade'
+    LEFT JOIN managed_ingest_outcomes upgrade_outcome
+      ON upgrade_outcome.measurement_id = upgrade.measurement_id
+    WHERE version.version_id = :version_id
 """)
 
 _SELECT_LINEAGE_DELETION = text(
@@ -1129,8 +1162,26 @@ _SELECT_LINEAGE = text(
 _SELECT_LINEAGE_VERSIONS = text(
     """
     SELECT v.version_id, v.version_no, v.deleted_at,
-           CASE WHEN measurement.provider_cost_tariffs IS NOT NULL
-                THEN measurement.processing_profile_id END AS admitted_profile,
+           CASE
+             WHEN ingest.provider_cost_tariffs IS NULL THEN NULL
+             WHEN upgrade.measurement_id IS NOT NULL
+                  AND upgrade.delivery_state = 'accepted'
+                  AND upgrade.provider_cost_closed_at IS NULL
+                  AND upgrade_outcome.measurement_id IS NULL
+                  AND COALESCE(
+                        CAST(upgrade.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz),
+                        '-infinity'
+                      ) > clock_timestamp()
+               THEN upgrade.processing_profile_id
+             ELSE ingest.processing_profile_id
+           END AS admitted_profile,
+           CASE
+             WHEN upgrade.measurement_id IS NOT NULL
+                  AND upgrade.delivery_state IN ('pending', 'parked')
+                  AND upgrade_outcome.measurement_id IS NULL
+               THEN upgrade.processing_profile_id
+             ELSE NULL
+           END AS pending_upgrade_profile,
            (SELECT p.status::text FROM processing_state p
             WHERE p.target_kind = 'document_version' AND p.target_id = v.version_id
               AND p.stage = 'embed_chunk' AND p.component_version = :embed_version)
@@ -1151,7 +1202,14 @@ _SELECT_LINEAGE_VERSIONS = text(
               AND p.component_version = :claims_reconcile_version)
              AS claims_reconcile_status
     FROM document_versions v
-    LEFT JOIN managed_ingest_measurements measurement USING (version_id)
+    LEFT JOIN managed_ingest_measurements ingest
+      ON ingest.version_id = v.version_id
+     AND ingest.measurement_scope = 'ingest'
+    LEFT JOIN managed_ingest_measurements upgrade
+      ON upgrade.version_id = v.version_id
+     AND upgrade.measurement_scope = 'layer_upgrade'
+    LEFT JOIN managed_ingest_outcomes upgrade_outcome
+      ON upgrade_outcome.measurement_id = upgrade.measurement_id
     WHERE v.doc_id = :doc_id
     ORDER BY v.version_no
     """

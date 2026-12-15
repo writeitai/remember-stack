@@ -25,8 +25,9 @@ from rememberstack.model import WorkNotRunningError
 from rememberstack.model.client import ProcessingLayer
 from rememberstack.model.metering import ManagedDispatchAuthorization
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
-from rememberstack.model.metering import ManagedIngestMeasurementV4
+from rememberstack.model.metering import parse_token_measurement
 from rememberstack.model.metering import ProviderCostAttestation
+from rememberstack.model.metering import TokenMeasurementReceipt
 from rememberstack.model.processing import ClaimedWork
 from rememberstack.model.processing_layers import processing_stage_layer
 from rememberstack.model.processing_layers import profile_layers
@@ -258,6 +259,7 @@ class ManagedProviderDispatch:
             if not _profile_allows_stage(
                 processing_profile_id=source["processing_profile_id"],
                 stage=self.work.stage,
+                measurement_scope=source["measurement_scope"],
             ):
                 raise ProviderDispatchDenied(
                     "managed provider stage is outside the admitted processing profile"
@@ -539,6 +541,7 @@ def _require_application_on(
             or not _profile_allows_stage(
                 processing_profile_id=row["processing_profile_id"],
                 stage=PipelineStage.ADJUDICATE_OBSERVATIONS,
+                measurement_scope=row["measurement_scope"],
             )
             or row["provider_cost_closed_at"] is not None
             or _has_outcome(connection=connection, measurement_id=row["measurement_id"])
@@ -550,7 +553,7 @@ def _require_application_on(
             raise ProviderDispatchDenied(
                 "managed application is outside an admitted quote"
             )
-        measurement = ManagedIngestMeasurementV4.model_validate(row["v4_measurement"])
+        measurement = parse_token_measurement(raw=row["v4_measurement"])
         if (
             authorization.measurement_digest != v4_receipt_digest(receipt=measurement)
             or row["provider_dispatch_profile"] != scope.dispatch_profile
@@ -619,9 +622,7 @@ def dispatch_for_work(
         else None
     )
     if authorization is not None:
-        measurement = ManagedIngestMeasurementV4.model_validate(
-            source["v4_measurement"]
-        )
+        measurement = parse_token_measurement(raw=source["v4_measurement"])
         if (
             authorization.measurement_digest != v4_receipt_digest(receipt=measurement)
             or not _allows_dispatch(source=source, work=work)
@@ -633,7 +634,9 @@ def dispatch_for_work(
                 "managed provider work is outside its admitted quote"
             )
         if not _profile_allows_stage(
-            processing_profile_id=source["processing_profile_id"], stage=work.stage
+            processing_profile_id=source["processing_profile_id"],
+            stage=work.stage,
+            measurement_scope=source["measurement_scope"],
         ):
             raise ProviderDispatchDenied(
                 "managed provider stage is outside the admitted processing profile"
@@ -655,14 +658,20 @@ def dispatch_for_work(
     )
 
 
-def _profile_allows_stage(*, processing_profile_id: str, stage: PipelineStage) -> bool:
+def _profile_allows_stage(
+    *,
+    processing_profile_id: str,
+    stage: PipelineStage,
+    measurement_scope: str = "ingest",
+) -> bool:
     layers = profile_layers(processing_profile_id=processing_profile_id)
-    return (
-        processing_stage_layer(
-            stage=stage, facts_expected=ProcessingLayer.FACTS in layers
-        )
-        in layers
+    stage_layer = processing_stage_layer(
+        stage=stage, facts_expected=ProcessingLayer.FACTS in layers
     )
+    if measurement_scope == "layer_upgrade":
+        # D184: a layer-upgrade scope authorizes only claims and facts, never sources.
+        return stage_layer in (layers - {ProcessingLayer.SOURCES})
+    return stage_layer in layers
 
 
 def _allows_dispatch(*, source: RowMapping, work: ClaimedWork) -> bool:
@@ -849,9 +858,7 @@ def close_ready_provider_costs(*, engine: Engine, limit: int) -> None:
         for row in rows:
             seal_provider_cost_on(
                 connection=connection,
-                measurement=ManagedIngestMeasurementV4.model_validate(
-                    row["v4_measurement"]
-                ),
+                measurement=parse_token_measurement(raw=row["v4_measurement"]),
                 authorization=ManagedDispatchAuthorization.model_validate(
                     row["v4_dispatch_authorization"]
                 ),
@@ -864,7 +871,7 @@ def close_ready_provider_costs(*, engine: Engine, limit: int) -> None:
 def seal_provider_cost_on(
     *,
     connection: Connection,
-    measurement: ManagedIngestMeasurementV4,
+    measurement: TokenMeasurementReceipt,
     authorization: ManagedDispatchAuthorization,
     outcome: ManagedDocumentVersionOutcomeV4,
 ) -> None:
@@ -991,13 +998,26 @@ _LOCK_APPLICATION = text("""
     WHERE application_id = :application_id AND applied_at IS NULL
     FOR UPDATE
 """)
-_LOCK_APPLICATION_MEASUREMENTS = text("""
-    SELECT m.measurement_id, m.version_id, m.delivery_state, m.v4_dispatch_authorization,
-           m.v4_measurement, m.provider_cost_tariffs, m.provider_cost_closed_at,
-           m.provider_dispatch_profile, m.processing_profile_id
+_FACTS_GOVERNING_MEASUREMENT = """
+    (
+      m.measurement_scope = 'layer_upgrade'
+      OR NOT EXISTS (
+        SELECT 1
+        FROM managed_ingest_measurements upgrade
+        WHERE upgrade.version_id = m.version_id
+          AND upgrade.measurement_scope = 'layer_upgrade'
+      )
+    )
+"""
+_LOCK_APPLICATION_MEASUREMENTS = text(f"""
+    SELECT m.measurement_id, m.version_id, m.measurement_scope, m.delivery_state,
+           m.v4_dispatch_authorization, m.v4_measurement, m.provider_cost_tariffs,
+           m.provider_cost_closed_at, m.provider_dispatch_profile,
+           m.processing_profile_id
     FROM managed_ingest_measurements m
     JOIN document_versions v USING (version_id)
     WHERE m.version_id = ANY(CAST(:versions AS uuid[]))
+      AND {_FACTS_GOVERNING_MEASUREMENT}
     ORDER BY m.version_id FOR NO KEY UPDATE OF m
 """)
 _MEASUREMENT = text("""
@@ -1108,12 +1128,13 @@ _APPLICATION_VERSIONS = text("""
     WHERE application_id = :application_id
     ORDER BY version_id
 """)
-_BIND_PROJECTION = text("""
+_BIND_PROJECTION = text(f"""
     INSERT INTO managed_provider_projection_sources
         (application_id, measurement_id, chargeable)
     SELECT :application_id, m.measurement_id, :chargeable AND m.provider_cost_tariffs IS NOT NULL
     FROM managed_ingest_measurements m
     WHERE m.version_id=ANY(:version_ids)
+      AND {_FACTS_GOVERNING_MEASUREMENT}
       AND m.delivery_state='accepted'
       AND NOT EXISTS (
           SELECT 1 FROM managed_ingest_outcomes outcome WHERE outcome.measurement_id=m.measurement_id
@@ -1275,7 +1296,7 @@ _INSERT_PROOF = text("""
 """)
 _SOURCE = text(f"""
     WITH dependencies AS ({_PROJECTION_DEPENDENCIES}), owned AS (
-        SELECT v.version_id
+        SELECT v.version_id, CAST(NULL AS uuid) AS projection_measurement_id
         FROM document_versions v
         WHERE :target_kind = 'document_version'
           AND :stage IN ('convert', 'structure', 'chunk', 'embed_chunk', 'extract_claims',
@@ -1283,24 +1304,24 @@ _SOURCE = text(f"""
               'adjudicate_supersession', 'reconcile', 'label_relation')
           AND v.version_id = :target_id
         UNION
-        SELECT c.version_id
+        SELECT c.version_id, CAST(NULL AS uuid) AS projection_measurement_id
         FROM chunks c
         WHERE :target_kind = 'chunk'
           AND c.chunk_id = :target_id
         UNION
-        SELECT c.version_id
+        SELECT c.version_id, CAST(NULL AS uuid) AS projection_measurement_id
         FROM chunks c JOIN chunk_claims cc USING (chunk_id)
         WHERE :target_kind = 'claim' AND :stage = 'normalize_relations'
           AND cc.claim_id = :target_id
           AND c.representation_id = CAST(:representation_id AS uuid)
         UNION
-        SELECT u.version_id
+        SELECT u.version_id, CAST(NULL AS uuid) AS projection_measurement_id
         FROM obs_flush_entity_units u
         WHERE :target_kind = 'entity' AND :stage = 'adjudicate_observations'
           AND u.unit_id = :target_id
         UNION
-        SELECT projection.version_id FROM LATERAL (
-          SELECT m.version_id
+        SELECT projection.version_id, projection.measurement_id AS projection_measurement_id FROM LATERAL (
+          SELECT m.version_id, m.measurement_id
           FROM dependencies projected
           JOIN managed_ingest_measurements m USING (measurement_id)
           JOIN document_versions v USING (version_id)
@@ -1316,11 +1337,12 @@ _SOURCE = text(f"""
                     AND outcome.outcome IS DISTINCT FROM 'failed'
                     AND COALESCE(CAST(m.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz),
                                  '-infinity') > clock_timestamp()) DESC,
-                   projected.chargeable DESC, m.version_id
+                   projected.chargeable DESC, m.version_id, m.measurement_id
           LIMIT 1
         ) projection
     )
-    SELECT owned.version_id, m.measurement_id, m.v4_measurement, m.v4_dispatch_authorization,
+    SELECT owned.version_id, m.measurement_id, m.measurement_scope,
+           m.v4_measurement, m.v4_dispatch_authorization,
            m.provider_cost_tariffs, m.delivery_state, m.provider_cost_closed_at,
            m.provider_dispatch_profile, m.processing_profile_id,
            CASE WHEN :target_kind='fact_application' THEN EXISTS (
@@ -1346,6 +1368,22 @@ _SOURCE = text(f"""
     LEFT JOIN document_representations representation
       ON representation.version_id = owned.version_id
       AND representation.representation_id = CAST(:representation_id AS uuid)
-    LEFT JOIN managed_ingest_measurements m ON m.version_id = owned.version_id
+    LEFT JOIN LATERAL (
+      SELECT cand.*
+      FROM managed_ingest_measurements cand
+      WHERE (
+        owned.projection_measurement_id IS NOT NULL
+        AND cand.measurement_id = owned.projection_measurement_id
+      ) OR (
+        owned.projection_measurement_id IS NULL
+        AND cand.version_id = owned.version_id
+        AND (
+          :stage NOT IN ('convert', 'structure', 'chunk', 'embed_chunk')
+          OR cand.measurement_scope = 'ingest'
+        )
+      )
+      ORDER BY (cand.measurement_scope = 'layer_upgrade') DESC
+      LIMIT 1
+    ) m ON true
     LEFT JOIN managed_ingest_outcomes o USING (measurement_id)
 """)

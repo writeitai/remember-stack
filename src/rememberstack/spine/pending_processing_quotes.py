@@ -24,6 +24,7 @@ _PENDING_QUOTES = text(
     JOIN documents d USING (doc_id)
     JOIN processing_state c ON {MEASURED_CONVERT_MATCH}
     WHERE m.version_id IN :version_ids
+      AND m.measurement_scope = 'ingest'
       AND m.delivery_state = 'parked'
       AND m.pending_quote_expires_at > statement_timestamp()
       AND v.status NOT IN ('failed', 'deleted', 'ready') AND v.deleted_at IS NULL

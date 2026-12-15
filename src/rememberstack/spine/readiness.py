@@ -556,12 +556,28 @@ _VERSION_WORK = text(
 
 _GAPS_AWAITING_ADMISSION = text("""
     SELECT gap.version_id, gap.layer FROM processing_layer_gaps gap
-    JOIN managed_ingest_measurements measurement USING (version_id)
+    JOIN managed_ingest_measurements measurement
+      ON measurement.version_id = gap.version_id
+     AND measurement.measurement_scope = 'ingest'
     WHERE gap.version_id IN :version_ids
       AND gap.entered_at IS NULL AND gap.discharged_at IS NULL
       AND measurement.provider_cost_tariffs IS NOT NULL
       AND (measurement.processing_profile_id LIKE '%-sources-v1'
            OR (gap.layer='facts' AND measurement.processing_profile_id LIKE '%-claims-v1'))
+      AND NOT EXISTS (
+        SELECT 1 FROM managed_ingest_measurements upgrade
+        LEFT JOIN managed_ingest_outcomes upgrade_outcome
+          ON upgrade_outcome.measurement_id = upgrade.measurement_id
+        WHERE upgrade.version_id = gap.version_id
+          AND upgrade.measurement_scope = 'layer_upgrade'
+          AND upgrade.delivery_state = 'accepted'
+          AND upgrade.provider_cost_closed_at IS NULL
+          AND upgrade_outcome.measurement_id IS NULL
+          AND COALESCE(
+                CAST(upgrade.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz),
+                '-infinity'
+              ) > statement_timestamp()
+      )
 """).bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
 
 _DISCHARGED_GAPS = text(
@@ -964,12 +980,14 @@ _NORMALIZE_CLAIM_STATUS = text(
       ON mine.version_id=v.version_id
       AND mine.delivery_state='accepted' AND mine.provider_cost_tariffs IS NOT NULL
       AND mine.provider_cost_closed_at IS NULL
+      AND mine.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
       AND CAST(mine.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
           > statement_timestamp()
     LEFT JOIN managed_ingest_measurements prior
       ON prior.version_id<>v.version_id
       AND prior.version_id=CAST(p.payload->>'version_id' AS uuid)
       AND prior.provider_cost_tariffs IS NOT NULL
+      AND prior.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
     -- A funded sibling can take over a terminal job after the earlier quote
     -- ends. Keep it pending through that boundary, even if fan-out already ran.
     CROSS JOIN LATERAL (

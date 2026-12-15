@@ -38,6 +38,7 @@ from rememberstack.model.metering import ManagedDocumentVersionOutcome
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurement
 from rememberstack.model.metering import ManagedIngestMeasurementV4
+from rememberstack.model.metering import ManagedLayerUpgradeMeasurementV1
 from rememberstack.model.metering import ManagedMeasurementDraft
 from rememberstack.model.metering import ManagedPendingProcessingQuote
 from rememberstack.model.metering import ManagedRetiredProcessingQuote
@@ -48,11 +49,15 @@ from rememberstack.model.metering import MeterReceiptConflict
 from rememberstack.model.metering import MeterReceiptUnauthorized
 from rememberstack.model.metering import MeterReceiptUnavailable
 from rememberstack.model.metering import OutcomeReceipt
+from rememberstack.model.metering import parse_token_measurement
 from rememberstack.model.metering import ProviderCostAttestation
+from rememberstack.model.processing_layers import processing_stage_layer
 from rememberstack.model.processing_layers import profile_layers
 from rememberstack.ports.metering import MeterReceiptPort
 from rememberstack.spine.pending_processing_quotes import MEASURED_CONVERT_MATCH
+from rememberstack.spine.processing_layers import advance_on
 from rememberstack.spine.processing_layers import layer_configuration_on
+from rememberstack.spine.processing_layers import lock_lineage_for_layers_on
 from rememberstack.spine.provider_cost import close_ready_provider_costs
 from rememberstack.spine.provider_cost import lock_projection_dependencies_on
 from rememberstack.spine.provider_cost import lock_source_status_on
@@ -257,15 +262,23 @@ class ManagedMeterCatalog:
             receipt = _measurement_from_row(
                 deployment_id=self._deployment_id, row=dict(row)
             )
+            is_upgrade = isinstance(receipt, ManagedLayerUpgradeMeasurementV1)
+            is_token_receipt = isinstance(
+                receipt, (ManagedIngestMeasurementV4, ManagedLayerUpgradeMeasurementV1)
+            )
             attempts = row["delivery_attempts"]
             try:
-                if isinstance(receipt, ManagedIngestMeasurementV4):
+                if is_token_receipt:
                     # Keep the source live across the bounded meter request.
                     # Forget takes the conflicting lineage lock before hiding it.
                     with self._engine.begin() as connection:
+                        live_query = (
+                            _V4_UPGRADE_ADMISSION_STILL_LIVE
+                            if is_upgrade
+                            else _V4_ADMISSION_STILL_LIVE
+                        )
                         live = connection.execute(
-                            _V4_ADMISSION_STILL_LIVE,
-                            {"measurement_id": receipt.measurement_id},
+                            live_query, {"measurement_id": receipt.measurement_id}
                         ).scalar_one()
                         if not live:
                             continue
@@ -279,7 +292,7 @@ class ManagedMeterCatalog:
                 retired = decision.retired_processing_quote
                 reference = quote or retired
                 if reference is not None and (
-                    not isinstance(receipt, ManagedIngestMeasurementV4)
+                    not is_token_receipt
                     or reference.measurement_digest
                     != v4_receipt_digest(receipt=receipt)
                 ):
@@ -353,6 +366,11 @@ class ManagedMeterCatalog:
                 ),
             }
             with self._engine.begin() as connection:
+                if is_upgrade:
+                    # Canonical lock order (D143/D184): layer fence -> lineage -> measurement.
+                    lock_lineage_for_layers_on(
+                        connection=connection, doc_id=row["doc_id"]
+                    )
                 current = (
                     connection.execute(
                         _LOCK_MEASUREMENT, {"measurement_id": receipt.measurement_id}
@@ -375,20 +393,41 @@ class ManagedMeterCatalog:
                     == "dead_letter"
                 ):
                     version_status = "failed"
-                if (
-                    current["delivery_state"] == "cancelled"
-                    or version_status == "deleted"
-                    or (
-                        isinstance(receipt, ManagedIngestMeasurementV4)
-                        and version_status == "failed"
+                upgrade_cancel_reason: str | None = None
+                if is_upgrade:
+                    cfg = layer_configuration_on(connection=connection)
+                    if version_status == "deleted":
+                        upgrade_cancel_reason = "source_forgotten"
+                    elif (
+                        version_status == "failed"
+                        or current["delivery_state"] == "cancelled"
+                    ):
+                        upgrade_cancel_reason = "pipeline_terminal_failure"
+                    elif current["lineage_archived"]:
+                        upgrade_cancel_reason = "source_archived"
+                    elif current["claims_gap_discharged"]:
+                        upgrade_cancel_reason = "gap_discharged"
+                    elif not current["claims_gap_open"]:
+                        upgrade_cancel_reason = "upgrade_cancelled"
+                    elif not (cfg.claims_enabled and cfg.facts_enabled):
+                        upgrade_cancel_reason = "processing_profile_changed"
+                if upgrade_cancel_reason is not None or (
+                    not is_upgrade
+                    and (
+                        current["delivery_state"] == "cancelled"
+                        or version_status == "deleted"
+                        or (
+                            isinstance(receipt, ManagedIngestMeasurementV4)
+                            and version_status == "failed"
+                        )
                     )
                 ):
-                    reason_code = (
+                    reason_code = upgrade_cancel_reason or (
                         "source_forgotten"
                         if version_status == "deleted"
                         else "pipeline_terminal_failure"
                     )
-                    if isinstance(receipt, ManagedIngestMeasurementV4):
+                    if is_token_receipt:
                         # The remote holds settle by receipt digest. Keeping out
                         # the late grant also keeps the local version off the wire.
                         connection.execute(
@@ -410,10 +449,18 @@ class ManagedMeterCatalog:
                     )
                     accepted += 1
                     continue
-                release_admission_on(
-                    connection=connection, version_id=current["version_id"]
-                )
-                connection.execute(_ACCEPT_MEASUREMENT, acceptance)
+                if is_upgrade:
+                    connection.execute(_ACCEPT_MEASUREMENT, acceptance)
+                    advance_on(
+                        connection=connection,
+                        doc_id=current["doc_id"],
+                        layer=ProcessingLayer.CLAIMS,
+                    )
+                else:
+                    release_admission_on(
+                        connection=connection, version_id=current["version_id"]
+                    )
+                    connection.execute(_ACCEPT_MEASUREMENT, acceptance)
             accepted += 1
         return accepted, parked
 
@@ -536,6 +583,7 @@ class ManagedMeterCatalog:
         created = 0
         for row in rows:
             version_id = UUID(str(row["version_id"]))
+            is_upgrade = row["measurement_scope"] == "layer_upgrade"
             recheck_normalization = False
             projection_failure_component = None
             if row["version_status"] in {"failed", "deleted"}:
@@ -545,6 +593,17 @@ class ManagedMeterCatalog:
                     "source_forgotten"
                     if row["version_status"] == "deleted"
                     else "pipeline_terminal_failure"
+                )
+                sequence = None
+            elif (
+                is_upgrade
+                and row["delivery_state"] != "accepted"
+                and (row["lineage_archived"] or row["claims_gap_discharged"])
+            ):
+                outcome = "failed"
+                completed_at = datetime.now(timezone.utc)
+                reason_code = (
+                    "source_archived" if row["lineage_archived"] else "gap_discharged"
                 )
                 sequence = None
             else:
@@ -567,10 +626,30 @@ class ManagedMeterCatalog:
                 failures = [
                     stage for stage in version.stages if stage.status == "dead_letter"
                 ]
-                profile_changed = self._profile_unreachable(
-                    version_id=version_id, measured_layers=measured_layers
+                unreachable_layers = (
+                    measured_layers - {ProcessingLayer.SOURCES}
+                    if is_upgrade
+                    else measured_layers
                 )
-                if profile_changed:
+                profile_changed = self._profile_unreachable(
+                    version_id=version_id, measured_layers=unreachable_layers
+                )
+                archived_before_entry = (
+                    is_upgrade
+                    and bool(row["lineage_archived"])
+                    and not version.ready
+                    and not any(
+                        stage.stage == PipelineStage.EXTRACT_CLAIMS
+                        and stage.status != "missing"
+                        for stage in version.stages
+                    )
+                )
+                if archived_before_entry:
+                    outcome = "failed"
+                    completed_at = datetime.now(timezone.utc)
+                    reason_code = "source_archived"
+                    sequence = None
+                elif profile_changed:
                     outcome = "failed"
                     completed_at = datetime.now(timezone.utc)
                     reason_code = "processing_profile_changed"
@@ -596,10 +675,26 @@ class ManagedMeterCatalog:
                     sequence = None
                 elif version.ready:
                     outcome = "succeeded"
-                    completed_at = max(
+                    stage_times = [
                         stage.finished_at
                         for stage in version.stages
                         if stage.finished_at is not None
+                        and (
+                            not is_upgrade
+                            or processing_stage_layer(
+                                stage=PipelineStage(stage.stage),
+                                facts_expected=ProcessingLayer.FACTS in measured_layers,
+                            )
+                            is not ProcessingLayer.SOURCES
+                        )
+                    ]
+                    completed_at = max(
+                        stage_times
+                        or [
+                            stage.finished_at
+                            for stage in version.stages
+                            if stage.finished_at is not None
+                        ]
                     )
                     reason_code = None
                     with self._engine.connect() as connection:
@@ -830,7 +925,9 @@ def _dispatch_authorization(
     *, measurement: MeasurementReceipt, decision: MeterAdmissionResult
 ) -> ManagedDispatchAuthorization | None:
     if (
-        not isinstance(measurement, ManagedIngestMeasurementV4)
+        not isinstance(
+            measurement, (ManagedIngestMeasurementV4, ManagedLayerUpgradeMeasurementV1)
+        )
         or decision.decision != "approved"
     ):
         return None
@@ -907,7 +1004,7 @@ def persist_managed_terminal_on(
     v4_outcome = None
     measurement = None
     if proof["v4_measurement"] is not None:
-        measurement = ManagedIngestMeasurementV4.model_validate(proof["v4_measurement"])
+        measurement = parse_token_measurement(raw=proof["v4_measurement"])
         final_tokens = proof["v4_final_tokens"]
         completed_pages = proof["v4_completed_pages"]
         if outcome == "succeeded" and not measurement.matches_conversion(
@@ -980,7 +1077,7 @@ def _measurement_from_row(
     supplies the serving deployment's identity.
     """
     if row.get("v4_measurement") is not None:
-        return ManagedIngestMeasurementV4.model_validate(row["v4_measurement"])
+        return parse_token_measurement(raw=row["v4_measurement"])
     return ManagedIngestMeasurement.model_validate(
         {
             "measurement_id": row["measurement_id"],
@@ -1038,13 +1135,13 @@ _INSERT_MEASUREMENT = text(
       :convert_component_version, CAST(:lane AS processing_lane), CAST(:v4_measurement AS jsonb),
       CAST(:provider_cost_tariffs AS jsonb), :provider_dispatch_profile
     )
-    ON CONFLICT (version_id) DO NOTHING
+    ON CONFLICT (version_id, measurement_scope) DO NOTHING
     """
 )
 
 _MEASUREMENT_STATE = text(
     "SELECT delivery_state FROM managed_ingest_measurements "
-    "WHERE version_id = :version_id"
+    "WHERE version_id = :version_id AND measurement_scope = 'ingest'"
 )
 
 _ACCEPTED_TOKEN_MEASUREMENT = text(
@@ -1052,8 +1149,8 @@ _ACCEPTED_TOKEN_MEASUREMENT = text(
     SELECT v4_measurement, v4_dispatch_authorization,
            provider_cost_tariffs IS NOT NULL AS cost_scoped
     FROM managed_ingest_measurements
-    WHERE version_id = :version_id AND delivery_state = 'accepted'
-      AND v4_measurement IS NOT NULL
+    WHERE version_id = :version_id AND measurement_scope = 'ingest'
+      AND delivery_state = 'accepted' AND v4_measurement IS NOT NULL
     """
 )
 
@@ -1062,6 +1159,7 @@ _RECORD_V4_CONVERSION = text(
     UPDATE managed_ingest_measurements
     SET v4_final_tokens = :final_tokens, v4_completed_pages = :completed_pages
     WHERE version_id = :version_id AND measurement_id = :measurement_id
+      AND measurement_scope = 'ingest'
       AND delivery_state = 'accepted' AND v4_measurement IS NOT NULL
       AND (v4_final_tokens IS NULL OR
            (v4_final_tokens = :final_tokens AND
@@ -1084,7 +1182,7 @@ _INSERT_OUTCOME = text(
 
 _DUE_MEASUREMENTS = text(
     """
-    SELECT measurement_id, ingest_attempt_id, org_id, project_id,
+    SELECT measurement_id, measurement_scope, doc_id, ingest_attempt_id, org_id, project_id,
            opaque_lineage_id, opaque_source_version_id, format_family,
            cost_class, native_quantity, unit, canonical_source_bytes,
            classifier_version, measurement_algorithm_version,
@@ -1107,11 +1205,34 @@ _V4_ADMISSION_STILL_LIVE = text(
       JOIN documents d USING (doc_id)
       JOIN processing_state c ON {MEASURED_CONVERT_MATCH}
       WHERE m.measurement_id = :measurement_id
+        AND m.measurement_scope = 'ingest'
         AND m.delivery_state IN ('pending', 'parked')
         AND m.decision_reason IS DISTINCT FROM 'source_terminal'
         AND v.deleted_at IS NULL AND v.status NOT IN ('failed', 'deleted') AND d.deleted_at IS NULL
         AND c.status <> 'dead_letter'
       FOR SHARE OF v, d, c SKIP LOCKED
+    )
+    """
+)
+
+_V4_UPGRADE_ADMISSION_STILL_LIVE = text(
+    """
+    SELECT EXISTS (
+      SELECT 1
+      FROM managed_ingest_measurements m
+      JOIN document_versions v USING (doc_id, version_id)
+      JOIN documents d USING (doc_id)
+      JOIN processing_layer_gaps g ON g.version_id = m.version_id AND g.layer = 'claims'
+      JOIN deployment_processing_layers cfg ON cfg.singleton
+      WHERE m.measurement_id = :measurement_id
+        AND m.measurement_scope = 'layer_upgrade'
+        AND m.delivery_state IN ('pending', 'parked')
+        AND m.decision_reason IS DISTINCT FROM 'source_terminal'
+        AND v.deleted_at IS NULL AND v.status NOT IN ('failed', 'deleted')
+        AND d.deleted_at IS NULL AND d.archived_at IS NULL
+        AND g.entered_at IS NULL AND g.discharged_at IS NULL
+        AND cfg.claims_enabled AND cfg.facts_enabled
+      FOR SHARE OF v, d SKIP LOCKED
     )
     """
 )
@@ -1135,7 +1256,21 @@ _LOCK_MEASUREMENT = text(
                                  THEN 'deleted' ELSE v.status::text END
                      FROM document_versions v JOIN documents lineage USING (doc_id)
                      WHERE v.version_id = m.version_id FOR UPDATE OF v),
-                    'deleted') AS version_status
+                    'deleted') AS version_status,
+           COALESCE((SELECT lineage.archived_at IS NOT NULL
+                     FROM documents lineage
+                     WHERE lineage.doc_id = m.doc_id),
+                    false) AS lineage_archived,
+           EXISTS (
+             SELECT 1 FROM processing_layer_gaps g
+             WHERE g.version_id = m.version_id AND g.layer = 'claims'
+               AND g.entered_at IS NULL AND g.discharged_at IS NULL
+           ) AS claims_gap_open,
+           EXISTS (
+             SELECT 1 FROM processing_layer_gaps g
+             WHERE g.version_id = m.version_id AND g.layer = 'claims'
+               AND g.discharged_at IS NOT NULL
+           ) AS claims_gap_discharged
     FROM managed_ingest_measurements m
     WHERE m.measurement_id = :measurement_id
     FOR UPDATE OF m
@@ -1230,30 +1365,41 @@ _QUARANTINE_MEASUREMENT = text(
 
 _AWAITING_OUTCOMES = text(
     f"""
-    SELECT m.measurement_id, m.version_id,
+    SELECT m.measurement_id, m.measurement_scope, m.version_id,
            m.processing_profile_id, m.provider_cost_tariffs IS NOT NULL AS cost_scoped,
-           state.version_status, m.delivery_state
+           state.version_status, m.delivery_state,
+           (lineage.archived_at IS NOT NULL) AS lineage_archived,
+           (claims_gap.discharged_at IS NOT NULL) AS claims_gap_discharged
     FROM managed_ingest_measurements m
     LEFT JOIN document_versions v USING (version_id)
     LEFT JOIN documents lineage ON lineage.doc_id = v.doc_id
-    LEFT JOIN processing_state c ON {MEASURED_CONVERT_MATCH}
+    LEFT JOIN processing_state c ON m.measurement_scope = 'ingest' AND {MEASURED_CONVERT_MATCH}
+    LEFT JOIN processing_layer_gaps claims_gap
+      ON claims_gap.version_id = m.version_id AND claims_gap.layer = 'claims'
     LEFT JOIN managed_ingest_outcomes o ON o.measurement_id = m.measurement_id
     CROSS JOIN LATERAL (
         SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL OR v.version_id IS NULL
                     THEN 'deleted'
-                    WHEN m.v4_measurement IS NOT NULL AND c.status = 'dead_letter'
+                    WHEN m.measurement_scope = 'ingest' AND m.v4_measurement IS NOT NULL AND c.status = 'dead_letter'
                     THEN 'failed' ELSE v.status::text END AS version_status
     ) state
     WHERE (m.delivery_state = 'accepted' OR (
         m.delivery_state IN ('pending', 'parked')
         AND m.v4_measurement IS NOT NULL
         AND m.decision_reason IS DISTINCT FROM 'source_terminal'
-        AND state.version_status IN ('failed', 'deleted')
+        AND (
+            state.version_status IN ('failed', 'deleted')
+            OR (m.measurement_scope = 'layer_upgrade'
+                AND (lineage.archived_at IS NOT NULL OR claims_gap.discharged_at IS NOT NULL))
+        )
     ))
       AND o.measurement_id IS NULL
       AND (m.outcome_next_attempt_at IS NULL
            OR m.outcome_next_attempt_at <= statement_timestamp()
-           OR state.version_status IN ('failed', 'deleted'))
+           OR state.version_status IN ('failed', 'deleted')
+           OR (m.measurement_scope = 'layer_upgrade'
+               AND m.delivery_state IN ('pending', 'parked')
+               AND (lineage.archived_at IS NOT NULL OR claims_gap.discharged_at IS NOT NULL)))
     ORDER BY m.accepted_at NULLS FIRST, m.measurement_id
     LIMIT :limit
     """
