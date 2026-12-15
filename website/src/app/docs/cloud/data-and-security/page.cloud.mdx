@@ -23,9 +23,8 @@ Each project has its own deployment. A deployment has:
 - its own URL on the shared API, `https://api.remember.dev/d/DEPLOYMENT_ID`.
 
 Projects use separate databases on a shared PostgreSQL service, and
-separate storage and credentials. There are no tenant rows inside one shared engine, and
-projects inside the same organisation are isolated from each other as
-strictly as projects of different customers.
+separate storage and credentials. The same boundary applies to two Projects
+inside one organisation and to Projects owned by different organisations.
 
 An API key names the organisation and the projects it covers. A deployment
 accepts it only if it covers that deployment's project; every other

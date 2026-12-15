@@ -13,6 +13,8 @@ exporter. The result identifies John and points to the sentence in the note.
 <Cloud>Choose a hosted remember.dev Project or a self-hosted deployment
 below. The same note and question work with either.</Cloud>
 
+<span id="get-an-endpoint" />
+
 ## 1. Prepare your Project or deployment
 
 <Tabs>
@@ -247,8 +249,9 @@ curl --fail-with-body --silent --show-error "$REMEMBER_API_URL/readiness" \
   -d '{"version_ids":["VERSION_ID"],"require":{"pipeline":true,"p1":true,"live_graph":true,"p3":false}}'
 ```
 
-Repeat every 15 seconds or longer until `ready` is true. Stop if a stage
-reports `dead_letter`.
+Repeat every 15 seconds or longer until `ready` is true. If a stage
+reports `dead_letter`, it has stopped retrying. Check its error before
+waiting again.
 
 </ClientTab>
 
