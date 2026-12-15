@@ -1089,12 +1089,18 @@ Returns the key's organisation ID, slug, name and kind. Requires
 
 ### `remember billing`
 
-These reads require an organisation owner's key with `account:read`.
+Use `remember billing searches` with `account:read` to see recorded API
+and MCP searches, how many returned results, daily counts and the last
+search time. It covers the projects both you and the key can access.
+Console browsing is excluded. Read charges also cover other operations.
+
+The other billing reads require an organisation owner's key with `account:read`.
 Money and Credits in billing records use decimal strings where the API
 returns fractional amounts.
 
 | Command | Result |
 |---|---|
+| `remember billing searches [--project-id ID] [--month YYYY-MM-01]` | Last 30 UTC dates by default. Pass the first day of a month for that month. |
 | `remember billing status` | Credit balance, billing state, currency and monthly cap. |
 | `remember billing portal` | Create a short-lived Stripe URL for invoices, payment methods and billing details. Requires an owner key with `account:manage`. |
 | `remember billing auto-top-up` | Settings, payment method availability and recent top-up activity. |

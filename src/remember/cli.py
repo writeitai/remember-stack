@@ -685,6 +685,10 @@ def _read_billing(account: AccountApi, args: argparse.Namespace) -> object:
             return account.get_auto_top_up()
         case "grants":
             return account.list_credit_grants()
+        case "searches":
+            return account.get_memory_search_stats(
+                project_id=args.project_id, month=args.month
+            )
         case "ledger":
             return account.list_ledger_entries(limit=args.limit)
         case "purchase-options":
@@ -2020,6 +2024,13 @@ def _add_account_commands(commands: argparse._SubParsersAction) -> None:
         ("statements", "list published statements"),
     ):
         billing_commands.add_parser(name, parents=parents, help=help_text)
+    searches = billing_commands.add_parser(
+        "searches", parents=parents, help="show recorded API and MCP searches"
+    )
+    searches.add_argument("--project-id", help="limit counts to this project")
+    searches.add_argument(
+        "--month", metavar="YYYY-MM-01", help="UTC month instead of the last 30 days"
+    )
     ledger = billing_commands.add_parser(
         "ledger", parents=parents, help="list ledger entries"
     )

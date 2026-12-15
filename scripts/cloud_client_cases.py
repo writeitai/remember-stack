@@ -199,6 +199,20 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
             f"billing statement {RECORD_ID}",
         ),
         (
+            "get_memory_search_stats",
+            {"project_id": PROJECT_ID, "month": "2026-10-01"},
+            {
+                "start": "2026-10-01",
+                "end": "2026-10-02",
+                "searches": 3,
+                "with_results": 2,
+                "last_search_at": STAMP,
+                "days": [{"day": "2026-10-02", "searches": 3}],
+            },
+            200,
+            f"billing searches --project-id {PROJECT_ID} --month 2026-10-01",
+        ),
+        (
             "get_spend_gate",
             {"deployment_id": DEPLOYMENT_ID},
             {
