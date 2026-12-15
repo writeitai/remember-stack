@@ -1132,7 +1132,7 @@ _SELECT_VERSION_LINEAGE = text("""
       ON ingest.version_id = version.version_id
      AND ingest.measurement_scope = 'ingest'
     LEFT JOIN managed_ingest_measurements upgrade
-      ON upgrade.version_id = version.version_id
+      ON upgrade.upgrade_version_id = version.version_id
      AND upgrade.measurement_scope = 'layer_upgrade'
     LEFT JOIN managed_ingest_outcomes upgrade_outcome
       ON upgrade_outcome.measurement_id = upgrade.measurement_id
@@ -1206,7 +1206,7 @@ _SELECT_LINEAGE_VERSIONS = text(
       ON ingest.version_id = v.version_id
      AND ingest.measurement_scope = 'ingest'
     LEFT JOIN managed_ingest_measurements upgrade
-      ON upgrade.version_id = v.version_id
+      ON upgrade.upgrade_version_id = v.version_id
      AND upgrade.measurement_scope = 'layer_upgrade'
     LEFT JOIN managed_ingest_outcomes upgrade_outcome
       ON upgrade_outcome.measurement_id = upgrade.measurement_id

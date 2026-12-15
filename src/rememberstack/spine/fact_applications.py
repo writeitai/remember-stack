@@ -45,7 +45,7 @@ _GOVERNING_MEASUREMENT_FILTER = """
       OR NOT EXISTS (
         SELECT 1
         FROM managed_ingest_measurements upgrade
-        WHERE upgrade.version_id = measurement.version_id
+        WHERE upgrade.upgrade_version_id = measurement.version_id
           AND upgrade.measurement_scope = 'layer_upgrade'
       )
     )
@@ -58,7 +58,8 @@ _MANAGED_APPLICATION_ELIGIBLE = f"""
       SELECT 1
       FROM normalize_observation_staging staged
       LEFT JOIN managed_ingest_measurements measurement
-        ON measurement.version_id=staged.version_id
+        ON (measurement.upgrade_version_id=staged.version_id
+            OR measurement.version_id=staged.version_id)
        AND {_GOVERNING_MEASUREMENT_FILTER}
       LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
       LEFT JOIN document_versions version ON version.version_id=staged.version_id
@@ -74,7 +75,8 @@ _UNSCOPED_APPLICATION_ELIGIBLE = f"""
       SELECT 1
       FROM normalize_observation_staging staged
       JOIN managed_ingest_measurements measurement
-        ON measurement.version_id=staged.version_id
+        ON (measurement.upgrade_version_id=staged.version_id
+            OR measurement.version_id=staged.version_id)
        AND {_GOVERNING_MEASUREMENT_FILTER}
       WHERE staged.application_id=a.application_id
         AND measurement.provider_cost_tariffs IS NOT NULL
@@ -85,10 +87,11 @@ _STREAM_APPLICATION_ELIGIBLE = f"""
       SELECT 1
       FROM normalize_observation_staging staged
       JOIN managed_ingest_measurements measurement
-        ON measurement.version_id=staged.version_id
+        ON (measurement.upgrade_version_id=staged.version_id
+            OR measurement.version_id=staged.version_id)
        AND {_GOVERNING_MEASUREMENT_FILTER}
       LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
-      JOIN document_versions version USING (version_id)
+      JOIN document_versions version ON version.version_id=staged.version_id
       JOIN documents lineage ON lineage.doc_id=version.doc_id
       WHERE staged.application_id=a.application_id
         AND {_LIVE_MANAGED_APPLICATION_MEMBERSHIP}
@@ -99,9 +102,10 @@ _RETIRED_MANAGED_MEMBERSHIP = f"""
     FROM normalize_observation_staging staged
     JOIN fact_applications a USING (application_id)
     JOIN managed_ingest_measurements measurement
-      ON measurement.version_id=staged.version_id
+      ON (measurement.upgrade_version_id=staged.version_id
+          OR measurement.version_id=staged.version_id)
      AND {_GOVERNING_MEASUREMENT_FILTER}
-    JOIN document_versions version USING (version_id)
+    JOIN document_versions version ON version.version_id=staged.version_id
     JOIN documents lineage ON lineage.doc_id=version.doc_id
     LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
     WHERE a.subject_entity_id=ANY(:members)

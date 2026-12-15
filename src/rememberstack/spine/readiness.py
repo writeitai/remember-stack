@@ -568,7 +568,7 @@ _GAPS_AWAITING_ADMISSION = text("""
         SELECT 1 FROM managed_ingest_measurements upgrade
         LEFT JOIN managed_ingest_outcomes upgrade_outcome
           ON upgrade_outcome.measurement_id = upgrade.measurement_id
-        WHERE upgrade.version_id = gap.version_id
+        WHERE upgrade.upgrade_version_id = gap.version_id
           AND upgrade.measurement_scope = 'layer_upgrade'
           AND upgrade.delivery_state = 'accepted'
           AND upgrade.provider_cost_closed_at IS NULL
@@ -977,15 +977,15 @@ _NORMALIZE_CLAIM_STATUS = text(
            ) AS finished_at
     {_NORMALIZE_CLAIM_WORK_SQL}
     LEFT JOIN managed_ingest_measurements mine
-      ON mine.version_id=v.version_id
+      ON (mine.upgrade_version_id=v.version_id OR mine.version_id=v.version_id)
       AND mine.delivery_state='accepted' AND mine.provider_cost_tariffs IS NOT NULL
       AND mine.provider_cost_closed_at IS NULL
       AND mine.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
       AND CAST(mine.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz)
           > statement_timestamp()
     LEFT JOIN managed_ingest_measurements prior
-      ON prior.version_id<>v.version_id
-      AND prior.version_id=CAST(p.payload->>'version_id' AS uuid)
+      ON COALESCE(prior.version_id, prior.upgrade_version_id)<>v.version_id
+      AND COALESCE(prior.version_id, prior.upgrade_version_id)=CAST(p.payload->>'version_id' AS uuid)
       AND prior.provider_cost_tariffs IS NOT NULL
       AND prior.processing_profile_id NOT LIKE ALL(ARRAY['%-claims-v1','%-sources-v1'])
     -- A funded sibling can take over a terminal job after the earlier quote

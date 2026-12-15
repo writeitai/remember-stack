@@ -52,24 +52,31 @@ All existing custody tables (`managed_ingest_outcomes`,
 `managed_ingest_measurements(measurement_id)`. The migration extends
 `managed_ingest_measurements` additively (D160-safe for rolling upgrades):
 
+- `version_id` becomes nullable (`ALTER COLUMN version_id DROP NOT NULL`) so
+  `managed_ingest_measurements_one_per_version UNIQUE (version_id)` stays
+  **untouched** for D160 rolling-deploy compatibility: previous-release workers
+  running `INSERT ... ON CONFLICT (version_id) DO NOTHING` and `JOIN ... USING
+  (version_id)` continue working unchanged and never see `'layer_upgrade'` rows.
 - `measurement_scope text NOT NULL DEFAULT 'ingest' CHECK (measurement_scope IN ('ingest', 'layer_upgrade'))`
+- `upgrade_version_id uuid` (holds the target version for `'layer_upgrade'`
+  rows; `NULL` for `'ingest'` rows)
 - `parent_measurement_id uuid REFERENCES managed_ingest_measurements(measurement_id) ON DELETE RESTRICT`
 - `upgrade_request_id uuid`
 - Check constraint `managed_ingest_measurements_scope_contract`:
-  - when `measurement_scope = 'ingest'`: `parent_measurement_id IS NULL AND upgrade_request_id IS NULL`;
-  - when `measurement_scope = 'layer_upgrade'`: `parent_measurement_id IS NOT NULL AND upgrade_request_id IS NOT NULL AND v4_measurement IS NOT NULL AND provider_cost_tariffs IS NOT NULL AND provider_dispatch_profile IS NOT NULL`.
-- Unique constraints:
-  - replace `UNIQUE (version_id)` with `UNIQUE (version_id, measurement_scope)`;
+  - when `measurement_scope = 'ingest'`: `version_id IS NOT NULL AND upgrade_version_id IS NULL AND parent_measurement_id IS NULL AND upgrade_request_id IS NULL`;
+  - when `measurement_scope = 'layer_upgrade'`: `version_id IS NULL AND upgrade_version_id IS NOT NULL AND parent_measurement_id IS NOT NULL AND parent_measurement_id <> measurement_id AND upgrade_request_id IS NOT NULL AND v4_measurement IS NOT NULL AND provider_cost_tariffs IS NOT NULL AND provider_dispatch_profile IS NOT NULL`.
+- Unique constraints and indexes:
+  - keep `managed_ingest_measurements_one_per_version UNIQUE (version_id)` intact;
   - replace `UNIQUE (opaque_lineage_id, opaque_source_version_id)` with
     `UNIQUE (opaque_lineage_id, opaque_source_version_id, measurement_scope)`;
+  - add partial unique index `uq_managed_ingest_measurements_upgrade_version` on
+    `(upgrade_version_id) WHERE upgrade_version_id IS NOT NULL` (at most one
+    upgrade per version, O(1) lookup);
   - add partial unique index `uq_managed_ingest_measurements_parent_upgrade` on
     `(parent_measurement_id) WHERE parent_measurement_id IS NOT NULL` (enforces
     at most one upgrade per parent measurement);
-  - add partial index `ix_managed_ingest_measurements_layer_upgrade_version` on
-    `(version_id) WHERE measurement_scope = 'layer_upgrade'` (keeps every
-    per-version scope lookup O(1));
   - add partial index `ix_managed_ingest_measurements_upgrade_request` on
-    `(upgrade_request_id, version_id) WHERE upgrade_request_id IS NOT NULL`.
+    `(upgrade_request_id, upgrade_version_id) WHERE upgrade_request_id IS NOT NULL`.
 
 No new tables are added to `public`, so native storage-capture guards require
 no table allowlist change, and `storage_capture_catalog.py` automatically

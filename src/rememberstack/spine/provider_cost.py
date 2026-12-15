@@ -1004,24 +1004,25 @@ _FACTS_GOVERNING_MEASUREMENT = """
       OR NOT EXISTS (
         SELECT 1
         FROM managed_ingest_measurements upgrade
-        WHERE upgrade.version_id = m.version_id
+        WHERE upgrade.upgrade_version_id = m.version_id
           AND upgrade.measurement_scope = 'layer_upgrade'
       )
     )
 """
 _LOCK_APPLICATION_MEASUREMENTS = text(f"""
-    SELECT m.measurement_id, m.version_id, m.measurement_scope, m.delivery_state,
+    SELECT m.measurement_id, COALESCE(m.version_id, m.upgrade_version_id) AS version_id,
+           m.measurement_scope, m.delivery_state,
            m.v4_dispatch_authorization, m.v4_measurement, m.provider_cost_tariffs,
            m.provider_cost_closed_at, m.provider_dispatch_profile,
            m.processing_profile_id
     FROM managed_ingest_measurements m
-    JOIN document_versions v USING (version_id)
-    WHERE m.version_id = ANY(CAST(:versions AS uuid[]))
+    JOIN document_versions v ON v.version_id = COALESCE(m.version_id, m.upgrade_version_id)
+    WHERE COALESCE(m.version_id, m.upgrade_version_id) = ANY(CAST(:versions AS uuid[]))
       AND {_FACTS_GOVERNING_MEASUREMENT}
-    ORDER BY m.version_id FOR NO KEY UPDATE OF m
+    ORDER BY COALESCE(m.version_id, m.upgrade_version_id) FOR NO KEY UPDATE OF m
 """)
 _MEASUREMENT = text("""
-    SELECT measurement_id, version_id, delivery_state,
+    SELECT measurement_id, COALESCE(version_id, upgrade_version_id) AS version_id, delivery_state,
            v4_dispatch_authorization, provider_cost_tariffs, provider_cost_closed_at,
            provider_dispatch_profile
     FROM managed_ingest_measurements WHERE measurement_id = :measurement_id FOR NO KEY UPDATE
@@ -1133,7 +1134,7 @@ _BIND_PROJECTION = text(f"""
         (application_id, measurement_id, chargeable)
     SELECT :application_id, m.measurement_id, :chargeable AND m.provider_cost_tariffs IS NOT NULL
     FROM managed_ingest_measurements m
-    WHERE m.version_id=ANY(:version_ids)
+    WHERE COALESCE(m.version_id, m.upgrade_version_id)=ANY(:version_ids)
       AND {_FACTS_GOVERNING_MEASUREMENT}
       AND m.delivery_state='accepted'
       AND NOT EXISTS (
@@ -1174,7 +1175,8 @@ _REUSED_PROJECTION_APPLICATIONS_SQL = """
            COALESCE(app.support_relation_id, app.support_observation_id) AS support_fact_id
     FROM normalize_observation_staging staged
     JOIN fact_applications app USING (application_id)
-    JOIN managed_ingest_measurements m USING (version_id)
+    JOIN managed_ingest_measurements m
+      ON COALESCE(m.version_id, m.upgrade_version_id) = staged.version_id
     WHERE staged.version_id=ANY(:version_ids)
       AND staged.normalizer_version=:normalizer_version AND app.applied_at IS NOT NULL
       AND m.provider_cost_tariffs IS NOT NULL AND m.provider_cost_closed_at IS NULL
@@ -1242,7 +1244,7 @@ _PROJECTION_DEPENDENCIES = """
 """
 _VERSION_PROJECTION_STATES = text(f"""
     WITH dependencies AS ({_PROJECTION_DEPENDENCIES})
-    SELECT m.version_id,
+    SELECT COALESCE(m.version_id, m.upgrade_version_id) AS version_id,
         CASE
           WHEN bool_or(work.status='dead_letter') THEN 'dead_letter'
           WHEN bool_or(work.status IS NULL OR work.status NOT IN ('succeeded','skipped')) THEN 'pending'
@@ -1254,9 +1256,9 @@ _VERSION_PROJECTION_STATES = text(f"""
     LEFT JOIN processing_state work
       ON work.target_kind='fact_application' AND work.target_id=source.application_id
       AND work.stage='label_relation'
-    WHERE m.version_id=ANY(:version_ids)
+    WHERE COALESCE(m.version_id, m.upgrade_version_id)=ANY(:version_ids)
       AND (NOT source.repair_only OR work.status IS DISTINCT FROM 'dead_letter')
-    GROUP BY m.version_id
+    GROUP BY COALESCE(m.version_id, m.upgrade_version_id)
 """)
 _PROJECTION_STATE = text(f"""
     WITH dependencies AS ({_PROJECTION_DEPENDENCIES})
@@ -1321,10 +1323,10 @@ _SOURCE = text(f"""
           AND u.unit_id = :target_id
         UNION
         SELECT projection.version_id, projection.measurement_id AS projection_measurement_id FROM LATERAL (
-          SELECT m.version_id, m.measurement_id
+          SELECT COALESCE(m.version_id, m.upgrade_version_id) AS version_id, m.measurement_id
           FROM dependencies projected
           JOIN managed_ingest_measurements m USING (measurement_id)
-          JOIN document_versions v USING (version_id)
+          JOIN document_versions v ON v.version_id = COALESCE(m.version_id, m.upgrade_version_id)
           JOIN documents lineage ON lineage.doc_id=v.doc_id
           LEFT JOIN managed_ingest_outcomes outcome USING (measurement_id)
           WHERE :target_kind = 'fact_application' AND :stage = 'label_relation'
@@ -1337,7 +1339,7 @@ _SOURCE = text(f"""
                     AND outcome.outcome IS DISTINCT FROM 'failed'
                     AND COALESCE(CAST(m.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz),
                                  '-infinity') > clock_timestamp()) DESC,
-                   projected.chargeable DESC, m.version_id, m.measurement_id
+                   projected.chargeable DESC, COALESCE(m.version_id, m.upgrade_version_id), m.measurement_id
           LIMIT 1
         ) projection
     )
@@ -1376,10 +1378,17 @@ _SOURCE = text(f"""
         AND cand.measurement_id = owned.projection_measurement_id
       ) OR (
         owned.projection_measurement_id IS NULL
-        AND cand.version_id = owned.version_id
         AND (
-          :stage NOT IN ('convert', 'structure', 'chunk', 'embed_chunk')
-          OR cand.measurement_scope = 'ingest'
+          (
+            :stage IN ('convert', 'structure', 'chunk', 'embed_chunk')
+            AND cand.version_id = owned.version_id
+          ) OR (
+            :stage NOT IN ('convert', 'structure', 'chunk', 'embed_chunk')
+            AND (
+              cand.upgrade_version_id = owned.version_id
+              OR cand.version_id = owned.version_id
+            )
+          )
         )
       )
       ORDER BY (cand.measurement_scope = 'layer_upgrade') DESC

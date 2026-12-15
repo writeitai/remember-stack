@@ -1004,7 +1004,9 @@ def test_shared_entity_attribution_resolves_upgrade_measurement_not_closed_paren
             connection.execute(
                 text(
                     "SELECT measurement_scope, provider_cost_closed_at IS NOT NULL AS closed "
-                    "FROM managed_ingest_measurements WHERE version_id = :v ORDER BY measurement_scope"
+                    "FROM managed_ingest_measurements "
+                    "WHERE COALESCE(version_id, upgrade_version_id) = :v "
+                    "ORDER BY measurement_scope"
                 ),
                 {"v": upgraded_version},
             )

@@ -509,7 +509,7 @@ _SELECT_ELIGIBILITY_CANDIDATES = text(
       ON m.version_id = v.version_id AND m.measurement_scope = 'ingest'
     LEFT JOIN managed_ingest_outcomes o ON o.measurement_id = m.measurement_id
     LEFT JOIN managed_ingest_measurements u
-      ON u.version_id = v.version_id AND u.measurement_scope = 'layer_upgrade'
+      ON u.upgrade_version_id = v.version_id AND u.measurement_scope = 'layer_upgrade'
     LEFT JOIN managed_ingest_outcomes uo ON uo.measurement_id = u.measurement_id
     LEFT JOIN processing_layer_gaps g
       ON g.version_id = v.version_id AND g.layer = 'claims'
@@ -520,7 +520,7 @@ _SELECT_ELIGIBILITY_CANDIDATES = text(
 
 _EXISTING_REQUEST_MEASUREMENTS = text(
     """
-    SELECT version_id, measurement_id
+    SELECT upgrade_version_id AS version_id, measurement_id
     FROM managed_ingest_measurements
     WHERE upgrade_request_id = :upgrade_request_id
       AND measurement_scope = 'layer_upgrade'
@@ -540,7 +540,7 @@ _INSERT_UPGRADE_MEASUREMENT = text(
     """
     INSERT INTO managed_ingest_measurements (
       measurement_id, measurement_scope, parent_measurement_id, upgrade_request_id,
-      doc_id, version_id, ingest_attempt_id,
+      doc_id, version_id, upgrade_version_id, ingest_attempt_id,
       org_id, project_id, opaque_lineage_id, opaque_source_version_id,
       format_family, cost_class, native_quantity, unit, canonical_source_bytes,
       classifier_version, measurement_algorithm_version, processing_profile_id,
@@ -549,7 +549,7 @@ _INSERT_UPGRADE_MEASUREMENT = text(
       provider_dispatch_profile
     ) VALUES (
       :measurement_id, 'layer_upgrade', :parent_measurement_id, :upgrade_request_id,
-      :doc_id, :version_id, :ingest_attempt_id,
+      :doc_id, NULL, :version_id, :ingest_attempt_id,
       :org_id, :project_id, :opaque_lineage_id, :opaque_source_version_id,
       :format_family, :cost_class, :native_quantity, :unit,
       :canonical_source_bytes, :classifier_version,
@@ -558,7 +558,7 @@ _INSERT_UPGRADE_MEASUREMENT = text(
       CAST(:v4_measurement AS jsonb), :v4_final_tokens, :v4_completed_pages,
       CAST(:provider_cost_tariffs AS jsonb), :provider_dispatch_profile
     )
-    ON CONFLICT (version_id, measurement_scope) DO NOTHING
+    ON CONFLICT (upgrade_version_id) WHERE upgrade_version_id IS NOT NULL DO NOTHING
     """
 )
 

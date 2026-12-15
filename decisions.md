@@ -11801,14 +11801,16 @@ for upgrade funding.
 
 **Decision.**
 
-1. **Separate immutable cost scope on `managed_ingest_measurements`.** Add
-   `measurement_scope` (`'ingest'` default, `'layer_upgrade'`), `parent_measurement_id`
-   (FK to the parent measurement), and `upgrade_request_id` in migration
-   `p9_85_0106_managed_layer_upgrades`. Replace the one-per-version unique constraints with
-   `(version_id, measurement_scope)` and `(opaque_lineage_id, opaque_source_version_id,
-   measurement_scope)`, and enforce at most one upgrade per parent (`UNIQUE (parent_measurement_id)
-   WHERE parent_measurement_id IS NOT NULL`). Original `'ingest'` rows, outcomes, provider calls,
-   and cost attestations are never mutated.
+1. **Separate immutable cost scope on `managed_ingest_measurements` (D160-safe).** Add
+   `measurement_scope` (`'ingest'` default, `'layer_upgrade'`), `upgrade_version_id`,
+   `parent_measurement_id` (FK to the parent measurement), and `upgrade_request_id` in migration
+   `p9_85_0106_managed_layer_upgrades`. Make `version_id` nullable (`NULL` on `'layer_upgrade'`
+   rows) so `managed_ingest_measurements_one_per_version UNIQUE (version_id)` stays untouched for
+   previous-release `INSERT ... ON CONFLICT (version_id) DO NOTHING` and `version_id` joins
+   during rolling deploys. Enforce `UNIQUE (upgrade_version_id) WHERE upgrade_version_id IS NOT
+   NULL`, `UNIQUE (parent_measurement_id) WHERE parent_measurement_id IS NOT NULL`, and
+   `UNIQUE (opaque_lineage_id, opaque_source_version_id, measurement_scope)`. Original `'ingest'`
+   rows, outcomes, provider calls, and cost attestations are never mutated.
 2. **Explicit wire receipt.** Emit `rememberstack.layer_upgrade_measurement.v1`
    (`role="layer_upgrade"`) binding `upgrade_request_id`, `parent_measurement_id`,
    `parent_measurement_digest`, `parent_outcome_digest`, `from_layers=("sources",)`,

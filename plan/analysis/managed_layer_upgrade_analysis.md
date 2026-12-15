@@ -87,11 +87,16 @@ customers from unapproved spend:
 ### Option A: Scoped upgrade row on `managed_ingest_measurements` (`measurement_scope = 'layer_upgrade'`) + explicit `rememberstack.layer_upgrade_measurement.v1` receipt
 
 Add `measurement_scope` (`'ingest'` default, `'layer_upgrade'`),
+`upgrade_version_id` (holds the version UUID for `'layer_upgrade'` rows while
+`version_id` becomes nullable and `NULL` on upgrade rows),
 `parent_measurement_id` (FK to `managed_ingest_measurements`), and
-`upgrade_request_id` to `managed_ingest_measurements`. Relax the two
-one-per-version unique constraints to include `measurement_scope`, and enforce
-at most one upgrade per parent (`UNIQUE (parent_measurement_id) WHERE
-parent_measurement_id IS NOT NULL`). Emit a distinct content-free receipt
+`upgrade_request_id` to `managed_ingest_measurements`. Keep
+`managed_ingest_measurements_one_per_version UNIQUE (version_id)` intact so
+previous-release workers running `INSERT ... ON CONFLICT (version_id) DO NOTHING`
+and `version_id` joins stay D160-compatible during rolling deploys. Enforce
+`UNIQUE (upgrade_version_id) WHERE upgrade_version_id IS NOT NULL`,
+`UNIQUE (parent_measurement_id) WHERE parent_measurement_id IS NOT NULL`, and
+`UNIQUE (opaque_lineage_id, opaque_source_version_id, measurement_scope)`. Emit a distinct content-free receipt
 contract `rememberstack.layer_upgrade_measurement.v1` (`role="layer_upgrade"`)
 that binds `parent_measurement_id`, `parent_measurement_digest`,
 `parent_outcome_digest`, `upgrade_request_id`, `from_layers`, `target_layers`,

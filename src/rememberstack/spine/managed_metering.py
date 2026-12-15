@@ -442,7 +442,7 @@ class ManagedMeterCatalog:
                     persist_managed_terminal_on(
                         connection=connection,
                         measurement_id=receipt.measurement_id,
-                        version_id=str(current["version_id"]),
+                        version_id=str(current["target_version_id"]),
                         outcome="failed",
                         completed_at=datetime.now(timezone.utc),
                         reason_code=reason_code,
@@ -458,7 +458,7 @@ class ManagedMeterCatalog:
                     )
                 else:
                     release_admission_on(
-                        connection=connection, version_id=current["version_id"]
+                        connection=connection, version_id=current["target_version_id"]
                     )
                     connection.execute(_ACCEPT_MEASUREMENT, acceptance)
             accepted += 1
@@ -1135,7 +1135,7 @@ _INSERT_MEASUREMENT = text(
       :convert_component_version, CAST(:lane AS processing_lane), CAST(:v4_measurement AS jsonb),
       CAST(:provider_cost_tariffs AS jsonb), :provider_dispatch_profile
     )
-    ON CONFLICT (version_id, measurement_scope) DO NOTHING
+    ON CONFLICT (version_id) DO NOTHING
     """
 )
 
@@ -1220,9 +1220,11 @@ _V4_UPGRADE_ADMISSION_STILL_LIVE = text(
     SELECT EXISTS (
       SELECT 1
       FROM managed_ingest_measurements m
-      JOIN document_versions v USING (doc_id, version_id)
-      JOIN documents d USING (doc_id)
-      JOIN processing_layer_gaps g ON g.version_id = m.version_id AND g.layer = 'claims'
+      JOIN document_versions v
+        ON v.doc_id = m.doc_id AND v.version_id = m.upgrade_version_id
+      JOIN documents d ON d.doc_id = v.doc_id
+      JOIN processing_layer_gaps g
+        ON g.version_id = m.upgrade_version_id AND g.layer = 'claims'
       JOIN deployment_processing_layers cfg ON cfg.singleton
       WHERE m.measurement_id = :measurement_id
         AND m.measurement_scope = 'layer_upgrade'
@@ -1250,12 +1252,13 @@ _LOCK_MEASURED_CONVERT = text(
 _LOCK_MEASUREMENT = text(
     """
     SELECT m.*,
+           COALESCE(m.version_id, m.upgrade_version_id) AS target_version_id,
            -- D159: a forgotten version's row is erased; its receipt keeps the
            -- version UUID as billing metadata and reports it deleted.
            COALESCE((SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL
                                  THEN 'deleted' ELSE v.status::text END
                      FROM document_versions v JOIN documents lineage USING (doc_id)
-                     WHERE v.version_id = m.version_id FOR UPDATE OF v),
+                     WHERE v.version_id = COALESCE(m.version_id, m.upgrade_version_id) FOR UPDATE OF v),
                     'deleted') AS version_status,
            COALESCE((SELECT lineage.archived_at IS NOT NULL
                      FROM documents lineage
@@ -1263,12 +1266,12 @@ _LOCK_MEASUREMENT = text(
                     false) AS lineage_archived,
            EXISTS (
              SELECT 1 FROM processing_layer_gaps g
-             WHERE g.version_id = m.version_id AND g.layer = 'claims'
+             WHERE g.version_id = COALESCE(m.version_id, m.upgrade_version_id) AND g.layer = 'claims'
                AND g.entered_at IS NULL AND g.discharged_at IS NULL
            ) AS claims_gap_open,
            EXISTS (
              SELECT 1 FROM processing_layer_gaps g
-             WHERE g.version_id = m.version_id AND g.layer = 'claims'
+             WHERE g.version_id = COALESCE(m.version_id, m.upgrade_version_id) AND g.layer = 'claims'
                AND g.discharged_at IS NOT NULL
            ) AS claims_gap_discharged
     FROM managed_ingest_measurements m
@@ -1365,17 +1368,20 @@ _QUARANTINE_MEASUREMENT = text(
 
 _AWAITING_OUTCOMES = text(
     f"""
-    SELECT m.measurement_id, m.measurement_scope, m.version_id,
+    SELECT m.measurement_id, m.measurement_scope,
+           COALESCE(m.version_id, m.upgrade_version_id) AS version_id,
            m.processing_profile_id, m.provider_cost_tariffs IS NOT NULL AS cost_scoped,
            state.version_status, m.delivery_state,
            (lineage.archived_at IS NOT NULL) AS lineage_archived,
            (claims_gap.discharged_at IS NOT NULL) AS claims_gap_discharged
     FROM managed_ingest_measurements m
-    LEFT JOIN document_versions v USING (version_id)
+    LEFT JOIN document_versions v
+      ON v.version_id = COALESCE(m.version_id, m.upgrade_version_id)
     LEFT JOIN documents lineage ON lineage.doc_id = v.doc_id
     LEFT JOIN processing_state c ON m.measurement_scope = 'ingest' AND {MEASURED_CONVERT_MATCH}
     LEFT JOIN processing_layer_gaps claims_gap
-      ON claims_gap.version_id = m.version_id AND claims_gap.layer = 'claims'
+      ON claims_gap.version_id = COALESCE(m.version_id, m.upgrade_version_id)
+     AND claims_gap.layer = 'claims'
     LEFT JOIN managed_ingest_outcomes o ON o.measurement_id = m.measurement_id
     CROSS JOIN LATERAL (
         SELECT CASE WHEN v.deleted_at IS NOT NULL OR lineage.deleted_at IS NOT NULL OR v.version_id IS NULL
