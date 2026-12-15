@@ -7,25 +7,24 @@ export const metadata = {
 
 <AppliesTo products={["remember.dev"]} />
 
-A remember.dev deployment is a RememberStack engine answering at its own
-hostname. It serves the engine's HTTP API directly, with remember.dev's
-authentication and limits in front. This page says what it serves and
-where it differs from what the rest of these docs describe.
+Each remember.dev Project has a deployment URL on the shared memory API.
+Use that URL for the RememberStack HTTP API. The account API at
+`https://remember.dev/app/api` handles Projects, access and billing.
 
 ## Engine version
 
-remember.dev runs the latest RememberStack release and upgrades deployments
-with each release; `GET /deployment` on your deployment returns the build it
-runs.
+remember.dev rolls out engine upgrades automatically. Read
+`GET /deployment` at your deployment URL to see its build. The
+[changelog](/docs/project/changelog) records client versions separately.
 
 ## Served routes
 
 With an [API key](/docs/cloud/tokens-and-sign-in) that covers the project,
-your deployment at `https://<deployment-id>.dp.remember.dev` serves:
+your deployment at `https://api.remember.dev/d/DEPLOYMENT_ID` serves:
 
 | Area | Routes | Notes |
 |---|---|---|
-| Ingest | `POST /ingest` | The stock formats, PDFs included; see [Ingest limits](/docs/cloud/limits#ingest) |
+| Ingest | `POST /ingest` and the multipart upload routes | See [Ingest limits](/docs/cloud/limits#ingest) and [Large files](/docs/guides/ingest-files#large-files) |
 | Documents | `GET /documents`, `POST /documents/search`, `POST /documents/{doc_id}/archive`, `POST /documents/{doc_id}/unarchive`, `POST /documents/{doc_id}/forget`, `GET /forgets`, `GET /forgets/{forget_id}` | |
 | Tags | `GET /tags`, `POST /tags`, `PATCH /tags/{tag_id}`, `DELETE /tags/{tag_id}`, `POST /documents/{doc_id}/tags` | See [Tag documents](/docs/guides/tag-documents) |
 | Versions in force | `PUT /documents/{doc_id}/versions/{version_id}/effective-periods`, `DELETE /documents/{doc_id}/effective-periods`, `GET` and `PUT /documents/{doc_id}/versions/{version_id}/references`, `GET /documents/{doc_id}/sections/{section_key}/history`, `POST /documents/references` | See [Read a document as of a date](/docs/guides/versions-in-force) |
@@ -81,7 +80,7 @@ refused by the deployment; see
 | Provider-cost safeguard reached | `423`, `dispatch_parked:<reason>`, or `403`, `dispatch_refused:<reason>` |
 | Safeguard service unreachable | `503`, `spend_lease_unavailable` |
 | Request rate or concurrency over the limit | `429`, `rate_limited` or `concurrency_limited`, with `Retry-After`; see [Limits](/docs/cloud/limits#reading) |
-| Project closed | The hostname stops answering |
+| Project closed | Its deployment URL returns `410` |
 
 All of them are listed in [Limits](/docs/cloud/limits), and the money side in
 [Spend caps and auto top-up](/docs/cloud/spend-controls).
@@ -91,11 +90,11 @@ All of them are listed in [Limits](/docs/cloud/limits), and the money side in
 Earlier, remember.dev relayed memory requests through
 `https://remember.dev/app/api/dp/v1/…`. That path is gone. It answers
 every request with `410` and the code `dp.bridge_removed`. Send requests to
-your deployment's own hostname.
+your deployment URL on `api.remember.dev`.
 
 ## Changes
 
 Each engine release can change routes, error codes or limits, and
-remember.dev upgrades deployments with each release. Engine releases are
+remember.dev rolls out upgrades automatically. Engine releases are
 listed in the [changelog](/docs/project/changelog). Check `GET /deployment`
 to see which build your deployment runs.
