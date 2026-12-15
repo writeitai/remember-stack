@@ -15,7 +15,7 @@ evidence.
 
 ## Mount a Project
 
-1. Choose a ready Project and copy its ID from Project detail.
+1. Choose a ready Project in the console and note its name.
 2. Install the [remember CLI](/docs/reference/cli) and the [mountable.io
    client](https://mountable.io/). On supported Linux and macOS systems,
    install the latter with `uv tool install mountable` or
@@ -25,19 +25,20 @@ evidence.
    and [Windows beta with WinFsp](https://github.com/writeitai/mountable#windows-beta).
 3. Run `remember login` and approve `memory:read` for that Project, or
    supply a key with that permission through `REMEMBER_API_KEY`.
-4. On Linux or macOS, make a local directory. Replace `PROJECT_ID` in the
-   command with your Project's ID:
+4. On Linux or macOS, create a local folder for the files. Replace
+   `Default` with your Project's name. You can also use its ID.
 
 ```sh
 mkdir -p "$HOME/remember-files"
-remember mount "$HOME/remember-files" --project PROJECT_ID
+remember mount "$HOME/remember-files" --project "Default"
 ```
 
 On Windows, give the command an unused drive letter such as `X:`, or a
 path that does not exist yet. Put the standalone beta `mountable.exe` on
 `PATH` as described in the Windows guide.
 
-Wait for the `mounted` event. Leave that terminal running. In another
+Wait until the terminal prints a line with `"event": "mounted"`. Leave
+the mount command running. In another
 terminal, run `ls "$HOME/remember-files"` and open
 `"$HOME/remember-files/_index.md"` to browse the tree. Give an agent that
 runs elsewhere access to the mount in its own environment or connect it

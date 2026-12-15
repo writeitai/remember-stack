@@ -250,9 +250,9 @@ and points to Thursday's stand-up note: “John said the billing migration
 moves from June to October.” If you also upload the earlier plan, a
 history query can show when June was the target and cite that source.
 
-The [Quickstart](https://remember.dev/docs/start/quickstart) uses the same note. To run it
-with a coding agent, give it the [Remember skill](https://remember.dev/docs/start/skills), a
-set of instructions for storing and finding notes.
+Use the [Quickstart](https://remember.dev/docs/start/quickstart) to try the example yourself.
+The [Remember skill](https://remember.dev/docs/start/skills) gives a coding agent instructions
+for storing and finding notes.
 
 ## 1. You send the document
 
@@ -597,8 +597,9 @@ curl --fail-with-body --silent --show-error "$REMEMBER_API_URL/readiness" \
   -d '{"version_ids":["VERSION_ID"],"require":{"pipeline":true,"p1":true,"live_graph":true,"p3":false}}'
 ```
 
-Repeat every 15 seconds or longer until `ready` is true. Stop if a stage
-reports `dead_letter`.
+Repeat every 15 seconds or longer until `ready` is true. If a stage
+reports `dead_letter`, it has stopped retrying. Check its error before
+waiting again.
 
 Processing reads, structures and connects the document. It takes minutes.
 The CLI and SDKs check every 15 seconds for up to 30 minutes by default.
