@@ -31,13 +31,15 @@ own balance and its own members.
 
 A project is the boundary of one memory. Each provisioned project gets
 exactly one deployment with its own database, storage buckets, credentials,
-model provider key and hostname:
+model provider key and a URL on the shared API:
 
 ```text
-https://<deployment-id>.dp.remember.dev
+https://api.remember.dev/d/DEPLOYMENT_ID
 ```
 
-Two projects never share a memory. If the billing migration team and the
+Copy the URL from Project detail or use the `api_url` from
+[Project discovery](/docs/cloud/tokens-and-sign-in#use-a-key). Each Project
+has a separate memory. If the billing migration team and the
 support team each need their own memory, give each a project. If they need
 to find each other's documents, they belong in one project.
 
@@ -82,9 +84,9 @@ being set up, is ready, or needs attention.
 | Not started | none | No deployment yet |
 | Requested | `requested` | Waiting to be provisioned |
 | Provisioning | `provisioning` | Being created |
-| Ready | `active` | Serving requests at its hostname |
+| Ready | `active` | Serving requests at its deployment URL |
 | Blocked | `blocked` | Stopped. The balance or a cap may be too low to cover storage. See [Spend caps and auto top-up](/docs/cloud/spend-controls) |
-| Recovering | `recovering` | Funded again and coming back on the same hostname |
+| Recovering | `recovering` | Funded again and coming back on the same deployment URL |
 | Offboarding | `disabled` | Being closed; see [Closing a project](/docs/cloud/leaving) |
 
 The deployment's own readiness endpoint says whether it can take requests;

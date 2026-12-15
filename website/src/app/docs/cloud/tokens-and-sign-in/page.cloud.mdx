@@ -137,7 +137,7 @@ console.log(await Client.fromEnv({ project: 'docs' }).deploymentBuildInfo());
 ```bash
 curl -s "https://remember.dev/app/api/v1/keys/self/project?project=docs" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-# {"project": "…", "name": "docs", "api_url": "https://<deployment-id>.dp.remember.dev"}
+# {"project": "…", "name": "docs", "api_url": "https://api.remember.dev/d/DEPLOYMENT_ID"}
 
 curl -s "$REMEMBER_API_URL/deployment" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
