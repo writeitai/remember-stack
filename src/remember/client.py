@@ -2445,6 +2445,20 @@ class AccountApi:
             ),
         )
 
+    def get_memory_search_stats(
+        self, *, project_id: str | None = None, month: str | None = None
+    ) -> AccountTypes.MemorySearchStats:
+        """Read recorded API and MCP searches for 30 UTC dates or a month starting YYYY-MM-01."""
+        params = {}
+        if project_id is not None:
+            params["project_id"] = _account_id(project_id)
+        if month is not None:
+            params["month"] = month
+        return cast(
+            AccountTypes.MemorySearchStats,
+            self._object("GET", self._org_path("memory-search-stats"), params=params),
+        )
+
     def get_spend_gate(self, *, deployment_id: str) -> AccountTypes.SpendGate:
         """Read dispatch admission and headroom for a deployment."""
         return cast(

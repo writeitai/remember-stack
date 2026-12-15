@@ -694,6 +694,14 @@ export class AccountApi {
     return this.#object({method: 'GET', path: `${this.#orgPath('billing/statements')}/${accountId(statementId)}`, signal});
   }
 
+  /** Read recorded API and MCP searches for 30 UTC dates or a month starting YYYY-MM-01. */
+  async getMemorySearchStats({projectId, month, signal}: RequestOptions & {projectId?: string; month?: string} = {}): Promise<AccountTypes.MemorySearchStats> {
+    const params: Record<string, string> = {};
+    if (projectId != null) params.project_id = accountId(projectId);
+    if (month != null) params.month = month;
+    return this.#object({method: 'GET', path: this.#orgPath('memory-search-stats'), params, signal});
+  }
+
   /** Read dispatch admission and headroom for a deployment. */
   async getSpendGate({deploymentId, signal}: RequestOptions & {deploymentId: string}): Promise<AccountTypes.SpendGate> {
     return this.#object({method: 'GET', path: this.#spendSafetyPath(deploymentId) + '/gate', signal});

@@ -167,6 +167,15 @@ export interface SettlementAdjustment {
   source: string;
 }
 
+export interface MemorySearchStats {
+  start: string;
+  end: string;
+  searches: number;
+  with_results: number;
+  last_search_at: string | null;
+  days: {day: string; searches: number}[];
+}
+
 export interface SpendUsage {
   adjustment_usd: string;
   adjustments: Array<SettlementAdjustment>;

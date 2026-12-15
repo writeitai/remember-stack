@@ -58,6 +58,11 @@ export default {
         "property": false,
         "returns": "AccountTypes.BillingStatus"
       },
+      "get_memory_search_stats": {
+        "arguments": "self, *, project_id: str | None=None, month: str | None=None",
+        "property": false,
+        "returns": "AccountTypes.MemorySearchStats"
+      },
       "get_mount_session": {
         "arguments": "self, *, session_id: str",
         "property": false,

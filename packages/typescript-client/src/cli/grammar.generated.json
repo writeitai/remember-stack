@@ -1127,6 +1127,16 @@
             {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"}
           ]
         },
+        "searches": {
+          "summary": "show recorded API and MCP searches",
+          "actions": [
+            {"name": "help", "flags": ["-h", "--help"], "mode": "help", "help": "show this help message and exit"},
+            {"name": "api_key", "flags": ["--api-key"], "mode": "value", "help": "signed account key (overrides REMEMBER_API_KEY and stored key)"},
+            {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
+            {"name": "project_id", "flags": ["--project-id"], "mode": "value", "help": "limit counts to this project"},
+            {"name": "month", "flags": ["--month"], "mode": "value", "metavar": "YYYY-MM-01", "help": "UTC month instead of the last 30 days"}
+          ]
+        },
         "ledger": {
           "summary": "list ledger entries",
           "actions": [

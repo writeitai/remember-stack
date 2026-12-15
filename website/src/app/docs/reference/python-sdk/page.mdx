@@ -299,6 +299,7 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 | `get_purchase_options()` | Current USD credit purchase options for the organisation. |
 | `list_statements()` | Published statements. |
 | `get_statement(statement_id=…)` | One statement with line items and ledger entry IDs. |
+| `get_memory_search_stats(project_id=None, month=None)` | Recorded API and MCP search counts, daily totals and latest UTC time for accessible projects. Pass the first date of a UTC month (`YYYY-MM-01`) or omit it for the last 30 days. |
 | `get_spend_gate(deployment_id=…)` | Dispatch decision and headroom. |
 | `get_spend_usage(deployment_id=…)` | Provider spend estimates, settlements and adjustments in USD. |
 | `list_processing_quotes(project_id=…)` | The project's pending quotes, with digests, maximum charges and cost terms when included. |

@@ -16,6 +16,7 @@
     "GET /v1/orgs/{org_id}/deployments/{deployment_id}/spend-safety/gate": "bd482ed3c75cca5083c5a7c7c7c4e4ca62c93e09202302ad980fa29efe91d2e7",
     "GET /v1/orgs/{org_id}/deployments/{deployment_id}/spend-safety/usage": "cc10287b27746c143a62d7fddc6e24d62b5fe6d98084a3d6b1d06f91e2365144",
     "GET /v1/orgs/{org_id}/keys": "0e5450cb173b51bc517eed2cecfd6e5eb74d97c1f68bfc47f1ebef1d3b8a8f7c",
+    "GET /v1/orgs/{org_id}/memory-search-stats": "6d63f2a14d255c7ab7c69c4d8f133276c72b991a85a83c83f90c06ddd1e375a6",
     "GET /v1/orgs/{org_id}/mount-sessions/{session_id}": "3569982e6008702d3119c2cfabfe400b76ba0ce4af2f5dab7035208bf8769d3c",
     "GET /v1/orgs/{org_id}/projects": "d994c83abc30cd2083555882a439fcb5e0368069eeb876ccfdb199ec5bb78534",
     "GET /v1/orgs/{org_id}/projects/{project_id}": "74543766d8ebe17b1713cc6ab5b79bfa0ee14269b48e739197e0dce2e8b899a5",

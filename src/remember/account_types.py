@@ -178,6 +178,24 @@ class ProcessingQuoteList(TypedDict):
     quotes: list[ProcessingQuote]
 
 
+class SearchDay(TypedDict):
+    """Recorded searches on one UTC date."""
+
+    day: str
+    searches: int
+
+
+class MemorySearchStats(TypedDict):
+    """Aggregate searches in the inclusive date window."""
+
+    start: str
+    end: str
+    searches: int
+    with_results: int
+    last_search_at: str | None
+    days: list[SearchDay]
+
+
 class SpendUsage(TypedDict):
     adjustment_usd: str
     adjustments: list[SettlementAdjustment]

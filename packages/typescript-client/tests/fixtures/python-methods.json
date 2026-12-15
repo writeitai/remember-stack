@@ -980,6 +980,58 @@
     },
     {
       "argv": [
+        "billing",
+        "searches",
+        "--project-id",
+        "10000000-0000-0000-0000-000000000002",
+        "--month",
+        "2026-10-01"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "get_memory_search_stats",
+      "reply": {
+        "days": [
+          {
+            "day": "2026-10-02",
+            "searches": 3
+          }
+        ],
+        "end": "2026-10-02",
+        "last_search_at": "2026-10-02T12:00:00Z",
+        "searches": 3,
+        "start": "2026-10-01",
+        "with_results": 2
+      },
+      "result": {
+        "days": [
+          {
+            "day": "2026-10-02",
+            "searches": 3
+          }
+        ],
+        "end": "2026-10-02",
+        "last_search_at": "2026-10-02T12:00:00Z",
+        "searches": 3,
+        "start": "2026-10-01",
+        "with_results": 2
+      },
+      "status": 200,
+      "typescriptMethod": "getMemorySearchStats",
+      "typescriptOptions": {
+        "month": "2026-10-01",
+        "projectId": "10000000-0000-0000-0000-000000000002"
+      },
+      "wire": {
+        "body": null,
+        "contentType": null,
+        "idempotencyKey": null,
+        "method": "GET",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/memory-search-stats?project_id=10000000-0000-0000-0000-000000000002&month=2026-10-01"
+      }
+    },
+    {
+      "argv": [
         "spend",
         "gate",
         "10000000-0000-0000-0000-000000000004"
