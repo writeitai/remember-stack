@@ -107,8 +107,30 @@ test('account writes validate the idempotency header and path segment before tra
     for (const idempotencyKey of ['', 'x'.repeat(161), 'bad\nheader', ' attempt ']) {
       await assert.rejects(client.account.createProject({name: 'Research', idempotencyKey}), InputValidationError);
     }
+    await assert.rejects(client.account.createProject({name: 'Research', memoryMode: 'claims'}), InputValidationError);
     await assert.rejects(client.account.requestProjectProvisioning({projectId: '..'}), InputValidationError);
     assert.equal(calls, 0);
+  } finally {client.close();}
+});
+
+test('explicit memory mode requires a matching issuer response without a second write', async () => {
+  const {issuer, key} = fixture.accountCases[0];
+  const writes = [];
+  const client = new Client({apiKey: key, transport: {request: async request => {
+    if (request.url.includes('/.well-known/')) {
+      return Response.json({issuer, remember_account_endpoint: issuer + '/app/api'});
+    }
+    writes.push(JSON.parse(request.body).memory_mode);
+    return Response.json({project: writes.length === 1 ? {} : {memory_mode: 'full'}});
+  }}});
+  try {
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(client.account.createProject({name: 'Research', memoryMode: 'sources'}), {
+        name: MemoryApiError.name, detail: /Check the Project/,
+      });
+    }
+    await client.account.createProject({name: 'Research', memoryMode: 'full'});
+    assert.deepEqual(writes, ['sources', 'sources', 'full']);
   } finally {client.close();}
 });
 

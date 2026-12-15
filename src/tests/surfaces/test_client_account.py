@@ -294,6 +294,30 @@ def test_project_writes_preserve_retry_key_and_issuer_response(
     assert len({request.content for request in fake.requests}) == 1
 
 
+@pytest.mark.parametrize("mode", ["full", "sources"])
+def test_create_project_confirms_explicit_mode(
+    mode: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The CLI sends and confirms the mode before a caller requests setup."""
+    fake = FakeAccount({"project": {**PROJECT, "memory_mode": mode}})
+    fake.install_cli(monkeypatch)
+    argv = ["projects", "create", "--name", "Research", "--memory-mode", mode]
+    assert main([*argv, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == fake.result
+    (request,) = fake.requests
+    assert json.loads(request.content)["memory_mode"] == mode
+
+
+@pytest.mark.parametrize("reply", [CREATED, {"project": {"memory_mode": "full"}}])
+def test_create_project_requires_confirmation_of_sources(reply: object) -> None:
+    """An old issuer or a replay with another mode cannot signal success."""
+    fake = FakeAccount(reply)
+    with Client(api_key=TOKEN, transport=fake.transport) as client:
+        with pytest.raises(MemoryApiError, match="Check the Project"):
+            client.account.create_project(name="Research", memory_mode="sources")
+    assert len(fake.requests) == 1
+
+
 def test_cli_clears_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeAccount({**PROJECT, "monthly_subcap_credits": None})
     fake.install_cli(monkeypatch)
@@ -419,6 +443,7 @@ def test_account_validation_error(
     "argv",
     [
         ("projects", "create"),
+        ("projects", "create", "--name", "Research", "--memory-mode", "claims"),
         ("projects", "set-cap", "p-notes"),
         ("projects", "set-cap", "p-notes", "--clear", "--monthly-cap", "25.00"),
         (

@@ -38,13 +38,25 @@ key management. Keep `account:read` for inspecting the project. The owner can
 enable project creation and cap changes in **Settings → Agent permissions**.
 Both switches are required when creating a project with a cap.
 
+Choose the Project's memory mode when you create it. **Full memory** (`full`,
+the default) adds claims, resolved entities and facts. **Searchable files**
+(`sources`) keeps passage search and read-only access to the published files
+on Mountable. Conversion, OCR, summaries and embeddings can still incur
+processing charges.
+
+The examples request Searchable files. For Full memory, omit the mode option
+or set it to `full`. Check `project.memory_mode` before requesting setup.
+If the issuer does not confirm your choice, inspect the Project with
+`remember projects list --json` before retrying. A new key could create
+another Project.
+
 <ClientTabs>
 
 <ClientTab client="cli">
 
 ```bash
 remember projects create --json --name "Billing migration" \
-  --monthly-cap 25.00 --idempotency-key "$CREATE_KEY"
+  --memory-mode sources --monthly-cap 25.00 --idempotency-key "$CREATE_KEY"
 ```
 
 </ClientTab>
@@ -54,6 +66,7 @@ remember projects create --json --name "Billing migration" \
 ```python
 result = client.account.create_project(
     name="Billing migration",
+    memory_mode="sources",
     monthly_subcap_credits="25.00",
     idempotency_key="CREATE_KEY",
 )
@@ -67,6 +80,7 @@ print(result["project"])
 ```typescript
 const result = await client.account.createProject({
   name: 'Billing migration',
+  memoryMode: 'sources',
   monthlySubcapCredits: '25.00',
   idempotencyKey: 'CREATE_KEY',
 });
@@ -82,7 +96,7 @@ curl -fsS "https://remember.dev/app/api/v1/orgs/$ORG_ID/projects" \
   -H "Authorization: Bearer $REMEMBER_API_KEY" \
   -H "Idempotency-Key: $CREATE_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"name": "Billing migration", "monthly_subcap_credits": "25.00"}'
+  -d '{"name": "Billing migration", "memory_mode": "sources", "monthly_subcap_credits": "25.00"}'
 ```
 
 </ClientTab>

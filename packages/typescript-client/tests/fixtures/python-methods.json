@@ -484,6 +484,66 @@
     {
       "argv": [
         "projects",
+        "create",
+        "--name",
+        "Research",
+        "--monthly-cap",
+        "25.00",
+        "--memory-mode",
+        "sources",
+        "--idempotency-key",
+        "sources-attempt"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "create_project",
+      "reply": {
+        "project": {
+          "created_at": "2026-10-02T12:00:00Z",
+          "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
+          "memory_mode": "sources",
+          "monthly_subcap_credits": "25.00",
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
+        }
+      },
+      "result": {
+        "project": {
+          "created_at": "2026-10-02T12:00:00Z",
+          "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
+          "memory_mode": "sources",
+          "monthly_subcap_credits": "25.00",
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
+        }
+      },
+      "status": 200,
+      "typescriptMethod": "createProject",
+      "typescriptOptions": {
+        "idempotencyKey": "sources-attempt",
+        "memoryMode": "sources",
+        "monthlySubcapCredits": "25.00",
+        "name": "Research"
+      },
+      "wire": {
+        "body": {
+          "memory_mode": "sources",
+          "monthly_subcap_credits": "25.00",
+          "name": "Research"
+        },
+        "contentType": "application/json",
+        "idempotencyKey": "sources-attempt",
+        "method": "POST",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects"
+      }
+    },
+    {
+      "argv": [
+        "projects",
         "provision",
         "10000000-0000-0000-0000-000000000002",
         "--idempotency-key",

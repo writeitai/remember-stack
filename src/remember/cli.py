@@ -574,6 +574,7 @@ def _run_projects(args: argparse.Namespace) -> int:
         elif args.projects_command == "create":
             created = account.create_project(
                 name=args.name,
+                memory_mode=args.memory_mode,
                 monthly_subcap_credits=args.monthly_cap,
                 idempotency_key=args.idempotency_key,
             )
@@ -1938,6 +1939,11 @@ def _add_account_commands(commands: argparse._SubParsersAction) -> None:
     )
     create.add_argument("--name", required=True)
     create.add_argument("--monthly-cap", metavar="CREDITS")
+    create.add_argument(
+        "--memory-mode",
+        choices=("full", "sources"),
+        help="full memory (default) or searchable files without claims and facts",
+    )
     set_cap = project_commands.add_parser(
         "set-cap", parents=parents, help="set or clear a project's monthly cap"
     )

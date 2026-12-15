@@ -28,7 +28,8 @@ export const accountCommands: Readonly<Record<string, AccountCommand>> = {
   'projects show': async (c, a, machine) => json(await c.getProject({ projectId: a.get('project_id') }), machine ? undefined : 2),
   'projects create': async (c, a, machine) => createdProject({
     result: await c.createProject({
-      name: a.get('name'), monthlySubcapCredits: a.get('monthly_cap'), idempotencyKey: a.get('idempotency_key'),
+      name: a.get('name'), memoryMode: a.get('memory_mode'),
+      monthlySubcapCredits: a.get('monthly_cap'), idempotencyKey: a.get('idempotency_key'),
     }), machine,
   }),
   'projects set-cap': async (c, a, machine) => json(await c.setProjectSpendCap({

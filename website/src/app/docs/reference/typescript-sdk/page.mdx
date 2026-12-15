@@ -335,7 +335,7 @@ The results use the account API's snake_case JSON fields.
 |---|---|
 | `listProjects()` | Visible projects and whether you are an owner. |
 | `getProject({ projectId })` | A project's details, cap and deployment. |
-| `createProject({ name, monthlySubcapCredits?, idempotencyKey? })` | The new project under `project`. |
+| `createProject({ name, monthlySubcapCredits?, memoryMode?, idempotencyKey? })` | The new project under `project`. Choose `"sources"` for searchable files or `"full"` for full memory (default). |
 | `setProjectSpendCap({ projectId, monthlySubcapCredits })` | The updated project. Use a decimal string for credits or `null` to clear the cap. |
 | `requestProjectProvisioning({ projectId, idempotencyKey? })` | Wallet-funded setup receipt with `request_id` and `deployment_id`. |
 | `listKeys()` | Visible key metadata. |

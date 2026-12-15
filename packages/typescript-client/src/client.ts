@@ -567,17 +567,31 @@ export class AccountApi {
     return this.#object({method: 'GET', path: this.#projectPath(projectId), signal});
   }
 
-  /** Create Project metadata and return the issuer response. */
-  async createProject({name, monthlySubcapCredits = null, idempotencyKey, signal}: RequestOptions & {
+  /** Create Project metadata and verify any explicitly requested memory mode. */
+  async createProject({name, monthlySubcapCredits = null, memoryMode, idempotencyKey, signal}: RequestOptions & {
     name: string;
     monthlySubcapCredits?: string | null;
+    memoryMode?: 'full' | 'sources' | null;
     idempotencyKey?: string | null;
   }): Promise<ProjectCreateResult> {
-    return this.#object({
-      method: 'POST', path: this.#orgPath('projects'), signal,
-      body: {name, monthly_subcap_credits: monthlySubcapCredits},
+    const body: AccountObject = {name, monthly_subcap_credits: monthlySubcapCredits};
+    if (memoryMode != null) {
+      if (memoryMode !== 'full' && memoryMode !== 'sources') {
+        throw new InputValidationError({detail: 'memoryMode must be full or sources'});
+      }
+      body.memory_mode = memoryMode;
+    }
+    const result = await this.#object({
+      method: 'POST', path: this.#orgPath('projects'), signal, body,
       idempotencyKey: projectIdempotencyKey(idempotencyKey),
-    }) as Promise<ProjectCreateResult>;
+    }) as ProjectCreateResult;
+    if (memoryMode != null && result.project?.memory_mode !== memoryMode) {
+      throw new MemoryApiError({
+        statusCode: 200,
+        detail: 'The issuer did not confirm the requested memory mode. Check the Project before retrying or requesting setup.',
+      });
+    }
+    return result;
   }
 
   /** Set a project's monthly cap in credits, or pass null to clear it. */
