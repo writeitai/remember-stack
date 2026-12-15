@@ -1019,7 +1019,8 @@ _LOCK_APPLICATION_MEASUREMENTS = text(f"""
     JOIN document_versions v ON v.version_id = COALESCE(m.version_id, m.upgrade_version_id)
     WHERE (
       m.version_id = ANY(CAST(:versions AS uuid[]))
-      OR m.upgrade_version_id = ANY(CAST(:versions AS uuid[]))
+      OR (m.upgrade_version_id IS NOT NULL
+          AND m.upgrade_version_id = ANY(CAST(:versions AS uuid[])))
     )
       AND {_FACTS_GOVERNING_MEASUREMENT}
     ORDER BY COALESCE(m.version_id, m.upgrade_version_id) FOR NO KEY UPDATE OF m
@@ -1137,7 +1138,11 @@ _BIND_PROJECTION = text(f"""
         (application_id, measurement_id, chargeable)
     SELECT :application_id, m.measurement_id, :chargeable AND m.provider_cost_tariffs IS NOT NULL
     FROM managed_ingest_measurements m
-    WHERE (m.version_id = ANY(:version_ids) OR m.upgrade_version_id = ANY(:version_ids))
+    WHERE (
+      m.version_id = ANY(:version_ids)
+      OR (m.upgrade_version_id IS NOT NULL
+          AND m.upgrade_version_id = ANY(:version_ids))
+    )
       AND {_FACTS_GOVERNING_MEASUREMENT}
       AND m.delivery_state='accepted'
       AND NOT EXISTS (
@@ -1253,7 +1258,8 @@ _VERSION_PROJECTION_STATES = text(f"""
       UNION ALL
       SELECT measurement_id, upgrade_version_id AS version_id
       FROM managed_ingest_measurements
-      WHERE upgrade_version_id = ANY(:version_ids)
+      WHERE upgrade_version_id IS NOT NULL
+        AND upgrade_version_id = ANY(:version_ids)
     ),
     dependencies AS ({_PROJECTION_DEPENDENCIES})
     SELECT m.version_id,

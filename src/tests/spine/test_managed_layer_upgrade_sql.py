@@ -392,10 +392,16 @@ def _complete_sources_version(
     with engine.begin() as connection:
         representation_id = connection.execute(
             text(
-                "SELECT current_representation_id FROM document_versions WHERE version_id = :v"
+                "SELECT representation_id FROM document_representations WHERE version_id = :v"
             ),
             {"v": version_id},
         ).scalar_one()
+        connection.execute(
+            text(
+                "UPDATE document_versions SET current_representation_id = :rep WHERE version_id = :v"
+            ),
+            {"rep": representation_id, "v": version_id},
+        )
         chunk_id = uuid4()
         connection.execute(
             text(
@@ -405,7 +411,7 @@ def _complete_sources_version(
                   chunker_version, text, content_hash, token_count
                 ) VALUES (
                   :chunk_id, :doc_id, :version_id, :rep_id, 0,
-                  'chunker-test-v1', :body, 'hash-' || :chunk_id::text, 10
+                  'chunker-test-v1', :body, 'hash-' || CAST(:chunk_id AS text), 10
                 )
                 """
             ),

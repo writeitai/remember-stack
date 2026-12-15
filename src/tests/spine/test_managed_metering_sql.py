@@ -1531,6 +1531,7 @@ def test_v4_migration_round_trips_v3_and_refuses_to_drop_v4(
     # D182 cannot be downgraded, so no evidence written at head can leave it.
     with pytest.raises(RuntimeError, match="D182 is not reversible"):
         command.downgrade(config=config, revision="p9_61_0082")
+    command.upgrade(config=config, revision="head")
     with database_engine.begin() as connection:
         connection.execute(
             text(
@@ -1549,6 +1550,7 @@ def test_v4_migration_round_trips_v3_and_refuses_to_drop_v4(
     assert current.convert() is RunResultOutcome.ADMISSION_PARKED
     with pytest.raises(RuntimeError, match="D182 is not reversible"):
         command.downgrade(config=config, revision="p9_61_0082")
+    command.upgrade(config=config, revision="head")
     assert current.meter.drain_once().measurements_accepted == 1
 
     # The v4 migration's own round trip, at its revision: v3 rows survive it
