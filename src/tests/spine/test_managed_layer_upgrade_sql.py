@@ -398,9 +398,13 @@ def _complete_sources_version(
         ).scalar_one()
         connection.execute(
             text(
-                "UPDATE document_versions SET current_representation_id = :rep WHERE version_id = :v"
+                "UPDATE document_versions SET current_representation_id = :rep, status = 'ready' WHERE version_id = :v"
             ),
             {"rep": representation_id, "v": version_id},
+        )
+        connection.execute(
+            text("UPDATE documents SET current_version_id = :v WHERE doc_id = :doc_id"),
+            {"v": version_id, "doc_id": doc_id},
         )
         chunk_id = uuid4()
         connection.execute(
@@ -807,6 +811,31 @@ def test_snapshot_pending_upgrade_blocks_newer_full_upload_until_funded_and_fron
         )
         connection.execute(
             text(
+                "UPDATE chunks SET claimify_input_hash = 'claimify-hash-v1' WHERE chunk_id = :chunk_id"
+            ),
+            {"chunk_id": first_claim_job.target_id},
+        )
+        connection.execute(
+            text(
+                """
+                INSERT INTO claim_extraction_decisions (
+                  decision_id, doc_id, chunk_id, claim_id,
+                  decision_type, source_span, extractor_version
+                ) VALUES (
+                  :did, :doc_id, :chunk_id, NULL,
+                  'claimify_omitted', 'test', :ext_ver
+                )
+                """
+            ),
+            {
+                "did": uuid4(),
+                "doc_id": doc_id,
+                "chunk_id": first_claim_job.target_id,
+                "ext_ver": E2_EXTRACTOR_VERSION,
+            },
+        )
+        connection.execute(
+            text(
                 """
                 INSERT INTO processing_state (
                   processing_id, target_kind, target_id, stage, component_version,
@@ -1206,7 +1235,7 @@ def test_quarantine_upgrade_wakes_waiting_snapshot_successor(
         source_ref="policy-ref",
         versioning_mode="snapshot",
     )
-    _, a2, chunk_a2, _ = _complete_sources_version(
+    _, a2, _, chunk_a2 = _complete_sources_version(
         engine=database_engine,
         ingestor=ingestor,
         worker=worker,
