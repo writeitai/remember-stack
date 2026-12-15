@@ -91,6 +91,7 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
         "id": PROJECT_ID,
         "org_id": ORG_ID,
         "kind": "STANDARD",
+        "memory_mode": "full",
         "slug": "research",
         "name": "Research",
         "created_at": STAMP,
