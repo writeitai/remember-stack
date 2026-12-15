@@ -488,7 +488,10 @@ is reachable from this machine only. To open it to others, see
   (see the [TypeScript SDK reference](https://remember.dev/docs/reference/typescript-sdk#install)).
 - **curl**: use curl 7.87 or later for the upload examples.
 
-See [Releases and changelog](https://remember.dev/docs/project/changelog) for version-specific changes.
+These examples use the
+[v0.24.3 release](https://github.com/writeitai/remember-stack/releases/tag/v0.24.3)
+([Python package](https://pypi.org/project/remember/0.24.3/)). See the
+[changelog](https://remember.dev/docs/project/changelog) for version-specific changes.
 
 ## 3. Point the client at your endpoint
 
