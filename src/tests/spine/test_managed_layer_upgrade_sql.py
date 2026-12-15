@@ -408,10 +408,12 @@ def _complete_sources_version(
                 """
                 INSERT INTO chunks (
                   chunk_id, doc_id, version_id, representation_id, ordinal,
-                  chunker_version, text, content_hash, token_count
+                  block_start, block_end, chunk_content_hash, extraction_input_hash,
+                  char_start, char_end, context_prefix, created_at
                 ) VALUES (
                   :chunk_id, :doc_id, :version_id, :rep_id, 0,
-                  'chunker-test-v1', :body, 'hash-' || CAST(:chunk_id AS text), 10
+                  0, 0, 'hash-' || CAST(:chunk_id AS text), 'hash-' || CAST(:chunk_id AS text),
+                  0, :body_len, '', clock_timestamp()
                 )
                 """
             ),
@@ -420,7 +422,7 @@ def _complete_sources_version(
                 "doc_id": doc_id,
                 "version_id": version_id,
                 "rep_id": representation_id,
-                "body": content.decode("utf-8"),
+                "body_len": len(content.decode("utf-8")),
             },
         )
         connection.execute(
@@ -432,7 +434,7 @@ def _complete_sources_version(
                 ) VALUES (
                   :pid, 'document_version', :version_id, 'embed_chunk', :embed_version,
                   'content-hash', 'steady', 'succeeded', 1, 3, clock_timestamp(),
-                  jsonb_build_object('representation_id', :rep_id::text)
+                  jsonb_build_object('representation_id', CAST(:rep_id AS text))
                 )
                 """
             ),
@@ -708,20 +710,27 @@ def test_snapshot_pending_upgrade_blocks_newer_full_upload_until_funded_and_fron
     with database_engine.begin() as connection:
         v2_rep = connection.execute(
             text(
-                "SELECT current_representation_id FROM document_versions WHERE version_id = :v"
+                "SELECT representation_id FROM document_representations WHERE version_id = :v"
             ),
             {"v": v2},
         ).scalar_one()
+        connection.execute(
+            text(
+                "UPDATE document_versions SET current_representation_id = :rep WHERE version_id = :v"
+            ),
+            {"rep": v2_rep, "v": v2},
+        )
         v2_chunk = uuid4()
         connection.execute(
             text(
                 """
                 INSERT INTO chunks (
                   chunk_id, doc_id, version_id, representation_id, ordinal,
-                  chunker_version, text, content_hash, token_count
+                  block_start, block_end, chunk_content_hash, extraction_input_hash,
+                  char_start, char_end, context_prefix, created_at
                 ) VALUES (
                   :chunk_id, :doc_id, :version_id, :rep_id, 0,
-                  'chunker-test-v1', 'Edition 2 of policy.', 'hash-v2', 10
+                  0, 0, 'hash-v2', 'hash-v2', 0, 20, '', clock_timestamp()
                 )
                 """
             ),
@@ -741,7 +750,7 @@ def test_snapshot_pending_upgrade_blocks_newer_full_upload_until_funded_and_fron
                 ) VALUES (
                   :pid, 'document_version', :version_id, 'embed_chunk', :embed_version,
                   'content-hash-v2', 'steady', 'succeeded', 1, 3, clock_timestamp(),
-                  jsonb_build_object('representation_id', :rep_id::text)
+                  jsonb_build_object('representation_id', CAST(:rep_id AS text))
                 )
                 """
             ),
@@ -804,7 +813,7 @@ def test_snapshot_pending_upgrade_blocks_newer_full_upload_until_funded_and_fron
                   content_hash, lane, status, attempts, max_attempts, finished_at, payload
                 ) VALUES
                   (:p1, 'chunk', :chunk_id, 'ground_claims', :ext_ver, 'h', 'backfill', 'succeeded', 1, 3, clock_timestamp(), '{}'::jsonb),
-                  (:p2, 'document_version', :v1, 'embed_claim', :embed_claim_ver, 'h', 'backfill', 'succeeded', 1, 3, clock_timestamp(), jsonb_build_object('representation_id', :v1_rep::text))
+                  (:p2, 'document_version', :v1, 'embed_claim', :embed_claim_ver, 'h', 'backfill', 'succeeded', 1, 3, clock_timestamp(), jsonb_build_object('representation_id', CAST(:v1_rep AS text)))
                 """
             ),
             {
@@ -975,14 +984,30 @@ def test_shared_entity_attribution_resolves_upgrade_measurement_not_closed_paren
             ),
             {"a": application_id},
         ).scalar_one()
+        rep_id = connection.execute(
+            text(
+                "SELECT representation_id FROM document_representations WHERE version_id = :v"
+            ),
+            {"v": upgraded_version},
+        ).scalar_one()
         connection.execute(
             text(
                 """
-                INSERT INTO obs_flush_entity_units (unit_id, version_id, subject_entity_id, normalizer_version)
-                VALUES (:u, :v, :e, :n)
+                INSERT INTO obs_flush_entity_units (
+                  unit_id, version_id, representation_id, subject_entity_id,
+                  content_hash, normalizer_version, chunker_version, extractor_version
+                ) VALUES (
+                  :u, :v, :r, :e, 'test', :n, 'test', 'test'
+                )
                 """
             ),
-            {"u": unit_id, "v": upgraded_version, "e": subject_id, "n": normalizer_ver},
+            {
+                "u": unit_id,
+                "v": upgraded_version,
+                "r": rep_id,
+                "e": subject_id,
+                "n": normalizer_ver,
+            },
         )
     ledger.enqueue(
         work=EnqueueWork(
@@ -1247,4 +1272,4 @@ def test_version_projection_states_uses_indexed_arms(database_engine: Engine) ->
         )
     plan_text = "\n".join(plan_rows)
     assert "managed_ingest_measurements_one_per_version" in plan_text
-    assert "managed_ingest_measurements_one_upgrade_per_version" in plan_text
+    assert "uq_managed_ingest_measurements_upgrade_version" in plan_text
