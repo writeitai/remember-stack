@@ -1449,11 +1449,21 @@ _LOCK_MEASUREMENT = text(
              CAST(m.v4_dispatch_authorization->>'dispatch_expires_at' AS timestamptz),
              '-infinity'
            ) <= statement_timestamp() AS upgrade_dispatch_expired,
-           EXISTS (
-             SELECT 1 FROM processing_state ps
-             WHERE ps.target_kind = 'document_version'
-               AND ps.target_id = COALESCE(m.version_id, m.upgrade_version_id)
-               AND ps.status IN ('pending', 'running')
+           (
+             EXISTS (
+               SELECT 1 FROM processing_state ps
+               WHERE ps.target_kind = 'document_version'
+                 AND ps.target_id = COALESCE(m.version_id, m.upgrade_version_id)
+                 AND ps.stage NOT IN ('convert', 'structure', 'chunk', 'embed_chunk')
+                 AND ps.status IN ('pending', 'running')
+             )
+             OR EXISTS (
+               SELECT 1 FROM processing_state ps
+               JOIN chunks c ON c.chunk_id = ps.target_id
+               WHERE ps.target_kind = 'chunk'
+                 AND c.version_id = COALESCE(m.version_id, m.upgrade_version_id)
+                 AND ps.status IN ('pending', 'running')
+             )
            ) AS has_active_work
     FROM managed_ingest_measurements m
     WHERE m.measurement_id = :measurement_id

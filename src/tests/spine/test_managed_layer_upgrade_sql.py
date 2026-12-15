@@ -409,11 +409,11 @@ def _complete_sources_version(
                 INSERT INTO chunks (
                   chunk_id, doc_id, version_id, representation_id, ordinal,
                   block_start, block_end, chunk_content_hash, extraction_input_hash,
-                  char_start, char_end, context_prefix, created_at
+                  char_start, char_end, context_prefix, chunker_version, created_at
                 ) VALUES (
                   :chunk_id, :doc_id, :version_id, :rep_id, 0,
                   0, 0, 'hash-' || CAST(:chunk_id AS text), 'hash-' || CAST(:chunk_id AS text),
-                  0, :body_len, '', clock_timestamp()
+                  0, :body_len, '', 'test-chunker-v1', clock_timestamp()
                 )
                 """
             ),
@@ -727,10 +727,10 @@ def test_snapshot_pending_upgrade_blocks_newer_full_upload_until_funded_and_fron
                 INSERT INTO chunks (
                   chunk_id, doc_id, version_id, representation_id, ordinal,
                   block_start, block_end, chunk_content_hash, extraction_input_hash,
-                  char_start, char_end, context_prefix, created_at
+                  char_start, char_end, context_prefix, chunker_version, created_at
                 ) VALUES (
                   :chunk_id, :doc_id, :version_id, :rep_id, 0,
-                  0, 0, 'hash-v2', 'hash-v2', 0, 20, '', clock_timestamp()
+                  0, 0, 'hash-v2', 'hash-v2', 0, 20, '', 'test-chunker-v1', clock_timestamp()
                 )
                 """
             ),
@@ -883,7 +883,7 @@ def test_living_edit_discharges_and_cancels_parked_upgrade_and_archive_exclusion
     with database_engine.begin() as connection:
         connection.execute(
             text(
-                "UPDATE documents SET archived_at = clock_timestamp() WHERE doc_id = :d"
+                "UPDATE documents SET archived_at = clock_timestamp(), archived_by = 'caller' WHERE doc_id = :d"
             ),
             {"d": archived_doc},
         )
