@@ -7,9 +7,10 @@ export const metadata = {
 
 <AppliesTo products={["remember.dev"]} />
 
-Your agent can create a project, set its monthly cap and issue a memory key
-using the `remember` CLI. An organisation owner approves sign-in and funds
-the shared wallet under **Billing** before requesting setup for the project.
+Use this guide when an organisation owner wants an agent to set up a new
+Project. The owner approves sign-in and funds setup. A Project-scoped key
+then lets the agent send and read memory in that Project. If you already
+have a ready Project, start with the [Quickstart](/docs/start/quickstart).
 
 ## Sign in and create the project
 
@@ -20,13 +21,14 @@ independently. Both are allowed by default. If a call returns
 `agent_permission_disabled`, ask an owner to make the change in the
 console or enable that action for the organisation.
 
-In the commands below, use `npx @rememberdev/client` after the npm release,
-or substitute `uvx remember` for `remember`. Both accept the same flags.
+Run the installed `remember` command, or use `uvx remember` or
+`npx @rememberdev/client`. Both accept the flags used below.
 
 Use the [Quickstart](/docs/start/quickstart) to initialise the SDK client.
 For curl, set `REMEMBER_API_KEY` to an organisation-wide key with the
 permissions below and set `ORG_ID` to its organisation ID. In each example,
-set `CREATE_KEY` to a new UUID and keep it to retry the same create request.
+set `CREATE_KEY` to a new UUID, a unique identifier for this create request.
+Keep it so a retry after a lost response does not create another Project.
 
 ```bash
 remember login
@@ -245,8 +247,9 @@ The issuer returns the secret once. Store it where the agent reads its
 credentials and use `REMEMBER_API_KEY` for subsequent memory commands.
 See the [CLI reference](/docs/reference/cli#remember-keys).
 
-After the upload, use the same Project key to review the processing quote
-with `account:read` and accept it with `memory:write`. Funded work can then
+If the upload waits for approval, use the same Project key to review the
+quote named in its status with `account:read`. After accepting its terms,
+continue that quote with `memory:write`, reusing its exact quote ID and digest. Funded work can then
 start. See the [Projects CLI](/docs/reference/cli#remember-projects)
 and the [Project API](/docs/reference/cloud-api#projects) for the quote
 list and acceptance commands.

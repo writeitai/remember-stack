@@ -8,10 +8,6 @@ Source: https://remember.dev/docs/start/what-is-a-memory-system
 
 # What is a memory system?
 
-This page is for anyone, technical or not. It explains the problem a memory
-system solves and what one does. If you already build AI agents, you can
-skip to [Why RememberStack](https://remember.dev/docs).
-
 ## Two kinds of assistant
 
 Imagine two assistants helping your team.
@@ -30,19 +26,16 @@ told them different things, they tell you so. When they don't know, they
 say "I don't know" rather than guessing. And when you ask how they know
 something, they can point you to the email or the meeting where it came up.
 
-Today's AI assistants are the first kind. A memory system turns them into
-the second.
+An assistant can search your notes or pick up a previous chat. A memory
+system helps it also tell which decision is current and show where it
+came from.
 
 ## Why AI assistants forget
 
-An AI model does not learn from your conversations. Everything it knows
-about your work has to be put in front of it, as text, every time you ask
-something. That text is called the *context*, and it has a size limit. When
-the conversation ends, the context is thrown away.
-
-So every session starts from zero. The usual workarounds are to paste the
-same notes in again, to keep ever-longer instructions, or to let the
-assistant search your files. Each helps a little. None of them is memory.
+An assistant can use only the information available to it when it answers.
+Notes, saved chat history and file search give it more to work with. A new
+session still needs to know which of those records applies to the question,
+especially when the team has updated the plan.
 
 ## Why searching your documents is not remembering
 
@@ -59,9 +52,9 @@ to say which one still holds.
 someone said at one moment. People change their minds, correct each other,
 and get things wrong. Search treats every sentence as equally current.
 
-**It always answers.** Ask about something that was never written down and
-search still returns the closest text it can find. The assistant then
-answers from that, confidently, and nobody notices the gap.
+**A close match can leave the question unanswered.** Ask about a decision
+that was never written down and search may return related text. Your agent
+still needs to recognise that the result contains no evidence for an answer.
 
 ![Asked who leads the billing migration, search returns three passages that look equally relevant; a memory system returns one current fact with its date and source, and keeps the older statements as history.](https://remember.dev/docs/diagrams/search-vs-memory.svg)
 
@@ -105,9 +98,6 @@ since 1 June, according to the June retro. Ask "who led it in March?" and
 the answer is John. Ask "when is the launch?" and you get October, with a
 note that it was planned for June until April.
 
-A search over the same four documents would return all of them and leave
-the rest to chance.
-
 ## Where a memory system helps
 
 - **Teams.** Decisions, owners and plans that survive staff changes and
@@ -134,15 +124,10 @@ the rest to chance.
 
 ## RememberStack
 
-RememberStack is a memory system for AI agents.
-
-Centralize all your information in a single place.
-Expose that information to AI agents in the best possible way.
-
-It is open source. Continue with
-[Why RememberStack](https://remember.dev/docs), or take the
-[five-minute tour](https://remember.dev/docs/start/how-it-works) to see what happens to a document once
-you send it.
+RememberStack is an open-source memory engine for AI agents. In the example above,
+its answer for August gives Dana as the lead and points to the June retro.
+The [five-minute tour](https://remember.dev/docs/start/how-it-works) follows one note from upload
+to a cited answer.
 
 ---
 
@@ -260,12 +245,14 @@ Source: https://remember.dev/docs/start/how-it-works
 
 # A five-minute tour
 
-This page follows one document through RememberStack. The team in the
-example is working on a billing migration. Dana is the product lead and
-John is an engineer. The document is the notes from Thursday's stand-up.
+Ask when the billing migration will ship. RememberStack returns October
+and points to Thursday's stand-up note: “John said the billing migration
+moves from June to October.” If you also upload the earlier plan, a
+history query can show when June was the target and cite that source.
 
-Follow the [Quickstart](https://remember.dev/docs/start/quickstart) to run the workflow yourself,
-or give your agent the [Remember skill](https://remember.dev/docs/start/skills) to run it through MCP.
+The [Quickstart](https://remember.dev/docs/start/quickstart) uses the same note. To run it
+with a coding agent, give it the [Remember skill](https://remember.dev/docs/start/skills), a
+set of instructions for storing and finding notes.
 
 ## 1. You send the document
 
@@ -436,9 +423,10 @@ them, and ranks the facts it finds there. The result contains:
 - the fact it replaced, if you ask for history;
 - anything contradicting it.
 
-No language model writes this answer; the question is only embedded for
-the semantic part of the search. The same question returns the same answer
-until the memory changes.
+The engine returns stored facts and evidence. A semantic search may use
+an embedding of the question. Your agent can use the returned facts to
+write its answer. A new source, a different time filter or a change in
+which records are ready can change the result.
 
 ## 6. You check the answer
 
@@ -462,14 +450,10 @@ Source: https://remember.dev/docs/start/quickstart
 
 # Quickstart
 
-By the end of this page you will have sent a document to RememberStack,
-waited for it to be processed, and asked a question that it answers with a
-fact and the passage behind it.
+Send one stand-up note to RememberStack and ask who owns the invoice
+exporter. The result identifies John and points to the sentence in the note.
 
-*RememberStack is the open-source memory engine. The client and CLI are
-available for Python, with the Node.js package built from the same source.*
-
-## 1. Get an endpoint
+## 1. Prepare your Project or deployment
 
 You need Docker Engine 28.0.0 or later with Compose, and an
 [OpenRouter](https://openrouter.ai) API key. On an older Docker Engine,
@@ -504,9 +488,7 @@ is reachable from this machine only. To open it to others, see
   (see the [TypeScript SDK reference](https://remember.dev/docs/reference/typescript-sdk#install)).
 - **curl**: use curl 7.87 or later for the upload examples.
 
-The current release is
-[v0.24.3](https://github.com/writeitai/remember-stack/releases/tag/v0.24.3)
-([on PyPI](https://pypi.org/project/remember/0.24.3/)).
+See [Releases and changelog](https://remember.dev/docs/project/changelog) for version-specific changes.
 
 ## 3. Point the client at your endpoint
 
@@ -526,7 +508,8 @@ invoice exporter needs a rewrite. Dana agreed and will tell finance.
 John owns the invoice exporter.
 ```
 
-Send it to your deployment.
+Upload the note. The upload receipt contains a `version_id`, which
+identifies this exact copy. Keep it for the readiness check.
 
 **CLI**
 
@@ -652,7 +635,7 @@ curl --fail-with-body --silent --show-error "$REMEMBER_API_URL/operations/facts_
   -d '{"query":"Who owns the invoice exporter?"}'
 ```
 
-The result is an envelope. Look for:
+The response groups results and their evidence. Look for:
 
 - `facts`: each fact, such as John owns the invoice exporter, with its
   `validity` (when it held) and `evidence_count`;
@@ -1241,12 +1224,10 @@ been stored, not to change what the memory believes.
 
 At once the document, its passages and claims are gone from every read, and
 its `doc_id` answers like one the deployment never held. A background job then
-erases its stored files, corpus folders and the compiled knowledge pages that
-cited it, which are rebuilt without it. A fact that only the document
-supported is deleted; a fact other documents also support stays, reworded
-from what survives. The forget record (IDs and progress, never text) follows
-the job: `erasing`, then `complete`, or `waiting_for_redaction` while a
-knowledge page someone wrote still cites the document.
+erases its stored files and corpus folders. A fact that only the document
+supported is deleted. A fact other documents also support stays, reworded
+from what survives. The forget record tracks the job with IDs and status.
+The supported document pipeline does not produce compiled knowledge pages.
 
 Until that job finishes, normally within seconds to minutes, the erased rows
 are hidden but still stored. During that window a
@@ -2115,6 +2096,20 @@ does the most work. Every fact knows when it was true in the world. Every
 claim knows when its source said it. Every fact knows when the memory
 learned it and when the memory stopped believing it. And every query says
 which time it is asking about.
+
+## Choose the question first
+
+| Question | Read |
+|---|---|
+| What did the January note say? | Read the claim and its source passage. |
+| Who works on the migration now? | Read the current facts. |
+| Who worked on it on 1 March? | Set the facts' validity time to 1 March. |
+| What had memory recorded by 1 March? | Use the belief-time query in [Ask about the past](https://remember.dev/docs/guides/ask-about-the-past). |
+| Which edition of the plan applied on 1 March? | Use the document's [declared effective period](https://remember.dev/docs/guides/versions-in-force). |
+
+When a name is ambiguous or the evidence is missing, see
+[Reading a result](https://remember.dev/docs/concepts/reading-results) for how the engine reports
+the outcome and whether a limit shortened the results.
 
 ## Three clocks
 
@@ -3087,11 +3082,10 @@ Source: https://remember.dev/docs/concepts/pipeline
 
 # The pipeline and readiness
 
-RememberStack does its thinking when you write, not when you ask. Reading a
-document, splitting it into claims, resolving who is who and deciding what is
-true all happen once, in the background, after ingest. That is why a query
-can answer from settled facts without calling a language model, and why the
-same question gets the same answer twice.
+After you send a file, background workers turn it into readable passages,
+extract what the source said and update the facts. Once those facts are
+queryable, a read can return them with supporting passages. A new source
+or a change in the time or scope of a read can change the result.
 
 The cost is that knowledge is not queryable the instant you send it.
 Processing a document takes minutes, not milliseconds. This page explains
@@ -3110,7 +3104,7 @@ at a time, with some stages running in parallel:
 | Stage | What it does | Uses a model |
 |---|---|---|
 | `ingest` | Stores the bytes once per content hash and records a new version, or returns the existing one if the bytes are unchanged. Runs inside the API call. | No |
-| `convert` | Turns the file into Markdown text (`document.md`) and a grid of blocks. Text and office formats convert without a model; images are read with OCR and described by a vision model. | For images, and for OCR routes you configure |
+| `convert` | Turns the file into Markdown text (`document.md`) and a grid of blocks. Text and office formats convert without a model; converters configured for OCR or image description can use models. | Depends on the converter |
 | `structure` | Finds the document's sections from its headings, gives each a role, and writes short section summaries used only for orientation. | Yes (roles and summaries) |
 | `chunk` | Cuts the text into chunks: non-overlapping runs of whole blocks. | No |
 | `embed_chunk` | Computes a vector for each chunk for semantic search. | Embedding model |
@@ -3139,7 +3133,7 @@ The stages fall into three layers, each built from the one before:
 |---|---|---|
 | `sources` | `convert`, `structure`, `chunk`, `embed_chunk` | Documents, sections and chunks. Always on. |
 | `claims` | `extract_claims`, `ground_claims`, `embed_claim`, `reconcile` | Claims and claim search. |
-| `facts` | `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, `converge_identities`, and the full `reconcile` | Entities, facts, the entity graph and knowledge pages. |
+| `facts` | `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, `converge_identities`, and the full `reconcile` | Entities, facts and the entity graph. |
 
 Every layer is on by default. A self-hosted operator can switch the facts
 layer off, or both the claims and the facts layer, with
@@ -3182,13 +3176,13 @@ deleted inputs, and successful batches remain checkpointed on retry. Worker
 count, overlapping facts, entity-profile refresh and provider latency still
 bound throughput; increasing concurrency does not guarantee a linear speedup.
 
-## No model on the read path
+## What runs at read time
 
-Once processing is done, reading is cheap and repeatable. The
-[assured operations](https://remember.dev/docs/concepts/retrieval) and retrieval primitives run on
-PostgreSQL and embedding search only. The one outside call a query may make
-is to embed the query text for semantic search. No language model rewrites,
-ranks or summarises your answer at read time.
+During ingestion, the engine can write section summaries to help readers
+navigate a document. At read time, the
+[retrieval operations](https://remember.dev/docs/concepts/retrieval) select and check stored
+results. Semantic search can call an embedding model for the query. The
+engine returns the matching facts and passages for the caller to use.
 
 ## Stage statuses
 
@@ -4289,15 +4283,11 @@ Source: https://remember.dev/docs/guides/file-types
 
 # Supported file types
 
-RememberStack reads text. Every document is turned into Markdown before
-anything else happens, so what a deployment accepts depends on which
-formats it can turn into Markdown.
-
-For conversions using blockizer `07c`, Markdown table spans follow LF, CRLF
-or CR row endings. A Unicode line separator such as U+2028 inside a cell
-stays part of that cell's text, including when a large table is split into
-searchable passages. Saved readings keep their original block grid when
-chunked after an upgrade.
+A text reading can produce searchable passages and claims. A spreadsheet
+or data file can produce a searchable profile of its rows and columns. A
+file card keeps the original and exposes basic details, such as its name
+and size. See [File formats and converters](https://remember.dev/docs/self-hosting/converters)
+for conversion settings and Markdown table handling.
 
 ## At a glance
 
@@ -9167,7 +9157,7 @@ are ISO 8601 timestamps with a time zone.
 | `chunks_hybrid_rrf` | Source passages found by meaning and by words, fused. | search text | 20 |
 | `chunk_neighbors` | The passages either side of one passage in its section. | chunk ID | 5 |
 | `documents_about` | Documents that mention an entity, most mentions first. | entity ID | 50 |
-| `pages_about` | Compiled pages that cite an entity. | entity ID | 50 |
+| `pages_about` | Looks up compiled-page references for an entity. This query returns no compiled pages in the supported deployment. | entity ID | 50 |
 | `relation_current` | Current relations of an entity. | entity ID | 50 |
 | `observation_current` | Current observations about an entity. | entity ID | 50 |
 | `identity_as_of` | How an entity's identity was decided, up to an instant. | entity ID, instant | 100 |
@@ -10534,6 +10524,13 @@ video, archives and unknown files with a short **file card**. Formats that
 need LibreOffice are stored and wait when the engine runs without it; the
 ingest response says so at once with `"parked": "no_route"`.
 
+## Markdown tables and line endings
+
+Blockizer `07c` handles Markdown table rows with LF, CRLF or CR endings.
+A Unicode line separator such as U+2028 inside a cell stays part of that
+cell when a large table is split into searchable passages. A saved reading
+keeps its existing block grid when chunked after an upgrade.
+
 ## How a file's family is chosen
 
 The server first checks bytes for recognizable PDF, image, audio, video and
@@ -11895,26 +11892,11 @@ the deployment stops while a forget runs.
   IDs and content hashes only, never text.
 - **The sweep.** A `forget` job then deletes the document's rows, its objects
   (including retained object versions), its corpus folders and the corpus
-  navigation that listed it, and the compiled knowledge pages that cited it,
-  with their summaries and writer transcripts; ordinary knowledge work rebuilds
-  those pages from what remains. Compiled pages keep no Git history (each
-  publication replaces the previous set), so no old version of them is left to
-  erase. It sweeps again after a quiet period
-  (`REMEMBERSTACK_SELFHOST_FORGET_QUIET_PERIOD_S`, 15 minutes by default) and
-  repeats until a sweep finds nothing left; the record then becomes `complete`.
-  A failed sweep records an error code on the record and is retried with
+  navigation that listed it. It sweeps again after a quiet period
+  (`REMEMBERSTACK_SELFHOST_FORGET_QUIET_PERIOD_S`, 15 minutes by default)
+  and repeats until a sweep finds nothing left. The record then becomes
+  `complete`. A failed sweep records an error code and is retried with
   backoff, without an attempt limit.
-- **Authored knowledge pages.** The engine never rewrites prose a person or
-  agent wrote. An authored page or curation sidecar whose current file still
-  names the document (its ID, a version ID, or a fact it supported) is listed
-  on the record, which ends as `waiting_for_redaction`; an authored page also
-  gets a review flag with `redaction_required`. Remove the citation and any
-  text quoted from the document, and commit: the knowledge plane's next sync
-  rewrites that file's Git history and completes the forget, also when the
-  facts layer is off. A file whose current version is already clean but whose
-  older revisions named the document has those revisions rewritten by the
-  sweep. Rewritten history has new commit IDs, so clones of the knowledge
-  repository must fetch it again.
 - **Re-ingest.** Ingesting the same bytes or the same source (`source_kind` and
   `source_ref`) again is refused with `409 document_forgotten`; connectors skip
   the file. To add the content back on purpose, ingest it with
@@ -11925,7 +11907,7 @@ the deployment stops while a forget runs.
 ### After restoring a backup
 
 Forget erases the active stores; your backups follow your own policy. After you
-restore object storage, the corpus bucket or the knowledge repository from a
+restore object storage or the corpus bucket from a
 backup taken before a forget, re-run the sweeps of every forget the database
 still records:
 
@@ -13626,8 +13608,7 @@ The machine-readable schema is attached to every GitHub release:
 
 ## Base URL
 
-Each deployment answers on its own address. There is no shared gateway in
-front of the memory routes: requests go straight to the deployment.
+Use the base URL for the deployment you want to query.
 
 ```bash
 export REMEMBER_API_URL=http://localhost:8000
@@ -15069,8 +15050,8 @@ deployment never held, and processing that was still running for it stops.
 
 A background job then erases everything derived from the document: its rows,
 its stored originals and processed files, its corpus folders and the
-navigation that listed it, and the compiled knowledge pages that cited it,
-which are rebuilt without it. Facts and entities another document also
+navigation that listed it. The supported document pipeline does not create
+compiled knowledge pages. Facts and entities another document also
 supports stay, with any wording that came from the forgotten document
 recomputed from what survives; a fact only this document supported is
 deleted. The job looks again after a quiet period and repeats until a pass
@@ -15080,17 +15061,13 @@ erased too. Nothing else in the deployment waits for it.
 What remains is the forget record: IDs, content hashes and progress, never
 text.
 
-Knowledge pages a person or an agent wrote are never rewritten. While such a
-page still cites the document, the record stays `waiting_for_redaction` and
-lists the page in `blocking_k_paths`; once its owner removes the citation (and
-any quoted text), the forget completes.
+The response schema also defines `waiting_for_redaction` and
+`blocking_k_paths` for installations with authored knowledge artifacts.
 
 There is no undo. The same content can only be ingested again on purpose,
 with [`allow_forgotten`](#adding-forgotten-content-back).
 
-The route starts no pipeline work. The
-background job's model calls (entity profile refreshes and rebuilt compiled
-pages) are recorded as ordinary work.
+The route starts no pipeline work. Any model work for entity profile refreshes is recorded as ordinary work.
 
 ### Response
 
@@ -26287,7 +26264,7 @@ default; see [Processing layers](https://remember.dev/docs/concepts/pipeline#pro
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
 | `REMEMBERSTACK_SELFHOST_CLAIMS_LAYER` | `true` | bool | Extract, embed and serve claims. Turning it off also requires `REMEMBERSTACK_SELFHOST_FACTS_LAYER=false`. |
-| `REMEMBERSTACK_SELFHOST_FACTS_LAYER` | `true` | bool | Build and serve entities, facts, the entity graph and knowledge pages. Requires the claims layer. |
+| `REMEMBERSTACK_SELFHOST_FACTS_LAYER` | `true` | bool | Build and serve entities, facts and the entity graph. Requires the claims layer. |
 | `REMEMBERSTACK_SELFHOST_LAYER_SEED_BATCH_SIZE` | `500` | int ≥ 1 | Documents `setup` queues per batch when it starts processing a layer that was switched on. |
 
 ## Pools and workers
@@ -28815,9 +28792,8 @@ absent from the current release; nothing here has a date.
 ## Clients
 
 - **Async Python client.** The `remember` package is synchronous only.
-- **Other languages.** A Node.js [TypeScript/JavaScript client](https://remember.dev/docs/reference/typescript-sdk)
-  is available as repository source. There is no Go client; use the
-  [HTTP API](https://remember.dev/docs/reference/http-api).
+- **Go.** Use the [HTTP API](https://remember.dev/docs/reference/http-api). The released Node.js
+  package is covered in the [TypeScript SDK reference](https://remember.dev/docs/reference/typescript-sdk).
 
 ## Running the engine
 

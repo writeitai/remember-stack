@@ -97,7 +97,7 @@ are ISO 8601 timestamps with a time zone.
 | `chunks_hybrid_rrf` | Source passages found by meaning and by words, fused. | search text | 20 |
 | `chunk_neighbors` | The passages either side of one passage in its section. | chunk ID | 5 |
 | `documents_about` | Documents that mention an entity, most mentions first. | entity ID | 50 |
-| `pages_about` | Compiled pages that cite an entity. | entity ID | 50 |
+| `pages_about` | Looks up compiled-page references for an entity. This query returns no compiled pages in the supported deployment. | entity ID | 50 |
 | `relation_current` | Current relations of an entity. | entity ID | 50 |
 | `observation_current` | Current observations about an entity. | entity ID | 50 |
 | `identity_as_of` | How an entity's identity was decided, up to an instant. | entity ID, instant | 100 |
