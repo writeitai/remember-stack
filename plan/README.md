@@ -175,7 +175,10 @@ the old accumulated development score is not a result for the current profile.
 To switch the claims or facts layer off for a deployment, narrow a request to some layers, or
 understand how a layer switched on later is backfilled without re-paying for unchanged text,
 start with [D143's processing layers design](designs/processing_layers_design.md) and its
-[analysis](analysis/processing_layer_toggles.md).
+[analysis](analysis/processing_layer_toggles.md). For separately authorized one-way managed
+upgrades from sources-only to full processing without mutating original receipts or repeating
+source work, see [D184's managed layer upgrade design](designs/managed_layer_upgrade_design.md)
+and its [analysis](analysis/managed_layer_upgrade_analysis.md).
 
 For parallel ingestion without repeating completed identity decisions when
 profiles are enriched, see [D151's commit contract](designs/entity_identity_and_retrieval_design.md#332-parallel-resolution-commits-a-match-against-its-decision-snapshot-d151)

@@ -22,8 +22,12 @@ from pydantic import SecretStr
 from rememberstack.model.provider_cost import SupplierTariff
 
 METER_MEASUREMENT_V4 = "rememberstack.ingest_measurement.v4"
+METER_UPGRADE_MEASUREMENT_V1 = "rememberstack.layer_upgrade_measurement.v1"
 METER_OUTCOME_V4 = "rememberstack.document_version_outcome.v4"
 METER_COST_V1 = "rememberstack.processed_input_cost.v1"
+
+MeasurementScope = Literal["ingest", "layer_upgrade"]
+"""Whether a measurement authorizes initial ingest or a one-way layer upgrade."""
 
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
@@ -228,8 +232,89 @@ class ManagedDocumentVersionOutcomeV4(BaseModel):
         return self
 
 
-MeasurementReceipt = ManagedIngestMeasurement | ManagedIngestMeasurementV4
+class ManagedLayerUpgradeMeasurementV1(ManagedTokenOperands):
+    """Content-free measurement authorizing a one-way sources-to-full upgrade (D184)."""
+
+    contract_version: Literal["rememberstack.layer_upgrade_measurement.v1"] = (
+        METER_UPGRADE_MEASUREMENT_V1
+    )
+    role: Literal["layer_upgrade"] = "layer_upgrade"
+    measurement_id: UUID
+    upgrade_request_id: UUID
+    parent_measurement_id: UUID
+    parent_measurement_digest: Digest
+    parent_outcome_digest: Digest
+    ingest_attempt_id: str = Field(min_length=1, max_length=128)
+    org_id: UUID
+    project_id: UUID
+    deployment_id: UUID
+    opaque_lineage_id: str = Field(min_length=1, max_length=128)
+    opaque_source_version_id: str = Field(min_length=1, max_length=128)
+    format_family: str = Field(min_length=1, max_length=64)
+    cost_class: Literal["doc-text", "doc-scan"]
+    canonical_source_bytes: int = Field(ge=0, strict=True)
+    classifier_version: str = Field(min_length=1, max_length=128)
+    measurement_algorithm_version: str = Field(min_length=1, max_length=128)
+    processing_profile_id: str = Field(min_length=1, max_length=256)
+    from_layers: tuple[Literal["sources"], ...] = ("sources",)
+    target_layers: tuple[Literal["claims", "facts"], ...] = ("claims", "facts")
+    measured_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def validate_upgrade_contract(self) -> ManagedLayerUpgradeMeasurementV1:
+        """Bind one-way sources-to-full scope and operands to the closed parent."""
+        if (self.cost_class == "doc-text") != (self.measured_tokens is not None):
+            raise ValueError("token operands do not match cost_class")
+        if self.measurement_id == self.parent_measurement_id:
+            raise ValueError("upgrade measurement_id must differ from parent")
+        if self.from_layers != ("sources",):
+            raise ValueError("layer upgrade must start from sources")
+        if self.target_layers != ("claims", "facts"):
+            raise ValueError("layer upgrade must target claims and facts")
+        if not self.processing_profile_id.endswith(f":{self.cost_class}-standard-v1"):
+            raise ValueError(
+                "layer upgrade profile must target the cost_class standard profile"
+            )
+        return self
+
+    def matches_conversion(
+        self, *, final_tokens: int | None, completed_pages: int | None
+    ) -> bool:
+        """Verify the inherited conversion proof against frozen token operands."""
+        if final_tokens is None or final_tokens < 0:
+            return False
+        if self.measured_tokens is not None:
+            return final_tokens == self.measured_tokens and completed_pages is None
+        assert self.max_tokens is not None
+        return (
+            completed_pages == self.source_quantity and final_tokens <= self.max_tokens
+        )
+
+
+TokenMeasurementReceipt = ManagedIngestMeasurementV4 | ManagedLayerUpgradeMeasurementV1
+MeasurementReceipt = (
+    ManagedIngestMeasurement
+    | ManagedIngestMeasurementV4
+    | ManagedLayerUpgradeMeasurementV1
+)
 OutcomeReceipt = ManagedDocumentVersionOutcome | ManagedDocumentVersionOutcomeV4
+
+
+def parse_token_measurement(*, raw: object) -> TokenMeasurementReceipt:
+    """Parse either a v4 ingest measurement or a v1 layer-upgrade measurement."""
+    if isinstance(raw, (ManagedIngestMeasurementV4, ManagedLayerUpgradeMeasurementV1)):
+        return raw
+    if isinstance(raw, (bytes, str)):
+        import json
+
+        parsed = json.loads(raw)
+    else:
+        parsed = raw
+    if isinstance(parsed, dict) and parsed.get("contract_version") == (
+        METER_UPGRADE_MEASUREMENT_V1
+    ):
+        return ManagedLayerUpgradeMeasurementV1.model_validate(parsed)
+    return ManagedIngestMeasurementV4.model_validate(parsed)
 
 
 class ProviderCostAttestation(BaseModel):

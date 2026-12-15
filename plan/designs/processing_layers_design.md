@@ -280,7 +280,10 @@ exactly today's predicate). A version that can no longer complete its measured p
 gap in a measured layer that is now disabled, or a discharged gap — gets a `failed` outcome with
 reason `processing_profile_changed`. Layers enabled after measurement are not part of the profile
 and do not delay its receipt. Pricing, including of a later backfill, belongs to the managed cloud
-(D60), whose rate registry must know a profile id before a managed deployment uses it.
+(D60), whose rate registry must know a profile id before a managed deployment uses it. On a managed
+deployment with provider-cost custody, switching a layer on never admits historical `-sources-v1`
+versions automatically; upgrading those versions from sources to full requires a separate
+`layer_upgrade` measurement scope under [D184](managed_layer_upgrade_design.md).
 
 ## 5. Switching a layer on later
 
@@ -338,8 +341,10 @@ Steps, in this order:
      `remember ops inspect`);
    - every earlier live version of the lineage that completed the sources layer has reached this
      layer's frontier or has a discharged gap (otherwise that version's frontier runs advance again;
-     this includes versions entered before a switch and still draining, and dead-lettered versions,
-     which block until they are replayed or deleted);
+     this includes versions entered before a switch and still draining, dead-lettered versions,
+     which block until they are replayed or deleted, and managed versions with a pending or parked
+     [D184](managed_layer_upgrade_design.md#52-layer-admission-and-settled-reservation) upgrade
+     targeting this layer);
    - for facts: its claim occurrences are complete (otherwise its facts boundary runs advance
      again), and, if it already has a claims tail (it waited, or facts were off), that tail's
      claims-mode reconcile has succeeded (otherwise that reconcile's completion runs advance again).

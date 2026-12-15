@@ -13,6 +13,7 @@ from rememberstack.model.metering import ManagedDocumentVersionOutcome
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurement
 from rememberstack.model.metering import ManagedIngestMeasurementV4
+from rememberstack.model.metering import ManagedLayerUpgradeMeasurementV1
 from rememberstack.model.metering import MeasurementReceipt
 from rememberstack.model.metering import MeterAdmissionResult
 from rememberstack.model.metering import MeterReceiptAwaitingCustody
@@ -72,7 +73,9 @@ class ControlPlaneMeterReceipts:
         self, *, path: str, receipt: MeasurementReceipt | OutcomeReceipt
     ) -> dict[str, object]:
         """Post an allowlisted receipt shape without logging request material."""
-        if isinstance(receipt, ManagedIngestMeasurementV4):
+        if isinstance(
+            receipt, (ManagedIngestMeasurementV4, ManagedLayerUpgradeMeasurementV1)
+        ):
             loop = asyncio.new_event_loop()
             try:
                 response = loop.run_until_complete(
@@ -97,7 +100,13 @@ class ControlPlaneMeterReceipts:
             early_terminal=(
                 isinstance(receipt, ManagedDocumentVersionOutcomeV4)
                 and receipt.reason_code
-                in {"source_forgotten", "pipeline_terminal_failure"}
+                in {
+                    "source_forgotten",
+                    "source_archived",
+                    "gap_discharged",
+                    "upgrade_cancelled",
+                    "pipeline_terminal_failure",
+                }
                 and receipt.document_version_id is None
             ),
         )

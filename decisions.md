@@ -7928,6 +7928,13 @@ reviews [r1](design/reviews/REVIEW_gpt-6.1-sol_d142_design_r1_2026-10-21.md),
 > required. Completion still follows enabled-layer currency; K gating and all
 > other processing/retrieval-layer rules remain binding.
 
+> **Extended by [D184](#d184-managed-sources-to-full-layer-upgrades-use-a-separate-immutable-upgrade-measurement-scope) (2026-12-15).**
+> On managed deployments with provider-cost custody, switching `claims` and `facts` on does not
+> admit historical `-sources-v1` versions automatically. Eligible historical versions enter `claims`
+> and `facts` only through a separate `layer_upgrade` measurement scope, and a pending/parked
+> upgrade holds its place in snapshot lineage ordering until funded and finished or cancelled.
+> Unmetered self-hosted deployments keep D143's unchanged automatic backfill.
+
 **Status:** accepted (design approved by GPT-6.1 Sol review round 9, 2026-10-23); binding on
 merge of PR #515; implementation is not implied.
 **Date:** 2026-10-23.
@@ -8397,6 +8404,12 @@ and [D142 §8.2](plan/designs/postgres_p1_search_projection_design.md#8-query-an
 > Under a v4 PDF token profile a by-URL PDF is counted through
 > `count_pages_verified`, which also returns the size and SHA-256 of the object
 > counted; `count_pages_from_url` below remains the v3 path.
+
+> **Extended by [D184](#d184-managed-sources-to-full-layer-upgrades-use-a-separate-immutable-upgrade-measurement-scope) (2026-12-15).**
+> Original `-sources-v1` ingest measurements remain immutable and one-per-version under
+> `measurement_scope = 'ingest'`. A separately authorized one-way upgrade from sources to full
+> adds at most one sibling `measurement_scope = 'layer_upgrade'` row bound to the closed parent
+> measurement and emits `rememberstack.layer_upgrade_measurement.v1`.
 
 **Status:** accepted. **Date:** 2026-11-07. **Amends:** the managed text metering of
 D139, D143 §4.5 and D147 (in-entry notes).
@@ -11763,3 +11776,85 @@ split such a file, which stores the pieces as separate documents.
   with a file over 100 MB measures registration time. If the largest files
   exceed the timeout, the hosted runtime needs a complete that answers before
   registration finishes.
+
+---
+
+## D184. Managed sources-to-full layer upgrades use a separate immutable upgrade measurement scope
+
+**Date.** 2026-12-15. **Status.** Proposed for reviewed merge on `feat/managed-layer-upgrade`.
+**Authority.** Owner approval of the two-mode (`sources` / `full`) + separate paid one-way
+upgrade milestone (UMC PR #1772).
+**Extends.** D143 (processing layers) and D150/D170 (managed metering and provider-cost custody),
+marked in those entries.
+**Design.** [Managed layer upgrades: sources to full](plan/designs/managed_layer_upgrade_design.md).
+**Analysis.** [Separately authorized managed layer upgrades](plan/analysis/managed_layer_upgrade_analysis.md).
+
+**Context.** Managed deployments can ingest files under `-sources-v1` (`claims` and `facts`
+disabled), leaving open D143 gaps while closing the original ingest measurement, terminal outcome,
+and sealed provider-cost attestation. Upgrading such a deployment one-way to full processing
+(`claims` and `facts`) without re-uploading files or repeating source work was deliberately
+blocked: `managed_ingest_measurements` allowed only one row per version, `processing_layers.py`
+confined managed versions to their original `-sources-v1` profile, `provider_cost.py` closed
+provider calls at the sources outcome, and `_VersionState.settled` treated an unadmitted earlier
+snapshot version as settled so a new full upload could race ahead of historical editions waiting
+for upgrade funding.
+
+**Decision.**
+
+1. **Separate immutable cost scope on `managed_ingest_measurements` (D160-safe).** Add
+   `measurement_scope` (`'ingest'` default, `'layer_upgrade'`), `upgrade_version_id`,
+   `parent_measurement_id` (FK to the parent measurement), and `upgrade_request_id` in migration
+   `p9_85_0106_managed_layer_upgrades`. Make `version_id` nullable (`NULL` on `'layer_upgrade'`
+   rows) so `managed_ingest_measurements_one_per_version UNIQUE (version_id)` stays untouched for
+   previous-release `INSERT ... ON CONFLICT (version_id) DO NOTHING` and `version_id` joins
+   during rolling deploys. Enforce `UNIQUE (upgrade_version_id) WHERE upgrade_version_id IS NOT
+   NULL`, `UNIQUE (parent_measurement_id) WHERE parent_measurement_id IS NOT NULL`, and
+   `UNIQUE (opaque_lineage_id, opaque_source_version_id, measurement_scope)`. Original `'ingest'`
+   rows, outcomes, provider calls, and cost attestations are never mutated.
+2. **Explicit wire receipt.** Emit `rememberstack.layer_upgrade_measurement.v1`
+   (`role="layer_upgrade"`) binding `upgrade_request_id`, `parent_measurement_id`,
+   `parent_measurement_digest`, `parent_outcome_digest`, `from_layers=("sources",)`,
+   `target_layers=("claims", "facts")`, the parent's frozen token operands, and the current
+   runtime's `-standard-v1` profile pin. Reuse `MeterAdmissionResult`,
+   `ManagedDispatchAuthorization`, `ManagedDocumentVersionOutcomeV4`, and
+   `ProviderCostAttestation` unchanged under the upgrade's `measurement_id`.
+3. **Fail-closed eligibility and atomic enrollment.** `inspect_layer_upgrade_eligibility`
+   reports eligible versions (live, non-archived, snapshot oldest-first, living current-only,
+   completed v4 `-sources-v1` measurement with verified conversion proof, active `E1_EMBED_VERSION`
+   chunks) and explicit skipped counts (`archived`, `superseded_living`, `card_or_unmetered`,
+   `sources_incomplete_or_failed`, `incompatible_representation`, `already_full`).
+   `begin_managed_layer_upgrade` enrolls deterministic `uuid5` upgrade rows (enforcing snapshot
+   chronological prefix closure and forbidding late enrollment after a newer snapshot edition has
+   entered `claims` or ahead of an older edition still completing `sources`) and enables
+   `(claims_enabled=true, facts_enabled=true)` atomically under the exclusive layer fence.
+4. **Two-stage D160 rollout and reservation lifecycle.** This release ships only the migration,
+   scope-aware readers, and explicit library entrypoints with zero automatic callers so running
+   `v0.24.3` workers never encounter `'layer_upgrade'` rows during a rolling deploy; live UMC
+   enrollment is gated until deployments run this scope-aware release. Whenever an upgrade
+   reservation ends (cancellation, quarantine, or accepted dispatch expiry with no active work),
+   `ManagedMeterCatalog` re-verifies state under the canonical `layer fence -> lineage ->
+   measurement` lock order and advances `CLAIMS` and `FACTS` so waiting snapshot successors wake
+   up promptly without risking stale cancellation of a funded upgrade. All readiness and
+   provider-cost lookups avoid `COALESCE` in filter predicates to preserve D180 B-tree index paths.
+   Toggling `deployment_processing_layers` alone still refuses historical `-sources-v1` versions.
+4. **Snapshot ordering reservation and living cancellation.** A pending or parked upgrade
+   prevents `_VersionState.settled` from treating the version as settled, keeping newer snapshot
+   uploads behind historical editions until funded and finished (or cancelled/deleted). Living
+   lineages still discharge superseded gaps and cancel unadmitted upgrades with `gap_discharged`
+   at zero cost.
+5. **Stage-scoped provider custody (Rule 4).** `provider_cost.py`, `fact_applications.py`,
+   `work_ledger.py`, and `readiness.py` resolve source stages against `'ingest'` only and
+   claims/facts stages against `'layer_upgrade'` when present (otherwise `'ingest'`).
+   `_profile_allows_stage` structurally refuses `convert`, `structure`, `chunk`, and
+   `embed_chunk` under a `'layer_upgrade'` scope, guaranteeing zero repeated source work and exact
+   cost attribution even across shared entities.
+
+**Alternatives.** Parallel upgrade custody tables (duplicates six tables and breaks shared-entity
+fact application attribution); mutating the closed `-sources-v1` receipt in place (corrupts
+accounting and storage capture matching); re-ingesting historical files as new versions (violates
+Rule 4 by repeating conversion, OCR, and chunk embedding and alters version history).
+
+**Consequences.** Additive D160-safe migration with no manual steps and no new `public` tables
+(native storage capture exports upgrade outcomes automatically). No reuse boundary changes
+(Rule 4) and no `memory_v1` view or catalog read regressions (Rule 5). Unmetered self-hosted
+deployments are unaffected. Controlled cloud billing and owner authorization live in UMC.

@@ -27,10 +27,16 @@ import hashlib
 import json
 from typing import Final
 
+from rememberstack.core.managed_tokens import ENCODER_SHA256
+from rememberstack.core.managed_tokens import NORMALIZER_VERSION
+from rememberstack.core.managed_tokens import TOKENIZER_VERSION
 from rememberstack.model.metering import CostClass
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurementV4
+from rememberstack.model.metering import ManagedLayerUpgradeMeasurementV1
+from rememberstack.model.metering import ManagedPdfMeterProfile
 from rememberstack.model.metering import ProviderCostAttestation
+from rememberstack.model.provider_cost import SupplierTariff
 
 METERING_CLASSIFIER_VERSION: Final = "route-cost-class-v2"
 """Pins the route → cost-class table below."""
@@ -93,11 +99,16 @@ def normalized_character_count(*, text: str) -> int:
 
 
 def canonical_v4_receipt_bytes(
-    *, receipt: ManagedIngestMeasurementV4 | ManagedDocumentVersionOutcomeV4
+    *,
+    receipt: ManagedIngestMeasurementV4
+    | ManagedLayerUpgradeMeasurementV1
+    | ManagedDocumentVersionOutcomeV4,
 ) -> bytes:
     """Use closed, compact sorted JSON with UTC and only applicable operands."""
     payload = receipt.model_dump(mode="json", exclude_none=True)
-    if isinstance(receipt, ManagedIngestMeasurementV4):
+    if isinstance(
+        receipt, (ManagedIngestMeasurementV4, ManagedLayerUpgradeMeasurementV1)
+    ):
         timestamp_field, instant = "measured_at", receipt.measured_at
     else:
         timestamp_field, instant = "completed_at", receipt.completed_at
@@ -110,10 +121,46 @@ def canonical_v4_receipt_bytes(
 
 
 def v4_receipt_digest(
-    *, receipt: ManagedIngestMeasurementV4 | ManagedDocumentVersionOutcomeV4
+    *,
+    receipt: ManagedIngestMeasurementV4
+    | ManagedLayerUpgradeMeasurementV1
+    | ManagedDocumentVersionOutcomeV4,
 ) -> str:
-    """Pin the exact authenticated v4 body by plain SHA-256."""
+    """Pin the exact authenticated v4/upgrade body by plain SHA-256."""
     return hashlib.sha256(canonical_v4_receipt_bytes(receipt=receipt)).hexdigest()
+
+
+def v4_processing_profile_id(
+    *,
+    converter_version: str,
+    layer_profile: str,
+    pdf_token_profile: ManagedPdfMeterProfile | None,
+    provider_cost_tariffs: tuple[SupplierTariff, ...] | None,
+    provider_dispatch_profile: str | None,
+) -> str:
+    """Compute the exact ``d123-<digest>:<layer_profile>`` pin for a runtime."""
+    pins: dict[str, object] = {
+        "converter_version": converter_version,
+        "encoder_sha256": ENCODER_SHA256,
+        "normalizer_version": NORMALIZER_VERSION,
+        "pdf_limits": (
+            pdf_token_profile.model_dump(mode="json")
+            if pdf_token_profile is not None
+            else None
+        ),
+        "tokenizer_version": TOKENIZER_VERSION,
+    }
+    if provider_cost_tariffs is not None:
+        pins["supplier_tariff_digests"] = sorted(
+            tariff.digest for tariff in provider_cost_tariffs
+        )
+        pins["provider_dispatch_profile"] = provider_dispatch_profile
+    digest = hashlib.sha256(
+        json.dumps(
+            pins, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    ).hexdigest()
+    return f"d123-{digest}:{layer_profile}"
 
 
 def canonical_cost_attestation(*, evidence: ProviderCostAttestation) -> bytes:
