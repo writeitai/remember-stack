@@ -240,7 +240,10 @@ def test_source_mode_console_catalog_passes_with_claims_and_facts_disabled() -> 
         assert warnings == (), f"{entry.pattern_id} warned in sources mode: {warnings}"
 
     # Contrast: full-mode document list and detail touch disabled layers and are refused.
-    for full_id in ("console.documentSearch:sort=newest", "console.itemDetail:document"):
+    for full_id in (
+        "console.documentSearch:sort=newest",
+        "console.itemDetail:document",
+    ):
         full_sql = by_id[full_id].sql
         assert full_sql is not None
         refusal, _warnings = sources_only._gate_layers(  # noqa: SLF001
