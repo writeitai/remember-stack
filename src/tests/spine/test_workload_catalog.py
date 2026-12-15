@@ -392,3 +392,31 @@ def test_malformed_known_violations_are_refused(
 
     with pytest.raises(WorkloadCatalogError, match=message):
         load_catalog(directory=tmp_path)
+
+
+def test_source_mode_console_patterns_pair_every_document_read() -> None:
+    """Every documentSearch pattern and document detail has a source-safe twin."""
+    catalog = load_catalog()
+    by_id = {entry.pattern_id: entry for entry in catalog.entries}
+
+    full_doc_variants = {
+        entry.pattern_id.removeprefix("console.documentSearch:")
+        for entry in catalog.entries
+        if entry.pattern_id.startswith("console.documentSearch:")
+        and not entry.pattern_id.startswith("console.documentSearch:sources:")
+    }
+    source_doc_variants = {
+        entry.pattern_id.removeprefix("console.documentSearch:sources:")
+        for entry in catalog.entries
+        if entry.pattern_id.startswith("console.documentSearch:sources:")
+    }
+    assert full_doc_variants
+    assert source_doc_variants == full_doc_variants
+    assert "console.itemDetail:document:sources" in by_id
+    detail = by_id["console.itemDetail:document:sources"]
+    assert detail.expect is Expectation.ITEM
+    assert detail.sql is not None
+    assert "claims_live" not in detail.sql
+    assert "evidence_lineage" not in detail.sql
+    assert "entity_document_mentions" not in detail.sql
+    assert "facts_visible_history" not in detail.sql

@@ -12,7 +12,8 @@ document, grouped by type, with an index file at every level, so an agent can
 explore it with `ls`, `cat` and `grep`. A self-hosted deployment publishes the
 same tree; see [Filesystem views](/docs/self-hosting/filesystem-views).
 
-Any remember.dev project that has been set up can be mounted. Run
+Any remember.dev project that has been set up — whether **Full memory** or
+**Searchable files** — can be mounted. Run
 `remember mount DIR` with a key that has `memory:read` on the project and the
 [mountable](https://mountable.io) client installed. The command stays in the
 foreground until you press Ctrl-C or run `remember unmount DIR` in another
@@ -33,8 +34,9 @@ You can also find documents, passages and related facts through the CLI,
 SDK and MCP:
 
 - **Your coding agent** reads the memory through [hosted MCP](/docs/cloud/hosted-mcp)
-  or `remember mcp`: entities with `resolve_entity`, what is true with
-  `facts_context`, and what sources said with `claims_and_sources_context`.
+  or `remember mcp`: passage and document tools (`claims_and_sources_context`,
+  `search_documents`, `adjacent_chunks`) work in both modes; entity and fact
+  tools (`resolve_entity`, `facts_context`) apply to **Full memory** projects.
 - **Documents** are listed by `GET /documents`, and their passages are found
   with [search](/docs/reference/http-api/search).
 - **Anything tabular**, such as every fact about one entity or every

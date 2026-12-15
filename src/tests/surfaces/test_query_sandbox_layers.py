@@ -205,3 +205,46 @@ def test_selecting_an_unprocessed_layer_the_statement_does_not_read_is_refused()
     )
     assert result.error_code is QueryErrorCode.INVALID_PARAMETER
     assert "facts layer" in (result.error_message or "")
+
+
+def test_source_mode_console_catalog_passes_with_claims_and_facts_disabled() -> None:
+    """Every Searchable-files console statement passes when claims and facts are off."""
+    from rememberstack.spine.query_space.workload.loader import EntryKind
+    from rememberstack.spine.query_space.workload.loader import load_catalog
+
+    catalog = load_catalog()
+    by_id = {entry.pattern_id: entry for entry in catalog.entries}
+    sources_only = _executor(_Layers(claims="disabled", facts="disabled"))
+
+    source_console_entries = [
+        entry
+        for entry in catalog.entries
+        if entry.kind is EntryKind.SQL
+        and (
+            entry.pattern_id.startswith("console.documentSearch:sources:")
+            or entry.pattern_id == "console.itemDetail:document:sources"
+            or entry.pattern_id.startswith("console.memoryChoiceSearch:tag")
+            or entry.pattern_id.startswith("console.memoryChoiceSearch:document")
+            or entry.pattern_id == "console.selectedMemoryChoices:documents"
+        )
+    ]
+    assert len(source_console_entries) >= 154
+
+    for entry in source_console_entries:
+        assert entry.sql is not None
+        validated = validate_sql(entry.sql)
+        refusal, warnings = sources_only._gate_layers(  # noqa: SLF001
+            validated=validated, parameters=(), requested=None
+        )
+        assert refusal is None, f"{entry.pattern_id} refused in sources mode: {refusal}"
+        assert warnings == (), f"{entry.pattern_id} warned in sources mode: {warnings}"
+
+    # Contrast: full-mode document list and detail touch disabled layers and are refused.
+    for full_id in ("console.documentSearch:sort=newest", "console.itemDetail:document"):
+        full_sql = by_id[full_id].sql
+        assert full_sql is not None
+        refusal, _warnings = sources_only._gate_layers(  # noqa: SLF001
+            validated=validate_sql(full_sql), parameters=(), requested=None
+        )
+        assert refusal is not None
+        assert refusal[0] is QueryErrorCode.RELATION_NOT_ALLOWED
