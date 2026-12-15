@@ -351,6 +351,7 @@ The results use the account API's snake_case JSON fields.
 | `getPurchaseOptions()` | Current USD credit purchase options for the organisation. |
 | `listStatements()` | Published statements. |
 | `getStatement({ statementId })` | One statement with line items and ledger entry IDs. |
+| `getMemorySearchStats({ projectId?, month? })` | Recorded API and MCP search counts, daily totals and latest UTC time for accessible projects. Pass the first date of a UTC month (`YYYY-MM-01`) or omit it for the last 30 days. |
 | `getSpendGate({ deploymentId })` | Dispatch decision and headroom. |
 | `getSpendUsage({ deploymentId })` | Provider spend estimates, settlements and adjustments in USD. |
 | `listProcessingQuotes({ projectId })` | The project's pending quotes, with digests, maximum charges and cost terms when included. |

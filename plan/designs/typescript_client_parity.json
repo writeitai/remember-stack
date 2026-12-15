@@ -525,6 +525,11 @@
         "returns": "AccountTypes.StatementDetail",
         "property": false
       },
+      "get_memory_search_stats": {
+        "arguments": "self, *, project_id: str | None=None, month: str | None=None",
+        "returns": "AccountTypes.MemorySearchStats",
+        "property": false
+      },
       "get_spend_gate": {
         "arguments": "self, *, deployment_id: str",
         "returns": "AccountTypes.SpendGate",
