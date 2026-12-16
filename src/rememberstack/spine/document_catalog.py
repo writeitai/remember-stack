@@ -63,7 +63,6 @@ from rememberstack.model.documents import IngestPrincipalKind
 from rememberstack.model.metering import ManagedConversionEvidence
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedMeasurementDraft
-from rememberstack.model.processing_layers import LayerConfiguration
 from rememberstack.spine.discards import clear_discard_key_on
 from rememberstack.spine.discards import key_discarded_on
 from rememberstack.spine.discards import lock_raw_key_on
@@ -1851,11 +1850,7 @@ _SUPERSEDE_PRIOR_VERSIONS = text(
 
 
 def _infer_existing_processing_on(
-    *,
-    connection: Connection,
-    version_id: UUID,
-    stored_processing: str | None,
-    configuration: LayerConfiguration,
+    *, connection: Connection, version_id: UUID, stored_processing: str | None
 ) -> ProcessingLevel | None:
     """Resolve the effective processing level of an existing version (D185).
 
@@ -1866,7 +1861,6 @@ def _infer_existing_processing_on(
     semantics (including claims-only deployments and automatic backfill) stay
     intact.
     """
-    del configuration
     if stored_processing in {"files_only", "sources", "full"}:
         return cast(ProcessingLevel, stored_processing)
     row = (
@@ -1916,12 +1910,21 @@ def _resolve_processing_on(
         else "sources"
     )
     if live_latest is not None:
-        existing = _infer_existing_processing_on(
-            connection=connection,
-            version_id=live_latest["version_id"],
-            stored_processing=live_latest["processing"],
-            configuration=configuration,
-        )
+        # A legacy receipt describes that version, not a policy for future
+        # revisions. In deployment-wide mode a new revision follows the
+        # current layer configuration, including a D184 upgrade in progress.
+        existing = None
+        if (
+            not created
+            or live_latest["processing"] is not None
+            or default_processing is not None
+            or record.processing is not None
+        ):
+            existing = _infer_existing_processing_on(
+                connection=connection,
+                version_id=live_latest["version_id"],
+                stored_processing=live_latest["processing"],
+            )
         if record.processing is not None:
             if existing is not None and record.processing != existing:
                 raise ProcessingLevelConflictError(
