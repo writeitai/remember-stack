@@ -68,8 +68,11 @@ from rememberstack.model.client import DocumentStatusFilter
 from rememberstack.model.client import DocumentSummary
 from rememberstack.model.client import DocumentUnarchive
 from rememberstack.model.client import DocumentVersionSummary
+from rememberstack.model.client import IngestProcessingLevels
 from rememberstack.model.client import PipelineReadinessReport
 from rememberstack.model.client import PipelineStageReadiness
+from rememberstack.model.client import PROCESSING_LEVELS
+from rememberstack.model.client import ProcessingLevel
 from rememberstack.model.client import ReadinessRequirements
 from rememberstack.model.client import SearchRequest
 from rememberstack.model.client import ToolDescriptor
@@ -126,11 +129,15 @@ from rememberstack.model.documents import IngestedVersion
 from rememberstack.model.documents import IngestPrincipal
 from rememberstack.model.documents import IngestPrincipalKind
 from rememberstack.model.documents import OriginalNotWrittenError
+from rememberstack.model.documents import ProcessingLevelAdmissionMismatchError
+from rememberstack.model.documents import ProcessingLevelConflictError
+from rememberstack.model.documents import ProcessingLevelUnavailableError
 from rememberstack.model.documents import RawKeyDiscardedError
 from rememberstack.model.documents import ReferenceBodyError
 from rememberstack.model.documents import RepresentationNotFoundError
 from rememberstack.model.documents import RepresentationRecord
 from rememberstack.model.documents import SourceItem
+from rememberstack.model.documents import StorageOnlyAdmissionRequiredError
 from rememberstack.model.documents import StoredObjectRefusedError
 from rememberstack.model.documents import StructureSource
 from rememberstack.model.documents import SyncCycleSummary
@@ -536,6 +543,13 @@ __all__ = (
     "IngestedVersion",
     "IngestPrincipal",
     "IngestPrincipalKind",
+    "IngestProcessingLevels",
+    "PROCESSING_LEVELS",
+    "ProcessingLevel",
+    "ProcessingLevelAdmissionMismatchError",
+    "ProcessingLevelConflictError",
+    "ProcessingLevelUnavailableError",
+    "StorageOnlyAdmissionRequiredError",
     "CostClass",
     "ManagedDocumentVersionOutcome",
     "ManagedIngestMeasurement",

@@ -258,7 +258,7 @@ class _RecordingCatalog:
         """No content is kept here, so every ingest writes its original."""
         _ = content_hash
 
-    def check_registration(self, *, record: UploadRecord) -> None:
+    def check_registration(self, *, record: UploadRecord, **_: Any) -> None:
         """Nothing here is refused before the write."""
         _ = record
 
@@ -277,6 +277,7 @@ class _RecordingCatalog:
         metered: bool = False,
         routable_mimes: Collection[str] | None = None,
         original_written: bool = True,
+        **_: Any,
     ) -> IngestedVersion:
         """Record the scheduling decision and return a fixed receipt."""
         _ = convert_component_version, lane, original_written

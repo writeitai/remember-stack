@@ -158,6 +158,8 @@ _SURFACE: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/graph/neighborhood"),
         ("POST", "/graph/path"),
         ("POST", "/ingest"),
+        ("POST", "/ingest/with-processing"),
+        ("GET", "/ingest/processing-levels"),
         ("POST", "/operations/{name}"),
         ("POST", "/query/saved/{namespace}/{name}/run"),
         ("POST", "/query/sql"),

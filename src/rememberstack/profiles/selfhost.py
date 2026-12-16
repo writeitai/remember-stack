@@ -64,6 +64,7 @@ from rememberstack.model import DocumentUnarchive
 from rememberstack.model import EmbeddingRequest
 from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PipelineStage
+from rememberstack.model import ProcessingLevel
 from rememberstack.model.metering import ManagedPdfMeterProfile
 from rememberstack.model.provider_cost import SupplierTariff
 from rememberstack.ports.auth import AuthPerimeterPort
@@ -186,6 +187,10 @@ class SelfHostSettings(BaseSettings):
     #: resolution, fact adjudication, labels, profiles, graph). Requires the
     #: claims layer. ``REMEMBERSTACK_SELFHOST_FACTS_LAYER``.
     facts_layer: bool = True
+    #: D185: optional default per-file processing level for new uploads
+    #: (``files_only``, ``sources``, or ``full``). Unset derives from the
+    #: deployment layer ceiling. ``REMEMBERSTACK_SELFHOST_DEFAULT_PROCESSING``.
+    default_processing: ProcessingLevel | None = None
     #: Lineages advanced per seeding batch when ``setup`` starts a layer backfill.
     layer_seed_batch_size: int = Field(default=500, gt=0)
     deployment_slug: str = Field(default="local", min_length=1)
@@ -304,6 +309,9 @@ class SelfHostSettings(BaseSettings):
     )
     meter_receipt_timeout_s: float = Field(default=10.0, gt=0, le=60)
     meter_receipt_poll_s: float = Field(default=2.0, gt=0, le=300)
+    #: D185: whether the managed host wrapper enforces synchronous storage-only
+    #: admission for ``files_only`` uploads. Off by default (fail closed).
+    meter_storage_only_enabled: bool = False
     graph_pool_size: int = Field(default=4, ge=1, le=32)
     graph_pool_timeout_s: float = Field(default=1.0, gt=0, le=30)
     graph_max_concurrency: int = Field(default=2, ge=1, le=32)
@@ -1322,6 +1330,10 @@ class SelfHostProfile:
         changes = catalog.reconcile_settings(
             claims_enabled=self._settings.claims_layer,
             facts_enabled=self._settings.facts_layer,
+            preserve_legacy_sources=(
+                self._managed_meter_scope() is not None
+                or self._settings.default_processing is not None
+            ),
         )
         gaps = catalog.gap_counts()
         for change in changes:
@@ -1672,6 +1684,7 @@ class SelfHostProfile:
                 meter_scope=self._managed_meter_scope(),
                 # The OCR provider is optional; only composed routes are routable.
                 routable_mimes=frozenset(self._conversion_route_table()),
+                default_processing=self._settings.default_processing,
             ),
             pipeline_readiness=PipelineReadinessCatalog(
                 engine=self._engine,
@@ -1741,6 +1754,8 @@ class SelfHostProfile:
             pdf_token_profile=self._settings.meter_pdf_token_profile,
             provider_cost_tariffs=self._settings.meter_supplier_tariffs,
             provider_dispatch_profile=self._provider_dispatch_profile(),
+            default_processing=self._settings.default_processing,
+            allow_storage_only=self._settings.meter_storage_only_enabled,
         )
 
     def _provider_dispatch_profile(self) -> str | None:
