@@ -354,6 +354,36 @@ test('explicit processing preflights, routes direct and multipart, and fails clo
   } finally {sc.close();}
   assert.deepEqual(selfhost.log,[['GET','/ingest/processing-levels'],['POST','/uploads'],['POST','/ingest/with-processing']]);
 
+  // Mutating options.processing after invoking ingest() cannot silently drop it.
+  const mutable=host({processingLevels:levels});const mutc=client(mutable);
+  try {
+    const opts={source:sparse(12),filename:'note.txt',processing:'files_only'};
+    const promise=mutc.ingest(opts);
+    opts.processing=undefined;
+    const res=await promise;
+    assert.equal(res.processing,'files_only');
+  } finally {mutc.close();}
+  assert.deepEqual(mutable.log,[['GET','/ingest/processing-levels'],['POST','/ingest/with-processing']]);
+
+  // listDocuments sends include_processing=true and fails closed on legacy unfiltered response.
+  const seenParams=[];let sendLevel=true;
+  const docClient=new Client({baseUrl:API,apiKey:'rmb_test-key',transport:{request:async({query})=>{
+    seenParams.push(Object.fromEntries(query??[]));
+    const latest={version_id:'00000000-0000-0000-0000-000000000003',version_no:1,status:'ready',ingested_at:'2026-12-16T00:00:00Z',...(sendLevel?{processing:'files_only'}:{})};
+    return Response.json({documents:[{doc_id:'00000000-0000-0000-0000-000000000002',title:'Note',source_kind:'upload',first_seen_at:'2026-12-16T00:00:00Z',latest,serving:true}]});
+  }}});
+  try {
+    const page=await docClient.listDocuments({processing:'files_only'});
+    assert.equal(seenParams.at(-1).include_processing,'true');
+    assert.equal(seenParams.at(-1).processing,'files_only');
+    assert.equal(page.documents[0].latest.processing,'files_only');
+    sendLevel=false;
+    await assert.rejects(docClient.listDocuments({processing:'files_only'}),
+      error=>error instanceof MemoryApiError&&error.code==='processing_level_unconfirmed');
+    const unfiltered=await docClient.listDocuments();
+    assert.equal(unfiltered.documents[0].latest.processing??null,null);
+  } finally {docClient.close();}
+
   // Invalid processing rejected locally without network.
   const unused=host({processingLevels:levels});const uc=client(unused);
   try {

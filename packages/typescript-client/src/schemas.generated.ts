@@ -2548,7 +2548,8 @@ export default {
             }
           ],
           "default": null,
-          "title": "Processing"
+          "title": "Processing",
+          "x-exclude-if-none": true
         },
         "status": {
           "enum": [
@@ -4407,7 +4408,8 @@ export default {
             }
           ],
           "default": null,
-          "title": "Processing"
+          "title": "Processing",
+          "x-exclude-if-none": true
         },
         "processing_admission": {
           "default": "not_required",
@@ -4417,6 +4419,34 @@ export default {
           ],
           "title": "Processing Admission",
           "type": "string",
+          "x-exclude": true
+        },
+        "registered_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Registered At",
+          "x-exclude": true
+        },
+        "storage_registration_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Storage Registration Id",
           "x-exclude": true
         },
         "title": {
@@ -7680,6 +7710,24 @@ export default {
             }
           ],
           "default": null,
+          "x-exclude-if-none": true
+        },
+        "processing": {
+          "anyOf": [
+            {
+              "enum": [
+                "files_only",
+                "sources",
+                "full"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Processing",
           "x-exclude-if-none": true
         },
         "ready": {

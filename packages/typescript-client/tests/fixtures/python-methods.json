@@ -7925,7 +7925,6 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
-          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -7942,8 +7941,9 @@
         "opaque_lineage_id": null,
         "opaque_source_version_id": null,
         "parked": null,
-        "processing": null,
         "processing_admission": "not_required",
+        "registered_at": null,
+        "storage_registration_id": null,
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
         "version_key": null,
@@ -8034,6 +8034,8 @@
         "parked": null,
         "processing": "sources",
         "processing_admission": "not_required",
+        "registered_at": null,
+        "storage_registration_id": null,
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
         "version_key": null,
@@ -8150,6 +8152,10 @@
               "50"
             ],
             [
+              "include_processing",
+              "true"
+            ],
+            [
               "include_pending_quote",
               "true"
             ]
@@ -8211,6 +8217,10 @@
             ],
             [
               "include_archived",
+              "true"
+            ],
+            [
+              "include_processing",
               "true"
             ],
             [
@@ -12850,7 +12860,6 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
-          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -12867,8 +12876,9 @@
         "opaque_lineage_id": null,
         "opaque_source_version_id": null,
         "parked": null,
-        "processing": null,
         "processing_admission": "not_required",
+        "registered_at": null,
+        "storage_registration_id": null,
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
         "version_key": null,
@@ -13103,7 +13113,6 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
-          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -13120,8 +13129,9 @@
         "opaque_lineage_id": null,
         "opaque_source_version_id": null,
         "parked": null,
-        "processing": null,
         "processing_admission": "not_required",
+        "registered_at": null,
+        "storage_registration_id": null,
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
         "version_key": null,
@@ -13187,7 +13197,6 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
-          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -13204,8 +13213,9 @@
         "opaque_lineage_id": null,
         "opaque_source_version_id": null,
         "parked": null,
-        "processing": null,
         "processing_admission": "not_required",
+        "registered_at": null,
+        "storage_registration_id": null,
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
         "version_key": null,
@@ -13394,7 +13404,6 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
-          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -13411,8 +13420,9 @@
         "opaque_lineage_id": null,
         "opaque_source_version_id": null,
         "parked": null,
-        "processing": null,
         "processing_admission": "not_required",
+        "registered_at": null,
+        "storage_registration_id": null,
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
         "version_key": null,
@@ -13462,7 +13472,6 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
-          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -13479,8 +13488,9 @@
         "opaque_lineage_id": null,
         "opaque_source_version_id": null,
         "parked": null,
-        "processing": null,
         "processing_admission": "not_required",
+        "registered_at": null,
+        "storage_registration_id": null,
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
         "version_key": null,
@@ -18648,7 +18658,6 @@
       "doc_id": "10000000-0000-0000-0000-000000000001",
       "mime": null,
       "parked": null,
-      "processing": null,
       "title": null,
       "version_id": "10000000-0000-0000-0000-000000000002",
       "version_key": null,
@@ -20181,6 +20190,30 @@
       },
       "name": "ingest",
       "variant": "processing-invalid"
+    },
+    {
+      "arguments": {
+        "filename": "note.md",
+        "processing": null,
+        "text": "note"
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "ingest",
+      "variant": "processing-null"
     },
     {
       "arguments": {

@@ -140,12 +140,10 @@ class _LocalMemoryWriteBackend:
         ingest: IngestPort,
         pipeline_readiness: PipelineReadinessPort,
         deployment_id: UUID,
-        layers: ProcessingLayersPort | None = None,
     ) -> None:
         self._ingest = ingest
         self._pipeline_readiness = pipeline_readiness
         self._deployment_id = deployment_id
-        self._layers = layers
 
     def ingest(
         self,
@@ -225,38 +223,32 @@ class _LocalMemoryWriteBackend:
     def _check_processing_supported(self, *, processing: ProcessingLevel) -> None:
         """Enforce in-process supported processing levels before writing bytes."""
         levels_fn = getattr(self._ingest, "processing_levels", None)
-        if callable(levels_fn):
-            supported = levels_fn()
-            if isinstance(supported, IngestProcessingLevels):
-                if processing not in supported.levels:
-                    raise MemoryApiError(
-                        status_code=409,
-                        code=(
-                            "storage_only_not_supported"
-                            if processing == "files_only"
-                            else "processing_level_unavailable"
-                        ),
-                        detail=(
-                            f"Processing level {processing!r} is not supported by this"
-                            f" deployment (supported: {', '.join(supported.levels)});"
-                            " nothing was stored."
-                        ),
-                        retryable=False,
-                    )
-                return
-        if processing == "full" and self._layers is not None:
-            states = self._layers.states()
-            if states.claims == "disabled" or states.facts == "disabled":
-                raise MemoryApiError(
-                    status_code=409,
-                    code="processing_level_unavailable",
-                    detail=(
-                        "Processing level 'full' is not available on this"
-                        " deployment because claims/facts layers are disabled;"
-                        " nothing was stored."
-                    ),
-                    retryable=False,
-                )
+        supported = levels_fn() if callable(levels_fn) else None
+        if not isinstance(supported, IngestProcessingLevels):
+            raise MemoryApiError(
+                status_code=404,
+                code="processing_levels_unsupported",
+                detail=(
+                    "This in-process ingest backend does not advertise supported"
+                    " per-file processing levels; nothing was stored."
+                ),
+                retryable=False,
+            )
+        if processing not in supported.levels:
+            raise MemoryApiError(
+                status_code=409,
+                code=(
+                    "storage_only_not_supported"
+                    if processing == "files_only"
+                    else "processing_level_unavailable"
+                ),
+                detail=(
+                    f"Processing level {processing!r} is not supported by this"
+                    f" deployment (supported: {', '.join(supported.levels)});"
+                    " nothing was stored."
+                ),
+                retryable=False,
+            )
 
     def pipeline_readiness(
         self, *, version_ids: tuple[UUID, ...], require: ReadinessRequirements
@@ -498,7 +490,6 @@ class OperationMcpServer:
                 ingest=ingest,
                 pipeline_readiness=pipeline_readiness,
                 deployment_id=surface.deployment_id,
-                layers=processing_layers,
             )
         self._archive_backend: _LocalDocumentArchiveBackend | None = (
             None

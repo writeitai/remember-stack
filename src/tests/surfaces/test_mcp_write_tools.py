@@ -1195,7 +1195,6 @@ def test_mcp_ingest_rejects_invalid_or_unsupported_processing() -> None:
 def test_in_process_mcp_enforces_supported_processing_and_maps_errors() -> None:
     """OperationMcpServer enforces supported levels, forwards processing, and fails closed."""
     from remember.models import IngestProcessingLevels
-    from remember.models import ProcessingLayerStates
     from rememberstack.model import ProcessingLevelConflictError
 
     class _ConfirmingIngestPort(_StubIngestPort):
@@ -1272,27 +1271,49 @@ def test_in_process_mcp_enforces_supported_processing_and_maps_errors() -> None:
     assert err["status_code"] == 409
     assert not no_files_only.calls
 
-    # 3. Disabled claims/facts layers refuse full even on a port without processing_levels().
-    class _SourcesOnlyLayers:
-        def states(self) -> ProcessingLayerStates:
-            return ProcessingLayerStates(claims="disabled", facts="disabled")
-
+    # 3. Legacy port without processing_levels() fails closed before any write.
     plain_port = _StubIngestPort()
-    local_sources = OperationMcpServer(
+    local_legacy = OperationMcpServer(
         surface=_StubOperationSurface(),  # type: ignore[arg-type]
         ingest=plain_port,  # type: ignore[arg-type]
         pipeline_readiness=_StubReadinessPort(),  # type: ignore[arg-type]
-        processing_layers=_SourcesOnlyLayers(),  # type: ignore[arg-type]
     )
-    err2 = _error_payload(
-        local_sources.call_tool(
+    for level in ("files_only", "sources", "full"):
+        err2 = _error_payload(
+            local_legacy.call_tool(
+                name="ingest",
+                arguments={"text": "doc", "filename": "d.md", "processing": level},
+            )
+        )
+        assert err2["code"] == "processing_levels_unsupported"
+        assert err2["status_code"] == 404
+    assert not plain_port.calls
+
+    # 3b. Explicit processing=None is rejected by the non-nullable schema.
+    err_null = _error_payload(
+        local.call_tool(
+            name="ingest",
+            arguments={"text": "doc", "filename": "d.md", "processing": None},
+        )
+    )
+    assert err_null["code"] == "invalid_arguments"
+
+    # 3c. Ceiling port without full rejects full before writing.
+    sources_ceiling = _ConfirmingIngestPort(levels=("files_only", "sources"))
+    local_ceiling = OperationMcpServer(
+        surface=_StubOperationSurface(),  # type: ignore[arg-type]
+        ingest=sources_ceiling,  # type: ignore[arg-type]
+        pipeline_readiness=_StubReadinessPort(),  # type: ignore[arg-type]
+    )
+    err_full = _error_payload(
+        local_ceiling.call_tool(
             name="ingest",
             arguments={"text": "doc", "filename": "d.md", "processing": "full"},
         )
     )
-    assert err2["code"] == "processing_level_unavailable"
-    assert err2["status_code"] == 409
-    assert not plain_port.calls
+    assert err_full["code"] == "processing_level_unavailable"
+    assert err_full["status_code"] == 409
+    assert not sources_ceiling.calls
 
     # 4. Unconfirmed response fails closed.
     unconfirmed = _ConfirmingIngestPort(confirm=False)

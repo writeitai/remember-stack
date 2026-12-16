@@ -256,6 +256,18 @@ export default {
         }
       },
       {
+        "description": "Include the processing level of each latest version.",
+        "in": "query",
+        "name": "include_processing",
+        "required": false,
+        "schema": {
+          "default": false,
+          "description": "Include the processing level of each latest version.",
+          "title": "Include Processing",
+          "type": "boolean"
+        }
+      },
+      {
         "in": "query",
         "name": "include_pending_quote",
         "required": false,
@@ -2977,6 +2989,18 @@ export default {
         "schema": {
           "default": false,
           "title": "Include Blockers",
+          "type": "boolean"
+        }
+      },
+      {
+        "description": "Include each requested version's recorded processing level.",
+        "in": "query",
+        "name": "include_processing",
+        "required": false,
+        "schema": {
+          "default": false,
+          "description": "Include each requested version's recorded processing level.",
+          "title": "Include Processing",
           "type": "boolean"
         }
       },

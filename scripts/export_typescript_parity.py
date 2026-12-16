@@ -1936,6 +1936,15 @@ def tool_fixtures() -> list[dict[str, Any]]:
                 },
             },
             {
+                "name": "ingest",
+                "variant": "processing-null",
+                "arguments": {
+                    "text": "note",
+                    "filename": "note.md",
+                    "processing": None,
+                },
+            },
+            {
                 "name": "forget_document",
                 "variant": "unconfirmed",
                 "arguments": {"doc_id": ID},

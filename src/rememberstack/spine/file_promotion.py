@@ -47,6 +47,7 @@ from rememberstack.spine.layer_upgrade import enroll_managed_layer_upgrade_on
 from rememberstack.spine.layer_upgrade import LayerUpgradeError
 from rememberstack.spine.managed_metering import managed_opaque_identities
 from rememberstack.spine.processing_layers import advance_on
+from rememberstack.spine.processing_layers import ensure_promotion_gaps_on
 from rememberstack.spine.processing_layers import layer_configuration_on
 from rememberstack.spine.processing_layers import take_layer_fence_on
 from rememberstack.spine.work_ledger import enqueue_on
@@ -279,7 +280,10 @@ def promote_versions(
                     component_version=E0_CONVERT_VERSION,
                     content_hash=item.content_hash,
                     lane=lane,
-                    payload={"version_id": str(item.version_id)},
+                    payload={
+                        "version_id": str(item.version_id),
+                        "promotion_request_id": str(promotion_request_id),
+                    },
                 ),
             )
             enrolled_ids.append(item.version_id)
@@ -310,6 +314,12 @@ def promote_versions(
                     connection.execute(
                         _PROMOTE_SELFHOST_SOURCES_VERSION,
                         {"version_id": item.version_id},
+                    )
+                    ensure_promotion_gaps_on(
+                        connection=connection,
+                        doc_id=item.doc_id,
+                        version_id=item.version_id,
+                        lane=lane,
                     )
                     advance_on(
                         connection=connection,
@@ -373,7 +383,9 @@ def _inspect_promotion_on(
             siblings_by_doc.setdefault(sib["doc_id"], []).append(sib)
 
     upgrade_report = (
-        _inspect_eligibility_on(connection=connection) if target == "full" else None
+        _inspect_eligibility_on(connection=connection, allow_explicit_sources=True)
+        if target == "full"
+        else None
     )
     upgrade_by_id: dict[UUID, EligibleUpgradeVersion] = (
         {item.version_id: item for item in upgrade_report.eligible}
@@ -429,11 +441,13 @@ def _inspect_promotion_on(
             continue
 
         current_level = _effective_version_level(row=row)
-        # Idempotent replay detection for promote_versions:
+        # Idempotent replay detection for promote_versions (bound strictly to
+        # the caller's promotion_request_id so another request cannot bypass
+        # expected_versions stale-preview checks):
         if promotion_request_id is not None:
             if (
                 current_level == target
-                and row["version_status"] in {"converting", "structuring", "ready"}
+                and row["convert_promotion_request_id"] == str(promotion_request_id)
             ) or (
                 target == "full"
                 and row["upgrade_request_id"] == promotion_request_id
@@ -794,7 +808,12 @@ _SELECT_REQUESTED_VERSIONS = text(
            (SELECT p.status::text FROM processing_state p
             WHERE p.target_kind = 'document_version' AND p.target_id = v.version_id
               AND p.stage = 'embed_chunk' AND p.component_version = :embed_version)
-             AS embed_status
+             AS embed_status,
+           (SELECT p.payload->>'promotion_request_id' FROM processing_state p
+            WHERE p.target_kind = 'document_version' AND p.target_id = v.version_id
+              AND p.stage = 'convert'
+            ORDER BY p.enqueued_at DESC LIMIT 1)
+             AS convert_promotion_request_id
     FROM document_versions v
     JOIN documents d ON d.doc_id = v.doc_id
     JOIN content_objects c ON c.content_hash = v.content_hash
@@ -823,7 +842,12 @@ _SELECT_LINEAGE_SIBLINGS = text(
            (SELECT p.status::text FROM processing_state p
             WHERE p.target_kind = 'document_version' AND p.target_id = v.version_id
               AND p.stage = 'embed_chunk' AND p.component_version = :embed_version)
-             AS embed_status
+             AS embed_status,
+           (SELECT p.payload->>'promotion_request_id' FROM processing_state p
+            WHERE p.target_kind = 'document_version' AND p.target_id = v.version_id
+              AND p.stage = 'convert'
+            ORDER BY p.enqueued_at DESC LIMIT 1)
+             AS convert_promotion_request_id
     FROM document_versions v
     LEFT JOIN managed_ingest_measurements m
       ON m.version_id = v.version_id AND m.measurement_scope = 'ingest'

@@ -323,7 +323,7 @@ export class MemoryClient {
     if(options.signal?.aborted)throw new AbortError({cause:options.signal.reason});
     const request=await this.#ingestRequest(options);
     try {
-      const processing=options.processing??null;
+      const {processing}=request;
       if(processing!=null)await this.#preflightProcessingLevel({processing,signal:options.signal});
       if(request.size>MAX_SINGLE_REQUEST_BYTES) {
         const {title,sourcePath,allowForgotten=false,onProgress,signal}=options;
@@ -384,7 +384,7 @@ export class MemoryClient {
     }
   }
   /** Validate an ingest and open its file; the size decides the path before anything is read (D183). */
-  async #ingestRequest({source,content,filename,mime,title,sourceKind,sourceRef,sourceModifiedAt,versioningMode='snapshot',sourceVersionRef,sourcePath,versionKey,effectiveFrom,effectiveUntil,tags,allowForgotten=false,processing}:IngestOptions):Promise<{params:(readonly [string,string])[];filename:string;mime:string;size:number;bytes?:Uint8Array;file?:FileHandle;unsupported:string[]}> {
+  async #ingestRequest({source,content,filename,mime,title,sourceKind,sourceRef,sourceModifiedAt,versioningMode='snapshot',sourceVersionRef,sourcePath,versionKey,effectiveFrom,effectiveUntil,tags,allowForgotten=false,processing}:IngestOptions):Promise<{params:(readonly [string,string])[];filename:string;mime:string;size:number;bytes?:Uint8Array;file?:FileHandle;processing:'files_only'|'sources'|'full'|null;unsupported:string[]}> {
     const tagParams=tagList({value:tags,field:'tags'}).map(tag=>['tags',tag] as const);
     if(typeof allowForgotten!=='boolean')throw new InputValidationError({detail:'allowForgotten must be a boolean'});
     if(processing!=null&&processing!=='files_only'&&processing!=='sources'&&processing!=='full')throw new InputValidationError({detail:"processing must be 'files_only', 'sources', or 'full'"});
@@ -412,12 +412,19 @@ export class MemoryClient {
     const ordered=[...Object.entries(params).filter((entry):entry is [string,string]=>entry[1]!=null),...tagParams,...(allowForgotten?[['allow_forgotten','true'] as const]:[])];
     // The options the large-file upload cannot carry (D183).
     const unsupported=Object.entries({sourceKind,sourceRef,sourceModifiedAt,versioningMode:versioningMode==='snapshot'?null:versioningMode,sourceVersionRef,versionKey,effectiveFrom,effectiveUntil,tags:tagParams.length?tags:null}).filter(([,value])=>value!=null).map(([name])=>name);
-    return {params:ordered,filename,mime:params.mime,size:bytes?bytes.byteLength:size,bytes,file,unsupported};
+    return {params:ordered,filename,mime:params.mime,size:bytes?bytes.byteLength:size,bytes,file,processing:processing??null,unsupported};
   }
   /** Read a page of the deployment's documents; archived ones only with includeArchived. */
   async listDocuments({limit=50,cursor,status,processing,includeArchived=false,signal}:{limit?:number;cursor?:string|null;status?:Models.DocumentStatusFilter|null;processing?:'files_only'|'sources'|'full'|null;includeArchived?:boolean;signal?:AbortSignal}={}):Promise<Models.OutputDocumentPage> {
     if(processing!=null&&processing!=='files_only'&&processing!=='sources'&&processing!=='full')throw new InputValidationError({detail:"processing must be 'files_only', 'sources', or 'full'"});
-    return validateModel({name:'DocumentPage',value:await this.json({method:'GET',path:'/documents',params:{limit,cursor,status,processing,include_archived:includeArchived?'true':null,include_pending_quote:true},signal}),response:true});
+    const page=validateModel<Models.OutputDocumentPage>({name:'DocumentPage',value:await this.json({method:'GET',path:'/documents',params:{limit,cursor,status,processing,include_archived:includeArchived?'true':null,include_processing:true,include_pending_quote:true},signal}),response:true});
+    if(processing!=null&&page.documents.some(doc=>((doc.latest as {processing?:string|null}).processing??null)!==processing)) {
+      throw new MemoryApiError({
+        statusCode:200,code:'processing_level_unconfirmed',retryable:false,
+        detail:`GET /documents did not confirm requested processing filter '${processing}'; the deployment may not support filtering documents by processing level.`,
+      });
+    }
+    return page;
   }
   /** Search documents by name, metadata and content with source-owned defaults. */
   async searchDocuments({query=null,filters={},versions='current',k=20,limit=50,cursor=null,time=null,signal}:{query?:string|null;filters?:Models.DocumentSearchFilters;versions?:'current'|'all';k?:number;limit?:number;cursor?:string|null;time?:Models.ReadTime|null;signal?:AbortSignal}={}):Promise<Models.OutputDocumentSearchPage> {return this.searchDocumentsRequest({request:{query,filters,versions,k,limit,cursor,time},signal});}

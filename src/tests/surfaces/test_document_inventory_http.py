@@ -53,9 +53,11 @@ class _Inventory:
         cursor: str | None = None,
         status: str | None = None,
         include_archived: bool = False,
+        include_processing: bool = False,
         include_pending_quote: bool = False,
     ) -> DocumentPage:
         """Record the call and answer with one document."""
+        _ = (include_processing, include_pending_quote)
         self.calls.append(
             {
                 "deployment_id": deployment_id,

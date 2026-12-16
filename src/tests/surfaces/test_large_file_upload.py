@@ -1066,3 +1066,47 @@ def test_invalid_processing_rejected_locally_without_network(tmp_path: Path) -> 
     with pytest.raises(ValueError, match="processing"):
         _client(host).list_documents(processing="bogus")  # type: ignore[arg-type]
     assert not host.log
+
+
+def test_list_documents_requests_processing_and_rejects_unconfirmed_filter() -> None:
+    queries: list[dict[str, str]] = []
+    doc = {
+        "doc_id": "00000000-0000-0000-0000-000000000002",
+        "title": "Note",
+        "source_kind": "upload",
+        "first_seen_at": "2026-12-16T00:00:00Z",
+        "latest": {
+            "version_id": "00000000-0000-0000-0000-000000000003",
+            "version_no": 1,
+            "status": "ready",
+            "ingested_at": "2026-12-16T00:00:00Z",
+        },
+        "serving": True,
+    }
+    mode = {"include_level": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        queries.append(dict(request.url.params))
+        latest = dict(doc["latest"])
+        if mode["include_level"]:
+            latest["processing"] = "files_only"
+        return httpx.Response(200, json={"documents": [{**doc, "latest": latest}]})
+
+    client = Client(
+        base_url="https://memory.example",
+        api_key="rk_live_test",
+        transport=httpx.MockTransport(handler),
+    )
+    page = client.list_documents(processing="files_only")
+    assert queries[-1]["include_processing"] == "true"
+    assert queries[-1]["processing"] == "files_only"
+    assert page.documents[0].latest.processing == "files_only"
+
+    # Legacy deployment omits processing (ignores unknown filter) -> fail closed.
+    mode["include_level"] = False
+    with pytest.raises(MemoryApiError) as exc:
+        client.list_documents(processing="files_only")
+    assert exc.value.code == "processing_level_unconfirmed"
+    # Unfiltered list_documents still works against legacy deployments.
+    unfiltered = client.list_documents()
+    assert unfiltered.documents[0].latest.processing is None

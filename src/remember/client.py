@@ -1382,12 +1382,27 @@ class MemoryClient:
             params["processing"] = processing
         if include_archived:
             params["include_archived"] = "true"
+        params["include_processing"] = "true"
         params["include_pending_quote"] = "true"
-        return _validated(
+        page = _validated(
             DocumentPage,
             self._json("GET", "/documents", params=params),
             endpoint="GET /documents",
         )
+        if processing is not None and any(
+            doc.latest.processing != processing for doc in page.documents
+        ):
+            raise MemoryApiError(
+                status_code=200,
+                code="processing_level_unconfirmed",
+                detail=(
+                    f"GET /documents did not confirm requested processing filter"
+                    f" {processing!r}; the deployment may not support filtering"
+                    " documents by processing level."
+                ),
+                retryable=False,
+            )
+        return page
 
     def search_documents(
         self,

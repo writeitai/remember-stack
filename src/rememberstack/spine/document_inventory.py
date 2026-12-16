@@ -138,6 +138,7 @@ class DocumentInventory:
         status: DocumentStatusFilter | None = None,
         processing: ProcessingLevel | None = None,
         include_archived: bool = False,
+        include_processing: bool = False,
         include_pending_quote: bool = False,
     ) -> DocumentPage:
         """One page of documents, ordered by when each lineage was first seen.
@@ -203,7 +204,9 @@ class DocumentInventory:
                     status=row["status"],
                     ingested_at=row["ingested_at"],
                     error=row["error"],
-                    processing=row["processing"],
+                    processing=row["processing"]
+                    if include_processing or processing is not None
+                    else None,
                     pending_processing_quote=pending_quotes.get(row["version_id"]),
                 ),
                 serving=bool(row["serving"]),

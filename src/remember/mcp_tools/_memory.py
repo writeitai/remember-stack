@@ -657,7 +657,11 @@ def parse_ingest_arguments(
         raise ToolArgumentError(
             error=invalid_arguments(detail="allow_forgotten must be a boolean.")
         )
-    processing = _parse_processing(arguments.get("processing"))
+    processing = (
+        _parse_processing(arguments["processing"])
+        if "processing" in arguments
+        else None
+    )
 
     if (source_kind is None) != (source_ref is None):
         raise ToolArgumentError(
@@ -1179,10 +1183,8 @@ def _parse_versioning_mode(value: object) -> Literal["snapshot", "living"]:
     )
 
 
-def _parse_processing(value: object) -> ProcessingLevel | None:
-    """Optional per-file processing level; reject unknown values."""
-    if value is None:
-        return None
+def _parse_processing(value: object) -> ProcessingLevel:
+    """Validate an explicit per-file processing level (non-nullable when provided)."""
     if value in ("files_only", "sources", "full"):
         return value  # type: ignore[return-value]
     raise ToolArgumentError(
