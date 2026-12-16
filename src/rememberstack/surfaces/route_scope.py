@@ -41,6 +41,8 @@ from rememberstack.model.auth import PerimeterScope
 #: connectors or perform any other mutation.
 _INGEST_ROUTES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("POST", re.compile(r"^/ingest$")),
+    ("POST", re.compile(r"^/ingest/with-processing$")),
+    ("GET", re.compile(r"^/ingest/processing-levels$")),
 )
 
 

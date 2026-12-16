@@ -11,6 +11,8 @@ from rememberstack.model import BackfillSeedResult
 from rememberstack.model import EnqueueWork
 from rememberstack.model import LaneRouteError
 from rememberstack.model import ProcessingLane
+from rememberstack.model.client import ProcessingLayer
+from rememberstack.model.processing_layers import processing_stage_layer
 from rememberstack.spine.catalog_contract import lane_is_valid
 from rememberstack.spine.work_ledger import enqueue_on
 
@@ -52,6 +54,11 @@ class BackfillSeeder:
                 f"stage {request.stage} is not a plane-E stage and cannot be backfilled"
             )
 
+        stage_layer = processing_stage_layer(stage=request.stage, facts_expected=True)
+        exclude_sources_only = stage_layer in {
+            ProcessingLayer.CLAIMS,
+            ProcessingLayer.FACTS,
+        }
         with self._engine.begin() as connection:
             candidates = (
                 connection.execute(
@@ -60,6 +67,7 @@ class BackfillSeeder:
                         "stage": request.stage.value,
                         "component_version": request.component_version,
                         "batch_size": self._settings.batch_size,
+                        "exclude_sources_only": exclude_sources_only,
                     },
                 )
                 .mappings()
@@ -102,8 +110,17 @@ _SELECT_CANDIDATES = text(
                source.enqueued_at,
                source.processing_id
         FROM processing_state AS source
+        LEFT JOIN document_versions AS dv
+          ON dv.version_id = COALESCE(
+            CASE WHEN source.target_kind = 'document_version' THEN source.target_id END,
+            CASE WHEN source.payload ? 'version_id'
+                 AND (source.payload->>'version_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              THEN CAST(source.payload->>'version_id' AS uuid) END
+          )
         WHERE source.stage = :stage
           AND source.component_version <> :component_version
+          AND COALESCE(dv.processing, '') <> 'files_only'
+          AND (NOT :exclude_sources_only OR COALESCE(dv.processing, '') <> 'sources')
           AND NOT EXISTS (
               SELECT 1
               FROM processing_state AS seeded

@@ -23,6 +23,7 @@ from typing import Any
 from typing import Literal
 from uuid import UUID
 
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
@@ -874,6 +875,10 @@ class ManagedMeterCatalog:
                     sequence=sequence,
                     projection_failure_component=projection_failure_component,
                 )
+                if is_upgrade and outcome == "succeeded":
+                    connection.execute(
+                        _MARK_VERSION_PROCESSING_FULL, {"version_id": version_id}
+                    )
                 if is_upgrade and outcome == "failed":
                     _advance_upgrade_lineage_on(
                         connection=connection, doc_id=row["doc_id"]
@@ -1050,6 +1055,32 @@ def _next_attempt(*, attempts: int) -> datetime:
     """Return a bounded exponential replay time without random content metadata."""
     seconds = min(300, 2 ** min(max(attempts, 0), 8))
     return datetime.now(timezone.utc) + timedelta(seconds=seconds)
+
+
+def managed_opaque_identities(
+    *, identity_key: SecretStr, deployment_id: UUID, doc_id: UUID, version_id: UUID
+) -> tuple[str, str]:
+    """Derive canonical ``(opaque_lineage_id, opaque_source_version_id)`` (D185).
+
+    Uses the exact same HMAC domain separation as ``record_managed_measurement_on``
+    so a ``files_only`` storage-only confirmation and a later promoted v4
+    ``ingest_measurement.v4`` always emit identical opaque identifiers.
+    """
+    raw_key = identity_key.get_secret_value().encode("utf-8")
+    return (
+        _opaque_identity(
+            identity_key=raw_key,
+            domain="lineage",
+            deployment_id=deployment_id,
+            local_id=doc_id,
+        ),
+        _opaque_identity(
+            identity_key=raw_key,
+            domain="source-version",
+            deployment_id=deployment_id,
+            local_id=version_id,
+        ),
+    )
 
 
 def _opaque_identity(
@@ -1698,6 +1729,15 @@ _RETRY_OUTCOME_CHECK = text(
 )
 
 _NEXT_COMMIT_SEQUENCE = text("SELECT nextval('managed_version_commit_sequence_seq')")
+
+_MARK_VERSION_PROCESSING_FULL = text(
+    """
+    UPDATE document_versions
+    SET processing = 'full'
+    WHERE version_id = :version_id
+      AND processing = 'sources'
+    """
+)
 
 _DUE_OUTCOMES = text(
     """

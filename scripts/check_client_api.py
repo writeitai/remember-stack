@@ -46,7 +46,9 @@ CLOUD_ISSUER_ROUTES = {
 PARITY = TARGET.parents[2] / "contracts/parity.json"
 # The same exclusion applies to both SDKs and the CLI.
 SURFACE_EXCLUSIONS = {
-    "POST /chunks/adjacent": "The GET form accepts the same chunk ID and window and returns the same envelope."
+    "POST /chunks/adjacent": "The GET form accepts the same chunk ID and window and returns the same envelope.",
+    "GET /ingest/processing-levels": "D185 engine preflight route; SDK and CLI wiring ship in the stacked client PR.",
+    "POST /ingest/with-processing": "D185 explicit processing override route; SDK and CLI wiring ship in the stacked client PR.",
 }
 CLI_COMMANDS = {
     "GET /chunks/{chunk_id}/adjacent": "query adjacent-chunks {id} --window 2",

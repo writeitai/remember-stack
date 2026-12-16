@@ -158,6 +158,22 @@ DocumentStatus = Literal[
 DocumentStatusFilter = Literal[
     "ingesting", "converting", "structuring", "ready", "failed"
 ]
+ProcessingLevel = Literal["files_only", "sources", "full"]
+"""D185 per-file processing level: stored original only, searchable sources, or full memory."""
+
+PROCESSING_LEVELS: Final[tuple[ProcessingLevel, ...]] = (
+    "files_only",
+    "sources",
+    "full",
+)
+
+
+class IngestProcessingLevels(BaseModel):
+    """Per-file processing levels accepted by this deployment and its default (D185)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    levels: tuple[ProcessingLevel, ...]
+    default: ProcessingLevel
 
 
 class DocumentVersionSummary(BaseModel):
@@ -167,6 +183,7 @@ class DocumentVersionSummary(BaseModel):
     status: DocumentStatus
     ingested_at: datetime
     error: str | None = None
+    processing: ProcessingLevel | None = None
     pending_processing_quote: PendingProcessingQuote | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -1417,9 +1434,14 @@ class IngestedVersion(BaseModel):
     state comes from readiness."""
     version_key: str | None = None
     """The version's caller-chosen key (D140), ``None`` when it has none."""
+    processing: ProcessingLevel | None = None
+    """Effective D185 per-file processing level (None for legacy pre-D185 rows)."""
     processing_admission: Literal["not_required", "pending"] = Field(
         default="not_required", exclude=True
     )
+    byte_size: int | None = Field(default=None, exclude=True)
+    opaque_lineage_id: str | None = Field(default=None, exclude=True)
+    opaque_source_version_id: str | None = Field(default=None, exclude=True)
 
 
 # ---------------------------------------------------------------------------

@@ -2209,6 +2209,22 @@
               }
             ]
           },
+          "processing": {
+            "anyOf": [
+              {
+                "enum": [
+                  "files_only",
+                  "sources",
+                  "full"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Processing"
+          },
           "status": {
             "enum": [
               "ingesting",
@@ -4065,6 +4081,39 @@
         "title": "IdentityUnmerge",
         "type": "object"
       },
+      "IngestProcessingLevels": {
+        "additionalProperties": false,
+        "description": "Per-file processing levels accepted by this deployment and its default (D185).",
+        "properties": {
+          "default": {
+            "enum": [
+              "files_only",
+              "sources",
+              "full"
+            ],
+            "title": "Default",
+            "type": "string"
+          },
+          "levels": {
+            "items": {
+              "enum": [
+                "files_only",
+                "sources",
+                "full"
+              ],
+              "type": "string"
+            },
+            "title": "Levels",
+            "type": "array"
+          }
+        },
+        "required": [
+          "levels",
+          "default"
+        ],
+        "title": "IngestProcessingLevels",
+        "type": "object"
+      },
       "IngestedVersion": {
         "additionalProperties": false,
         "properties": {
@@ -4108,6 +4157,22 @@
               }
             ],
             "title": "Parked"
+          },
+          "processing": {
+            "anyOf": [
+              {
+                "enum": [
+                  "files_only",
+                  "sources",
+                  "full"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Processing"
           },
           "title": {
             "anyOf": [
@@ -6765,6 +6830,29 @@
             }
           },
           {
+            "description": "Filter on the newest version's D185 per-file processing level (files_only, sources, or full).",
+            "in": "query",
+            "name": "processing",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "files_only",
+                    "sources",
+                    "full"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter on the newest version's D185 per-file processing level (files_only, sources, or full).",
+              "title": "Processing"
+            }
+          },
+          {
             "in": "query",
             "name": "include_archived",
             "required": false,
@@ -8299,6 +8387,366 @@
           }
         ],
         "summary": "Ingest Document",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/ingest/processing-levels": {
+      "get": {
+        "description": "Report which D185 per-file processing levels this deployment accepts.",
+        "operationId": "ingest_processing_levels_ingest_processing_levels_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestProcessingLevels"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Ingest Processing Levels",
+        "tags": [
+          "client"
+        ]
+      }
+    },
+    "/ingest/with-processing": {
+      "post": {
+        "description": "Push one file with an explicit D185 per-file processing level.",
+        "operationId": "ingest_document_with_processing_ingest_with_processing_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Filename",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mime",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Mime",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Explicit D185 per-file processing level: files_only, sources, or full. Uses a dedicated route so older engines fail closed with 404 rather than silently ignoring the selection.",
+            "in": "query",
+            "name": "processing",
+            "required": true,
+            "schema": {
+              "description": "Explicit D185 per-file processing level: files_only, sources, or full. Uses a dedicated route so older engines fail closed with 404 rather than silently ignoring the selection.",
+              "enum": [
+                "files_only",
+                "sources",
+                "full"
+              ],
+              "title": "Processing",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "title",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Title"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Ref"
+            }
+          },
+          {
+            "description": "When the source last changed. Include a UTC offset.",
+            "in": "query",
+            "name": "source_modified_at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "When the source last changed. Include a UTC offset.",
+              "title": "Source Modified At"
+            }
+          },
+          {
+            "in": "query",
+            "name": "versioning_mode",
+            "required": false,
+            "schema": {
+              "default": "snapshot",
+              "enum": [
+                "snapshot",
+                "living"
+              ],
+              "title": "Versioning Mode",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_version_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Version Ref"
+            }
+          },
+          {
+            "description": "Where the file lives at its source (a folder path or URL). Recorded with this version's metadata and observed names, so the document can later be found by it.",
+            "in": "query",
+            "name": "source_path",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where the file lives at its source (a folder path or URL). Recorded with this version's metadata and observed names, so the document can later be found by it.",
+              "title": "Source Path"
+            }
+          },
+          {
+            "description": "Your immutable key for this version, unique within the document (for example a publisher's edition id). A new key always creates a version; an existing key is accepted only when re-sending the latest version's bytes. Requires source_kind/source_ref.",
+            "in": "query",
+            "name": "version_key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Your immutable key for this version, unique within the document (for example a publisher's edition id). A new key always creates a version; an existing key is accepted only when re-sending the latest version's bytes. Requires source_kind/source_ref.",
+              "title": "Version Key"
+            }
+          },
+          {
+            "description": "Start (inclusive) of the period this version's text is in force. Include a UTC offset. Requires source_kind/source_ref and versioning_mode=snapshot.",
+            "in": "query",
+            "name": "effective_from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Start (inclusive) of the period this version's text is in force. Include a UTC offset. Requires source_kind/source_ref and versioning_mode=snapshot.",
+              "title": "Effective From"
+            }
+          },
+          {
+            "description": "Declared end (exclusive) of that period. Include a UTC offset. Without it the period lasts until the next declared start.",
+            "in": "query",
+            "name": "effective_until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Declared end (exclusive) of that period. Include a UTC offset. Without it the period lasts until the next declared start.",
+              "title": "Effective Until"
+            }
+          },
+          {
+            "description": "Registered tags (name or tag_id; repeat the parameter) added to the document's tags. Ingest never removes a tag, and tags never decide whether a version is created. Any unregistered tag refuses the ingest with 422 unknown_tag before anything is stored.",
+            "in": "query",
+            "name": "tags",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Registered tags (name or tag_id; repeat the parameter) added to the document's tags. Ingest never removes a tag, and tags never decide whether a version is created. Any unregistered tag refuses the ingest with 422 unknown_tag before anything is stored.",
+              "title": "Tags"
+            }
+          },
+          {
+            "description": "Add back content of a forgotten document, for this request only. Without it such content is refused with 409 document_forgotten. Accepted once that forget is no longer erasing (409 forget_not_complete until then); the document comes back under a new doc_id.",
+            "in": "query",
+            "name": "allow_forgotten",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Add back content of a forgotten document, for this request only. Without it such content is refused with 409 document_forgotten. Accepted once that forget is no longer erasing (409 forget_not_complete until then); the document comes back under a new doc_id.",
+              "title": "Allow Forgotten",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "One of: user | api_credential | service. Sent with X-Ingest-Principal-Ref. Ignored unless the deployment declares a trusted principal source and, where API authentication is configured, the presenting credential carries full write authority; malformed values are 422 only for a trusted assertion.",
+            "in": "header",
+            "name": "X-Ingest-Principal-Kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One of: user | api_credential | service. Sent with X-Ingest-Principal-Ref. Ignored unless the deployment declares a trusted principal source and, where API authentication is configured, the presenting credential carries full write authority; malformed values are 422 only for a trusted assertion.",
+              "title": "X-Ingest-Principal-Kind"
+            }
+          },
+          {
+            "description": "Opaque caller-stable actor id, 1..255 printable ASCII characters. Sent with X-Ingest-Principal-Kind.",
+            "in": "header",
+            "name": "X-Ingest-Principal-Ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Opaque caller-stable actor id, 1..255 printable ASCII characters. Sent with X-Ingest-Principal-Kind.",
+              "title": "X-Ingest-Principal-Ref"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "title": "Content",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestedVersion"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Ingest Document With Processing",
         "tags": [
           "client"
         ]
