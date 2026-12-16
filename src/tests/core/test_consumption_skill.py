@@ -88,6 +88,7 @@ def test_rendered_skill_opens_with_bound_headline_and_open_surface() -> None:
         context=_context(mounted=True, knowledge_page_count=2)
     )
 
+    assert "path stays pinned through promotion" in skill.content
     assert "parallel with targeted text search" in skill.content
     assert "cannot exclude unprocessed files" in skill.content
     assert "without approval" in skill.content

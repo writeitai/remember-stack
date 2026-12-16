@@ -61,8 +61,13 @@ uvx remember ingest FILE --source-kind file --source-ref REF --json
 uvx remember documents search --doc-id DOC_ID --json
 ```
 
+If the receipt says `processing: files_only`, report storage and stop.
+Readiness for that version does not imply a search index or a published
+mount. For `sources`, look up passages once indexed. Use fact queries for
+`full` versions.
+
 Check progress with `uvx remember readiness VERSION_ID --json`. If
-`ready` is `true`, query the new content. If `pending_processing_quote`
+`ready` is `true`, query the layers that were requested. If `pending_processing_quote`
 appears, report its `quote_id` and the `version_id`. Resume the readiness
 checks once the quote is approved and funded.
 
@@ -77,7 +82,7 @@ has succeeded and no stage is waiting for admission. See the
 Over MCP, call `ingest` with one body. Use `text` and `filename` for a short
 note, or follow the [MCP ingest reference](https://remember.dev/docs/reference/mcp#ingest)
 for a file. Confirm storage with `search_documents`, passing the receipt's
-`doc_id` in `doc_ids`. Follow `pipeline.poll_with` to check
+`doc_id` in `doc_ids`. For indexed content, follow `pipeline.poll_with` to check
 `pipeline_readiness` until it returns `ready: true` before querying.
 
 ## Recover from a failed request
