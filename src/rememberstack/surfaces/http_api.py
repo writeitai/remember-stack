@@ -2845,6 +2845,11 @@ def _mount_ingest(
             extra_kwargs["ingested_by"] = ingested_by
         if bool(getattr(request.state, STORAGE_ONLY_ADMITTED_STATE_KEY, False)):
             extra_kwargs["storage_only_admitted"] = True
+            registration_id = getattr(
+                request.state, "rememberstack_storage_registration_id", None
+            )
+            if isinstance(registration_id, UUID):
+                extra_kwargs["storage_registration_id"] = registration_id
         try:
             source_modified_at = optional_utc(
                 source_modified_at, field="source_modified_at"

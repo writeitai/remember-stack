@@ -1442,6 +1442,8 @@ class IngestedVersion(BaseModel):
     byte_size: int | None = Field(default=None, exclude=True)
     opaque_lineage_id: str | None = Field(default=None, exclude=True)
     opaque_source_version_id: str | None = Field(default=None, exclude=True)
+    storage_registration_id: UUID | None = Field(default=None, exclude=True)
+    registered_at: datetime | None = Field(default=None, exclude=True)
 
 
 # ---------------------------------------------------------------------------

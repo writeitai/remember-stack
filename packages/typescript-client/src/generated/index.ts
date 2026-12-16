@@ -82,6 +82,7 @@ export type { IdentityPairDecisionRequest } from './models/IdentityPairDecisionR
 export type { IdentityRegime } from './models/IdentityRegime';
 export type { IdentityUnmerge } from './models/IdentityUnmerge';
 export type { IngestedVersion } from './models/IngestedVersion';
+export type { IngestProcessingLevels } from './models/IngestProcessingLevels';
 export type { IssuedKey } from './models/IssuedKey';
 export type { IssuerMetadata } from './models/IssuerMetadata';
 export type { JsonValue } from './models/JsonValue';
@@ -166,6 +167,7 @@ export type { OutputIdentityPairDecisionRequest } from './models/OutputIdentityP
 export type { OutputIdentityRegime } from './models/OutputIdentityRegime';
 export type { OutputIdentityUnmerge } from './models/OutputIdentityUnmerge';
 export type { OutputIngestedVersion } from './models/OutputIngestedVersion';
+export type { OutputIngestProcessingLevels } from './models/OutputIngestProcessingLevels';
 export type { OutputIssuedKey } from './models/OutputIssuedKey';
 export type { OutputIssuerMetadata } from './models/OutputIssuerMetadata';
 export type { OutputJsonValue } from './models/OutputJsonValue';

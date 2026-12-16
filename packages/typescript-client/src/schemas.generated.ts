@@ -2533,6 +2533,23 @@ export default {
           "default": null,
           "x-exclude-if-none": true
         },
+        "processing": {
+          "anyOf": [
+            {
+              "enum": [
+                "files_only",
+                "sources",
+                "full"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Processing"
+        },
         "status": {
           "enum": [
             "ingesting",
@@ -4256,9 +4273,56 @@ export default {
       "type": "object",
       "x-extra": "forbid"
     },
+    "IngestProcessingLevels": {
+      "additionalProperties": false,
+      "description": "Per-file processing levels accepted by this deployment and its default (D185).",
+      "properties": {
+        "default": {
+          "enum": [
+            "files_only",
+            "sources",
+            "full"
+          ],
+          "title": "Default",
+          "type": "string"
+        },
+        "levels": {
+          "items": {
+            "enum": [
+              "files_only",
+              "sources",
+              "full"
+            ],
+            "type": "string"
+          },
+          "title": "Levels",
+          "type": "array"
+        }
+      },
+      "required": [
+        "levels",
+        "default"
+      ],
+      "title": "IngestProcessingLevels",
+      "type": "object",
+      "x-extra": "forbid"
+    },
     "IngestedVersion": {
       "additionalProperties": false,
       "properties": {
+        "byte_size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Byte Size",
+          "x-exclude": true
+        },
         "content_hash": {
           "title": "Content Hash",
           "type": "string"
@@ -4289,6 +4353,32 @@ export default {
           "default": null,
           "title": "Mime"
         },
+        "opaque_lineage_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Opaque Lineage Id",
+          "x-exclude": true
+        },
+        "opaque_source_version_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Opaque Source Version Id",
+          "x-exclude": true
+        },
         "parked": {
           "anyOf": [
             {
@@ -4301,6 +4391,23 @@ export default {
           ],
           "default": null,
           "title": "Parked"
+        },
+        "processing": {
+          "anyOf": [
+            {
+              "enum": [
+                "files_only",
+                "sources",
+                "full"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Processing"
         },
         "processing_admission": {
           "default": "not_required",

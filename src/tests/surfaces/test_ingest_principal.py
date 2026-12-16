@@ -326,6 +326,7 @@ def test_receipt_never_serializes_the_internal_admission_hint() -> None:
         "versioning_mode",
         "parked",
         "version_key",
+        "processing",
     }
 
 

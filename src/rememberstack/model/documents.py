@@ -140,6 +140,8 @@ class UploadRecord(BaseModel):
     registration transaction, instead of being refused by them."""
     processing: ProcessingLevel | None = None
     """D185: caller-requested processing level, or None when omitted."""
+    storage_registration_id: UUID | None = None
+    """Internal storage reservation supplied by the trusted host only."""
 
     @model_validator(mode="after")
     def _period_is_well_formed(self) -> Self:

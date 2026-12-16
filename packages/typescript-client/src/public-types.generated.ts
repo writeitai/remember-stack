@@ -72,6 +72,7 @@ export type { OutputIdentityPairDecision as IdentityPairDecision, IdentityPairDe
 export type { OutputIdentityPairDecisionRequest as IdentityPairDecisionRequest, IdentityPairDecisionRequest as IdentityPairDecisionRequestInput } from './generated';
 export type { OutputIdentityRegime as IdentityRegime, IdentityRegime as IdentityRegimeInput } from './generated';
 export type { OutputIdentityUnmerge as IdentityUnmerge, IdentityUnmerge as IdentityUnmergeInput } from './generated';
+export type { OutputIngestProcessingLevels as IngestProcessingLevels, IngestProcessingLevels as IngestProcessingLevelsInput } from './generated';
 export type { OutputIngestedVersion as IngestedVersion, IngestedVersion as IngestedVersionInput } from './generated';
 export type { OutputIssuedKey as IssuedKey, IssuedKey as IssuedKeyInput } from './generated';
 export type { OutputKFreshness as KFreshness, KFreshness as KFreshnessInput } from './generated';
