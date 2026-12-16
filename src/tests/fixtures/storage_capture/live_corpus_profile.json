@@ -555,13 +555,13 @@
           "purpose": "truth_provenance"
         }
       ],
-      "schema_profile_digest": "2e40d68dd803c2c1f6ed90a3dfcf0f090b8be8629f4c6da578d5be9ee578044a",
-      "source_digest": "b6261d845be3a95e68e48871a2b73c2f33bfb9d18819f7c1ffc6883d38368406"
+      "schema_profile_digest": "67bcb989f4f2f59c47d9b81c664ae881ac27c5f92f37ef3278ef85915955feb0",
+      "source_digest": "9bb8867b1f7754251c3b8930faac971489bb5962513455079e55e361d342dff6"
     },
     "contract": "rememberstack.managed_storage_profile.v1",
     "managed_runtime_source_digest": "6666666666666666666666666666666666666666666666666666666666666666",
     "mapping": {
-      "classification_digest": "b0c3b73a85b65d2204501078018e6b253c970dbce2ea207f237cc91c30f129d7",
+      "classification_digest": "7d6d33d4bf1b423fa241704aee8d1e19fefe55d8abb99eec2719df8773811529",
       "contract": "rememberstack.storage_mapping.v1",
       "rules": [
         {
@@ -1240,24 +1240,24 @@
     "native": {
       "clock_error_us": "1000",
       "clock_profile_digest": "5555555555555555555555555555555555555555555555555555555555555555",
-      "profile_digest": "71e3629a6cca36fcccafa26a1ef3fcd0d746a03593faf209177bbb5f563b07ce",
+      "profile_digest": "f4969d7f6f6ea0becfd85097fa2418f4da5473658f9aaf7cccaf668e6fb18151",
       "release_margin_us": 500000,
-      "schema_digest": "1391d16bbadb03f82b378ff6958cf42ef7a1471f40d721054162ddd386ae873d",
-      "schema_profile_digest": "2e40d68dd803c2c1f6ed90a3dfcf0f090b8be8629f4c6da578d5be9ee578044a",
-      "source_digest": "b6261d845be3a95e68e48871a2b73c2f33bfb9d18819f7c1ffc6883d38368406",
+      "schema_digest": "8ce710613fa190810745c248d3d227b45eb0f5a18df71c0c9f8bb1712bf23619",
+      "schema_profile_digest": "67bcb989f4f2f59c47d9b81c664ae881ac27c5f92f37ef3278ef85915955feb0",
+      "source_digest": "9bb8867b1f7754251c3b8930faac971489bb5962513455079e55e361d342dff6",
       "view_lifetime_ms": 30000
     },
     "provider_clock_profile_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "provider_profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "request": {
-    "classification_digest": "b0c3b73a85b65d2204501078018e6b253c970dbce2ea207f237cc91c30f129d7",
+    "classification_digest": "7d6d33d4bf1b423fa241704aee8d1e19fefe55d8abb99eec2719df8773811529",
     "contract": "rememberstack.storage_capture_request.v1",
     "cut_at_unix_us": "1800000000000000",
     "deployment_id": "00000000000000000000000000000001",
-    "native_capture_profile_digest": "71e3629a6cca36fcccafa26a1ef3fcd0d746a03593faf209177bbb5f563b07ce",
-    "operator_mapping_digest": "29dd8a7c169576871965ac2b25bdf84eb478ae64c9b8928d24b52a6502572304",
-    "schema_profile_digest": "2e40d68dd803c2c1f6ed90a3dfcf0f090b8be8629f4c6da578d5be9ee578044a",
+    "native_capture_profile_digest": "f4969d7f6f6ea0becfd85097fa2418f4da5473658f9aaf7cccaf668e6fb18151",
+    "operator_mapping_digest": "75ab56d6f610514fc30afb149044214a5fb2a7ab690b472b99988638f9254d54",
+    "schema_profile_digest": "67bcb989f4f2f59c47d9b81c664ae881ac27c5f92f37ef3278ef85915955feb0",
     "store_binding_digest": "50fe01daa1cae64852cf6628bcccaac1e966d1c7d7a190f425e05577bcde3fc7"
   },
   "schema": {
@@ -1983,15 +1983,46 @@
       "NativeCorpusPage": {
         "$defs": {
           "CorpusDocument": {
-            "description": "One served reading, selected within a consistent database read.",
+            "description": "One served document, selected within a consistent database read.\n\nA converted reading carries both ``representation_id`` and\n``structure_generation_id`` along with its E0 artifact addresses. A served\n``files_only`` original (D185) leaves all representation/structure fields\n``None`` and exports only the original, ``document.json`` and ``_index.md``.",
             "properties": {
+              "byte_size": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Byte Size"
+              },
               "content_hash": {
                 "title": "Content Hash",
                 "type": "string"
               },
               "conversion_uri": {
-                "title": "Conversion Uri",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Conversion Uri"
+              },
+              "corpus_pinned_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Corpus Pinned Path"
               },
               "corpus_published_revision": {
                 "anyOf": [
@@ -2037,24 +2068,52 @@
                 "title": "Lineage Title"
               },
               "manifest_hash": {
-                "title": "Manifest Hash",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Manifest Hash"
               },
               "markdown_hash": {
-                "title": "Markdown Hash",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Markdown Hash"
               },
               "markdown_uri": {
-                "title": "Markdown Uri",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Markdown Uri"
               },
               "mime": {
                 "title": "Mime",
                 "type": "string"
               },
               "pageindex_uri": {
-                "title": "Pageindex Uri",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Pageindex Uri"
               },
               "placement_path": {
                 "anyOf": [
@@ -2072,9 +2131,16 @@
                 "type": "string"
               },
               "representation_id": {
-                "format": "uuid",
-                "title": "Representation Id",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Representation Id"
               },
               "root_summary": {
                 "anyOf": [
@@ -2088,8 +2154,15 @@
                 "title": "Root Summary"
               },
               "route": {
-                "title": "Route",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Route"
               },
               "source_date": {
                 "anyOf": [
@@ -2130,9 +2203,16 @@
                 "title": "Source Uri"
               },
               "structure_generation_id": {
-                "format": "uuid",
-                "title": "Structure Generation Id",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Structure Generation Id"
               },
               "title": {
                 "anyOf": [

@@ -72,12 +72,14 @@ from tests.adapters.test_minio_forget_acceptance import truncate_data
 from tests.adapters.test_minio_object_operations import minio_settings as minio_settings
 from tests.corpus_export_support import authority
 from tests.corpus_export_support import digest
+from tests.corpus_export_support import files_only_document
 from tests.spine.test_managed_metering_sql import _due
 from tests.storage_capture_support import CaptureStore
 from tests.storage_capture_support import DiskEvidence
 from tests.storage_capture_support import FIXTURES
 from tests.storage_capture_support import SyntheticProvider
 from tests.workers.test_corpus_reader_export_pg import _seed
+from tests.workers.test_corpus_reader_export_pg import _seed_files_only
 from tests.workers.test_corpus_reader_export_pg import engine as engine
 
 # The deployment the live tree bootstraps; the capture bindings name it.
@@ -257,8 +259,14 @@ def live_tree(
         store.ensure_bucket()
         stores[role] = CaptureStore(store, filesystem)
     source, artifacts, raw = authority()
-    inventory = json.loads(artifacts.objects[source.conversion_uri])
-    base = source.conversion_uri.rsplit("/", 1)[0]
+    assert (
+        source.conversion_uri is not None
+        and source.markdown_uri is not None
+        and source.pageindex_uri is not None
+    )
+    conv_uri = source.conversion_uri
+    inventory = json.loads(artifacts.objects[conv_uri])
+    base = conv_uri.rsplit("/", 1)[0]
     for entry in [inventory["source_map"], *inventory["derived_assets"]]:
         old = entry["uri"]
         entry["uri"] = base + (
@@ -279,10 +287,8 @@ def live_tree(
             }
         )
         artifacts.objects[uri] = content
-    artifacts.objects[source.conversion_uri] = json_bytes(inventory)
-    source = replace(
-        source, manifest_hash=digest(artifacts.objects[source.conversion_uri])
-    )
+    artifacts.objects[conv_uri] = json_bytes(inventory)
+    source = replace(source, manifest_hash=digest(artifacts.objects[conv_uri]))
     for name in (
         "private/blocks.json",
         "private/meta.json",
@@ -1106,3 +1112,212 @@ def test_corpus_catalog_keeps_original_view_across_pages(
         assert all(
             seed.store_role != "corpus" for seed in native.iter_store_references()
         )
+
+
+def test_files_only_and_promoted_capture_accounts_original_once_in_pg_minio(
+    native_roles: NativeRoles, minio_settings: MinIOSettings, tmp_path: Path
+) -> None:
+    """D185+D177: live PG+MinIO capture for files_only, promotion at pinned path, and archive/republish."""
+    roles = native_roles
+    stores: dict[str, CaptureStore] = {}
+    for role in ("artifacts", "corpus", "raw"):
+        filesystem = base64.b32encode(uuid4().bytes).decode().rstrip("=").lower()
+        store = MinIOObjectStore(bucket=filesystem, settings=minio_settings)
+        store.ensure_bucket()
+        stores[role] = CaptureStore(store, filesystem)
+    engine = roles.engine
+    truncate_data(engine)
+    DeploymentBootstrapper(engine=engine).bootstrap_deployment(
+        deployment_input=DeploymentBootstrapInput(
+            deployment_id=_LIVE_DEPLOYMENT_ID,
+            slug="files-only-capture",
+            name="Files only capture",
+            default_language="en",
+            raw_bucket="s3://" + stores["raw"].filesystem,
+            artifacts_bucket="s3://" + stores["artifacts"].filesystem,
+            corpusfs_bucket="s3://" + stores["corpus"].filesystem,
+        )
+    )
+    raw_bytes = b"files only original bytes for live capture\n"
+    raw_hash = digest(raw_bytes)
+    doc = files_only_document(
+        doc_id=UUID(int=77),
+        version_id=UUID(int=2077),
+        content_hash=raw_hash,
+        raw_uri="uploads/" + "c" * 32,
+        byte_size=len(raw_bytes),
+    )
+    stores["raw"].store.write_bytes(
+        key=ObjectKey(doc.raw_uri), content=raw_bytes, storage_class="cold"
+    )
+    _seed_files_only(engine, doc)
+    readers = CorpusReaderCatalog(engine=engine)
+    publisher = CorpusPublisher(
+        deployment_id=_LIVE_DEPLOYMENT_ID,
+        catalog=CorpusPublicationCatalog(engine=engine),
+        readers=readers,
+        raw_store=stores["raw"].store,
+        artifact_store=stores["artifacts"].store,
+        corpus_store=stores["corpus"].store,
+    )
+    profile = _capture_profile(
+        deployment_id=_LIVE_DEPLOYMENT_ID, engine=engine, stores=stores, split=True
+    )
+    try:
+        assert publisher.publish_corpus(doc_id=doc.doc_id)
+        pinned = doc.path
+
+        # Cut 1: published files_only -> original excluded once, metadata/nav counted in p3_origin.
+        tree = LiveTree(roles, stores, (), profile, DiskEvidence(tmp_path / "ev1"))
+        catalog, request, _ = tree.capture()
+        cut1 = catalog.capture_once(request=request).manifest
+        assert cut1.retained_byte_breakdown is not None
+        assert int(cut1.retained_byte_breakdown.canonical_raw_bytes) == len(raw_bytes)
+        assert int(cut1.retained_byte_breakdown.corpus_original_copy_bytes) == len(
+            raw_bytes
+        )
+        totals1 = {r.component: int(r.measured_bytes) for r in cut1.component_records}
+        assert totals1["canonical_object"] == len(raw_bytes)
+        assert totals1["p3_origin"] > len(raw_bytes)
+
+        # Promote same version at pinned path and republish.
+        rep_id, gen_id = uuid4(), uuid4()
+        markdown = b"# Promoted\n\nBody.\n"
+        inventory = json_bytes(
+            {
+                "route": "text",
+                "converter": {"name": "text", "version": "1"},
+                "markdown_sha256": digest(markdown),
+                "derived_assets": [],
+                "coverage": {"policy": "full", "complete": True, "gaps": []},
+                "derivation_ranges": [],
+                "warnings": [],
+            }
+        )
+        pageindex = b'{"generation":"active","sections":[]}\n'
+        md_uri = f"{doc.doc_id}/{raw_hash}/{rep_id}/document.md"
+        conv_uri = f"{doc.doc_id}/{raw_hash}/{rep_id}/conversion.json"
+        pi_uri = f"{doc.doc_id}/{raw_hash}/{rep_id}/structure/{gen_id}/pageindex.json"
+        blocks_uri = f"{doc.doc_id}/{raw_hash}/{rep_id}/blocks.json"
+        meta_uri = f"{doc.doc_id}/{raw_hash}/{rep_id}/meta.json"
+        legacy_pi = f"{doc.doc_id}/{raw_hash}/{rep_id}/pageindex.json"
+        for uri, body in (
+            (md_uri, markdown),
+            (conv_uri, inventory),
+            (pi_uri, pageindex),
+            (blocks_uri, b"{}"),
+            (meta_uri, b"{}"),
+            (legacy_pi, b"{}"),
+        ):
+            stores["artifacts"].store.write_bytes(
+                key=ObjectKey(uri), content=body, storage_class="cold"
+            )
+        with engine.begin() as connection:
+            connection.execute(
+                text("""INSERT INTO document_representations (representation_id, version_id,
+                route, converter_name, converter_version, blockizer_version, markdown_uri, markdown_hash,
+                conversion_uri, manifest_hash, blocks_uri, meta_uri, pageindex_uri, status)
+                VALUES (:r, :v, 'text', 'test', 'test', 'test', :md, :mh, :conv, :ch,
+                :blocks, :meta, :lpi, 'ready')"""),
+                {
+                    "r": rep_id,
+                    "v": doc.version_id,
+                    "md": md_uri,
+                    "mh": digest(markdown),
+                    "conv": conv_uri,
+                    "ch": digest(inventory),
+                    "blocks": blocks_uri,
+                    "meta": meta_uri,
+                    "lpi": legacy_pi,
+                },
+            )
+            connection.execute(
+                text("""INSERT INTO document_structure_generations (structure_generation_id,
+                doc_id, version_id, representation_id, skeleton_version, skeleton_hash,
+                skeleton_producer_family, roles_version, summary_version, placement_version,
+                route_tag, candidate_skeleton_hash, stats_version, stats, pageindex_uri)
+                VALUES (:g, :doc, :v, :r, 'test', 'test', 'N/A', 'test', 'test', 'test',
+                'parser', 'test', 'test', '{}'::jsonb, :pi)"""),
+                {
+                    "g": gen_id,
+                    "doc": doc.doc_id,
+                    "v": doc.version_id,
+                    "r": rep_id,
+                    "pi": pi_uri,
+                },
+            )
+            connection.execute(
+                text("""INSERT INTO document_sections (section_id, doc_id, version_id,
+                representation_id, structure_generation_id, node_path, block_start, block_end,
+                role, char_start, char_end, ordinal, summary, placement_path, title)
+                VALUES (:g, :doc, :v, :r, :g, '0', 0, 0, 'body', 0, 10, 0,
+                'Promoted.', 'Finance/Reports', 'Promoted Title')"""),
+                {"g": gen_id, "doc": doc.doc_id, "v": doc.version_id, "r": rep_id},
+            )
+            connection.execute(
+                text(
+                    "UPDATE document_representations SET current_structure_generation_id = :g "
+                    "WHERE representation_id = :r"
+                ),
+                {"g": gen_id, "r": rep_id},
+            )
+            connection.execute(
+                text(
+                    "UPDATE document_versions SET current_representation_id = :r, processing = 'sources' "
+                    "WHERE version_id = :v"
+                ),
+                {"r": rep_id, "v": doc.version_id},
+            )
+        assert publisher.publish_corpus(doc_id=doc.doc_id)
+
+        # Cut 2: promoted at pinned path -> original STILL excluded once; derivatives & artifacts included.
+        tree2 = LiveTree(roles, stores, (), profile, DiskEvidence(tmp_path / "ev2"))
+        catalog2, request2, _ = tree2.capture()
+        cut2 = catalog2.capture_once(request=request2).manifest
+        assert cut2.retained_byte_breakdown is not None
+        assert int(cut2.retained_byte_breakdown.canonical_raw_bytes) == len(raw_bytes)
+        assert int(cut2.retained_byte_breakdown.corpus_original_copy_bytes) == len(
+            raw_bytes
+        )
+        totals2 = {r.component: int(r.measured_bytes) for r in cut2.component_records}
+        assert totals2["canonical_object"] > len(raw_bytes)
+        assert totals2["p3_origin"] > totals1["p3_origin"]
+
+        # Cut 3: archive across boundary -> corpus folder removed/staging, raw still counted once.
+        with engine.begin() as connection:
+            connection.execute(
+                text("UPDATE documents SET archived_at = now() WHERE doc_id = :id"),
+                {"id": doc.doc_id},
+            )
+        assert publisher.publish_corpus(doc_id=doc.doc_id)
+        assert list(stores["corpus"].store.iter_keys(prefix=pinned)) == []
+        tree3 = LiveTree(roles, stores, (), profile, DiskEvidence(tmp_path / "ev3"))
+        catalog3, request3, _ = tree3.capture()
+        cut3 = catalog3.capture_once(request=request3).manifest
+        assert cut3.retained_byte_breakdown is not None
+        assert int(cut3.retained_byte_breakdown.canonical_raw_bytes) == len(raw_bytes)
+        assert int(cut3.retained_byte_breakdown.corpus_original_copy_bytes) == 0
+
+        # Cut 4: unarchive & republish at exact same pinned path -> original excluded once again.
+        with engine.begin() as connection:
+            connection.execute(
+                text("UPDATE documents SET archived_at = NULL WHERE doc_id = :id"),
+                {"id": doc.doc_id},
+            )
+        assert publisher.publish_corpus(doc_id=doc.doc_id)
+        tree4 = LiveTree(roles, stores, (), profile, DiskEvidence(tmp_path / "ev4"))
+        catalog4, request4, _ = tree4.capture()
+        cut4 = catalog4.capture_once(request=request4).manifest
+        assert cut4.retained_byte_breakdown is not None
+        assert int(cut4.retained_byte_breakdown.canonical_raw_bytes) == len(raw_bytes)
+        assert int(cut4.retained_byte_breakdown.corpus_original_copy_bytes) == len(
+            raw_bytes
+        )
+    finally:
+        for store in stores.values():
+            store.store.purge_objects(
+                keys=tuple(store.store.iter_keys(prefix="")), prefixes=()
+            )
+            client = cast(Any, store.store._client)
+            client.delete_bucket(Bucket=store.filesystem)
+            client.close()

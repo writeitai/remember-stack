@@ -8,6 +8,7 @@ Profile activation, lifecycle removal and scheduling are composed separately.
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from dataclasses import replace
 from datetime import timedelta
 import math
 from uuid import UUID
@@ -245,9 +246,30 @@ class CorpusPublicationCatalog:
     def clear(
         self, *, lock: CorpusPublicationLock, doc_id: UUID
     ) -> CorpusDocument | None:
-        """Clear before store mutation, then read authority after acquiring the lock."""
+        """Clear before store mutation, then read authority after acquiring the lock.
+
+        When first publishing an unconverted ``files_only`` document (D185),
+        persist its validated initial path in ``corpus_pinned_path`` before any
+        object write so later promotion keeps the original in place.
+        """
         with lock.transaction() as connection:
             document = document_on(connection=connection, doc_id=doc_id)
+            if (
+                document is not None
+                and not document.has_representation
+                and document.corpus_pinned_path is None
+            ):
+                pinned = connection.execute(
+                    text("""UPDATE documents
+                    SET corpus_published_revision = NULL,
+                        corpus_pinned_path = COALESCE(corpus_pinned_path, :path)
+                    WHERE doc_id = :doc
+                    RETURNING corpus_pinned_path"""),
+                    {"doc": doc_id, "path": document.path},
+                ).scalar_one_or_none()
+                if pinned is None:
+                    return None
+                return replace(document, corpus_pinned_path=pinned)
             connection.execute(
                 text("""UPDATE documents SET corpus_published_revision = NULL
                 WHERE doc_id = :doc"""),

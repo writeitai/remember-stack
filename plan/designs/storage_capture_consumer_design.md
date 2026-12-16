@@ -215,20 +215,41 @@ excluded operator resources or suppress their cost. A mixed physical root
 without an accepted exact mapping yields no chargeable component result.
 The captured allocation/purpose remains evidence; it is not zero.
 
-Under D155, corpus capture reads `documents.corpus_paths` and the served
-reading's publication inputs in the original native view. A recorded folder is
-only a cleanup target until its nullable marker matches the current export
-revision and its recorded set is exactly the desired folder. Expand known
-original/derivative files through the hash-bound immutable E0 inventory; never
-use mutable corpus metadata as publication authority. Separate native classes
-identify corpus original copies, derivatives and navigation (`projection_origin`,
-`p3_origin`), while canonical raw originals remain `canonical_raw` in
-`canonical_object`. Shared type/topic/radix `_index.md` and root `llms.txt` are
-navigation. Other objects beneath D155 document folders, including stale,
-updating, deleted/forgotten and unrecorded folders, are excluded `staging`.
-Unknown keys outside that writer grammar refuse completion. The marker retains
-D155's once-published meaning and accepted late-request repair race, rather
-than asserting a whole-tree snapshot. [Classification rationale](../analysis/live_corpus_storage_capture_20261114.md).
+Under D155 and D185, corpus capture reads `documents.corpus_paths` and the
+served document's publication inputs (including nullable
+`documents.corpus_pinned_path` and `content_objects.byte_size`) in the original
+native view. A recorded folder is only a cleanup target until its nullable
+marker matches the current export revision and its recorded set is exactly the
+desired folder (at `corpus_pinned_path` when pinned).
+
+- **Converted readings (`sources` or `full`, including promoted files):** expand
+  known original/derivative files through the hash-bound immutable E0 conversion
+  manifest; never use mutable corpus metadata as publication authority.
+- **Served unconverted originals (`files_only`, or a `files_only` document whose
+  promotion has not yet committed a representation):** no conversion manifest
+  exists, so capture derives the expected three-file folder directly from the
+  native database view and registered raw metadata: `original<suffix>` as
+  `documents.corpus_original` (checked against `content_objects.byte_size`,
+  excluding the mounted copy exactly once via `corpus_original_copy_bytes`
+  alongside the once-counted `canonical_raw` original), `document.json` as
+  `documents.corpus_derivative` (`p3_origin`), and `_index.md` as
+  `corpus.navigation` (`p3_origin`). Promotion adds converted derivatives inside
+  the same pinned folder while keeping `original<suffix>` classified once as
+  `documents.corpus_original`. While an update, promotion publish, archive or
+  forget leaves the marker cleared or the document unselected, the folder's
+  objects classify as excluded `staging` (`corpus.incomplete_or_orphan`), never
+  as a second original or unknown writer class.
+
+Separate native classes identify corpus original copies, derivatives and
+navigation (`projection_origin`, `p3_origin`), while canonical raw originals
+remain `canonical_raw` in `canonical_object`. No new native class, storage
+component or capture manifest version is introduced for `files_only`. Shared
+type/topic/radix `_index.md` and root `llms.txt` are navigation. Other objects
+beneath D155 document folders, including stale, updating, deleted/forgotten and
+unrecorded folders, are excluded `staging`. Unknown keys outside that writer
+grammar refuse completion. The marker retains D155's once-published meaning and
+accepted late-request repair race, rather than asserting a whole-tree snapshot.
+[Classification rationale](../analysis/live_corpus_storage_capture_20261114.md).
 
 Serving a durable P3 origin in place does not create another physical copy.
 An additional staging/served tree is a distinct operator replica. Distinct

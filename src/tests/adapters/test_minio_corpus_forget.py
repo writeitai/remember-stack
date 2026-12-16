@@ -43,7 +43,9 @@ from tests.adapters.test_minio_corpus_publication import publication as publicat
 from tests.adapters.test_minio_object_operations import bucket as bucket
 from tests.adapters.test_minio_object_operations import minio_settings as minio_settings
 from tests.corpus_export_support import digest
+from tests.corpus_export_support import files_only_document
 from tests.workers.test_corpus_reader_export_pg import _seed
+from tests.workers.test_corpus_reader_export_pg import _seed_files_only
 from tests.workers.test_corpus_reader_export_pg import corpus as corpus
 from tests.workers.test_corpus_reader_export_pg import engine as engine
 
@@ -191,6 +193,14 @@ def _seed_control(state: Publication) -> CorpusDocument:
         conversion_uri="control/conversion.json",
         pageindex_uri="control/pageindex.json",
         placement_path="Control",
+    )
+    assert (
+        state.source.conversion_uri is not None
+        and state.source.markdown_uri is not None
+        and state.source.pageindex_uri is not None
+        and control.markdown_uri is not None
+        and control.pageindex_uri is not None
+        and control.conversion_uri is not None
     )
     inventory = json.loads(
         state.artifacts.read_bytes(key=ObjectKey(state.source.conversion_uri))
@@ -496,3 +506,110 @@ def test_forget_reapply_erases_a_restored_bucket(
     with forget.untouched_control(monkeypatch):
         forget.sweep_until_clean()
         forget.assert_clean()
+
+
+def test_forget_and_reapply_erases_files_only_folder_and_pinned_path(
+    publication: Publication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D185+D159: hard forget + restore reapply erases a files_only folder without touching control."""
+    state = publication
+    control = _seed_control(state)
+    raw_bytes = b"secret files_only token " + _TOKEN + b"\n"
+    target = files_only_document(
+        doc_id=uuid4(),
+        version_id=uuid4(),
+        title="Secret Log",
+        file_name="secret.txt",
+        content_hash=digest(raw_bytes),
+        raw_uri="uploads/" + "b" * 32,
+        byte_size=len(raw_bytes),
+    )
+    state.raw.write_bytes(
+        key=ObjectKey(target.raw_uri), content=raw_bytes, storage_class="cold"
+    )
+    _seed_files_only(state.engine, target)
+    state.publisher.reconcile()
+    pinned = target.path
+    assert {key.root for key in state.bucket.store.iter_keys(prefix=pinned)} == {
+        f"{pinned}/original.txt",
+        f"{pinned}/document.json",
+        f"{pinned}/_index.md",
+    }
+
+    sessions = _Sessions()
+    profile = SelfHostProfile(
+        settings=SelfHostSettings(
+            deployment_id=state.deployment_id, forget_quiet_period_s=0
+        ),
+        engine=state.engine,
+        raw_store=state.raw,
+        artifact_store=state.artifacts,
+        corpusfs_store=state.bucket.store,
+        model_provider=FakeModelProvider(),
+        model_provider_settings=OpenRouterSettings(api_key="unused"),
+        corpus_caches=sessions,
+    )
+    control_before = {
+        key.root: state.bucket.store.read_bytes(key=key)
+        for key in state.bucket.store.iter_keys(prefix=control.path)
+    }
+    backup = [
+        (key.root, state.bucket.store.read_bytes(key=key))
+        for key in state.bucket.store.iter_keys(prefix="")
+    ]
+    forget_id = uuid4()
+    ForgetService(
+        engine=state.engine, catalog=ForgetCatalog(engine=state.engine)
+    ).request(
+        deployment_id=state.deployment_id, doc_id=target.doc_id, forget_id=forget_id
+    )
+
+    def sweep_all() -> None:
+        while True:
+            with state.engine.connect() as connection:
+                pending = (
+                    connection.execute(
+                        text("""SELECT processing_id FROM processing_state
+                    WHERE stage = 'forget' AND status IN ('pending', 'deferred')""")
+                    )
+                    .scalars()
+                    .all()
+                )
+            if not pending:
+                return
+            for pid in pending:
+                profile.run_task(processing_id=pid)
+
+    sweep_all()
+    assert list(state.bucket.store.iter_keys(prefix=pinned)) == []
+    with state.engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT 1 FROM documents WHERE doc_id = :id"),
+                {"id": target.doc_id},
+            ).scalar_one_or_none()
+            is None
+        )
+    assert {
+        key.root: state.bucket.store.read_bytes(key=key)
+        for key in state.bucket.store.iter_keys(prefix=control.path)
+    } == control_before
+    for key in state.bucket.store.iter_keys(prefix=""):
+        assert _TOKEN not in state.bucket.store.read_bytes(key=key)
+        assert corpus_suffix(target.doc_id) not in key.root
+
+    # Restore pre-forget corpus objects and verify forget-reapply cleans them without DB pinned_path.
+    for key_name, body in backup:
+        state.bucket.client.put_object(
+            Bucket=state.bucket.name, Key=key_name, Body=body
+        )
+    reapplied = ForgetService(
+        engine=state.engine, catalog=ForgetCatalog(engine=state.engine)
+    ).reapply()
+    assert reapplied == (forget_id,)
+    sweep_all()
+    assert list(state.bucket.store.iter_keys(prefix=pinned)) == []
+    assert {
+        key.root: state.bucket.store.read_bytes(key=key)
+        for key in state.bucket.store.iter_keys(prefix=control.path)
+    } == control_before

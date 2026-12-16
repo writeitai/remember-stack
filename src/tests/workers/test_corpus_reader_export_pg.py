@@ -24,7 +24,9 @@ from rememberstack.spine.corpus_export import CorpusReaderCatalog
 from rememberstack.spine.settings import load_database_settings
 from rememberstack.workers.corpus_export import load_document_export
 from tests.corpus_export_support import authority
+from tests.corpus_export_support import AuthorityStore
 from tests.corpus_export_support import digest
+from tests.corpus_export_support import files_only_document
 from tests.database_reset import reset_database
 from tests.database_reset import truncate_data
 
@@ -105,6 +107,45 @@ def _seed(engine: Engine, source: CorpusDocument) -> None:
         VALUES (:g, :doc, :v, :r, :g, '0', 0, 0, 'body', 0, 10, 0, :summary, :placement, :title)""",
         "UPDATE document_representations SET current_structure_generation_id = :g WHERE representation_id = :r",
         "UPDATE document_versions SET current_representation_id = :r WHERE version_id = :v",
+        "UPDATE documents SET current_version_id = :v WHERE doc_id = :doc",
+    )
+    with engine.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement), params)
+
+
+def _seed_files_only(
+    engine: Engine, source: CorpusDocument, *, processing: str = "files_only"
+) -> None:
+    """One served unconverted files_only lineage with no representation rows."""
+    assert not source.has_representation
+    params = {
+        "doc": source.doc_id,
+        "v": source.version_id,
+        "raw": source.raw_uri,
+        "mime": source.mime,
+        "hash": source.content_hash,
+        "byte_size": source.byte_size if source.byte_size is not None else 100,
+        "title": source.title,
+        "lineage_title": source.lineage_title,
+        "filename": source.file_name,
+        "family": source.family,
+        "date": source.source_date,
+        "version_no": source.version_no,
+        "source_kind": source.source_kind,
+        "source_ref": source.source_ref or str(source.doc_id),
+        "processing": processing,
+    }
+    statements = (
+        """INSERT INTO documents (doc_id, source_kind, source_ref, title)
+        VALUES (:doc, :source_kind, :source_ref, :lineage_title) ON CONFLICT DO NOTHING""",
+        """INSERT INTO content_objects (content_hash, mime, byte_size, raw_uri)
+        VALUES (:hash, :mime, :byte_size, :raw) ON CONFLICT DO NOTHING""",
+        """INSERT INTO document_versions (version_id, doc_id, content_hash,
+        version_no, status, processing, source_modified_at)
+        VALUES (:v, :doc, :hash, :version_no, 'ready', :processing, :date)""",
+        """INSERT INTO document_metadata (version_id, doc_id, family, title,
+        file_name, metadata_mapping_version) VALUES (:v, :doc, :family, :title, :filename, 'test')""",
         "UPDATE documents SET current_version_id = :v WHERE doc_id = :doc",
     )
     with engine.begin() as connection:
@@ -437,3 +478,60 @@ def test_schema_change_is_only_nullable_marker_and_cleanup_paths(
     finally:
         reset_database(config=config)
         command.upgrade(config=config, revision="head")
+
+
+def test_files_only_selection_and_promotion_boundary_in_pg(
+    engine: Engine, corpus
+) -> None:
+    """D185: select served files_only docs, keep them live during promotion, exclude unserved."""
+    raw_bytes = b"session transcript\n"
+    stored = files_only_document(
+        doc_id=uuid4(),
+        version_id=uuid4(),
+        content_hash=digest(raw_bytes),
+        byte_size=len(raw_bytes),
+    )
+    _seed_files_only(engine, stored)
+    selected = _select(engine, doc_id=stored.doc_id)
+    assert len(selected) == 1
+    assert not selected[0].has_representation
+    assert selected[0].byte_size == len(raw_bytes)
+    assert selected[0].corpus_pinned_path is None
+    artifacts = AuthorityStore()
+    export = load_document_export(selected[0], artifact_store=artifacts)
+    assert artifacts.reads == []
+    assert {f.path for f in export.files} == {
+        "original.txt",
+        "document.json",
+        "_index.md",
+    }
+
+    # Once pinned, the served original stays selectable during promotion (status='converting'/'failed').
+    pinned = selected[0].path
+    with engine.begin() as connection:
+        connection.execute(
+            text("UPDATE documents SET corpus_pinned_path = :p WHERE doc_id = :doc"),
+            {"p": pinned, "doc": stored.doc_id},
+        )
+        connection.execute(
+            text(
+                "UPDATE document_versions SET processing = 'sources', status = 'converting' "
+                "WHERE version_id = :v"
+            ),
+            {"v": stored.version_id},
+        )
+    during_promo = _select(engine, doc_id=stored.doc_id)
+    assert len(during_promo) == 1
+    assert during_promo[0].path == pinned
+    assert not during_promo[0].has_representation
+
+    # An unpinned, non-files_only version with no representation is NOT selected.
+    unpinned = files_only_document(
+        doc_id=uuid4(),
+        version_id=uuid4(),
+        content_hash=digest(b"not-files-only"),
+        raw_uri="uploads/" + "e" * 32,
+        byte_size=14,
+    )
+    _seed_files_only(engine, unpinned, processing="sources")
+    assert _select(engine, doc_id=unpinned.doc_id) == []
