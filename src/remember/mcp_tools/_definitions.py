@@ -172,7 +172,7 @@ _INGEST_DESCRIPTION: Final = (
     " source_kind/source_ref (UTC offset timestamps)."
     " tags adds registered tags (unregistered tags fail with unknown_tag)."
     " document_forgotten means the content was forgotten: tell the user and"
-    " only set allow_forgotten=true after user confirmation."
+    " set allow_forgotten=true only after the user confirms."
     ' processing optionally selects "files_only" (read-only mount without'
     ' conversion/AI), "sources" (passage search without claims/facts), or'
     ' "full" (all stages); omit for the deployment default or existing'
