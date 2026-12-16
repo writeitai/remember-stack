@@ -22372,6 +22372,7 @@ Client.ingest_file(
     effective_until: datetime | None = None,
     tags: Sequence[str] | None = None,
     allow_forgotten: bool = False,
+    processing: ProcessingLevel | None = None,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> IngestedVersion
 ```
@@ -22409,7 +22410,8 @@ resolves its connection the same way ([Connecting](#connecting)).
 
 | Method | HTTP route | Returns |
 |---|---|---|
-| [`ingest`](#ingest) | `POST /ingest` | `IngestedVersion` |
+| [`ingest`](#ingest) | `POST /ingest` (or `POST /ingest/with-processing`) | `IngestedVersion` |
+| [`ingest_processing_levels`](#ingest_processing_levels) | `GET /ingest/processing-levels` | `IngestProcessingLevels` |
 | [`pipeline_readiness`](#pipeline_readiness) | `POST /readiness` | `PipelineReadinessReport` |
 | [`wait_for_readiness`](#wait_for_readiness) | `POST /readiness`, repeated | `PipelineReadinessReport` |
 | [`deployment_build_info`](#deployment_build_info) | `GET /deployment` | `DeploymentBuildInfo` |
@@ -22495,6 +22497,7 @@ MemoryClient.ingest(
     effective_until: datetime | None = None,
     tags: Sequence[str] | None = None,
     allow_forgotten: bool = False,
+    processing: ProcessingLevel | None = None,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> IngestedVersion
 ```
@@ -22521,6 +22524,7 @@ results.
 | `effective_until` | End (excluded) of that period, as a timezone-aware `datetime` later than `effective_from`. Omit it for a period that lasts until the next declared start. |
 | `tags` | Registered tags, each a name (any letter case) or `tag_id`, added to the document's tags; at most 64. Ingest only adds tags and they never decide whether a version is created. See [Tags](https://remember.dev/docs/reference/http-api/ingest#tags). |
 | `allow_forgotten` | Add back content of a [forgotten](#forget_document) document, for this call only. Without it such content raises `MemoryApiError` 409 with `code` `"document_forgotten"`; while that forget is still erasing, 409 with `code` `"forget_not_complete"`. The content comes back under a new `doc_id`. See [Adding forgotten content back](https://remember.dev/docs/reference/http-api/ingest#adding-forgotten-content-back). |
+| `processing` | Optional per-file processing level: `"files_only"` (store and publish original read-only without conversion or AI), `"sources"` (passage search without claims/facts), or `"full"` (all stages). Omit to use the deployment default for new files or inherit an existing named source's policy. An explicit value preflights `GET /ingest/processing-levels` before uploading bytes and uses `POST /ingest/with-processing` (or `POST /uploads` with `processing` for large files), failing closed if the deployment does not support or confirm it. |
 | `on_progress` | Called as `on_progress(sent_bytes, total_bytes)` while a body over `MAX_SINGLE_REQUEST_BYTES` is sent in parts: with `0` when the upload starts, then after each stored part, on the calling thread. Not called for a body sent in one request. |
 
 The SDK converts timezone-aware ingest dates, as-of times and date filters
@@ -22646,6 +22650,15 @@ info = memory.deployment_build_info()
 print(info.build_revision, info.model_bindings.get("claim_extraction"))
 ```
 
+#### `ingest_processing_levels`
+
+```python
+MemoryClient.ingest_processing_levels() -> IngestProcessingLevels
+```
+
+Returns the per-file processing levels this deployment accepts (`levels`) and
+its `default` for new files (`"files_only"`, `"sources"`, or `"full"`).
+
 #### `processing_layers`
 
 ```python
@@ -22670,6 +22683,7 @@ MemoryClient.list_documents(
     limit: int = 50,
     cursor: str | None = None,
     status: Literal["ingesting", "converting", "structuring", "ready", "failed"] | None = None,
+    processing: ProcessingLevel | None = None,
     include_archived: bool = False,
 ) -> DocumentPage
 ```
@@ -22677,7 +22691,9 @@ MemoryClient.list_documents(
 Returns one page of the deployment's documents, newest document first, as a
 [`DocumentPage`](https://remember.dev/docs/reference/result-types#documentpage). Pass the
 returned `next_cursor` as `cursor` to read the next page; it is `None` on the last page.
-`status` keeps only documents whose newest version has that status. `limit`
+`status` keeps only documents whose newest version has that status. `processing`
+keeps only documents whose newest version has that processing level
+(`"files_only"`, `"sources"`, or `"full"`). `limit`
 is 1 to 200; the deployment answers `422` outside that range. Archived
 documents are listed, each with `archived_at`, only with
 `include_archived=True`. See
@@ -23990,6 +24006,7 @@ objects and arrays, with validated defaults.
 | `graphCitationPath` | `Envelope` |
 | `deploymentBuildInfo` | `DeploymentBuildInfo` |
 | `processingLayers` | `ProcessingLayerStates` |
+| `ingestProcessingLevels` | `IngestProcessingLevels` |
 | `pipelineReadiness` | `PipelineReadinessReport` |
 | `waitForReadiness` | `PipelineReadinessReport` |
 | `ingest` | `IngestedVersion` |
@@ -24023,7 +24040,7 @@ transport is never closed by the SDK.
 
 The complete schema-derived model and support-type vocabulary is:
 
-`AdjacentChunksRequest`, `AggregateBucket`, `AggregateReport`, `AsOfTemporalScope`, `AtTemporalScope`, `CapabilityReadiness`, `ChangeRecord`, `ChunkEvidenceResult`, `ClaimValidPrecision`, `CoMember`, `ConnectorCreate`, `ConnectorDescriptor`, `ContextBundleV2`, `Contradiction`, `CurrentTemporalScope`, `DeploymentBuildInfo`, `DeviceAuthorization`, `DiscoveryHit`, `DocumentArchive`, `DocumentPage`, `DocumentPeopleMatch`, `DocumentSearchFilters`, `DocumentSearchPage`, `DocumentSearchPerson`, `DocumentSearchRequest`, `DocumentSearchResult`, `DocumentStatusFilter`, `DocumentSummary`, `DocumentTagFilter`, `DocumentTags`, `DocumentTagsUpdate`, `DocumentUnarchive`, `DocumentVersionSummary`, `EntityCandidate`, `Envelope`, `EvidenceResult`, `EvidenceSpan`, `EvidenceTotal`, `FactEvidence`, `FactResult`, `FactSupport`, `Forget`, `ForgetList`, `Freshness`, `Grain`, `GraphEdge`, `GraphInvocation`, `GraphNode`, `GraphPath`, `HistoryTemporalScope`, `IdentityMerge`, `IdentityMergeGuard`, `IdentityMergePage`, `IdentityMergeReversal`, `IdentityPairDecision`, `IdentityPairDecisionRequest`, `IdentityRegime`, `IdentityUnmerge`, `IngestedVersion`, `IssuedKey`, `IssuerMetadata`, `JsonValue`, `KFreshness`, `KeyClaims`, `Negative`, `NegativeKind`, `OverlapTemporalScope`, `PageRef`, `PendingProcessingQuote`, `PendingRevocation`, `PendingRevocations`, `PipelineReadinessReport`, `PipelineStageReadiness`, `ProcessingLayer`, `ProcessingLayerStates`, `QueryErrorCode`, `QueryResult`, `RankedItem`, `ReadinessRequirements`, `ResolvedProject`, `ResultColumn`, `ResultLimits`, `SavedQuerySummary`, `ScanRow`, `SearchRequest`, `SemanticInvocation`, `SourceRecord`, `StoredCredentials`, `Tag`, `TagCreate`, `TagList`, `TagUpdate`, `TemporalMatch`, `TokenResponse`, `ToolDescriptor`, `TranscriptEntry`, `Truncation`, `Validity`, `VersionPipelineReadiness`.
+`AdjacentChunksRequest`, `AggregateBucket`, `AggregateReport`, `AsOfTemporalScope`, `AtTemporalScope`, `CapabilityReadiness`, `ChangeRecord`, `ChunkEvidenceResult`, `ClaimValidPrecision`, `CoMember`, `ConnectorCreate`, `ConnectorDescriptor`, `ContextBundleV2`, `Contradiction`, `CurrentTemporalScope`, `DeploymentBuildInfo`, `DeviceAuthorization`, `DiscoveryHit`, `DocumentArchive`, `DocumentPage`, `DocumentPeopleMatch`, `DocumentSearchFilters`, `DocumentSearchPage`, `DocumentSearchPerson`, `DocumentSearchRequest`, `DocumentSearchResult`, `DocumentStatusFilter`, `DocumentSummary`, `DocumentTagFilter`, `DocumentTags`, `DocumentTagsUpdate`, `DocumentUnarchive`, `DocumentVersionSummary`, `EntityCandidate`, `Envelope`, `EvidenceResult`, `EvidenceSpan`, `EvidenceTotal`, `FactEvidence`, `FactResult`, `FactSupport`, `Forget`, `ForgetList`, `Freshness`, `Grain`, `GraphEdge`, `GraphInvocation`, `GraphNode`, `GraphPath`, `HistoryTemporalScope`, `IdentityMerge`, `IdentityMergeGuard`, `IdentityMergePage`, `IdentityMergeReversal`, `IdentityPairDecision`, `IdentityPairDecisionRequest`, `IdentityRegime`, `IdentityUnmerge`, `IngestProcessingLevels`, `IngestedVersion`, `IssuedKey`, `IssuerMetadata`, `JsonValue`, `KFreshness`, `KeyClaims`, `Negative`, `NegativeKind`, `OverlapTemporalScope`, `PageRef`, `PendingProcessingQuote`, `PendingRevocation`, `PendingRevocations`, `PipelineReadinessReport`, `PipelineStageReadiness`, `ProcessingLayer`, `ProcessingLayerStates`, `ProcessingLevel`, `QueryErrorCode`, `QueryResult`, `RankedItem`, `ReadinessRequirements`, `ResolvedProject`, `ResultColumn`, `ResultLimits`, `SavedQuerySummary`, `ScanRow`, `SearchRequest`, `SemanticInvocation`, `SourceRecord`, `StoredCredentials`, `Tag`, `TagCreate`, `TagList`, `TagUpdate`, `TemporalMatch`, `TokenResponse`, `ToolDescriptor`, `TranscriptEntry`, `Truncation`, `Validity`, `VersionPipelineReadiness`.
 Schema-owned public models have `Input` variants for inputs; connection and issuer
 types expose the SDK support contracts. CLI credential-response types are data
 contracts only and do not add login or key-writing operations to this package.
@@ -24044,7 +24061,13 @@ periods while retaining the document's declared effective-time mode.
 call (see [Adding forgotten content back](https://remember.dev/docs/reference/http-api/ingest#adding-forgotten-content-back));
 without it such content is refused with `MemoryApiError` code
 `document_forgotten`, and while that forget is still erasing with
-`forget_not_complete`.
+`forget_not_complete`. `processing` optionally selects `'files_only'`,
+`'sources'`, or `'full'` for this upload; an explicit value preflights
+`GET /ingest/processing-levels` before sending bytes and routes direct uploads
+to `POST /ingest/with-processing` (failing closed on legacy deployments or
+unsupported levels). `ingestProcessingLevels()` reads the supported levels and
+default directly. `listDocuments({ processing })` filters documents by their
+newest version's processing level.
 
 `forgetDocument({docId})` erases a document for good and returns its `Forget`
 record; `listForgets()` and `getForget({forgetId})` follow the erasure. See
@@ -24464,6 +24487,7 @@ remember ingest FILE [--filename NAME] [--mime MIME] [--title TITLE]
                      [--version-key KEY]
                      [--effective-from ISO8601 [--effective-until ISO8601]]
                      [--tag TAG]... [--allow-forgotten]
+                     [--processing {files_only,sources,full}]
                      [--api-url URL] [--api-key KEY] [--project PROJECT]
 ```
 
@@ -24491,6 +24515,7 @@ document; nothing is processed again.
 | `--effective-until` | none | When it stops being in force (excluded), later than `--effective-from`. Omitted: until the next declared start. |
 | `--tag` | none | A registered tag, by name or id, to add to the document. Repeat it for several. Ingest only adds tags; see [Tags](https://remember.dev/docs/reference/http-api/ingest#tags). |
 | `--allow-forgotten` | off | Add back content of a [forgotten](#remember-forget) document. Without it such a file is refused (`error: API 409: …document_forgotten…`); with it, it is accepted once that forget is no longer erasing and comes back under a new `doc_id`. See [Adding forgotten content back](https://remember.dev/docs/reference/http-api/ingest#adding-forgotten-content-back). |
+| `--processing` | deployment default (or existing named source policy) | Per-file processing level: `files_only` (store and publish original read-only without conversion or AI), `sources` (passage search without claims/facts), or `full` (all stages). Preflights `GET /ingest/processing-levels` before uploading bytes so legacy deployments fail closed instead of silently running another level. |
 
 Supply ISO 8601 timestamps with `Z` or a numeric UTC offset for ingest,
 as-of reads and date filters. The CLI converts them to UTC. For version keys
@@ -24556,6 +24581,7 @@ read errors as JSON. See [Wait until a document is queryable](https://remember.d
 ```text
 remember documents list [--limit N] [--cursor CURSOR]
                         [--status {ingesting,converting,structuring,ready,failed}]
+                        [--processing {files_only,sources,full}]
                         [--include-archived]
                         [--api-url URL] [--api-key KEY] [--project PROJECT]
 remember documents search [QUERY] [--family FAMILY]... [--author NAME_OR_ADDRESS]...
@@ -24588,7 +24614,9 @@ remember documents clear-effective-periods DOC_ID
 shape of [`DocumentPage`](https://remember.dev/docs/reference/result-types#documentpage). Pass the
 page's `next_cursor` to `--cursor` to read the next page; `next_cursor` is `null` on
 the last page. `--limit` is 1 to 200 (default 50). `--status` keeps only
-documents whose newest version has that status. `--include-archived` also
+documents whose newest version has that status. `--processing` keeps only
+documents whose newest version has that processing level (`files_only`,
+`sources`, or `full`). `--include-archived` also
 lists archived documents, each with `archived_at`.
 
 ```bash
@@ -25419,8 +25447,9 @@ Give exactly one body: `text`, `content_base64` or `path`.
 | `effective_until` | string | no | Exclusive end of that period with a UTC offset, later than `effective_from`. Without it the period lasts until the next declared start. |
 | `tags` | array of strings | no | At most 64, no repeats, each 1–128 characters after Unicode NFC. Registered tags, by name (any letter case) or `tag_id`, to add to the document. Ingest never removes a tag. An unregistered tag refuses the whole call with `unknown_tag` before anything is stored. See [`list_tags`](#list_tags). |
 | `allow_forgotten` | boolean | no | Default `false`. Add back content of a [forgotten](#forget_document) document. Without it such content is refused with `document_forgotten`; with it, it is refused with `forget_not_complete` while that forget is still erasing, and otherwise comes back under a new `doc_id`. The tool description tells the agent to set it only after the user confirms. |
+| `processing` | `"files_only"`, `"sources"`, or `"full"` | no | Optional per-file processing level. `"files_only"` stores and publishes the original read-only without conversion or AI; `"sources"` converts and indexes passages without claims or facts; `"full"` runs all applicable stages. Omit to use the deployment default for new files or inherit an existing named source's policy. |
 
-`ingest` is at tool version 4; the `allow_forgotten` argument raised it from 3.
+`ingest` is at tool version 5; the `processing` argument raised it from 4.
 Unknown keys are refused. What a key and a period do:
 [Versions in force](https://remember.dev/docs/reference/http-api/ingest#versions-in-force). The input schema enforces the one-body rule with
 `oneOf`.
@@ -25461,6 +25490,11 @@ read until an operator adds a route if needed and runs
 `remember ops resume-no-route`. The reply then has `pipeline.status` `parked_no_route`, no
 `next_tool` or `poll_with`, and guidance telling the agent to tell the user
 instead of polling readiness.
+
+`processing: "files_only"` means the original is registered for read-only mount
+publication without conversion, indexing, or AI extraction. The reply then has
+`pipeline.status` `stored_files_only`, no `next_tool` or `poll_with`, and
+guidance not to wait on conversion or poll `pipeline_readiness` for recall.
 
 The server does not check body size itself. The deployment refuses a body
 over its limit, and the tool returns `body_too_large`.
@@ -25963,6 +25997,12 @@ them. Every tool returns the same JSON:
 | `document_not_found` | 404 | no | `archive_document`, `unarchive_document`, `forget_document`: no such document (forgetting a forgotten document again returns its existing record). `section_history`, `document_references`, `update_document_tags`: no such document, or it is forgotten. |
 | `document_forgotten` | 409 | no | `ingest` of content that belongs to a forgotten document, without `allow_forgotten`. |
 | `forget_not_complete` | 409 | no | `ingest` with `allow_forgotten` while the matching forget is still erasing. |
+| `processing_level_conflict` | 409 | no | `ingest` with an explicit `processing` that conflicts with an existing duplicate version or named source policy. |
+| `processing_level_unavailable`, `storage_only_not_supported` | 409 | no | `ingest` requested a `processing` level the deployment does not support or enable. |
+| `processing_level_admission_mismatch` | 409 | no | Managed admission did not match the existing file's stored processing policy; retry with the explicit existing level. |
+| `storage_only_admission_required` | 403 | no | Managed `files_only` upload reached the engine without storage-only admission. |
+| `processing_levels_unsupported` | 404 or `null` | no | Explicit `processing` requested against a deployment or backend that does not support per-file processing selection. Nothing was stored. |
+| `processing_level_unconfirmed` | 200 or `null` | no | The deployment or backend did not confirm the requested explicit `processing` level. |
 | `unknown_tag` | 422, or 404 for `update_tag` and `delete_tag` | no | A tag the call names is not registered. `detail` names every one. |
 | `conflict` | 409 | no | `create_tag` or `update_tag`: a tag with that name, in any letter case, is already registered. |
 | `tag_limit_exceeded` | 409 | no | The deployment would have more than 10,000 tags, or the document more than 64. Nothing changed. |

@@ -259,6 +259,7 @@ def client_models() -> dict[str, Any]:
                     ] = True
     from remember.models import ClaimValidPrecision
     from remember.models import DocumentStatusFilter
+    from remember.models import ProcessingLevel
     from remember.models import ReadTime
     from remember.models import ReferenceKind
     from remember.models import TemporalMatch
@@ -267,6 +268,7 @@ def client_models() -> dict[str, Any]:
         "ClaimValidPrecision": ClaimValidPrecision,
         "TemporalMatch": TemporalMatch,
         "DocumentStatusFilter": DocumentStatusFilter,
+        "ProcessingLevel": ProcessingLevel,
         "ReadTime": ReadTime,
         "ReferenceKind": ReferenceKind,
     }.items():

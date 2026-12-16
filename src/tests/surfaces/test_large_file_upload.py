@@ -51,13 +51,16 @@ class Host:
         start: Callable[[dict[str, Any]], httpx.Response] | None = None,
         part: Callable[[int, int], httpx.Response | None] | None = None,
         complete: Callable[[int], httpx.Response | None] | None = None,
+        processing_levels: dict[str, object] | None = None,
     ) -> None:
         self.part_size = part_size
         self._start = start
         self._part = part
         self._complete = complete
+        self._processing_levels = processing_levels
         self.lock = threading.Lock()
         self.log: list[tuple[str, str]] = []
+        self.start_bodies: list[dict[str, Any]] = []
         self.stored: dict[int, bytes] = {}
         self.part_attempts: dict[int, int] = {}
         self.in_flight = 0
@@ -74,26 +77,32 @@ class Host:
         if request.url.host == STORAGE:
             return self._store(request)
         path = request.url.path
+        if request.method == "GET" and path == "/ingest/processing-levels":
+            if self._processing_levels is None:
+                return httpx.Response(404, json={"detail": "Not Found"})
+            return httpx.Response(200, json=self._processing_levels)
         if request.method == "POST" and path == "/uploads":
             body = json.loads(request.content)
+            with self.lock:
+                self.start_bodies.append(body)
             if self._start is not None:
                 return self._start(body)
             count = -(-body["size"] // self.part_size)
-            return httpx.Response(
-                200,
-                json={
-                    "upload_id": "descriptor.mac",
-                    "part_size": self.part_size,
-                    "parts": [
-                        {
-                            "part_number": number,
-                            "url": f"https://{STORAGE}/raw/k?partNumber={number}&{SIGNATURE}",
-                        }
-                        for number in range(1, count + 1)
-                    ],
-                    "expires_at": "2026-12-14T18:00:00Z",
-                },
-            )
+            payload: dict[str, object] = {
+                "upload_id": "descriptor.mac",
+                "part_size": self.part_size,
+                "parts": [
+                    {
+                        "part_number": number,
+                        "url": f"https://{STORAGE}/raw/k?partNumber={number}&{SIGNATURE}",
+                    }
+                    for number in range(1, count + 1)
+                ],
+                "expires_at": "2026-12-14T18:00:00Z",
+            }
+            if "processing" in body:
+                payload["processing"] = body["processing"]
+            return httpx.Response(200, json=payload)
         if request.method == "POST" and path == "/uploads/descriptor.mac/complete":
             body = json.loads(request.content)
             with self.lock:
@@ -103,15 +112,21 @@ class Host:
                 answer = self._complete(attempt)
                 if answer is not None:
                     return answer
-            return httpx.Response(200, json=self.version)
+            result = dict(self.version)
+            if self.start_bodies and "processing" in self.start_bodies[-1]:
+                result["processing"] = self.start_bodies[-1]["processing"]
+            return httpx.Response(200, json=result)
         if request.method == "DELETE" and path == "/uploads/descriptor.mac":
             with self.lock:
                 self.aborts += 1
             return httpx.Response(204)
-        if request.method == "POST" and path == "/ingest":
+        if request.method == "POST" and path in {"/ingest", "/ingest/with-processing"}:
             request.read()
             self.ingest_params.append(list(request.url.params.multi_items()))
-            return httpx.Response(200, json=self.version)
+            result = dict(self.version)
+            if path == "/ingest/with-processing":
+                result["processing"] = request.url.params.get("processing")
+            return httpx.Response(200, json=result)
         return httpx.Response(404, json={"detail": "Not Found"})
 
     def _store(self, request: httpx.Request) -> httpx.Response:
@@ -877,3 +892,177 @@ def test_megabytes_round_half_up() -> None:
         2,
         3,
     ]
+
+
+@pytest.mark.parametrize("level", ["files_only", "sources", "full"])
+def test_explicit_processing_direct_and_multipart(level: str, tmp_path: Path) -> None:
+    """Explicit processing preflights GET /ingest/processing-levels and confirms response."""
+    levels_reply = {"levels": ["files_only", "sources", "full"], "default": "full"}
+    # Direct path (<= cap): /ingest/with-processing?processing=...
+    direct_host = Host(processing_levels=levels_reply)
+    small = _file(tmp_path, b"hello", name="small.txt")
+    res = _client(direct_host).ingest(small, processing=level)  # type: ignore[arg-type]
+    assert res.processing == level
+    assert direct_host.log == [
+        ("GET", "/ingest/processing-levels"),
+        ("POST", "/ingest/with-processing"),
+    ]
+    assert ("processing", level) in direct_host.ingest_params[0]
+
+    # Multipart path (> cap): POST /uploads with processing on start ONLY, echo confirmed.
+    multi_host = Host(processing_levels=levels_reply)
+    big = _file(tmp_path, b"x" * 12, name="big.pdf")
+    res2 = _client(multi_host).ingest(big, processing=level)  # type: ignore[arg-type]
+    assert res2.processing == level
+    assert multi_host.start_bodies == [
+        {"size": 12, "mime": "application/pdf", "processing": level}
+    ]
+    assert "processing" not in multi_host.complete_bodies[0]
+    assert multi_host.aborts == 0
+
+
+def test_explicit_processing_fails_closed_on_legacy_server_without_sending_bytes(
+    tmp_path: Path,
+) -> None:
+    """404 on GET /ingest/processing-levels refuses before /uploads or /ingest."""
+    host = Host(processing_levels=None)
+    for path in (_file(tmp_path, b"hi", name="s.txt"), _file(tmp_path, b"x" * 12)):
+        with pytest.raises(MemoryApiError) as raised:
+            _client(host).ingest(path, processing="files_only")
+        assert raised.value.status_code == 404
+        assert raised.value.code == "processing_levels_unsupported"
+    assert host.log == [
+        ("GET", "/ingest/processing-levels"),
+        ("GET", "/ingest/processing-levels"),
+    ]
+
+
+def test_explicit_processing_fails_closed_when_level_not_supported(
+    tmp_path: Path,
+) -> None:
+    host = Host(processing_levels={"levels": ["sources"], "default": "sources"})
+    with pytest.raises(MemoryApiError) as raised:
+        _client(host).ingest(
+            _file(tmp_path, b"hi", name="s.txt"), processing="files_only"
+        )
+    assert raised.value.status_code == 409
+    assert raised.value.code == "storage_only_not_supported"
+
+    with pytest.raises(MemoryApiError) as raised2:
+        _client(host).ingest(_file(tmp_path, b"hi", name="s.txt"), processing="full")
+    assert raised2.value.status_code == 409
+    assert raised2.value.code == "processing_level_unavailable"
+    assert host.log == [
+        ("GET", "/ingest/processing-levels"),
+        ("GET", "/ingest/processing-levels"),
+    ]
+
+
+def test_multipart_explicit_processing_aborts_if_start_does_not_confirm(
+    tmp_path: Path,
+) -> None:
+    """If POST /uploads omits or mismatches echoed processing, abort before any part."""
+    host = Host(
+        processing_levels={
+            "levels": ["files_only", "sources", "full"],
+            "default": "full",
+        },
+        start=lambda body: httpx.Response(
+            200,
+            json={
+                "upload_id": "descriptor.mac",
+                "part_size": 4,
+                "parts": [
+                    {
+                        "part_number": n,
+                        "url": f"https://{STORAGE}/raw/k?partNumber={n}&{SIGNATURE}",
+                    }
+                    for n in range(1, 4)
+                ],
+            },
+        ),
+    )
+    with pytest.raises(MemoryApiError) as raised:
+        _client(host).ingest(_file(tmp_path, b"x" * 12), processing="files_only")
+    assert raised.value.code == "processing_level_unconfirmed"
+    assert host.aborts == 1
+    assert not host.stored
+    assert not host.complete_bodies
+
+
+def test_multipart_explicit_processing_422_from_old_runtime_never_falls_back(
+    tmp_path: Path,
+) -> None:
+    """An old runtime forbidding extra fields on POST /uploads fails closed."""
+    host = Host(
+        processing_levels={
+            "levels": ["files_only", "sources", "full"],
+            "default": "full",
+        },
+        start=lambda _body: httpx.Response(
+            422, json={"detail": "extra inputs not permitted"}
+        ),
+    )
+    with pytest.raises(MemoryApiError) as raised:
+        _client(host).ingest(_file(tmp_path, b"x" * 12), processing="files_only")
+    assert raised.value.status_code == 422
+    assert host.log == [("GET", "/ingest/processing-levels"), ("POST", "/uploads")]
+    assert not host.ingest_params
+
+
+def test_multipart_explicit_processing_selfhost_404_falls_back_to_with_processing(
+    tmp_path: Path,
+) -> None:
+    """Self-hosted engines without /uploads fall back to POST /ingest/with-processing."""
+    host = Host(
+        processing_levels={
+            "levels": ["files_only", "sources", "full"],
+            "default": "full",
+        },
+        start=lambda _body: httpx.Response(404, json={"detail": "Not Found"}),
+    )
+    res = _client(host).ingest(_file(tmp_path, b"x" * 12), processing="files_only")
+    assert res.processing == "files_only"
+    assert host.log == [
+        ("GET", "/ingest/processing-levels"),
+        ("POST", "/uploads"),
+        ("POST", "/ingest/with-processing"),
+    ]
+    assert ("processing", "files_only") in host.ingest_params[0]
+
+
+def test_cli_ingest_and_list_documents_processing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host = Host(
+        processing_levels={
+            "levels": ["files_only", "sources", "full"],
+            "default": "full",
+        }
+    )
+    path = _file(tmp_path, b"x" * 12)
+    assert (
+        _cli(host, monkeypatch, tmp_path)(
+            ["--json", "ingest", str(path), "--processing", "files_only"]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["processing"] == "files_only"
+    assert host.start_bodies == [
+        {"size": 12, "mime": "application/pdf", "processing": "files_only"}
+    ]
+
+
+def test_invalid_processing_rejected_locally_without_network(tmp_path: Path) -> None:
+    host = Host(
+        processing_levels={
+            "levels": ["files_only", "sources", "full"],
+            "default": "full",
+        }
+    )
+    with pytest.raises(ValueError, match="processing"):
+        _client(host).ingest(_file(tmp_path, b"hi", name="s.txt"), processing="bogus")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="processing"):
+        _client(host).list_documents(processing="bogus")  # type: ignore[arg-type]
+    assert not host.log

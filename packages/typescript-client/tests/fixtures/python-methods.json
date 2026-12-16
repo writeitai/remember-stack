@@ -546,6 +546,66 @@
     {
       "argv": [
         "projects",
+        "create",
+        "--name",
+        "Research",
+        "--monthly-cap",
+        "25.00",
+        "--memory-mode",
+        "files_only",
+        "--idempotency-key",
+        "files-only-attempt"
+      ],
+      "issuer": "https://account-methods.invalid",
+      "key": "rmb_eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiAiaHR0cHM6Ly9hY2NvdW50LW1ldGhvZHMuaW52YWxpZCIsICJvcmciOiAiMTAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAxIn0.fixture",
+      "method": "create_project",
+      "reply": {
+        "project": {
+          "created_at": "2026-10-02T12:00:00Z",
+          "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
+          "memory_mode": "files_only",
+          "monthly_subcap_credits": "25.00",
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
+        }
+      },
+      "result": {
+        "project": {
+          "created_at": "2026-10-02T12:00:00Z",
+          "id": "10000000-0000-0000-0000-000000000002",
+          "kind": "STANDARD",
+          "memory_mode": "files_only",
+          "monthly_subcap_credits": "25.00",
+          "name": "Research",
+          "org_id": "10000000-0000-0000-0000-000000000001",
+          "slug": "research"
+        }
+      },
+      "status": 200,
+      "typescriptMethod": "createProject",
+      "typescriptOptions": {
+        "idempotencyKey": "files-only-attempt",
+        "memoryMode": "files_only",
+        "monthlySubcapCredits": "25.00",
+        "name": "Research"
+      },
+      "wire": {
+        "body": {
+          "memory_mode": "files_only",
+          "monthly_subcap_credits": "25.00",
+          "name": "Research"
+        },
+        "contentType": "application/json",
+        "idempotencyKey": "files-only-attempt",
+        "method": "POST",
+        "url": "https://account-methods.invalid/app/api/v1/orgs/10000000-0000-0000-0000-000000000001/projects"
+      }
+    },
+    {
+      "argv": [
+        "projects",
         "provision",
         "10000000-0000-0000-0000-000000000002",
         "--idempotency-key",
@@ -7499,6 +7559,76 @@
       ]
     },
     {
+      "method": "ingest_processing_levels",
+      "options": {},
+      "responses": [
+        {
+          "default": "full",
+          "levels": [
+            "files_only",
+            "sources",
+            "full"
+          ]
+        }
+      ],
+      "result": {
+        "default": "full",
+        "levels": [
+          "files_only",
+          "sources",
+          "full"
+        ]
+      },
+      "typescriptMethod": "ingestProcessingLevels",
+      "typescriptOptions": {},
+      "variant": "defaults",
+      "wire": [
+        {
+          "body": null,
+          "contentBase64": null,
+          "contentType": null,
+          "method": "GET",
+          "path": "/ingest/processing-levels",
+          "query": []
+        }
+      ]
+    },
+    {
+      "method": "ingest_processing_levels",
+      "options": {},
+      "responses": [
+        {
+          "default": "full",
+          "levels": [
+            "files_only",
+            "sources",
+            "full"
+          ]
+        }
+      ],
+      "result": {
+        "default": "full",
+        "levels": [
+          "files_only",
+          "sources",
+          "full"
+        ]
+      },
+      "typescriptMethod": "ingestProcessingLevels",
+      "typescriptOptions": {},
+      "variant": "supplied",
+      "wire": [
+        {
+          "body": null,
+          "contentBase64": null,
+          "contentType": null,
+          "method": "GET",
+          "path": "/ingest/processing-levels",
+          "query": []
+        }
+      ]
+    },
+    {
       "method": "pipeline_readiness",
       "options": {
         "require": {
@@ -7795,6 +7925,7 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
+          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -7802,12 +7933,16 @@
         }
       ],
       "result": {
+        "byte_size": null,
         "content_hash": "fixture",
         "created": false,
         "deployment_id": "10000000-0000-0000-0000-000000000001",
         "doc_id": "10000000-0000-0000-0000-000000000001",
         "mime": null,
+        "opaque_lineage_id": null,
+        "opaque_source_version_id": null,
         "parked": null,
+        "processing": null,
         "processing_admission": "not_required",
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
@@ -7855,6 +7990,7 @@
         },
         "filename": "fixture.md",
         "mime": "text/plain",
+        "processing": "sources",
         "source_kind": "agent",
         "source_modified_at": "2026-11-20T14:03:11+01:00",
         "source_path": "/upstream/fixture.md",
@@ -7865,12 +8001,21 @@
       },
       "responses": [
         {
+          "default": "full",
+          "levels": [
+            "files_only",
+            "sources",
+            "full"
+          ]
+        },
+        {
           "content_hash": "fixture",
           "created": false,
           "deployment_id": "10000000-0000-0000-0000-000000000001",
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
+          "processing": "sources",
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -7878,12 +8023,16 @@
         }
       ],
       "result": {
+        "byte_size": null,
         "content_hash": "fixture",
         "created": false,
         "deployment_id": "10000000-0000-0000-0000-000000000001",
         "doc_id": "10000000-0000-0000-0000-000000000001",
         "mime": null,
+        "opaque_lineage_id": null,
+        "opaque_source_version_id": null,
         "parked": null,
+        "processing": "sources",
         "processing_admission": "not_required",
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
@@ -7898,6 +8047,7 @@
         },
         "filename": "fixture.md",
         "mime": "text/plain",
+        "processing": "sources",
         "sourceKind": "agent",
         "sourceModifiedAt": "2026-11-20T14:03:11+01:00",
         "sourcePath": "/upstream/fixture.md",
@@ -7910,10 +8060,18 @@
       "wire": [
         {
           "body": null,
+          "contentBase64": null,
+          "contentType": null,
+          "method": "GET",
+          "path": "/ingest/processing-levels",
+          "query": []
+        },
+        {
+          "body": null,
           "contentBase64": "bm90ZQ==",
           "contentType": "application/octet-stream",
           "method": "POST",
-          "path": "/ingest",
+          "path": "/ingest/with-processing",
           "query": [
             [
               "filename",
@@ -7954,6 +8112,10 @@
             [
               "allow_forgotten",
               "true"
+            ],
+            [
+              "processing",
+              "sources"
             ]
           ]
         }
@@ -8001,6 +8163,7 @@
         "cursor": "fixture-cursor",
         "include_archived": true,
         "limit": 7,
+        "processing": "sources",
         "status": "failed"
       },
       "responses": [
@@ -8018,6 +8181,7 @@
         "cursor": "fixture-cursor",
         "includeArchived": true,
         "limit": 7,
+        "processing": "sources",
         "status": "failed"
       },
       "variant": "supplied",
@@ -8040,6 +8204,10 @@
             [
               "status",
               "failed"
+            ],
+            [
+              "processing",
+              "sources"
             ],
             [
               "include_archived",
@@ -12682,6 +12850,7 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
+          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -12689,12 +12858,16 @@
         }
       ],
       "result": {
+        "byte_size": null,
         "content_hash": "fixture",
         "created": false,
         "deployment_id": "10000000-0000-0000-0000-000000000001",
         "doc_id": "10000000-0000-0000-0000-000000000001",
         "mime": null,
+        "opaque_lineage_id": null,
+        "opaque_source_version_id": null,
         "parked": null,
+        "processing": null,
         "processing_admission": "not_required",
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
@@ -12930,6 +13103,7 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
+          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -12937,12 +13111,16 @@
         }
       ],
       "result": {
+        "byte_size": null,
         "content_hash": "fixture",
         "created": false,
         "deployment_id": "10000000-0000-0000-0000-000000000001",
         "doc_id": "10000000-0000-0000-0000-000000000001",
         "mime": null,
+        "opaque_lineage_id": null,
+        "opaque_source_version_id": null,
         "parked": null,
+        "processing": null,
         "processing_admission": "not_required",
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
@@ -13009,6 +13187,7 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
+          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -13016,12 +13195,16 @@
         }
       ],
       "result": {
+        "byte_size": null,
         "content_hash": "fixture",
         "created": false,
         "deployment_id": "10000000-0000-0000-0000-000000000001",
         "doc_id": "10000000-0000-0000-0000-000000000001",
         "mime": null,
+        "opaque_lineage_id": null,
+        "opaque_source_version_id": null,
         "parked": null,
+        "processing": null,
         "processing_admission": "not_required",
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
@@ -13211,6 +13394,7 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
+          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -13218,12 +13402,16 @@
         }
       ],
       "result": {
+        "byte_size": null,
         "content_hash": "fixture",
         "created": false,
         "deployment_id": "10000000-0000-0000-0000-000000000001",
         "doc_id": "10000000-0000-0000-0000-000000000001",
         "mime": null,
+        "opaque_lineage_id": null,
+        "opaque_source_version_id": null,
         "parked": null,
+        "processing": null,
         "processing_admission": "not_required",
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
@@ -13274,6 +13462,7 @@
           "doc_id": "10000000-0000-0000-0000-000000000001",
           "mime": null,
           "parked": null,
+          "processing": null,
           "title": null,
           "version_id": "10000000-0000-0000-0000-000000000002",
           "version_key": null,
@@ -13281,12 +13470,16 @@
         }
       ],
       "result": {
+        "byte_size": null,
         "content_hash": "fixture",
         "created": false,
         "deployment_id": "10000000-0000-0000-0000-000000000001",
         "doc_id": "10000000-0000-0000-0000-000000000001",
         "mime": null,
+        "opaque_lineage_id": null,
+        "opaque_source_version_id": null,
         "parked": null,
+        "processing": null,
         "processing_admission": "not_required",
         "title": null,
         "version_id": "10000000-0000-0000-0000-000000000002",
@@ -18455,10 +18648,19 @@
       "doc_id": "10000000-0000-0000-0000-000000000001",
       "mime": null,
       "parked": null,
+      "processing": null,
       "title": null,
       "version_id": "10000000-0000-0000-0000-000000000002",
       "version_key": null,
       "versioning_mode": null
+    },
+    "ingest_processing_levels": {
+      "default": "full",
+      "levels": [
+        "files_only",
+        "sources",
+        "full"
+      ]
     },
     "processing_layers": {
       "claims": "backfilling",
@@ -18636,6 +18838,7 @@
         "effective_until": null,
         "filename": "fixture.md",
         "mime": "text/markdown",
+        "processing": null,
         "source_kind": null,
         "source_modified_at": null,
         "source_ref": null,
@@ -19839,6 +20042,7 @@
         "effective_until": null,
         "filename": "note.md",
         "mime": "text/markdown",
+        "processing": null,
         "source_kind": "policy",
         "source_modified_at": "2026-11-20T13:03:11+00:00",
         "source_ref": "expenses",
@@ -19890,6 +20094,7 @@
         "effective_until": null,
         "filename": "note.md",
         "mime": "text/markdown",
+        "processing": null,
         "source_kind": null,
         "source_modified_at": null,
         "source_ref": null,
@@ -19924,6 +20129,58 @@
       },
       "name": "ingest",
       "variant": "allow-forgotten-not-boolean"
+    },
+    {
+      "arguments": {
+        "filename": "note.md",
+        "processing": "files_only",
+        "text": "note"
+      },
+      "name": "ingest",
+      "result": {
+        "allow_forgotten": false,
+        "content": {
+          "base64": "bm90ZQ=="
+        },
+        "effective_from": null,
+        "effective_until": null,
+        "filename": "note.md",
+        "mime": "text/markdown",
+        "processing": "files_only",
+        "source_kind": null,
+        "source_modified_at": null,
+        "source_ref": null,
+        "source_version_ref": null,
+        "tags": [],
+        "title": null,
+        "version_key": null,
+        "versioning_mode": "snapshot"
+      },
+      "variant": "processing-files-only"
+    },
+    {
+      "arguments": {
+        "filename": "note.md",
+        "processing": "invalid",
+        "text": "note"
+      },
+      "error": {
+        "class": "ToolArgumentError",
+        "code": "invalid_arguments",
+        "retryable": false,
+        "statusCode": null
+      },
+      "mapped": {
+        "error": {
+          "agent_action": "Unexpected internal failure. Do not busy-retry; report the error (and any request_id) to an operator or as a product defect.",
+          "code": "internal_error",
+          "detail": "Unexpected internal failure; the server logged the details.",
+          "retryable": false,
+          "status_code": null
+        }
+      },
+      "name": "ingest",
+      "variant": "processing-invalid"
     },
     {
       "arguments": {
@@ -20063,6 +20320,7 @@
         "effective_until": null,
         "filename": "note.md",
         "mime": "text/markdown",
+        "processing": null,
         "source_kind": null,
         "source_modified_at": null,
         "source_ref": null,

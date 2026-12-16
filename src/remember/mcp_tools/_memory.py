@@ -26,6 +26,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+import inspect
 import json
 import logging
 import os
@@ -72,6 +73,7 @@ from remember.models import DocumentUnarchive
 from remember.models import Forget
 from remember.models import IngestedVersion
 from remember.models import PipelineReadinessReport
+from remember.models import ProcessingLevel
 from remember.models import ReadinessRequirements
 from remember.models import TAG_NAME_MAX_LEN
 
@@ -146,6 +148,7 @@ class MemoryWriteBackend(Protocol):
         effective_until: datetime | None = None,
         tags: tuple[str, ...] = (),
         allow_forgotten: bool = False,
+        processing: ProcessingLevel | None = None,
     ) -> IngestedVersion:
         """Accept one document body into E0 and return the version identity."""
         ...
@@ -423,8 +426,31 @@ def _run_ingest(
         settings=settings,
         capability_limit=backend.max_ingest_body_bytes(),
     )
-    # D140 and D156 arguments travel only when given, so a backend that
-    # predates them keeps serving every call that does not use them.
+    # D140, D156, D159 and D185 arguments travel only when given, so a backend
+    # that predates them keeps serving every call that does not use them.
+    if parsed.processing is not None:
+        signature = inspect.signature(backend.ingest)
+        accepts_processing = "processing" in signature.parameters or any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in signature.parameters.values()
+        )
+        if not accepts_processing:
+            raise ToolArgumentError(
+                error=ToolError(
+                    code="processing_levels_unsupported",
+                    detail=(
+                        "This MCP backend does not support explicit per-file"
+                        " processing selection; nothing was stored."
+                    ),
+                    status_code=None,
+                    retryable=False,
+                    agent_action=(
+                        "This deployment does not support explicit per-file"
+                        " processing selection. Upgrade the deployment or omit"
+                        " processing."
+                    ),
+                )
+            )
     effective_time: dict[str, Any] = {
         key: value
         for key, value in (
@@ -433,6 +459,7 @@ def _run_ingest(
             ("effective_until", parsed.effective_until),
             ("tags", parsed.tags or None),
             ("allow_forgotten", parsed.allow_forgotten or None),
+            ("processing", parsed.processing),
         )
         if value is not None
     }
@@ -448,6 +475,22 @@ def _run_ingest(
         source_version_ref=parsed.source_version_ref,
         **effective_time,
     )
+    if parsed.processing is not None and ingested.processing != parsed.processing:
+        raise ToolArgumentError(
+            error=ToolError(
+                code="processing_level_unconfirmed",
+                detail=(
+                    f"The backend did not confirm requested processing level"
+                    f" {parsed.processing!r} (got {ingested.processing!r})."
+                ),
+                status_code=None,
+                retryable=False,
+                agent_action=(
+                    "Inspect the document's actual processing level before"
+                    " retrying; do not assume the requested level was applied."
+                ),
+            )
+        )
     return _ingest_success_payload(ingested=ingested)
 
 
@@ -509,6 +552,7 @@ class ParsedIngest:
     effective_until: datetime | None = None
     tags: tuple[str, ...] = ()
     allow_forgotten: bool = False
+    processing: ProcessingLevel | None = None
 
 
 def parse_ingest_arguments(
@@ -542,6 +586,7 @@ def parse_ingest_arguments(
             "effective_until",
             "tags",
             "allow_forgotten",
+            "processing",
         },
     )
     path = _optional_nonempty_string(arguments, key="path", max_length=None)
@@ -612,6 +657,7 @@ def parse_ingest_arguments(
         raise ToolArgumentError(
             error=invalid_arguments(detail="allow_forgotten must be a boolean.")
         )
+    processing = _parse_processing(arguments.get("processing"))
 
     if (source_kind is None) != (source_ref is None):
         raise ToolArgumentError(
@@ -736,6 +782,7 @@ def parse_ingest_arguments(
         effective_until=effective_until,
         tags=tags,
         allow_forgotten=allow_forgotten,
+        processing=processing,
     )
 
 
@@ -1132,6 +1179,19 @@ def _parse_versioning_mode(value: object) -> Literal["snapshot", "living"]:
     )
 
 
+def _parse_processing(value: object) -> ProcessingLevel | None:
+    """Optional per-file processing level; reject unknown values."""
+    if value is None:
+        return None
+    if value in ("files_only", "sources", "full"):
+        return value  # type: ignore[return-value]
+    raise ToolArgumentError(
+        error=invalid_arguments(
+            detail="processing must be 'files_only', 'sources', or 'full'."
+        )
+    )
+
+
 def _parse_source_modified_at(
     value: object, *, key: str = "source_modified_at"
 ) -> datetime | None:
@@ -1153,6 +1213,7 @@ def _parse_source_modified_at(
 def _ingest_success_payload(*, ingested: IngestedVersion) -> dict[str, object]:
     """IngestedVersion JSON plus async pipeline guidance for the agent."""
     version_id = str(ingested.version_id)
+    processing = ingested.processing
     identity: dict[str, object] = {
         "deployment_id": str(ingested.deployment_id),
         "doc_id": str(ingested.doc_id),
@@ -1160,7 +1221,27 @@ def _ingest_success_payload(*, ingested: IngestedVersion) -> dict[str, object]:
         "content_hash": ingested.content_hash,
         "created": ingested.created,
         "parked": ingested.parked,
+        **({"processing": processing} if processing is not None else {}),
     }
+    if processing == "files_only":
+        prefix = (
+            "Stored as files_only"
+            if ingested.created
+            else "Already stored as files_only (created=false)"
+        )
+        return {
+            **identity,
+            "pipeline": {
+                "status": "stored_files_only",
+                "guidance": (
+                    f"{prefix}: the original file is registered for read-only"
+                    " mount publication without conversion, indexing, or"
+                    " knowledge extraction. Do not wait on conversion or poll"
+                    " pipeline_readiness for recall; it will not appear in"
+                    " passage search or fact queries."
+                ),
+            },
+        }
     if ingested.parked == "no_route":
         return {
             **identity,

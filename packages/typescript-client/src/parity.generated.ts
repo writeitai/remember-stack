@@ -39,7 +39,7 @@ export default {
         "returns": "AccountTypes.MountSessionStart"
       },
       "create_project": {
-        "arguments": "self, *, name: str, monthly_subcap_credits: str | None=None, memory_mode: Literal['full', 'sources'] | None=None, idempotency_key: str | None=None",
+        "arguments": "self, *, name: str, monthly_subcap_credits: str | None=None, memory_mode: ProcessingLevel | None=None, idempotency_key: str | None=None",
         "property": false,
         "returns": "ProjectCreateResult"
       },
@@ -166,7 +166,7 @@ export default {
         "returns": "Self"
       },
       "ingest_file": {
-        "arguments": "self, file_path: str | Path, *, filename: str | None=None, mime: str | None=None, title: str | None=None, source_kind: str | None=None, source_ref: str | None=None, source_modified_at: datetime | None=None, versioning_mode: Literal['snapshot', 'living']='snapshot', source_version_ref: str | None=None, source_path: str | None=None, version_key: str | None=None, effective_from: datetime | None=None, effective_until: datetime | None=None, tags: Sequence[str] | None=None, allow_forgotten: bool=False, on_progress: Callable[[int, int], None] | None=None",
+        "arguments": "self, file_path: str | Path, *, filename: str | None=None, mime: str | None=None, title: str | None=None, source_kind: str | None=None, source_ref: str | None=None, source_modified_at: datetime | None=None, versioning_mode: Literal['snapshot', 'living']='snapshot', source_version_ref: str | None=None, source_path: str | None=None, version_key: str | None=None, effective_from: datetime | None=None, effective_until: datetime | None=None, tags: Sequence[str] | None=None, allow_forgotten: bool=False, processing: ProcessingLevel | None=None, on_progress: Callable[[int, int], None] | None=None",
         "property": false,
         "returns": "IngestedVersion"
       }
@@ -314,12 +314,17 @@ export default {
         "returns": "Envelope"
       },
       "ingest": {
-        "arguments": "self, source: bytes | Path | str | None=None, *, content: bytes | None=None, filename: str | None=None, mime: str | None=None, title: str | None=None, source_kind: str | None=None, source_ref: str | None=None, source_modified_at: datetime | None=None, versioning_mode: Literal['snapshot', 'living']='snapshot', source_version_ref: str | None=None, source_path: str | None=None, version_key: str | None=None, effective_from: datetime | None=None, effective_until: datetime | None=None, tags: Sequence[str] | None=None, allow_forgotten: bool=False, on_progress: Callable[[int, int], None] | None=None",
+        "arguments": "self, source: bytes | Path | str | None=None, *, content: bytes | None=None, filename: str | None=None, mime: str | None=None, title: str | None=None, source_kind: str | None=None, source_ref: str | None=None, source_modified_at: datetime | None=None, versioning_mode: Literal['snapshot', 'living']='snapshot', source_version_ref: str | None=None, source_path: str | None=None, version_key: str | None=None, effective_from: datetime | None=None, effective_until: datetime | None=None, tags: Sequence[str] | None=None, allow_forgotten: bool=False, processing: ProcessingLevel | None=None, on_progress: Callable[[int, int], None] | None=None",
         "property": false,
         "returns": "IngestedVersion"
       },
+      "ingest_processing_levels": {
+        "arguments": "self",
+        "property": false,
+        "returns": "IngestProcessingLevels"
+      },
       "list_documents": {
-        "arguments": "self, *, limit: int=50, cursor: str | None=None, status: DocumentStatusFilter | None=None, include_archived: bool=False",
+        "arguments": "self, *, limit: int=50, cursor: str | None=None, status: DocumentStatusFilter | None=None, processing: ProcessingLevel | None=None, include_archived: bool=False",
         "property": false,
         "returns": "DocumentPage"
       },
@@ -530,6 +535,7 @@ export default {
     "IdentityPairDecision",
     "IdentityRefused",
     "IdentityUnmerge",
+    "IngestProcessingLevels",
     "IngestedVersion",
     "LayerUnavailable",
     "MAX_SINGLE_REQUEST_BYTES",
@@ -543,6 +549,7 @@ export default {
     "PipelineStageReadiness",
     "ProcessingLayer",
     "ProcessingLayerStates",
+    "ProcessingLevel",
     "ProjectCreateResult",
     "ProjectProvisionResult",
     "ProjectResolutionError",

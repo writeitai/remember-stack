@@ -65,6 +65,7 @@ from remember.models import IdentityMergeReversal
 from remember.models import IdentityPairDecision
 from remember.models import IdentityUnmerge
 from remember.models import IngestedVersion
+from remember.models import IngestProcessingLevels
 from remember.models import MatchingEdition
 from remember.models import NamedReferenceTarget
 from remember.models import NegativeKind
@@ -72,6 +73,7 @@ from remember.models import PipelineReadinessReport
 from remember.models import PipelineStageReadiness
 from remember.models import ProcessingLayer
 from remember.models import ProcessingLayerStates
+from remember.models import ProcessingLevel
 from remember.models import ProjectCreateResult
 from remember.models import ProjectProvisionResult
 from remember.models import QueryResultDict
@@ -166,6 +168,7 @@ __all__ = (
     "IdentityRefused",
     "IdentityUnmerge",
     "IngestedVersion",
+    "IngestProcessingLevels",
     "LayerUnavailable",
     "MAX_SINGLE_REQUEST_BYTES",
     "MemoryApiError",
@@ -176,6 +179,7 @@ __all__ = (
     "PipelineStageReadiness",
     "ProcessingLayer",
     "ProcessingLayerStates",
+    "ProcessingLevel",
     "ProjectCreateResult",
     "ProjectProvisionResult",
     "ProjectResolutionError",

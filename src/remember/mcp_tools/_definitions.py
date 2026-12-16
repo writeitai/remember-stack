@@ -158,41 +158,25 @@ _CONTEXT_CANDIDATE_K: Final[dict[str, object]] = {
 
 _INGEST_DESCRIPTION: Final = (
     "Store a document into this deployment's memory (E0 write). Returns a"
-    " version_id immediately; the indexing pipeline is asynchronous and may"
-    " take many minutes (structure alone has been measured at ~11 minutes on a"
-    " ~2.5KB file). Do NOT call assured recall operations expecting this content until"
-    " pipeline_readiness reports ready=true for the version_id."
-    " Prefer source_kind plus a stable source_ref for durable agent memory so"
-    " later writes become new versions of the same document; omit both only for"
-    " intentionally anonymous one-shot ingest."
-    " Body sources (exactly one): text for short UTF-8 notes already in context;"
-    " content_base64 for binary; path, where this server offers it, only when"
-    " the operator has configured REMEMBERSTACK_MCP_INGEST_ROOTS allowlisted"
-    " directories on this MCP host —"
-    " with no roots configured, path is rejected (use text/content_base64 or ask"
-    " the operator to set roots). Path reads resolve fully, must stay inside a"
-    " configured root after symlink resolution, must be regular files, and are"
-    " size-bounded (served capability limit when present, otherwise a local"
-    " process resource guard). Bodies must be non-empty; deployments may enforce"
-    " a maximum body size (oversized or empty bodies map to structured"
-    " body_too_large / empty_body errors). source_kind and source_ref must be"
-    " supplied together when either is set (stable lineage)."
-    " version_key names this version for good (a new key always creates a"
-    " version; reusing a key is only accepted when re-sending that latest"
-    " version's bytes). effective_from/effective_until declare when this"
-    " version's text is in force for snapshot lineages. Timestamps require an"
-    " offset and are converted to UTC. Without"
-    " effective_until it lasts until the next declared start."
-    " tags adds registered tags (see list_tags) to the document; ingest never"
-    " removes a tag, and an unregistered tag refuses the ingest with"
-    " unknown_tag before anything is stored."
-    " A document_forgotten error means this content belongs to a document"
-    " that was forgotten on purpose: tell the user and do not retry. Set"
-    " allow_forgotten=true only after the user confirms they want that"
-    " content added back; it is then stored under a new doc_id."
-    ' If the result has parked="no_route", the original is stored but its'
-    " conversion is parked waiting for a conversion route for its MIME type."
-    " Tell the user now instead of polling readiness."
+    " version_id immediately; indexing is asynchronous and may take minutes."
+    " Do NOT call assured recall expecting indexed content until"
+    " pipeline_readiness reports ready=true (except files_only or"
+    ' parked="no_route", which do not wait on conversion).'
+    " Prefer source_kind + stable source_ref for durable memory; omit both"
+    " only for one-shot ingest."
+    " Supply exactly one body: text, content_base64, or path (only when"
+    " offered and REMEMBERSTACK_MCP_INGEST_ROOTS is configured; symlink"
+    " escapes and non-regular files are rejected)."
+    " Empty or oversized bodies map to empty_body / body_too_large."
+    " version_key and effective_from/effective_until require"
+    " source_kind/source_ref (UTC offset timestamps)."
+    " tags adds registered tags (unregistered tags fail with unknown_tag)."
+    " document_forgotten means the content was forgotten: tell the user and"
+    " only set allow_forgotten=true after user confirmation."
+    ' processing optionally selects "files_only" (read-only mount without'
+    ' conversion/AI), "sources" (passage search without claims/facts), or'
+    ' "full" (all stages); omit for the deployment default or existing'
+    " named-source policy."
 )
 
 _TAG_REF: Final[dict[str, object]] = {
@@ -1005,6 +989,14 @@ _INGEST_PROPERTIES: Final[dict[str, object]] = {
             " document_forgotten."
         ),
     },
+    "processing": {
+        "type": "string",
+        "enum": ["files_only", "sources", "full"],
+        "description": (
+            "Optional level: files_only (mount original without conversion/AI),"
+            " sources (passage search), or full (all stages)."
+        ),
+    },
 }
 _INGEST_BODY_SOURCES: Final = ("path", "text", "content_base64")
 
@@ -1132,7 +1124,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
         description=_INGEST_DESCRIPTION,
         input_schema=_INGEST_INPUT_SCHEMA,
         permission="memory:write",
-        tool_version=4,
+        tool_version=5,
         http_route="POST /ingest",
     ),
     ToolDefinition(

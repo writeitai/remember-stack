@@ -283,7 +283,7 @@ your key and return the issuer's JSON fields. [Account API](/docs/reference/clou
 |---|---|
 | `list_projects()` | `projects` and `is_owner`. |
 | `get_project(project_id=…)` | A project's details, cap and deployment. |
-| `create_project(name=…, monthly_subcap_credits=None, memory_mode=None, idempotency_key=None)` | The new project under `project`. Choose `"sources"` for searchable files or `"full"` for full memory (default). |
+| `create_project(name=…, monthly_subcap_credits=None, memory_mode=None, idempotency_key=None)` | The new project under `project`. Choose `"files_only"` to store originals on the mount without AI processing, `"sources"` for searchable files, or `"full"` for full memory (default). |
 | `set_project_spend_cap(project_id=…, monthly_subcap_credits=…)` | The updated project. Pass a decimal string to set the cap or `None` to clear it. |
 | `request_project_provisioning(project_id=…, idempotency_key=None)` | Wallet-funded setup receipt with `request_id` and `deployment_id`. |
 | `list_keys()` | Visible key metadata. |
@@ -367,6 +367,7 @@ Client.ingest_file(
     effective_until: datetime | None = None,
     tags: Sequence[str] | None = None,
     allow_forgotten: bool = False,
+    processing: ProcessingLevel | None = None,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> IngestedVersion
 ```
@@ -404,7 +405,8 @@ resolves its connection the same way ([Connecting](#connecting)).
 
 | Method | HTTP route | Returns |
 |---|---|---|
-| [`ingest`](#ingest) | `POST /ingest` | `IngestedVersion` |
+| [`ingest`](#ingest) | `POST /ingest` (or `POST /ingest/with-processing`) | `IngestedVersion` |
+| [`ingest_processing_levels`](#ingest_processing_levels) | `GET /ingest/processing-levels` | `IngestProcessingLevels` |
 | [`pipeline_readiness`](#pipeline_readiness) | `POST /readiness` | `PipelineReadinessReport` |
 | [`wait_for_readiness`](#wait_for_readiness) | `POST /readiness`, repeated | `PipelineReadinessReport` |
 | [`deployment_build_info`](#deployment_build_info) | `GET /deployment` | `DeploymentBuildInfo` |
@@ -490,6 +492,7 @@ MemoryClient.ingest(
     effective_until: datetime | None = None,
     tags: Sequence[str] | None = None,
     allow_forgotten: bool = False,
+    processing: ProcessingLevel | None = None,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> IngestedVersion
 ```
@@ -516,6 +519,7 @@ results.
 | `effective_until` | End (excluded) of that period, as a timezone-aware `datetime` later than `effective_from`. Omit it for a period that lasts until the next declared start. |
 | `tags` | Registered tags, each a name (any letter case) or `tag_id`, added to the document's tags; at most 64. Ingest only adds tags and they never decide whether a version is created. See [Tags](/docs/reference/http-api/ingest#tags). |
 | `allow_forgotten` | Add back content of a [forgotten](#forget_document) document, for this call only. Without it such content raises `MemoryApiError` 409 with `code` `"document_forgotten"`; while that forget is still erasing, 409 with `code` `"forget_not_complete"`. The content comes back under a new `doc_id`. See [Adding forgotten content back](/docs/reference/http-api/ingest#adding-forgotten-content-back). |
+| `processing` | Optional per-file processing level: `"files_only"` (store and publish original read-only without conversion or AI), `"sources"` (passage search without claims/facts), or `"full"` (all stages). Omit to use the deployment default for new files or inherit an existing named source's policy. An explicit value preflights `GET /ingest/processing-levels` before uploading bytes and uses `POST /ingest/with-processing` (or `POST /uploads` with `processing` for large files), failing closed if the deployment does not support or confirm it. |
 | `on_progress` | Called as `on_progress(sent_bytes, total_bytes)` while a body over `MAX_SINGLE_REQUEST_BYTES` is sent in parts: with `0` when the upload starts, then after each stored part, on the calling thread. Not called for a body sent in one request. |
 
 <Cloud>
@@ -524,7 +528,8 @@ A body over `remember.MAX_SINGLE_REQUEST_BYTES` (100,000,000 bytes), up to
 5 GiB, goes through remember.dev's
 [large-file upload](/docs/guides/ingest-files#large-files): in parts straight
 to storage, four at a time, read from the file as they are sent. Only
-`filename`, `title`, `source_path`, `mime` and `allow_forgotten` can ride it.
+`filename`, `title`, `source_path`, `mime`, `allow_forgotten` and `processing`
+can ride it.
 Any other lineage, version, period or tag argument raises `ValueError` before
 a part is sent. Ctrl-C (`KeyboardInterrupt`) or a failure cancels the
 upload. A failed part raises `MemoryApiError` with `code`
@@ -657,6 +662,15 @@ info = memory.deployment_build_info()
 print(info.build_revision, info.model_bindings.get("claim_extraction"))
 ```
 
+#### `ingest_processing_levels`
+
+```python
+MemoryClient.ingest_processing_levels() -> IngestProcessingLevels
+```
+
+Returns the per-file processing levels this deployment accepts (`levels`) and
+its `default` for new files (`"files_only"`, `"sources"`, or `"full"`).
+
 #### `processing_layers`
 
 ```python
@@ -681,6 +695,7 @@ MemoryClient.list_documents(
     limit: int = 50,
     cursor: str | None = None,
     status: Literal["ingesting", "converting", "structuring", "ready", "failed"] | None = None,
+    processing: ProcessingLevel | None = None,
     include_archived: bool = False,
 ) -> DocumentPage
 ```
@@ -688,7 +703,9 @@ MemoryClient.list_documents(
 Returns one page of the deployment's documents, newest document first, as a
 [`DocumentPage`](/docs/reference/result-types#documentpage). Pass the
 returned `next_cursor` as `cursor` to read the next page; it is `None` on the last page.
-`status` keeps only documents whose newest version has that status. `limit`
+`status` keeps only documents whose newest version has that status. `processing`
+keeps only documents whose newest version has that processing level
+(`"files_only"`, `"sources"`, or `"full"`). `limit`
 is 1 to 200; the deployment answers `422` outside that range. Archived
 documents are listed, each with `archived_at`, only with
 `include_archived=True`. See

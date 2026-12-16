@@ -92,11 +92,13 @@ class _RecordingWriteBackend:
         effective_until: datetime | None = None,
         tags: tuple[str, ...] = (),
         allow_forgotten: bool = False,
+        processing: Literal["files_only", "sources", "full"] | None = None,
     ) -> IngestedVersion:
         if self.fail is not None:
             raise self.fail
         self.last_ingest = {
             "allow_forgotten": allow_forgotten,
+            "processing": processing,
             "tags": tags,
             "version_key": version_key,
             "effective_from": effective_from,
@@ -121,6 +123,7 @@ class _RecordingWriteBackend:
             title=None,
             versioning_mode="snapshot",
             parked=self.parked,
+            processing=processing,
         )
 
     def pipeline_readiness(
@@ -1097,3 +1100,251 @@ def test_remote_and_local_descriptors_match() -> None:
     ]
     assert remote_names == local_names == ["ingest", "pipeline_readiness"]
     _ = uuid4()
+
+
+def test_mcp_ingest_files_only_does_not_advise_waiting_on_conversion() -> None:
+    """D185: files_only ingest omits readiness polling and advises no conversion wait."""
+    assert tool("ingest").tool_version == 5
+    for created in (True, False):
+        backend = _RecordingWriteBackend(created=created)
+        result = handle_memory_write_tool(
+            path_ingest=True,
+            name="ingest",
+            arguments={
+                "text": "session transcript",
+                "filename": "session.log",
+                "processing": "files_only",
+            },
+            backend=backend,
+        )
+        payload = _success_payload(result)
+        assert payload["processing"] == "files_only"
+        assert payload["pipeline"]["status"] == "stored_files_only"
+        assert "next_tool" not in payload["pipeline"]
+        assert "poll_with" not in payload["pipeline"]
+        guidance = payload["pipeline"]["guidance"].lower()
+        assert "do not wait on conversion" in guidance
+        assert "pipeline_readiness" in guidance
+
+
+def test_mcp_ingest_rejects_invalid_or_unsupported_processing() -> None:
+    """Invalid values fail locally; legacy backends without processing fail closed."""
+    backend = _RecordingWriteBackend()
+    bad = _error_payload(
+        handle_memory_write_tool(
+            path_ingest=True,
+            name="ingest",
+            arguments={"text": "x", "filename": "x.md", "processing": "bogus"},
+            backend=backend,
+        )
+    )
+    assert bad["code"] == "invalid_arguments"
+    assert backend.last_ingest is None
+
+    class _LegacyBackend:
+        def ingest(
+            self,
+            *,
+            content: bytes,
+            filename: str,
+            mime: str,
+            title: str | None,
+            source_kind: str | None,
+            source_ref: str | None,
+            source_modified_at: datetime | None,
+            versioning_mode: Literal["snapshot", "living"],
+            source_version_ref: str | None,
+        ) -> IngestedVersion:
+            return IngestedVersion(
+                deployment_id=_DEPLOYMENT,
+                doc_id=_DOC,
+                version_id=_VERSION,
+                content_hash="a" * 64,
+                created=True,
+            )
+
+        def pipeline_readiness(
+            self, *, version_ids: tuple[UUID, ...], require: ReadinessRequirements
+        ) -> PipelineReadinessReport:
+            raise AssertionError("unused")
+
+        def max_ingest_body_bytes(self) -> int | None:
+            return None
+
+    legacy = _LegacyBackend()
+    # Omitting processing still succeeds on legacy backend.
+    ok = handle_memory_write_tool(
+        path_ingest=False,
+        name="ingest",
+        arguments={"text": "x", "filename": "x.md"},
+        backend=legacy,  # type: ignore[arg-type]
+    )
+    assert ok["isError"] is False
+    # Explicit processing fails closed without calling ingest.
+    err = _error_payload(
+        handle_memory_write_tool(
+            path_ingest=False,
+            name="ingest",
+            arguments={"text": "x", "filename": "x.md", "processing": "files_only"},
+            backend=legacy,  # type: ignore[arg-type]
+        )
+    )
+    assert err["code"] == "processing_levels_unsupported"
+
+
+def test_in_process_mcp_enforces_supported_processing_and_maps_errors() -> None:
+    """OperationMcpServer enforces supported levels, forwards processing, and fails closed."""
+    from remember.models import IngestProcessingLevels
+    from remember.models import ProcessingLayerStates
+    from rememberstack.model import ProcessingLevelConflictError
+
+    class _ConfirmingIngestPort(_StubIngestPort):
+        def __init__(
+            self,
+            *,
+            levels: tuple[Literal["files_only", "sources", "full"], ...] = (
+                "files_only",
+                "sources",
+                "full",
+            ),
+            confirm: bool = True,
+            fail: Exception | None = None,
+        ) -> None:
+            super().__init__()
+            self._levels = levels
+            self._confirm = confirm
+            self._fail = fail
+
+        def processing_levels(self) -> IngestProcessingLevels:
+            return IngestProcessingLevels(levels=self._levels, default="full")
+
+        def ingest(
+            self, *, deployment_id: UUID, upload: DocumentUpload
+        ) -> IngestedVersion:
+            if self._fail is not None:
+                raise self._fail
+            res = super().ingest(deployment_id=deployment_id, upload=upload)
+            if self._confirm:
+                return res.model_copy(
+                    update={"processing": upload.processing or "full"}
+                )
+            return res
+
+    # 1. Supported files_only succeeds and returns stored_files_only guidance.
+    port = _ConfirmingIngestPort()
+    local = OperationMcpServer(
+        surface=_StubOperationSurface(),  # type: ignore[arg-type]
+        ingest=port,  # type: ignore[arg-type]
+        pipeline_readiness=_StubReadinessPort(),  # type: ignore[arg-type]
+    )
+    payload = _success_payload(
+        local.call_tool(
+            name="ingest",
+            arguments={
+                "text": "log",
+                "filename": "log.txt",
+                "processing": "files_only",
+            },
+        )
+    )
+    assert payload["processing"] == "files_only"
+    assert payload["pipeline"]["status"] == "stored_files_only"
+    assert port.calls[0]["upload"].processing == "files_only"  # type: ignore[union-attr]
+
+    # 2. Unsupported files_only rejected before calling ingest().
+    no_files_only = _ConfirmingIngestPort(levels=("sources", "full"))
+    local_no_fo = OperationMcpServer(
+        surface=_StubOperationSurface(),  # type: ignore[arg-type]
+        ingest=no_files_only,  # type: ignore[arg-type]
+        pipeline_readiness=_StubReadinessPort(),  # type: ignore[arg-type]
+    )
+    err = _error_payload(
+        local_no_fo.call_tool(
+            name="ingest",
+            arguments={
+                "text": "log",
+                "filename": "log.txt",
+                "processing": "files_only",
+            },
+        )
+    )
+    assert err["code"] == "storage_only_not_supported"
+    assert err["status_code"] == 409
+    assert not no_files_only.calls
+
+    # 3. Disabled claims/facts layers refuse full even on a port without processing_levels().
+    class _SourcesOnlyLayers:
+        def states(self) -> ProcessingLayerStates:
+            return ProcessingLayerStates(claims="disabled", facts="disabled")
+
+    plain_port = _StubIngestPort()
+    local_sources = OperationMcpServer(
+        surface=_StubOperationSurface(),  # type: ignore[arg-type]
+        ingest=plain_port,  # type: ignore[arg-type]
+        pipeline_readiness=_StubReadinessPort(),  # type: ignore[arg-type]
+        processing_layers=_SourcesOnlyLayers(),  # type: ignore[arg-type]
+    )
+    err2 = _error_payload(
+        local_sources.call_tool(
+            name="ingest",
+            arguments={"text": "doc", "filename": "d.md", "processing": "full"},
+        )
+    )
+    assert err2["code"] == "processing_level_unavailable"
+    assert err2["status_code"] == 409
+    assert not plain_port.calls
+
+    # 4. Unconfirmed response fails closed.
+    unconfirmed = _ConfirmingIngestPort(confirm=False)
+    local_unconfirmed = OperationMcpServer(
+        surface=_StubOperationSurface(),  # type: ignore[arg-type]
+        ingest=unconfirmed,  # type: ignore[arg-type]
+        pipeline_readiness=_StubReadinessPort(),  # type: ignore[arg-type]
+    )
+    err3 = _error_payload(
+        local_unconfirmed.call_tool(
+            name="ingest",
+            arguments={"text": "doc", "filename": "d.md", "processing": "sources"},
+        )
+    )
+    assert err3["code"] == "processing_level_unconfirmed"
+
+    # 5. Conflict exception maps to 409 processing_level_conflict.
+    conflict_port = _ConfirmingIngestPort(
+        fail=ProcessingLevelConflictError(
+            existing_processing="sources", requested_processing="full", doc_id=_DOC
+        )
+    )
+    local_conflict = OperationMcpServer(
+        surface=_StubOperationSurface(),  # type: ignore[arg-type]
+        ingest=conflict_port,  # type: ignore[arg-type]
+        pipeline_readiness=_StubReadinessPort(),  # type: ignore[arg-type]
+    )
+    err4 = _error_payload(
+        local_conflict.call_tool(
+            name="ingest",
+            arguments={"text": "doc", "filename": "d.md", "processing": "full"},
+        )
+    )
+    assert err4["code"] == "processing_level_conflict"
+    assert err4["status_code"] == 409
+    assert err4["retryable"] is False
+
+
+def test_mcp_error_mapping_preserves_d185_codes() -> None:
+    from remember.errors import MemoryApiError
+    from remember.mcp_tools import map_error
+
+    for code, status in (
+        ("processing_level_conflict", 409),
+        ("processing_level_unavailable", 409),
+        ("storage_only_not_supported", 409),
+        ("processing_level_admission_mismatch", 409),
+        ("storage_only_admission_required", 403),
+        ("processing_levels_unsupported", 404),
+        ("processing_level_unconfirmed", 200),
+    ):
+        mapped = map_error(MemoryApiError(status_code=status, detail="d", code=code))
+        assert mapped.code == code
+        assert mapped.status_code == status
+        assert mapped.retryable is False

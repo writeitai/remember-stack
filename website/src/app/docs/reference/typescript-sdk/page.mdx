@@ -124,6 +124,7 @@ objects and arrays, with validated defaults.
 | `graphCitationPath` | `Envelope` |
 | `deploymentBuildInfo` | `DeploymentBuildInfo` |
 | `processingLayers` | `ProcessingLayerStates` |
+| `ingestProcessingLevels` | `IngestProcessingLevels` |
 | `pipelineReadiness` | `PipelineReadinessReport` |
 | `waitForReadiness` | `PipelineReadinessReport` |
 | `ingest` | `IngestedVersion` |
@@ -157,7 +158,7 @@ transport is never closed by the SDK.
 
 The complete schema-derived model and support-type vocabulary is:
 
-`AdjacentChunksRequest`, `AggregateBucket`, `AggregateReport`, `AsOfTemporalScope`, `AtTemporalScope`, `CapabilityReadiness`, `ChangeRecord`, `ChunkEvidenceResult`, `ClaimValidPrecision`, `CoMember`, `ConnectorCreate`, `ConnectorDescriptor`, `ContextBundleV2`, `Contradiction`, `CurrentTemporalScope`, `DeploymentBuildInfo`, `DeviceAuthorization`, `DiscoveryHit`, `DocumentArchive`, `DocumentPage`, `DocumentPeopleMatch`, `DocumentSearchFilters`, `DocumentSearchPage`, `DocumentSearchPerson`, `DocumentSearchRequest`, `DocumentSearchResult`, `DocumentStatusFilter`, `DocumentSummary`, `DocumentTagFilter`, `DocumentTags`, `DocumentTagsUpdate`, `DocumentUnarchive`, `DocumentVersionSummary`, `EntityCandidate`, `Envelope`, `EvidenceResult`, `EvidenceSpan`, `EvidenceTotal`, `FactEvidence`, `FactResult`, `FactSupport`, `Forget`, `ForgetList`, `Freshness`, `Grain`, `GraphEdge`, `GraphInvocation`, `GraphNode`, `GraphPath`, `HistoryTemporalScope`, `IdentityMerge`, `IdentityMergeGuard`, `IdentityMergePage`, `IdentityMergeReversal`, `IdentityPairDecision`, `IdentityPairDecisionRequest`, `IdentityRegime`, `IdentityUnmerge`, `IngestedVersion`, `IssuedKey`, `IssuerMetadata`, `JsonValue`, `KFreshness`, `KeyClaims`, `Negative`, `NegativeKind`, `OverlapTemporalScope`, `PageRef`, `PendingProcessingQuote`, `PendingRevocation`, `PendingRevocations`, `PipelineReadinessReport`, `PipelineStageReadiness`, `ProcessingLayer`, `ProcessingLayerStates`, `QueryErrorCode`, `QueryResult`, `RankedItem`, `ReadinessRequirements`, `ResolvedProject`, `ResultColumn`, `ResultLimits`, `SavedQuerySummary`, `ScanRow`, `SearchRequest`, `SemanticInvocation`, `SourceRecord`, `StoredCredentials`, `Tag`, `TagCreate`, `TagList`, `TagUpdate`, `TemporalMatch`, `TokenResponse`, `ToolDescriptor`, `TranscriptEntry`, `Truncation`, `Validity`, `VersionPipelineReadiness`.
+`AdjacentChunksRequest`, `AggregateBucket`, `AggregateReport`, `AsOfTemporalScope`, `AtTemporalScope`, `CapabilityReadiness`, `ChangeRecord`, `ChunkEvidenceResult`, `ClaimValidPrecision`, `CoMember`, `ConnectorCreate`, `ConnectorDescriptor`, `ContextBundleV2`, `Contradiction`, `CurrentTemporalScope`, `DeploymentBuildInfo`, `DeviceAuthorization`, `DiscoveryHit`, `DocumentArchive`, `DocumentPage`, `DocumentPeopleMatch`, `DocumentSearchFilters`, `DocumentSearchPage`, `DocumentSearchPerson`, `DocumentSearchRequest`, `DocumentSearchResult`, `DocumentStatusFilter`, `DocumentSummary`, `DocumentTagFilter`, `DocumentTags`, `DocumentTagsUpdate`, `DocumentUnarchive`, `DocumentVersionSummary`, `EntityCandidate`, `Envelope`, `EvidenceResult`, `EvidenceSpan`, `EvidenceTotal`, `FactEvidence`, `FactResult`, `FactSupport`, `Forget`, `ForgetList`, `Freshness`, `Grain`, `GraphEdge`, `GraphInvocation`, `GraphNode`, `GraphPath`, `HistoryTemporalScope`, `IdentityMerge`, `IdentityMergeGuard`, `IdentityMergePage`, `IdentityMergeReversal`, `IdentityPairDecision`, `IdentityPairDecisionRequest`, `IdentityRegime`, `IdentityUnmerge`, `IngestProcessingLevels`, `IngestedVersion`, `IssuedKey`, `IssuerMetadata`, `JsonValue`, `KFreshness`, `KeyClaims`, `Negative`, `NegativeKind`, `OverlapTemporalScope`, `PageRef`, `PendingProcessingQuote`, `PendingRevocation`, `PendingRevocations`, `PipelineReadinessReport`, `PipelineStageReadiness`, `ProcessingLayer`, `ProcessingLayerStates`, `ProcessingLevel`, `QueryErrorCode`, `QueryResult`, `RankedItem`, `ReadinessRequirements`, `ResolvedProject`, `ResultColumn`, `ResultLimits`, `SavedQuerySummary`, `ScanRow`, `SearchRequest`, `SemanticInvocation`, `SourceRecord`, `StoredCredentials`, `Tag`, `TagCreate`, `TagList`, `TagUpdate`, `TemporalMatch`, `TokenResponse`, `ToolDescriptor`, `TranscriptEntry`, `Truncation`, `Validity`, `VersionPipelineReadiness`.
 Schema-owned public models have `Input` variants for inputs; connection and issuer
 types expose the SDK support contracts. CLI credential-response types are data
 contracts only and do not add login or key-writing operations to this package.
@@ -178,7 +179,13 @@ periods while retaining the document's declared effective-time mode.
 call (see [Adding forgotten content back](/docs/reference/http-api/ingest#adding-forgotten-content-back));
 without it such content is refused with `MemoryApiError` code
 `document_forgotten`, and while that forget is still erasing with
-`forget_not_complete`.
+`forget_not_complete`. `processing` optionally selects `'files_only'`,
+`'sources'`, or `'full'` for this upload; an explicit value preflights
+`GET /ingest/processing-levels` before sending bytes and routes direct uploads
+to `POST /ingest/with-processing` (failing closed on legacy deployments or
+unsupported levels). `ingestProcessingLevels()` reads the supported levels and
+default directly. `listDocuments({ processing })` filters documents by their
+newest version's processing level.
 
 <Cloud>
 
@@ -188,7 +195,7 @@ goes through remember.dev's
 Python: parts straight to storage, four at a time, read from the file as
 they are sent. `onProgress({sentBytes, totalBytes})` reports it, with `0` at
 the start and after each stored part. Only `filename`, `title`,
-`sourcePath`, `mime` and `allowForgotten` can ride it; any other lineage,
+`sourcePath`, `mime`, `allowForgotten` and `processing` can ride it; any other lineage,
 version, period or tag option raises `InputValidationError` before a part is
 sent. On this path `timeoutMs` bounds each request, not the whole call, and
 aborting the `signal` or closing the client cancels the upload. A failed
@@ -335,7 +342,7 @@ The results use the account API's snake_case JSON fields.
 |---|---|
 | `listProjects()` | Visible projects and whether you are an owner. |
 | `getProject({ projectId })` | A project's details, cap and deployment. |
-| `createProject({ name, monthlySubcapCredits?, memoryMode?, idempotencyKey? })` | The new project under `project`. Choose `"sources"` for searchable files or `"full"` for full memory (default). |
+| `createProject({ name, monthlySubcapCredits?, memoryMode?, idempotencyKey? })` | The new project under `project`. Choose `"files_only"` to store originals on the mount without AI processing, `"sources"` for searchable files, or `"full"` for full memory (default). |
 | `setProjectSpendCap({ projectId, monthlySubcapCredits })` | The updated project. Use a decimal string for credits or `null` to clear the cap. |
 | `requestProjectProvisioning({ projectId, idempotencyKey? })` | Wallet-funded setup receipt with `request_id` and `deployment_id`. |
 | `listKeys()` | Visible key metadata. |

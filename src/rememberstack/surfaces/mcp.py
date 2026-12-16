@@ -57,6 +57,8 @@ from remember.mcp_tools import validate_arguments
 from remember.models import DocumentTags
 from remember.models import DocumentTagsUpdate
 from remember.models import Forget
+from remember.models import IngestProcessingLevels
+from remember.models import ProcessingLevel
 from remember.models import Tag
 from remember.models import TagCreate
 from remember.models import TagList
@@ -64,6 +66,10 @@ from remember.models import TagUpdate
 from rememberstack.model import DocumentForgottenError
 from rememberstack.model import ForgetNotCompleteError
 from rememberstack.model import ObjectStoreUnavailableError
+from rememberstack.model import ProcessingLevelAdmissionMismatchError
+from rememberstack.model import ProcessingLevelConflictError
+from rememberstack.model import ProcessingLevelUnavailableError
+from rememberstack.model import StorageOnlyAdmissionRequiredError
 from rememberstack.model import UnknownTagError
 from rememberstack.model.client import DocumentArchive
 from rememberstack.model.client import DocumentReferencesPage
@@ -134,10 +140,12 @@ class _LocalMemoryWriteBackend:
         ingest: IngestPort,
         pipeline_readiness: PipelineReadinessPort,
         deployment_id: UUID,
+        layers: ProcessingLayersPort | None = None,
     ) -> None:
         self._ingest = ingest
         self._pipeline_readiness = pipeline_readiness
         self._deployment_id = deployment_id
+        self._layers = layers
 
     def ingest(
         self,
@@ -156,8 +164,11 @@ class _LocalMemoryWriteBackend:
         effective_until: datetime | None = None,
         tags: tuple[str, ...] = (),
         allow_forgotten: bool = False,
+        processing: ProcessingLevel | None = None,
     ) -> IngestedVersion:
         """Accept one body through the composed E0 ingest port."""
+        if processing is not None:
+            self._check_processing_supported(processing=processing)
         upload = DocumentUpload(
             filename=filename,
             mime=mime,
@@ -168,6 +179,7 @@ class _LocalMemoryWriteBackend:
             effective_until=effective_until,
             tags=tags,
             allow_forgotten=allow_forgotten,
+            processing=processing,
         )
         try:
             if source_kind is None or source_ref is None:
@@ -195,8 +207,56 @@ class _LocalMemoryWriteBackend:
                 code="forget_not_complete",
                 detail=f"forget_not_complete: forget_id {error.forget_id}",
             ) from error
+        except (
+            ProcessingLevelConflictError,
+            ProcessingLevelUnavailableError,
+            StorageOnlyAdmissionRequiredError,
+            ProcessingLevelAdmissionMismatchError,
+        ) as error:
+            raise MemoryApiError(
+                status_code=error.status_code,
+                detail=str(error),
+                code=error.code,
+                retryable=False,
+            ) from error
         except ObjectStoreUnavailableError as error:
             raise _object_store_unavailable(error=error) from error
+
+    def _check_processing_supported(self, *, processing: ProcessingLevel) -> None:
+        """Enforce in-process supported processing levels before writing bytes."""
+        levels_fn = getattr(self._ingest, "processing_levels", None)
+        if callable(levels_fn):
+            supported = levels_fn()
+            if isinstance(supported, IngestProcessingLevels):
+                if processing not in supported.levels:
+                    raise MemoryApiError(
+                        status_code=409,
+                        code=(
+                            "storage_only_not_supported"
+                            if processing == "files_only"
+                            else "processing_level_unavailable"
+                        ),
+                        detail=(
+                            f"Processing level {processing!r} is not supported by this"
+                            f" deployment (supported: {', '.join(supported.levels)});"
+                            " nothing was stored."
+                        ),
+                        retryable=False,
+                    )
+                return
+        if processing == "full" and self._layers is not None:
+            states = self._layers.states()
+            if states.claims == "disabled" or states.facts == "disabled":
+                raise MemoryApiError(
+                    status_code=409,
+                    code="processing_level_unavailable",
+                    detail=(
+                        "Processing level 'full' is not available on this"
+                        " deployment because claims/facts layers are disabled;"
+                        " nothing was stored."
+                    ),
+                    retryable=False,
+                )
 
     def pipeline_readiness(
         self, *, version_ids: tuple[UUID, ...], require: ReadinessRequirements
@@ -438,6 +498,7 @@ class OperationMcpServer:
                 ingest=ingest,
                 pipeline_readiness=pipeline_readiness,
                 deployment_id=surface.deployment_id,
+                layers=processing_layers,
             )
         self._archive_backend: _LocalDocumentArchiveBackend | None = (
             None

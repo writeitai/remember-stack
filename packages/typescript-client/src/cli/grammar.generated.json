@@ -203,7 +203,8 @@
         {"name": "effective_from", "flags": ["--effective-from"], "mode": "value", "type": "timestamp", "help": "start (inclusive) of the period this version is in force, with a UTC offset"},
         {"name": "effective_until", "flags": ["--effective-until"], "mode": "value", "type": "timestamp", "help": "end (exclusive) of that period, with a UTC offset"},
         {"name": "tag", "flags": ["--tag"], "mode": "append", "default": [], "help": "a registered tag (name or id) to add to the document (repeatable)"},
-        {"name": "allow_forgotten", "flags": ["--allow-forgotten"], "mode": "constant", "default": false, "constant": true, "help": "add back content of a forgotten document (once its forget is no longer erasing); it returns under a new doc_id"}
+        {"name": "allow_forgotten", "flags": ["--allow-forgotten"], "mode": "constant", "default": false, "constant": true, "help": "add back content of a forgotten document (once its forget is no longer erasing); it returns under a new doc_id"},
+        {"name": "processing", "flags": ["--processing"], "mode": "value", "choices": ["files_only", "sources", "full"], "help": "per-file processing level: files_only (store and mount without AI), sources (passage search without claims/facts), or full (all stages)"}
       ]
     },
     "readiness": {
@@ -458,6 +459,7 @@
             {"name": "limit", "flags": ["--limit"], "mode": "value", "type": "integer", "default": 50, "help": "documents per page (1-200, default 50)"},
             {"name": "cursor", "flags": ["--cursor"], "mode": "value", "help": "the cursor a previous page returned, to read the next"},
             {"name": "status", "flags": ["--status"], "mode": "value", "choices": ["ingesting", "converting", "structuring", "ready", "failed"], "help": "only documents whose newest version has this status"},
+            {"name": "processing", "flags": ["--processing"], "mode": "value", "choices": ["files_only", "sources", "full"], "help": "only documents whose newest version has this processing level"},
             {"name": "include_archived", "flags": ["--include-archived"], "mode": "constant", "default": false, "constant": true, "help": "also list archived documents, with archived_at"}
           ]
         },
@@ -968,7 +970,7 @@
             {"name": "json", "flags": ["--json"], "mode": "constant", "constant": true, "help": "emit machine-readable results and errors"},
             {"name": "name", "flags": ["--name"], "mode": "value", "required": true},
             {"name": "monthly_cap", "flags": ["--monthly-cap"], "mode": "value", "metavar": "CREDITS"},
-            {"name": "memory_mode", "flags": ["--memory-mode"], "mode": "value", "choices": ["full", "sources"], "help": "full memory (default) or searchable files without claims and facts"},
+            {"name": "memory_mode", "flags": ["--memory-mode"], "mode": "value", "choices": ["full", "sources", "files_only"], "help": "full memory (default), searchable files without claims and facts, or files only (stored and mounted without AI processing)"},
             {"name": "idempotency_key", "flags": ["--idempotency-key"], "mode": "value", "help": "reuse this value to retry the same request"}
           ]
         },

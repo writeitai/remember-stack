@@ -391,6 +391,10 @@ export async function checkedResponse({response, path, authorization = ''}: {
       } else if (detailObject.code === 'document_forgotten' || detailObject.code === 'forget_not_complete') {
         // D159: an ingest a forget record refuses keeps its code; the detail keeps the forget_id.
         code = detailObject.code; detail = JSON.stringify(detailObject);
+      } else if (typeof detailObject.code === 'string' && processingErrorCodes.has(detailObject.code)) {
+        // D185: per-file processing refusals keep their structured code.
+        code = detailObject.code;
+        detail = typeof detailObject.message === 'string' ? detailObject.message : JSON.stringify(detailObject);
       } else if (detailObject.code === 'invalid_parameter' && typeof detailObject.message === 'string') {
         // The structured 422 of operation arguments and of a D143 layers selection keeps its code.
         code = 'invalid_parameter'; detail = detailObject.message;
@@ -406,6 +410,13 @@ export async function checkedResponse({response, path, authorization = ''}: {
   }
   throw new MemoryApiError({ statusCode: response.status, detail, code, retryable, requestId, response });
 }
+
+/** D185 per-file processing refusal codes; each keeps its code on every surface. */
+const processingErrorCodes = new Set([
+  'processing_level_conflict', 'processing_level_unavailable',
+  'storage_only_not_supported', 'storage_only_admission_required',
+  'processing_level_admission_mismatch',
+]);
 
 /** The large-file upload's refusals (D183) that keep their code, as Python keeps them. */
 const uploadErrorCodes = new Set(['upload_too_large', 'upload_parts_refused']);

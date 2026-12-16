@@ -236,6 +236,7 @@ def scenarios() -> list[dict[str, Any]]:
         ),
         ("deployment_build_info", {}, {}),
         ("processing_layers", {}, {}),
+        ("ingest_processing_levels", {}, {}),
         (
             "pipeline_readiness",
             {"version_ids": [ID], "require": REQUIRE},
@@ -266,6 +267,7 @@ def scenarios() -> list[dict[str, Any]]:
                 "source_version_ref": "etag-2",
                 "source_path": "/upstream/fixture.md",
                 "allow_forgotten": True,
+                "processing": "sources",
             },
         ),
         (
@@ -275,6 +277,7 @@ def scenarios() -> list[dict[str, Any]]:
                 "limit": 7,
                 "cursor": "fixture-cursor",
                 "status": "failed",
+                "processing": "sources",
                 "include_archived": True,
             },
         ),
@@ -877,6 +880,9 @@ def responses() -> dict[str, Any]:
         "processing_layers": models.ProcessingLayerStates(
             claims="backfilling", facts="disabled"
         ).model_dump(mode="json"),
+        "ingest_processing_levels": models.IngestProcessingLevels(
+            levels=("files_only", "sources", "full"), default="full"
+        ).model_dump(mode="json"),
         "connector": models.ConnectorDescriptor(
             connector_id=UUID(ID), kind="custom", name="fixture", status="active"
         ).model_dump(mode="json"),
@@ -935,9 +941,15 @@ def select_response(*, request: httpx.Request, fixtures: dict[str, Any]) -> Any:
         return fixtures[
             "effective_periods" if request.method == "PUT" else "effective_cleared"
         ]
+    if path == "/ingest/with-processing":
+        return {
+            **fixtures["ingest"],
+            "processing": request.url.params.get("processing"),
+        }
     mapping = {
         "/readiness": "readiness",
         "/ingest": "ingest",
+        "/ingest/processing-levels": "ingest_processing_levels",
         "/deployment": "deployment",
         "/processing-layers": "processing_layers",
         "/documents": "document_page",
@@ -1903,6 +1915,24 @@ def tool_fixtures() -> list[dict[str, Any]]:
                     "text": "note",
                     "filename": "note.md",
                     "allow_forgotten": "yes",
+                },
+            },
+            {
+                "name": "ingest",
+                "variant": "processing-files-only",
+                "arguments": {
+                    "text": "note",
+                    "filename": "note.md",
+                    "processing": "files_only",
+                },
+            },
+            {
+                "name": "ingest",
+                "variant": "processing-invalid",
+                "arguments": {
+                    "text": "note",
+                    "filename": "note.md",
+                    "processing": "invalid",
                 },
             },
             {

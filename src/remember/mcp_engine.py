@@ -65,6 +65,7 @@ from remember.models import IdentityPairDecisionRequest
 from remember.models import IdentityUnmerge
 from remember.models import IngestedVersion
 from remember.models import PipelineReadinessReport
+from remember.models import ProcessingLevel
 from remember.models import ReadinessRequirements
 from remember.models import SectionHistoryPage
 from remember.models import SectionHistoryRequest
@@ -104,6 +105,7 @@ class _ClientBackend:
         effective_until: datetime | None = None,
         tags: tuple[str, ...] = (),
         allow_forgotten: bool = False,
+        processing: ProcessingLevel | None = None,
     ) -> IngestedVersion:
         """Send one ingest through the HTTP SDK."""
         return self._client.ingest(
@@ -121,6 +123,7 @@ class _ClientBackend:
             effective_until=effective_until,
             tags=tags,
             allow_forgotten=allow_forgotten,
+            processing=processing,
         )
 
     def pipeline_readiness(
