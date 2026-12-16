@@ -331,6 +331,7 @@ class UploadIngestor:
         ingested_by: IngestPrincipal | None = None,
         lane: ProcessingLane = ProcessingLane.STEADY,
         storage_only_admitted: bool = False,
+        storage_registration_id: UUID | None = None,
     ) -> IngestedVersion:
         """Ingest one uploaded file and enqueue its convert work.
 
@@ -384,6 +385,7 @@ class UploadIngestor:
                 tags=upload.tags,
                 allow_forgotten=upload.allow_forgotten,
                 processing=upload.processing,
+                storage_registration_id=storage_registration_id,
             ),
             lane=lane,
             upload=upload,
@@ -405,6 +407,7 @@ class UploadIngestor:
         allow_forgotten: bool = False,
         processing: ProcessingLevel | None = None,
         storage_only_admitted: bool = False,
+        storage_registration_id: UUID | None = None,
     ) -> IngestedVersion:
         """Ingest one file a client already wrote to the raw store (D147).
 
@@ -558,6 +561,7 @@ class UploadIngestor:
                 source_path=source_path,
                 allow_forgotten=allow_forgotten,
                 processing=processing,
+                storage_registration_id=storage_registration_id,
             )
         except ValueError as refusal:
             # Invalid metadata: refused before registration.
@@ -655,6 +659,7 @@ class UploadIngestor:
         ingested_by: IngestPrincipal | None = None,
         lane: ProcessingLane = ProcessingLane.STEADY,
         storage_only_admitted: bool = False,
+        storage_registration_id: UUID | None = None,
     ) -> IngestedVersion:
         """Ingest one WATCHED observation of a lineage (D55).
 
@@ -704,6 +709,7 @@ class UploadIngestor:
             tags=upload.tags,
             allow_forgotten=upload.allow_forgotten,
             processing=upload.processing,
+            storage_registration_id=storage_registration_id,
         )
         return self._store_and_register(
             deployment_id=deployment_id,

@@ -635,6 +635,7 @@ def test_managed_storage_only_gate_and_bidirectional_admission_mismatch(
         )
 
     # With wrapper gate, succeeds with opaque IDs and zero AI measurements.
+    registration_id = uuid4()
     admitted = ingestor.ingest(
         deployment_id=_DEPLOYMENT_ID,
         upload=DocumentUpload(
@@ -644,7 +645,30 @@ def test_managed_storage_only_gate_and_bidirectional_admission_mismatch(
             processing="files_only",
         ),
         storage_only_admitted=True,
+        storage_registration_id=registration_id,
     )
+    replay = ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="gated.txt",
+            mime="text/plain",
+            content=b"needs wrapper gate",
+            processing="files_only",
+        ),
+        storage_only_admitted=True,
+        storage_registration_id=uuid4(),
+    )
+    assert not replay.created
+    assert (
+        replay.storage_registration_id
+        == admitted.storage_registration_id
+        == registration_id
+    )
+    assert (
+        replay.registered_at == admitted.registered_at
+        and replay.registered_at is not None
+    )
+    assert {"registered_at", "storage_registration_id"}.isdisjoint(replay.model_dump())
     assert admitted.processing == "files_only"
     assert admitted.byte_size == len(b"needs wrapper gate")
     expected_lin, expected_ver = managed_opaque_identities(

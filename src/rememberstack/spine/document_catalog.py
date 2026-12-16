@@ -517,6 +517,9 @@ class DocumentCatalog:
                     ),
                     "version_key": record.version_key,
                     "processing": effective_processing,
+                    "storage_registration_id": record.storage_registration_id
+                    if storage_only_admitted
+                    else None,
                 },
             )
             record_ingest_metadata_on(
@@ -605,7 +608,16 @@ class DocumentCatalog:
                 version_id=version_id,
             )
         if effective_processing == "files_only":
+            # Use the stored values even when the response is a duplicate.
+            registration_id, registered_at = connection.execute(
+                text(
+                    "SELECT storage_registration_id, ingested_at FROM document_versions WHERE version_id = :version_id"
+                ),
+                {"version_id": version_id},
+            ).one()
             return IngestedVersion(
+                storage_registration_id=registration_id,
+                registered_at=registered_at,
                 deployment_id=deployment_id,
                 doc_id=doc_id,
                 version_id=version_id,
@@ -1507,14 +1519,14 @@ _INSERT_VERSION = text(
     INSERT INTO document_versions (
         version_id, doc_id, content_hash, version_no, status,
         source_modified_at, source_version_ref, sync_cycle_id,
-        ingested_by_principal_id, version_key, processing, ingested_at
+        ingested_by_principal_id, version_key, processing, storage_registration_id, ingested_at
     ) VALUES (
         :version_id, :doc_id, :content_hash,
         (SELECT coalesce(max(version_no), 0) + 1 FROM document_versions
          WHERE doc_id = :doc_id),
         CAST(:status AS document_status),
         :source_modified_at, :source_version_ref, :sync_cycle_id,
-        :ingested_by_principal_id, :version_key, :processing,
+        :ingested_by_principal_id, :version_key, :processing, :storage_registration_id,
         -- the clock under the lineage lock, so a version that arrives after
         -- an archive is stamped after the archive's retirements (D159)
         clock_timestamp()

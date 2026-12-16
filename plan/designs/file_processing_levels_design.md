@@ -149,3 +149,12 @@ public HTTP routes. Downgrades are refused.
   - Unmetered self-hosted (`meter_scope=None`): refuses any version carrying a
     `managed_ingest_measurements` row (preventing billing bypass), otherwise updates
     `document_versions.processing = 'full'` and calls `advance_on(..., CLAIMS)`.
+
+## Retrying managed storage confirmation
+
+The trusted host supplies its storage registration UUID at admission. Record it
+on the stored version, separate from any processing measurement. Return it and
+the original ingest timestamp to the host on both new writes and duplicate
+receipts. Neither field is accepted from a customer or exposed over HTTP.
+The host can replay confirmation after a lost response without creating
+another billable registration.
