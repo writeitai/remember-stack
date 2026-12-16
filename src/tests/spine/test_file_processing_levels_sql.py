@@ -1148,7 +1148,7 @@ def test_explicit_promotion_files_only_and_sources_managed_and_selfhost(
             promotion_request_id=uuid4(),
             meter_scope=None,
         )
-    assert bypass_err.value.code == "managed_version_requires_meter_scope"
+    assert bypass_err.value.code == "managed_meter_scope_required"
 
     # 3. Managed sources -> full delegates to D184 layer_upgrade without flipping deployment layers.
     full_preview = inspect_file_promotion(
@@ -1240,7 +1240,7 @@ def test_explicit_promotion_files_only_and_sources_managed_and_selfhost(
         engine=database_engine,
         deployment_id=_DEPLOYMENT_ID,
         version_ids=(snap2.version_id,),
-        target="sources",
+        target="full",
         meter_scope=_SCOPE,
         routable_mimes=frozenset({"text/plain"}),
     )
@@ -1252,7 +1252,7 @@ def test_explicit_promotion_files_only_and_sources_managed_and_selfhost(
         engine=database_engine,
         deployment_id=_DEPLOYMENT_ID,
         version_ids=(snap1.version_id, snap2.version_id),
-        target="sources",
+        target="full",
         meter_scope=_SCOPE,
         routable_mimes=frozenset({"text/plain"}),
     )
