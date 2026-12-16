@@ -7939,7 +7939,7 @@ reviews [r1](design/reviews/REVIEW_gpt-6.1-sol_d142_design_r1_2026-10-21.md),
 > Deployment-wide `deployment_processing_layers` settings remain the **ceiling** for what a
 > deployment can process and serve, while D185 adds per-file processing levels (`files_only`,
 > `sources`, `full`) recorded on `document_versions.processing`, per-version boundary and
-> readiness evaluation, O(1) partial-coverage boundary disclosure, and explicit per-version
+> readiness evaluation, zero-overhead conservative boundary disclosure, and explicit per-version
 > promotion. Legacy versions with `processing IS NULL` and all layer fence, lineage-ordering,
 > and per-request read-narrowing rules remain binding.
 
@@ -11887,9 +11887,7 @@ levels while keeping deployment-wide layers as the hard ceiling.
 
 1. **Three per-file processing levels on `document_versions.processing` (migration `p9_86_0107`).**
    Add nullable `document_versions.processing text CHECK (processing IS NULL OR processing IN
-   ('files_only', 'sources', 'full'))`, a partial B-tree index
-   `ix_docversions_partial_processing` on `(processing, doc_id) WHERE deleted_at IS NULL AND
-   processing IN ('files_only', 'sources')`, and nullable `documents.corpus_pinned_path text`
+   ('files_only', 'sources', 'full'))` and nullable `documents.corpus_pinned_path text`
    for stable mount paths across promotion. Legacy rows stay `NULL` and preserve pre-D185
    behavior; every newly created version records its exact processing level.
 2. **File policy, explicit override safety, and duplicate/conflict rules.**
@@ -11926,10 +11924,11 @@ levels while keeping deployment-wide layers as the hard ceiling.
      recorded level so deliberate `files_only` and `sources` files never leak into automatic
      backfill, never keep `GET /processing-layers` stuck in `backfilling`, and report ready once
      their own target stages finish.
-   - `admit_layers_on` uses an O(1) `EXISTS` probe on `ix_docversions_partial_processing` (zero
-     count queries, zero filesystem reads) to populate `LayerAdmission.partial`, turning
-     `known_empty` answers into `NegativeKind.BOUNDARY` whenever consulted layers exclude live
-     non-archived `files_only` or `sources` files.
+   - `admit_layers_on` adds zero search-time queries, indexes, or counters: on configured
+     file-level capable deployments it records a conservative static partial-coverage boundary
+     (`LayerAdmission.partial`) so empty answers become `NegativeKind.BOUNDARY` ("no matching
+     indexed evidence") rather than claiming deployment-wide absence, while hit-returning reads
+     remain completely unchanged.
 5. **Explicit per-version promotion (`rememberstack.spine.file_promotion`).**
    - Promotion is exposed only through explicit internal Python entry points
      (`inspect_file_promotion`, `promote_versions`) — never via default changes, `setup`,
@@ -11952,5 +11951,5 @@ parameters and charge AI credits); counting excluded files on every search query
 Rule 5 / D180).
 
 **Consequences.** Additive D160-safe migration (`p9_86_0107`), zero reuse-boundary changes
-(Rule 4), O(1) read boundary checks (Rule 5), and clean separation between engine invariants,
-mount publication/capture, and UMC billing/control-plane authorization.
+(Rule 4), zero extra read-path SQL queries or indexes (Rule 5), and clean separation between
+engine invariants, mount publication/capture, and UMC billing/control-plane authorization.

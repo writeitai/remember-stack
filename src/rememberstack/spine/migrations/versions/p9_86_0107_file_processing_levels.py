@@ -1,10 +1,8 @@
 """D185: per-file processing levels and stable pinned corpus path.
 
 Adds nullable ``document_versions.processing`` (``'files_only' | 'sources' | 'full'``)
-with a partial index over live partial-processing rows for O(1) search boundary
-disclosure (Rule 5 / D180), plus nullable ``documents.corpus_pinned_path`` for
-preserving mounted paths of ``files_only`` documents across promotion and
-archive/unarchive.
+plus nullable ``documents.corpus_pinned_path`` for preserving mounted paths of
+``files_only`` documents across promotion and archive/unarchive.
 
 D160 rolling-deploy compatibility:
 - Both columns are nullable with no default rewrite, so adding them takes only
@@ -24,7 +22,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Add document_versions.processing, partial index, and documents.corpus_pinned_path."""
+    """Add document_versions.processing and documents.corpus_pinned_path."""
     op.execute(
         """
         ALTER TABLE document_versions
@@ -38,10 +36,6 @@ def upgrade() -> None:
         COMMENT ON COLUMN document_versions.processing IS
           'D185: per-version processing level (files_only, sources, or full). NULL for legacy versions predating D185.';
 
-        CREATE INDEX ix_docversions_partial_processing
-          ON document_versions (processing, doc_id)
-          WHERE deleted_at IS NULL AND processing IN ('files_only', 'sources');
-
         ALTER TABLE documents
           ADD COLUMN corpus_pinned_path text;
 
@@ -52,7 +46,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop D185 columns and partial index; refuse if files_only rows exist."""
+    """Drop D185 columns; refuse if files_only rows exist."""
     op.execute(
         """
         LOCK TABLE document_versions IN ACCESS EXCLUSIVE MODE;
@@ -64,8 +58,6 @@ def downgrade() -> None:
             RAISE EXCEPTION 'p9_86_0107 downgrade would discard files_only processing authority';
           END IF;
         END $$;
-
-        DROP INDEX ix_docversions_partial_processing;
 
         ALTER TABLE document_versions
           DROP CONSTRAINT document_versions_processing_values,

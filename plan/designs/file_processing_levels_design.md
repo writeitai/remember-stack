@@ -38,10 +38,7 @@ Migration `p9_86_0107` (D160 rolling-deploy safe, additive only):
    `processing IS NULL OR processing IN ('files_only', 'sources', 'full')`. Legacy rows keep
    `NULL` so historical consent is never fabricated from a later default; every newly created
    version records its exact level.
-2. Partial index `ix_docversions_partial_processing ON document_versions (processing, doc_id)
-   WHERE deleted_at IS NULL AND processing IN ('files_only', 'sources')` so search boundary
-   disclosure checks partial coverage in O(1) without scanning or counting the corpus.
-3. `documents.corpus_pinned_path text` (nullable), persisted by corpus publication when a
+2. `documents.corpus_pinned_path text` (nullable), persisted by corpus publication when a
    document is first published unconverted (`files_only`) and reused through promotion and
    archive/unarchive so mounted paths remain stable.
 
@@ -118,14 +115,13 @@ When a new version resolves to `files_only`:
    each version is evaluated against its own target: `files_only` expects zero AI stages and is
    ready when `status='ready'`; `sources` (without an active `layer_upgrade`) expects only
    `sources` stages; `full` (and legacy `processing IS NULL`) expects `configuration.served`.
-4. **Search boundary disclosure (Rule 5).** `admit_layers_on` runs an O(1) `EXISTS` check on
-   `ix_docversions_partial_processing` (zero counts, zero filesystem reads) to populate
-   `LayerAdmission.partial`:
-   - `sources` is partial if any live non-archived `files_only` version exists;
-   - `claims` and `facts` are partial if any live non-archived `files_only` or `sources`
-     version exists.
-   `disclose_layers` turns `known_empty` into `NegativeKind.BOUNDARY` whenever `partial` is
-   non-empty, while hit-returning queries incur zero extra work.
+4. **Search boundary disclosure (Rule 5).** `admit_layers_on` adds zero extra SQL queries,
+   zero indexes, zero counters, and zero filesystem reads. On configured file-level capable
+   deployments (`configuration.configured == True`), it sets `LayerAdmission.partial` to the
+   consulted layers so `disclose_layers` turns empty `known_empty` answers into a conservative
+   static `NegativeKind.BOUNDARY` explaining that only indexed files in those layers were
+   searched (files saved at a lower processing level are not included). Unconfigured
+   deployments and all hit-returning queries are completely unchanged.
 
 ## 6. Explicit per-version promotion (`rememberstack.spine.file_promotion`)
 
