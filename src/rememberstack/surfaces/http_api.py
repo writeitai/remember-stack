@@ -1746,6 +1746,12 @@ def _mount_pipeline_readiness(*, app: FastAPI) -> None:
         deployment: _Deployment,
         request: Annotated[PipelineReadinessRequest, Body()],
         include_blockers: Annotated[bool, Query()] = False,
+        include_processing: Annotated[
+            bool,
+            Query(
+                description="Include each requested version's recorded processing level."
+            ),
+        ] = False,
         include_pending_quote: Annotated[bool, Query()] = False,
     ) -> PipelineReadinessReport:
         """Inspect exact pipeline and explicitly requested capabilities."""
@@ -1754,6 +1760,7 @@ def _mount_pipeline_readiness(*, app: FastAPI) -> None:
             require=request.require,
             include_blockers=include_blockers,
             include_pending_quote=include_pending_quote,
+            **({"include_processing": True} if include_processing else {}),
         )
 
 

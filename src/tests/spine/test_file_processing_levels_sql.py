@@ -934,6 +934,7 @@ def test_readiness_inventory_and_static_partial_boundary(
     )
     report = readiness.inspect(
         version_ids=(f_only.version_id, src.version_id),
+        include_processing=True,
         require=ReadinessRequirements(
             pipeline=True, p1=False, live_graph=False, p3=False
         ),
@@ -941,6 +942,8 @@ def test_readiness_inventory_and_static_partial_boundary(
     by_id = {v.version_id: v for v in report.versions}
     assert by_id[f_only.version_id].ready is True
     assert by_id[f_only.version_id].stages == ()
+    assert by_id[f_only.version_id].processing == "files_only"
+    assert by_id[src.version_id].processing == "sources"
     assert by_id[src.version_id].ready is False
 
     inventory = DocumentInventory(engine=database_engine)

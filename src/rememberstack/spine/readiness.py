@@ -144,6 +144,7 @@ class PipelineReadinessCatalog:
         discharged_as_skipped: bool = True,
         include_blockers: bool = False,
         include_pending_quote: bool = False,
+        include_processing: bool = False,
     ) -> PipelineReadinessReport:
         """Return readiness without mutating or waiting for the pipeline.
 
@@ -363,6 +364,11 @@ class PipelineReadinessCatalog:
         versions: list[VersionPipelineReadiness] = []
         for version_id in version_ids:
             target_info = version_targets.get(version_id)
+            processing = (
+                target_info["processing"]
+                if include_processing and target_info is not None
+                else None
+            )
             if layers is not None:
                 version_layers = layers
             elif target_info is not None and target_info["processing"] == "files_only":
@@ -385,6 +391,7 @@ class PipelineReadinessCatalog:
                         version_id=version_id,
                         ready=target_info["version_status"] == "ready",
                         stages=(),
+                        processing=processing,
                         pending_processing_quote=None,
                     )
                 )
@@ -481,6 +488,7 @@ class PipelineReadinessCatalog:
                         for item in stages
                     ),
                     stages=stages,
+                    processing=processing,
                     pending_processing_quote=pending_quotes.get(version_id),
                 )
             )

@@ -142,11 +142,24 @@ class PendingProcessingQuote(BaseModel):
     expires_at: AwareDatetime
 
 
+ProcessingLevel = Literal["files_only", "sources", "full"]
+"""D185 per-file processing level: stored original only, searchable sources, or full memory."""
+
+PROCESSING_LEVELS: Final[tuple[ProcessingLevel, ...]] = (
+    "files_only",
+    "sources",
+    "full",
+)
+
+
 class VersionPipelineReadiness(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     version_id: UUID
     ready: bool
     stages: tuple[PipelineStageReadiness, ...]
+    processing: ProcessingLevel | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     pending_processing_quote: PendingProcessingQuote | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -158,14 +171,6 @@ DocumentStatus = Literal[
 DocumentStatusFilter = Literal[
     "ingesting", "converting", "structuring", "ready", "failed"
 ]
-ProcessingLevel = Literal["files_only", "sources", "full"]
-"""D185 per-file processing level: stored original only, searchable sources, or full memory."""
-
-PROCESSING_LEVELS: Final[tuple[ProcessingLevel, ...]] = (
-    "files_only",
-    "sources",
-    "full",
-)
 
 
 class IngestProcessingLevels(BaseModel):

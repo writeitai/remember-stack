@@ -2993,6 +2993,18 @@ export default {
         }
       },
       {
+        "description": "Include each requested version's recorded processing level.",
+        "in": "query",
+        "name": "include_processing",
+        "required": false,
+        "schema": {
+          "default": false,
+          "description": "Include each requested version's recorded processing level.",
+          "title": "Include Processing",
+          "type": "boolean"
+        }
+      },
+      {
         "in": "query",
         "name": "include_pending_quote",
         "required": false,

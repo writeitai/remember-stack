@@ -69,6 +69,9 @@ Migration `p9_86_0107` (D160 rolling-deploy safe, additive only):
    - `GET /ingest/processing-levels` (`PerimeterScope.INGEST`) returns
      `{"levels": [...], "default": "..."}` reflecting the deployment ceiling and managed
      storage-only support so clients can verify support before sending bytes.
+   - `POST /readiness?include_processing=true` returns the recorded level alongside the
+     requested versions' existing stage information. This lets the console show each file's
+     level without loading inventory pages or adding lookups to search.
    - `GET /documents?include_processing=true` (or filtering by level) exposes `latest.processing` on `DocumentVersionSummary` and accepts an
      optional `processing` query filter (included in the keyset cursor scope hash).
 

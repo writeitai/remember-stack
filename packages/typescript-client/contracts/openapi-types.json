@@ -13223,6 +13223,24 @@
             "default": null,
             "x-exclude-if-none": true
           },
+          "processing": {
+            "anyOf": [
+              {
+                "enum": [
+                  "files_only",
+                  "sources",
+                  "full"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Processing",
+            "x-exclude-if-none": true
+          },
           "ready": {
             "title": "Ready",
             "type": "boolean"
@@ -16153,6 +16171,24 @@
               }
             ],
             "default": null,
+            "x-exclude-if-none": true
+          },
+          "processing": {
+            "anyOf": [
+              {
+                "enum": [
+                  "files_only",
+                  "sources",
+                  "full"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Processing",
             "x-exclude-if-none": true
           },
           "ready": {
@@ -19303,6 +19339,18 @@
             "schema": {
               "default": false,
               "title": "Include Blockers",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Include each requested version's recorded processing level.",
+            "in": "query",
+            "name": "include_processing",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Include each requested version's recorded processing level.",
+              "title": "Include Processing",
               "type": "boolean"
             }
           },

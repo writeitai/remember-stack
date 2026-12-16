@@ -7704,6 +7704,24 @@ export default {
           "default": null,
           "x-exclude-if-none": true
         },
+        "processing": {
+          "anyOf": [
+            {
+              "enum": [
+                "files_only",
+                "sources",
+                "full"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Processing",
+          "x-exclude-if-none": true
+        },
         "ready": {
           "title": "Ready",
           "type": "boolean"
