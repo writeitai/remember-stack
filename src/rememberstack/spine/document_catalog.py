@@ -396,39 +396,6 @@ class DocumentCatalog:
                 key=record.raw_uri,
                 content_hash=record.content_hash,
             )
-        if (
-            routable_mimes is not None
-            and record.mime in routable_mimes
-            and connection.execute(
-                _ADOPT_ROUTABLE_MIME,
-                {
-                    "content_hash": record.content_hash,
-                    "mime": record.mime,
-                    "routable_mimes": list(routable_mimes),
-                },
-            ).rowcount
-            == 1
-        ):
-            refresh_family_on(
-                connection=connection,
-                content_hash=record.content_hash,
-                mime=record.mime,
-            )
-            # The wake is a NOTIFY, delivered only when this commits.
-            connection.execute(
-                _RELEASE_PARKED_CONVERSIONS, {"content_hash": record.content_hash}
-            )
-        # Otherwise content identity is first-write-wins. A later
-        # declaration must not schedule against a different MIME than
-        # convert_source uses.
-        effective_mime = connection.execute(
-            _SELECT_CONTENT_MIME, {"content_hash": record.content_hash}
-        ).scalar_one()
-        convert_defer_reason = (
-            DeferReason.NO_ROUTE
-            if routable_mimes is not None and effective_mime not in routable_mimes
-            else None
-        )
         latest = (
             connection.execute(_SELECT_LATEST_VERSION, {"doc_id": doc_id})
             .mappings()
@@ -473,6 +440,40 @@ class DocumentCatalog:
             default_processing=default_processing,
             allow_storage_only=allow_storage_only,
             storage_only_admitted=storage_only_admitted,
+        )
+        if (
+            effective_processing != "files_only"
+            and routable_mimes is not None
+            and record.mime in routable_mimes
+            and connection.execute(
+                _ADOPT_ROUTABLE_MIME,
+                {
+                    "content_hash": record.content_hash,
+                    "mime": record.mime,
+                    "routable_mimes": list(routable_mimes),
+                },
+            ).rowcount
+            == 1
+        ):
+            refresh_family_on(
+                connection=connection,
+                content_hash=record.content_hash,
+                mime=record.mime,
+            )
+            # The wake is a NOTIFY, delivered only when this commits.
+            connection.execute(
+                _RELEASE_PARKED_CONVERSIONS, {"content_hash": record.content_hash}
+            )
+        # Otherwise content identity is first-write-wins. A later
+        # declaration must not schedule against a different MIME than
+        # convert_source uses.
+        effective_mime = connection.execute(
+            _SELECT_CONTENT_MIME, {"content_hash": record.content_hash}
+        ).scalar_one()
+        convert_defer_reason = (
+            DeferReason.NO_ROUTE
+            if routable_mimes is not None and effective_mime not in routable_mimes
+            else None
         )
         version_id = uuid4() if created or latest is None else latest["version_id"]
         if created and lineage["archived_at"] is not None:
@@ -1855,14 +1856,17 @@ def _infer_existing_processing_on(
     version_id: UUID,
     stored_processing: str | None,
     configuration: LayerConfiguration,
-) -> ProcessingLevel:
+) -> ProcessingLevel | None:
     """Resolve the effective processing level of an existing version (D185).
 
-    New rows carry an exact ``document_versions.processing`` value. Legacy rows
-    (``NULL``) infer their effective level from recorded managed receipts or
-    open claims gaps so historical consent is never overwritten by a later
-    default change.
+    New D185 rows carry an exact ``document_versions.processing`` value. Legacy
+    rows (``NULL``) infer an explicit policy only from recorded ``-sources-v1``
+    or ``-standard-v1`` managed receipts (or a succeeded upgrade); ``-claims-v1``
+    and unmetered legacy rows return ``None`` so D143 deployment-ceiling
+    semantics (including claims-only deployments and automatic backfill) stay
+    intact.
     """
+    del configuration
     if stored_processing in {"files_only", "sources", "full"}:
         return cast(ProcessingLevel, stored_processing)
     row = (
@@ -1875,14 +1879,13 @@ def _infer_existing_processing_on(
             return "full"
         ingest_profile = row["ingest_profile"]
         if ingest_profile is not None:
-            return "sources" if str(ingest_profile).endswith("-sources-v1") else "full"
-        if row["open_claims_gap"]:
-            return "sources"
-    return (
-        "full"
-        if (configuration.claims_enabled and configuration.facts_enabled)
-        else "sources"
-    )
+            profile_str = str(ingest_profile)
+            if profile_str.endswith("-sources-v1"):
+                return "sources"
+            if profile_str.endswith("-claims-v1"):
+                return None
+            return "full"
+    return None
 
 
 def _resolve_processing_on(
@@ -1896,11 +1899,22 @@ def _resolve_processing_on(
     default_processing: ProcessingLevel | None,
     allow_storage_only: bool,
     storage_only_admitted: bool,
-) -> ProcessingLevel:
-    """Resolve and validate D185 per-file processing level and admission bounds."""
+) -> ProcessingLevel | None:
+    """Resolve and validate D185 per-file processing level and admission bounds.
+
+    Returns ``None`` when neither the caller nor the deployment specified an
+    explicit D185 level and the lineage holds no explicit policy, preserving
+    legacy D143 deployment-ceiling semantics (including claims-only deployments
+    and automatic self-hosted backfill).
+    """
     from rememberstack.spine.processing_layers import layer_configuration_on
 
     configuration = layer_configuration_on(connection=connection)
+    ceiling_fallback: ProcessingLevel = (
+        "full"
+        if (configuration.claims_enabled and configuration.facts_enabled)
+        else "sources"
+    )
     if live_latest is not None:
         existing = _infer_existing_processing_on(
             connection=connection,
@@ -1908,14 +1922,31 @@ def _resolve_processing_on(
             stored_processing=live_latest["processing"],
             configuration=configuration,
         )
-        if record.processing is not None and record.processing != existing:
-            raise ProcessingLevelConflictError(
-                existing_processing=existing,
-                requested_processing=record.processing,
-                doc_id=doc_id,
-                version_id=live_latest["version_id"],
-            )
-        effective = existing
+        if record.processing is not None:
+            if existing is not None and record.processing != existing:
+                raise ProcessingLevelConflictError(
+                    existing_processing=existing,
+                    requested_processing=record.processing,
+                    doc_id=doc_id,
+                    version_id=live_latest["version_id"],
+                )
+            if existing is None and not created:
+                inferred_dup: ProcessingLevel | None = (
+                    "full"
+                    if (configuration.claims_enabled and configuration.facts_enabled)
+                    else ("sources" if not configuration.claims_enabled else None)
+                )
+                if inferred_dup != record.processing:
+                    raise ProcessingLevelConflictError(
+                        existing_processing=inferred_dup,
+                        requested_processing=record.processing,
+                        doc_id=doc_id,
+                        version_id=live_latest["version_id"],
+                    )
+            effective: ProcessingLevel | None = record.processing
+        else:
+            effective = existing
+
         if metered:
             if effective == "files_only":
                 if not allow_storage_only:
@@ -1933,7 +1964,7 @@ def _resolve_processing_on(
                     )
             elif storage_only_admitted:
                 raise ProcessingLevelAdmissionMismatchError(
-                    existing_processing=effective,
+                    existing_processing=effective or ceiling_fallback,
                     storage_only_admitted=True,
                     doc_id=doc_id,
                     version_id=live_latest["version_id"],
@@ -1949,13 +1980,13 @@ def _resolve_processing_on(
             )
         return effective
 
-    effective = (
-        record.processing
-        if record.processing is not None
-        else configuration.default_processing_level(
-            configured_default=default_processing
-        )
-    )
+    if record.processing is not None:
+        effective = record.processing
+    elif default_processing is not None:
+        effective = default_processing
+    else:
+        effective = None
+
     if effective == "full" and not configuration.allows_processing(processing="full"):
         raise ProcessingLevelUnavailableError(
             processing="full",
@@ -1973,6 +2004,8 @@ def _resolve_processing_on(
                 raise StorageOnlyAdmissionRequiredError()
         elif storage_only_admitted:
             raise ProcessingLevelAdmissionMismatchError(
-                existing_processing=effective, storage_only_admitted=True, doc_id=doc_id
+                existing_processing=effective or ceiling_fallback,
+                storage_only_admitted=True,
+                doc_id=doc_id,
             )
     return effective

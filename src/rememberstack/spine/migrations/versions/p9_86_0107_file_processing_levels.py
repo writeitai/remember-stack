@@ -32,7 +32,7 @@ def upgrade() -> None:
         ALTER TABLE document_versions
           ADD CONSTRAINT document_versions_processing_values CHECK (
             processing IS NULL OR processing IN ('files_only', 'sources', 'full')
-          );
+          ) NOT VALID;
 
         COMMENT ON COLUMN document_versions.processing IS
           'D185: per-version processing level (files_only, sources, or full). NULL for legacy versions predating D185.';
@@ -57,6 +57,15 @@ def downgrade() -> None:
             WHERE processing = 'files_only'
           ) THEN
             RAISE EXCEPTION 'p9_86_0107 downgrade would discard files_only processing authority';
+          END IF;
+          IF EXISTS (
+            SELECT 1 FROM document_versions
+            WHERE processing = 'sources'
+          ) AND EXISTS (
+            SELECT 1 FROM deployment_processing_layers
+            WHERE claims_enabled OR facts_enabled
+          ) THEN
+            RAISE EXCEPTION 'p9_86_0107 downgrade would discard sources processing consent on an enabled deployment';
           END IF;
         END $$;
 

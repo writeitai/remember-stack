@@ -79,6 +79,24 @@ def facts_entered_on(*, connection: Connection, version_id: UUID) -> bool:
     ).scalar_one()
 
 
+def ensure_promotion_gaps_on(
+    *,
+    connection: Connection,
+    doc_id: UUID,
+    version_id: UUID,
+    lane: ProcessingLane = ProcessingLane.BACKFILL,
+) -> None:
+    """Ensure open claims/facts gap rows exist before explicitly promoting a sources version (D185)."""
+    for layer in (ProcessingLayer.CLAIMS, ProcessingLayer.FACTS):
+        _record_gap(
+            connection=connection,
+            version_id=version_id,
+            doc_id=doc_id,
+            layer=layer,
+            lane=lane,
+        )
+
+
 def claims_boundary_on(
     *, connection: Connection, version_id: UUID, lane: ProcessingLane | None
 ) -> list[EnqueueOutcome]:
@@ -89,6 +107,16 @@ def claims_boundary_on(
     configuration = layer_configuration_on(connection=connection)
     lineage = _lock_lineage_of_version(connection=connection, version_id=version_id)
     deleted = lineage.deleted(version_id=version_id)
+    if (
+        configuration.claims_enabled
+        and lineage.processing == "sources"
+        and ProcessingLayer.CLAIMS not in lineage.admitted_layers
+    ):
+        # D185 Rule 5: a deliberate per-file ``sources`` version on an enabled
+        # deployment is not a pending backfill gap. Leave ``processing_layer_gaps``
+        # empty so ``_OPEN_GAP_EXISTS`` stays O(1); explicit promotion inserts
+        # its gap rows atomically at enrollment time.
+        return []
     if (
         not configuration.claims_enabled
         or ProcessingLayer.CLAIMS not in lineage.admitted_layers
@@ -360,6 +388,7 @@ class ProcessingLayerCatalog:
                 and claims_enabled
             ):
                 connection.execute(_STAMP_LEGACY_SOURCES_VERSIONS)
+                connection.execute(_DELETE_UNENTERED_DELIBERATE_SOURCES_GAPS)
             connection.execute(
                 _UPSERT_CONFIGURATION,
                 {"claims_enabled": claims_enabled, "facts_enabled": facts_enabled},
@@ -416,9 +445,10 @@ class ProcessingLayerCatalog:
         return {f"{row['layer']}_{row['kind']}": int(row["count"]) for row in rows}
 
 
-def layer_states_on(*, connection: Connection) -> ProcessingLayerStates:
-    """Derive each switchable layer's state from the configuration and open gaps."""
-    configuration = layer_configuration_on(connection=connection)
+def _layer_states_on(
+    *, connection: Connection, configuration: LayerConfiguration
+) -> ProcessingLayerStates:
+    """Derive each switchable layer's state from an already-loaded configuration."""
 
     def state(layer: ProcessingLayer) -> ProcessingLayerState:
         if not configuration.enabled(layer=layer):
@@ -432,6 +462,14 @@ def layer_states_on(*, connection: Connection) -> ProcessingLayerStates:
 
     return ProcessingLayerStates(
         claims=state(ProcessingLayer.CLAIMS), facts=state(ProcessingLayer.FACTS)
+    )
+
+
+def layer_states_on(*, connection: Connection) -> ProcessingLayerStates:
+    """Derive each switchable layer's state from the configuration and open gaps."""
+    return _layer_states_on(
+        connection=connection,
+        configuration=layer_configuration_on(connection=connection),
     )
 
 
@@ -451,7 +489,7 @@ def admit_layers_on(
     unconfigured read with no selection consults every channel unchanged.
     """
     configuration = layer_configuration_on(connection=connection)
-    states = layer_states_on(connection=connection)
+    states = _layer_states_on(connection=connection, configuration=configuration)
 
     def served(layer: ProcessingLayer) -> bool:
         if layer is ProcessingLayer.CLAIMS:
@@ -572,6 +610,7 @@ class _VersionState:
     pending_upgrade_layers: frozenset[ProcessingLayer]
     gaps: Mapping[ProcessingLayer, _Gap]
     processing: str | None = None
+    version_status: str = "ready"
 
     def frontier(self, *, layer: ProcessingLayer) -> bool:
         """Whether the version reached ``layer``'s frontier."""
@@ -661,6 +700,13 @@ class _Lineage:
                 # claims/facts before the earlier edition is processed or deleted.
                 return False
             if not version.sources_complete:
+                if (
+                    not self.living
+                    and version.processing == "full"
+                    and version.version_status not in {"failed", "deleted"}
+                    and layer in version.admitted_layers
+                ):
+                    return False
                 continue
             if not version.settled(layer=layer):
                 return False
@@ -717,6 +763,7 @@ def _read_lineage(*, connection: Connection, doc_id: UUID) -> _Lineage:
                 version_no=int(row["version_no"]),
                 deleted=row["deleted_at"] is not None or head["deleted_at"] is not None,
                 processing=row["processing"],
+                version_status=str(row["version_status"]),
                 sources_complete=sources_complete,
                 occurrences_complete=occurrences,
                 claims_frontier=occurrences
@@ -755,6 +802,7 @@ class _LockedLineage:
     lineage_deleted: bool
     deleted_versions: frozenset[UUID]
     admitted_layers: frozenset[ProcessingLayer]
+    processing: str | None = None
 
     def deleted(self, *, version_id: UUID) -> bool:
         """Whether the version or its whole lineage is deleted."""
@@ -778,6 +826,7 @@ def _lock_lineage_of_version(
     )
     return _LockedLineage(
         doc_id=row["doc_id"],
+        processing=row["processing"],
         admitted_layers=_effective_admitted_layers(
             processing=row["processing"],
             admitted_profile=row["admitted_profile"],
@@ -1226,6 +1275,7 @@ _SELECT_LINEAGE = text(
 _SELECT_LINEAGE_VERSIONS = text(
     """
     SELECT v.version_id, v.version_no, v.deleted_at, v.processing,
+           v.status::text AS version_status,
            (upgrade.measurement_id IS NOT NULL
             AND upgrade.delivery_state = 'accepted'
             AND upgrade.provider_cost_closed_at IS NULL
@@ -1389,27 +1439,27 @@ _DISCHARGE_GAP = text(
     """
 )
 
+_DELETE_UNENTERED_DELIBERATE_SOURCES_GAPS = text(
+    """
+    DELETE FROM processing_layer_gaps g
+    USING document_versions v
+    WHERE g.version_id = v.version_id
+      AND v.processing = 'sources'
+      AND g.entered_at IS NULL
+      AND g.discharged_at IS NULL
+    """
+)
+
 _OPEN_GAP_EXISTS = text(
     """
     SELECT EXISTS (
       SELECT 1 FROM processing_layer_gaps g
       JOIN document_versions v ON v.version_id = g.version_id
       JOIN documents d ON d.doc_id = v.doc_id
-      LEFT JOIN managed_ingest_measurements upgrade
-        ON upgrade.upgrade_version_id = v.version_id
-       AND upgrade.measurement_scope = 'layer_upgrade'
-       AND upgrade.delivery_state IN ('pending', 'parked', 'accepted')
-      LEFT JOIN managed_ingest_outcomes upgrade_outcome
-        ON upgrade_outcome.measurement_id = upgrade.measurement_id
       WHERE g.layer = :layer
         AND g.discharged_at IS NULL
         AND v.deleted_at IS NULL AND d.deleted_at IS NULL
         AND d.archived_at IS NULL
-        AND COALESCE(v.processing, '') <> 'files_only'
-        AND (
-          COALESCE(v.processing, '') <> 'sources'
-          OR (upgrade.measurement_id IS NOT NULL AND upgrade_outcome.measurement_id IS NULL)
-        )
     )
     """
 )
