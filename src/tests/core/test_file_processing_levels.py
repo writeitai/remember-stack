@@ -377,6 +377,16 @@ def test_http_processing_levels_and_with_processing_routes() -> None:
     assert captured.opaque_lineage_id == "opaque-lin"
     assert captured.opaque_source_version_id == "opaque-ver"
 
+    legacy = client.post(
+        "/ingest",
+        params={"filename": "note.txt", "mime": "text/plain"},
+        content=b"note",
+        headers={"Content-Type": "text/plain"},
+    )
+    assert legacy.status_code == 200
+    assert "processing" not in legacy.json()
+    assert observed_state["ingested"].processing == "sources"
+
     bad = client.post(
         "/ingest/with-processing",
         params={
@@ -462,6 +472,7 @@ def test_http_documents_list_forwards_processing_filter() -> None:
             status: str | None = None,
             processing: str | None = None,
             include_archived: bool = False,
+            include_processing: bool = False,
             include_pending_quote: bool = False,
         ) -> DocumentPage:
             recorded.append(
@@ -484,7 +495,9 @@ def test_http_documents_list_forwards_processing_filter() -> None:
                             version_no=1,
                             status="ready",
                             ingested_at=_AT,
-                            processing="files_only",
+                            processing="files_only"
+                            if include_processing or processing
+                            else None,
                         ),
                         serving=True,
                     ),
@@ -504,6 +517,9 @@ def test_http_documents_list_forwards_processing_filter() -> None:
     assert recorded[-1]["processing"] == "files_only"
     assert resp.json()["documents"][0]["latest"]["processing"] == "files_only"
 
+    assert "processing" not in client.get("/documents").json()["documents"][0]["latest"]
+    opted_in = client.get("/documents", params={"include_processing": "true"})
+    assert opted_in.json()["documents"][0]["latest"]["processing"] == "files_only"
     bad = client.get("/documents", params={"processing": "partial"})
     assert bad.status_code == 422
 

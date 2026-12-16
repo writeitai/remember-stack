@@ -69,7 +69,7 @@ Migration `p9_86_0107` (D160 rolling-deploy safe, additive only):
    - `GET /ingest/processing-levels` (`PerimeterScope.INGEST`) returns
      `{"levels": [...], "default": "..."}` reflecting the deployment ceiling and managed
      storage-only support so clients can verify support before sending bytes.
-   - `GET /documents` exposes `latest.processing` on `DocumentVersionSummary` and accepts an
+   - `GET /documents?include_processing=true` (or filtering by level) exposes `latest.processing` on `DocumentVersionSummary` and accepts an
      optional `processing` query filter (included in the keyset cursor scope hash).
 
 ## 4. `files_only` registration and managed storage-only admission

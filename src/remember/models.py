@@ -183,7 +183,9 @@ class DocumentVersionSummary(BaseModel):
     status: DocumentStatus
     ingested_at: datetime
     error: str | None = None
-    processing: ProcessingLevel | None = None
+    processing: ProcessingLevel | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     pending_processing_quote: PendingProcessingQuote | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -1434,7 +1436,9 @@ class IngestedVersion(BaseModel):
     state comes from readiness."""
     version_key: str | None = None
     """The version's caller-chosen key (D140), ``None`` when it has none."""
-    processing: ProcessingLevel | None = None
+    processing: ProcessingLevel | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     """Effective D185 per-file processing level (None for legacy pre-D185 rows)."""
     processing_admission: Literal["not_required", "pending"] = Field(
         default="not_required", exclude=True

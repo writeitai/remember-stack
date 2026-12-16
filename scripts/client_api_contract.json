@@ -3,7 +3,7 @@
   "DELETE /tags/{tag_id}": "b3c0b738fb9a1369cc6be6683fef43c5866bb5e3b761f688fd9d06ebd6fdcfb5",
   "GET /chunks/{chunk_id}/adjacent": "e050d0d612476c6ffefef48ed674eca1b40f4b4d343020d83e6218ef2b63f1bf",
   "GET /deployment": "b3e57eb53e403256220ebf2e79d1dff737143ed5249c0ce17581cfcb0a748541",
-  "GET /documents": "dd38b8c5f3f57f0bc92f57cd2309017bf9ece45fc6c921a2e9bea8b54125e3b8",
+  "GET /documents": "f4489edfbb82b6eb493d46e931e6b1813d57f5c1cb9090536cfc4d156651a63f",
   "GET /documents/{doc_id}/sections/{section_key}/history": "5cc26c49d03c8d1958122235dff14aeb0b7b7e2f159bdf19c5f7f6b1442f9c23",
   "GET /documents/{doc_id}/versions/{version_id}/references": "fc96429f9cc59cfb1fa9cf9f0eb1e3ca5f68b877141a18e7d502251b6280d6e3",
   "GET /forgets": "1d5b46ec12a7206c42ffd4f8f9e016151ee6e986e231470ba2410ec3b609be2c",
