@@ -874,11 +874,8 @@ class ManagedMeterCatalog:
                     reason_code=reason_code,
                     sequence=sequence,
                     projection_failure_component=projection_failure_component,
+                    is_upgrade=is_upgrade,
                 )
-                if is_upgrade and outcome == "succeeded":
-                    connection.execute(
-                        _MARK_VERSION_PROCESSING_FULL, {"version_id": version_id}
-                    )
                 if is_upgrade and outcome == "failed":
                     _advance_upgrade_lineage_on(
                         connection=connection, doc_id=row["doc_id"]
@@ -1126,6 +1123,7 @@ def persist_managed_terminal_on(
     reason_code: str | None,
     sequence: int | None = None,
     projection_failure_component: str | None = None,
+    is_upgrade: bool = False,
 ) -> int:
     """Persist the original version's terminal body, once."""
     # Read the conversion proof after readiness. A due-list read can precede
@@ -1224,6 +1222,10 @@ def persist_managed_terminal_on(
         },
     )
     inserted = max(0, result.rowcount or 0)
+    if inserted and is_upgrade and outcome == "succeeded":
+        connection.execute(
+            _MARK_VERSION_PROCESSING_FULL, {"version_id": UUID(version_id)}
+        )
     if (
         inserted
         and measurement is not None

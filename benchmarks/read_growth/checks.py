@@ -58,6 +58,13 @@ CHECKED_TABLES = (
 _CLOCK_COLUMNS = {"predicates": ("created_at",)}
 """Columns deployment bootstrap stamps with the real clock (core predicates)."""
 
+# The D180 corpus models legacy uploads. Check D185 columns separately so
+# adding nullable metadata preserves hashes of the existing benchmark data.
+_LEGACY_NULL_COLUMNS = {
+    "documents": ("corpus_pinned_path",),
+    "document_versions": ("processing", "storage_registration_id"),
+}
+
 _PARITY_SAMPLE = 64
 _RECONCILED_SAMPLE = 2
 """Archived and forgotten documents re-checked with the reconciler's own query,
@@ -84,10 +91,19 @@ def table_checksums(*, connection: Connection) -> dict[str, dict[str, Any]]:
             ),
             {"table": f"public.{table}"},
         ).scalars()
+        legacy = _LEGACY_NULL_COLUMNS.get(table, ())
+        if legacy:
+            populated = " OR ".join(f'"{name}" IS NOT NULL' for name in legacy)
+            if connection.exec_driver_sql(
+                f"SELECT 1 FROM public.{table} WHERE {populated} LIMIT 1"
+            ).first():
+                raise FixtureCheckError(
+                    f"unexpected processing metadata in legacy {table}"
+                )
         kept = [
             f'"{column}"'
             for column in columns
-            if column not in _CLOCK_COLUMNS.get(table, ())
+            if column not in _CLOCK_COLUMNS.get(table, ()) and column not in legacy
         ]
         rows, checksum = connection.exec_driver_sql(
             f"""

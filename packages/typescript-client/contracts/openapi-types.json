@@ -2548,7 +2548,8 @@
               }
             ],
             "default": null,
-            "title": "Processing"
+            "title": "Processing",
+            "x-exclude-if-none": true
           },
           "status": {
             "enum": [
@@ -4599,7 +4600,8 @@
               }
             ],
             "default": null,
-            "title": "Processing"
+            "title": "Processing",
+            "x-exclude-if-none": true
           },
           "processing_admission": {
             "default": "not_required",
@@ -4609,6 +4611,34 @@
             ],
             "title": "Processing Admission",
             "type": "string",
+            "x-exclude": true
+          },
+          "registered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Registered At",
+            "x-exclude": true
+          },
+          "storage_registration_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Storage Registration Id",
             "x-exclude": true
           },
           "title": {
@@ -7816,7 +7846,8 @@
               }
             ],
             "default": null,
-            "title": "Processing"
+            "title": "Processing",
+            "x-exclude-if-none": true
           },
           "status": {
             "enum": [
@@ -7843,7 +7874,6 @@
         "required": [
           "error",
           "ingested_at",
-          "processing",
           "status",
           "version_id",
           "version_no"
@@ -9745,7 +9775,8 @@
               }
             ],
             "default": null,
-            "title": "Processing"
+            "title": "Processing",
+            "x-exclude-if-none": true
           },
           "processing_admission": {
             "default": "not_required",
@@ -9755,6 +9786,34 @@
             ],
             "title": "Processing Admission",
             "type": "string",
+            "x-exclude": true
+          },
+          "registered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Registered At",
+            "x-exclude": true
+          },
+          "storage_registration_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Storage Registration Id",
             "x-exclude": true
           },
           "title": {
@@ -9813,8 +9872,9 @@
           "opaque_lineage_id",
           "opaque_source_version_id",
           "parked",
-          "processing",
           "processing_admission",
+          "registered_at",
+          "storage_registration_id",
           "title",
           "version_id",
           "version_key",
@@ -13163,6 +13223,24 @@
             "default": null,
             "x-exclude-if-none": true
           },
+          "processing": {
+            "anyOf": [
+              {
+                "enum": [
+                  "files_only",
+                  "sources",
+                  "full"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Processing",
+            "x-exclude-if-none": true
+          },
           "ready": {
             "title": "Ready",
             "type": "boolean"
@@ -16095,6 +16173,24 @@
             "default": null,
             "x-exclude-if-none": true
           },
+          "processing": {
+            "anyOf": [
+              {
+                "enum": [
+                  "files_only",
+                  "sources",
+                  "full"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Processing",
+            "x-exclude-if-none": true
+          },
           "ready": {
             "title": "Ready",
             "type": "boolean"
@@ -16419,6 +16515,18 @@
             "schema": {
               "default": false,
               "title": "Include Archived",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Include the processing level of each latest version.",
+            "in": "query",
+            "name": "include_processing",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Include the processing level of each latest version.",
+              "title": "Include Processing",
               "type": "boolean"
             }
           },
@@ -19231,6 +19339,18 @@
             "schema": {
               "default": false,
               "title": "Include Blockers",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Include each requested version's recorded processing level.",
+            "in": "query",
+            "name": "include_processing",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Include each requested version's recorded processing level.",
+              "title": "Include Processing",
               "type": "boolean"
             }
           },

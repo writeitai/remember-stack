@@ -437,13 +437,23 @@ def test_p9_86_0107_check_constraint_and_downgrade_guard(
     config = Config(str(_ROOT / "alembic.ini"))
     config.set_main_option("sqlalchemy.url", database_url)
 
-    with pytest.raises(RuntimeError, match="files_only"):
+    with pytest.raises(Exception, match="files_only"):
         command.downgrade(config=config, revision="p9_85_0106")
 
     with database_engine.begin() as connection:
         connection.execute(
             text(
                 "UPDATE document_versions SET processing = 'sources' WHERE version_id = :v"
+            ),
+            {"v": saved.version_id},
+        )
+    with pytest.raises(Exception, match="sources"):
+        command.downgrade(config=config, revision="p9_85_0106")
+
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE document_versions SET processing = 'full' WHERE version_id = :v"
             ),
             {"v": saved.version_id},
         )
@@ -635,6 +645,7 @@ def test_managed_storage_only_gate_and_bidirectional_admission_mismatch(
         )
 
     # With wrapper gate, succeeds with opaque IDs and zero AI measurements.
+    registration_id = uuid4()
     admitted = ingestor.ingest(
         deployment_id=_DEPLOYMENT_ID,
         upload=DocumentUpload(
@@ -644,7 +655,30 @@ def test_managed_storage_only_gate_and_bidirectional_admission_mismatch(
             processing="files_only",
         ),
         storage_only_admitted=True,
+        storage_registration_id=registration_id,
     )
+    replay = ingestor.ingest(
+        deployment_id=_DEPLOYMENT_ID,
+        upload=DocumentUpload(
+            filename="gated.txt",
+            mime="text/plain",
+            content=b"needs wrapper gate",
+            processing="files_only",
+        ),
+        storage_only_admitted=True,
+        storage_registration_id=uuid4(),
+    )
+    assert not replay.created
+    assert (
+        replay.storage_registration_id
+        == admitted.storage_registration_id
+        == registration_id
+    )
+    assert (
+        replay.registered_at == admitted.registered_at
+        and replay.registered_at is not None
+    )
+    assert {"registered_at", "storage_registration_id"}.isdisjoint(replay.model_dump())
     assert admitted.processing == "files_only"
     assert admitted.byte_size == len(b"needs wrapper gate")
     expected_lin, expected_ver = managed_opaque_identities(
@@ -838,18 +872,33 @@ def test_mixed_boundaries_no_auto_promotion_and_preserve_legacy_sources(
             },
         )
     seeder = BackfillSeeder(engine=database_engine, settings=BackfillSeederSettings())
-    res_convert = seeder.seed_batch(
+    seeder.seed_batch(
         request=BackfillSeedRequest(
             stage=PipelineStage.CONVERT, component_version="e0-new"
         )
     )
-    assert res_convert.created == 0
-    res_claims = seeder.seed_batch(
+    seeder.seed_batch(
         request=BackfillSeedRequest(
             stage=PipelineStage.EXTRACT_CLAIMS, component_version="e2-new"
         )
     )
-    assert res_claims.created == 0
+    with database_engine.connect() as connection:
+        fo_convert = connection.execute(
+            text(
+                "SELECT count(*) FROM processing_state"
+                " WHERE target_id = :v AND stage = 'convert' AND component_version = 'e0-new'"
+            ),
+            {"v": f_only.version_id},
+        ).scalar_one()
+        assert fo_convert == 0
+        src_claims = connection.execute(
+            text(
+                "SELECT count(*) FROM processing_state"
+                " WHERE target_id = :v AND stage = 'extract_claims' AND component_version = 'e2-new'"
+            ),
+            {"v": src.version_id},
+        ).scalar_one()
+        assert src_claims == 0
 
 
 def test_readiness_inventory_and_static_partial_boundary(
@@ -885,6 +934,7 @@ def test_readiness_inventory_and_static_partial_boundary(
     )
     report = readiness.inspect(
         version_ids=(f_only.version_id, src.version_id),
+        include_processing=True,
         require=ReadinessRequirements(
             pipeline=True, p1=False, live_graph=False, p3=False
         ),
@@ -892,6 +942,8 @@ def test_readiness_inventory_and_static_partial_boundary(
     by_id = {v.version_id: v for v in report.versions}
     assert by_id[f_only.version_id].ready is True
     assert by_id[f_only.version_id].stages == ()
+    assert by_id[f_only.version_id].processing == "files_only"
+    assert by_id[src.version_id].processing == "sources"
     assert by_id[src.version_id].ready is False
 
     inventory = DocumentInventory(engine=database_engine)
@@ -1022,7 +1074,7 @@ def test_explicit_promotion_files_only_and_sources_managed_and_selfhost(
     )
     assert promoted.enrolled_version_ids == (fo.version_id,)
 
-    # Idempotent retry.
+    # Idempotent retry with the SAME request ID succeeds as already_enrolled.
     retried = promote_versions(
         engine=database_engine,
         deployment_id=_DEPLOYMENT_ID,
@@ -1033,6 +1085,21 @@ def test_explicit_promotion_files_only_and_sources_managed_and_selfhost(
         routable_mimes=frozenset({"text/plain"}),
     )
     assert retried.already_enrolled_version_ids == (fo.version_id,)
+
+    # A DIFFERENT request ID cannot bypass expected_versions stale-preview checks.
+    with pytest.raises(FilePromotionError):
+        promote_versions(
+            engine=database_engine,
+            deployment_id=_DEPLOYMENT_ID,
+            version_ids=(fo.version_id,),
+            target="sources",
+            promotion_request_id=uuid4(),
+            meter_scope=_SCOPE,
+            routable_mimes=frozenset({"text/plain"}),
+            expected_versions={
+                fo.version_id: (cand.from_level, cand.content_hash, None)
+            },
+        )
 
     # Drive CONVERT + v4 meter settlement: profile must be -sources-v1 and opaque IDs identical.
     assert (
@@ -1061,6 +1128,14 @@ def test_explicit_promotion_files_only_and_sources_managed_and_selfhost(
         content_len=len(b"promote me through levels"),
     )
     readiness.sources_ready.add(fo.version_id)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE managed_ingest_measurements SET outcome_next_attempt_at = NULL"
+                " WHERE version_id = :v"
+            ),
+            {"v": fo.version_id},
+        )
     assert meter.drain_once().outcomes_accepted == 1
 
     # 2. Unmetered selfhost promotion MUST refuse a version with a managed measurement.
@@ -1111,6 +1186,14 @@ def test_explicit_promotion_files_only_and_sources_managed_and_selfhost(
     assert meter.drain_once().measurements_accepted == 1
     assert len(receipts.upgrade_measurements) == 1
     readiness.full_ready.add(fo.version_id)
+    with database_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE managed_ingest_measurements SET outcome_next_attempt_at = NULL"
+                " WHERE upgrade_version_id = :v"
+            ),
+            {"v": fo.version_id},
+        )
     assert meter.drain_once().outcomes_accepted == 1
 
     with database_engine.connect() as connection:

@@ -25,11 +25,13 @@ from sqlalchemy.engine import Engine
 
 from rememberstack.core.metering import v4_processing_profile_id
 from rememberstack.core.metering import v4_receipt_digest
+from rememberstack.model import ProcessingLane
 from rememberstack.model.metering import EVIDENCE_UNIT
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedLayerUpgradeMeasurementV1
 from rememberstack.model.metering import ManagedMeterScope
+from rememberstack.spine.processing_layers import ensure_promotion_gaps_on
 from rememberstack.spine.processing_layers import layer_configuration_on
 from rememberstack.spine.processing_layers import take_layer_fence_on
 
@@ -206,7 +208,9 @@ def enroll_managed_layer_upgrade_on(
             code="deployment_layer_ceiling",
             message="deployment layer ceiling does not permit full processing",
         )
-    report = _inspect_eligibility_on(connection=connection)
+    report = _inspect_eligibility_on(
+        connection=connection, allow_explicit_sources=version_ids is not None
+    )
     eligible_by_id = {item.version_id: item for item in report.eligible}
     already_same_request = {
         row["version_id"]: row["measurement_id"]
@@ -355,6 +359,12 @@ def enroll_managed_layer_upgrade_on(
             source_quantity=parent.source_quantity,
             max_tokens=parent.max_tokens,
         )
+        ensure_promotion_gaps_on(
+            connection=connection,
+            doc_id=item.doc_id,
+            version_id=item.version_id,
+            lane=ProcessingLane.BACKFILL,
+        )
         result = connection.execute(
             _INSERT_UPGRADE_MEASUREMENT,
             {
@@ -429,7 +439,9 @@ def layer_upgrade_status(
     )
 
 
-def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilityReport:
+def _inspect_eligibility_on(
+    *, connection: Connection, allow_explicit_sources: bool = False
+) -> LayerUpgradeEligibilityReport:
     """Evaluate eligibility over live versions in deterministic lineage order."""
     from rememberstack.workers.e1 import E1_EMBED_VERSION
 
@@ -488,7 +500,7 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
             and row["version_status"] not in {"failed", "deleted"}
             and row["parent_measurement_id"] is not None
             and parent_profile.endswith("-sources-v1")
-            and row["has_claims_gap"]
+            and (row["has_claims_gap"] or row["version_processing"] == "sources")
             and row["claims_gap_entered_at"] is None
             and row["claims_gap_discharged_at"] is None
             and (
@@ -511,6 +523,10 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
             continue
         if row["version_processing"] == "files_only":
             files_only += 1
+            continue
+        if not allow_explicit_sources and row["version_processing"] == "sources":
+            # D185: explicit per-file 'sources' versions must not be bulk-enrolled
+            # by a whole-project D184 upgrade without explicit version_ids.
             continue
         if (
             row["parent_measurement_id"] is None
@@ -540,7 +556,9 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
         if row["claims_gap_discharged_at"] is not None:
             superseded_living += 1
             continue
-        if not row["has_claims_gap"] or row["claims_gap_entered_at"] is not None:
+        if row["claims_gap_entered_at"] is not None or (
+            not row["has_claims_gap"] and row["version_processing"] != "sources"
+        ):
             already_full += 1
             continue
         if mode != "living":

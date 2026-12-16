@@ -69,7 +69,10 @@ Migration `p9_86_0107` (D160 rolling-deploy safe, additive only):
    - `GET /ingest/processing-levels` (`PerimeterScope.INGEST`) returns
      `{"levels": [...], "default": "..."}` reflecting the deployment ceiling and managed
      storage-only support so clients can verify support before sending bytes.
-   - `GET /documents` exposes `latest.processing` on `DocumentVersionSummary` and accepts an
+   - `POST /readiness?include_processing=true` returns the recorded level alongside the
+     requested versions' existing stage information. This lets the console show each file's
+     level without loading inventory pages or adding lookups to search.
+   - `GET /documents?include_processing=true` (or filtering by level) exposes `latest.processing` on `DocumentVersionSummary` and accepts an
      optional `processing` query filter (included in the keyset cursor scope hash).
 
 ## 4. `files_only` registration and managed storage-only admission
@@ -149,3 +152,12 @@ public HTTP routes. Downgrades are refused.
   - Unmetered self-hosted (`meter_scope=None`): refuses any version carrying a
     `managed_ingest_measurements` row (preventing billing bypass), otherwise updates
     `document_versions.processing = 'full'` and calls `advance_on(..., CLAIMS)`.
+
+## Retrying managed storage confirmation
+
+The trusted host supplies its storage registration UUID at admission. Record it
+on the stored version, separate from any processing measurement. Return it and
+the original ingest timestamp to the host on both new writes and duplicate
+receipts. Neither field is accepted from a customer or exposed over HTTP.
+The host can replay confirmation after a lost response without creating
+another billable registration.

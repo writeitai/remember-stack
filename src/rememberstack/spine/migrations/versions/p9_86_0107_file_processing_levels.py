@@ -5,7 +5,7 @@ plus nullable ``documents.corpus_pinned_path`` for preserving mounted paths of
 ``files_only`` documents across promotion and archive/unarchive.
 
 D160 rolling-deploy compatibility:
-- Both columns are nullable with no default rewrite, so adding them takes only
+- All columns are nullable with no default rewrite, so adding them takes only
   a brief metadata lock and previous-release workers continue inserting rows
   with ``processing = NULL`` and ``corpus_pinned_path = NULL``.
 - No new tables are added to ``public``, keeping native storage capture intact.
@@ -26,12 +26,13 @@ def upgrade() -> None:
     op.execute(
         """
         ALTER TABLE document_versions
-          ADD COLUMN processing text;
+          ADD COLUMN processing text,
+          ADD COLUMN storage_registration_id uuid;
 
         ALTER TABLE document_versions
           ADD CONSTRAINT document_versions_processing_values CHECK (
             processing IS NULL OR processing IN ('files_only', 'sources', 'full')
-          );
+          ) NOT VALID;
 
         COMMENT ON COLUMN document_versions.processing IS
           'D185: per-version processing level (files_only, sources, or full). NULL for legacy versions predating D185.';
@@ -57,10 +58,20 @@ def downgrade() -> None:
           ) THEN
             RAISE EXCEPTION 'p9_86_0107 downgrade would discard files_only processing authority';
           END IF;
+          IF EXISTS (
+            SELECT 1 FROM document_versions
+            WHERE processing = 'sources'
+          ) AND EXISTS (
+            SELECT 1 FROM deployment_processing_layers
+            WHERE claims_enabled OR facts_enabled
+          ) THEN
+            RAISE EXCEPTION 'p9_86_0107 downgrade would discard sources processing consent on an enabled deployment';
+          END IF;
         END $$;
 
         ALTER TABLE document_versions
           DROP CONSTRAINT document_versions_processing_values,
+          DROP COLUMN storage_registration_id,
           DROP COLUMN processing;
 
         ALTER TABLE documents

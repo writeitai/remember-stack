@@ -1746,6 +1746,12 @@ def _mount_pipeline_readiness(*, app: FastAPI) -> None:
         deployment: _Deployment,
         request: Annotated[PipelineReadinessRequest, Body()],
         include_blockers: Annotated[bool, Query()] = False,
+        include_processing: Annotated[
+            bool,
+            Query(
+                description="Include each requested version's recorded processing level."
+            ),
+        ] = False,
         include_pending_quote: Annotated[bool, Query()] = False,
     ) -> PipelineReadinessReport:
         """Inspect exact pipeline and explicitly requested capabilities."""
@@ -1754,6 +1760,7 @@ def _mount_pipeline_readiness(*, app: FastAPI) -> None:
             require=request.require,
             include_blockers=include_blockers,
             include_pending_quote=include_pending_quote,
+            **({"include_processing": True} if include_processing else {}),
         )
 
 
@@ -1776,6 +1783,10 @@ def _mount_document_inventory(*, app: FastAPI) -> None:
             ),
         ] = None,
         include_archived: Annotated[bool, Query()] = False,
+        include_processing: Annotated[
+            bool,
+            Query(description="Include the processing level of each latest version."),
+        ] = False,
         include_pending_quote: Annotated[bool, Query()] = False,
     ) -> DocumentPage:
         """One page of documents, newest lineage first.
@@ -1791,7 +1802,11 @@ def _mount_document_inventory(*, app: FastAPI) -> None:
         Archived documents (D159) are history: listed, with ``archived_at``,
         only when ``include_archived`` is true.
         """
-        processing_arg = {} if processing is None else {"processing": processing}
+        processing_arg: dict[str, Any] = {}
+        if processing is not None:
+            processing_arg["processing"] = processing
+        if include_processing:
+            processing_arg["include_processing"] = True
         try:
             return _served(deployment.documents).list_documents(
                 deployment_id=deployment.deployment_id,
@@ -2845,6 +2860,11 @@ def _mount_ingest(
             extra_kwargs["ingested_by"] = ingested_by
         if bool(getattr(request.state, STORAGE_ONLY_ADMITTED_STATE_KEY, False)):
             extra_kwargs["storage_only_admitted"] = True
+            registration_id = getattr(
+                request.state, "rememberstack_storage_registration_id", None
+            )
+            if isinstance(registration_id, UUID):
+                extra_kwargs["storage_registration_id"] = registration_id
         try:
             source_modified_at = optional_utc(
                 source_modified_at, field="source_modified_at"
@@ -2949,7 +2969,13 @@ def _mount_ingest(
         setattr(request.state, INGESTED_VERSION_STATE_KEY, result)
         return result
 
-    @app.post("/ingest", tags=["client"], response_model=IngestedVersion)
+    # Released clients reject extra response keys. The explicit route returns the level.
+    @app.post(
+        "/ingest",
+        tags=["client"],
+        response_model=IngestedVersion,
+        response_model_exclude={"processing"},
+    )
     def ingest_document(
         deployment: _Deployment,
         request: Request,
