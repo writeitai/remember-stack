@@ -139,6 +139,7 @@ def without_d143_additions(document: dict[str, Any]) -> dict[str, Any]:
                     "allow_forgotten",
                     "include_blockers",
                     "include_pending_quote",
+                    "include_processing",
                     "processing",
                 }
                 and not (p.get("name") == "tags" and p.get("in") == "query")
@@ -165,7 +166,11 @@ def without_d143_additions(document: dict[str, Any]) -> dict[str, Any]:
     stage_properties.pop("blocked_by")
     for name in ("DocumentVersionSummary", "VersionPipelineReadiness"):
         schemas[name]["properties"].pop("pending_processing_quote")
-    for name in ("DocumentVersionSummary", "IngestedVersion"):
+    for name in (
+        "DocumentVersionSummary",
+        "IngestedVersion",
+        "VersionPipelineReadiness",
+    ):
         schemas[name]["properties"].pop("processing")
     reasons = stage_properties["defer_reason"]["anyOf"]
     reasons[0]["enum"] = [value for value in reasons[0]["enum"] if value != "admission"]

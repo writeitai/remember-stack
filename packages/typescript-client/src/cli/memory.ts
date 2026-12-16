@@ -170,8 +170,8 @@ async function ingest(client: Client, a: Arguments, machine: boolean): Promise<v
     stopIngest = undefined;
     progress?.close();
   }
-  // The Python receipt excludes this private processing admission field.
-  const { processing_admission: _admission, ...receipt } = result;
+  // Match Python's IngestedVersion.model_dump(mode="json"): omit exclude=True and exclude_if=None fields.
+  const receipt = modelDump({ name: 'IngestedVersion', value: result });
   json(receipt);
   if (receipt.parked === 'no_route') warn(`${file} was stored but is parked waiting for a conversion route for its file type (parked: no_route). An operator adds a route if needed, then runs \`remember ops resume-no-route\`.`);
 }
