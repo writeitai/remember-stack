@@ -637,8 +637,10 @@ def test_corpus_document_rejects_partial_representation_and_invalid_pinned_path(
     source = files_only_document()
     with pytest.raises(ValueError, match="unconverted corpus document"):
         replace(source, markdown_uri="e0/fake.md")
-    with pytest.raises(ValueError, match="converted corpus document"):
-        replace(document(), markdown_uri=None)
+    with pytest.raises(ValueError, match="missing required E0 artifact addresses"):
+        load_document_export(
+            replace(document(), markdown_uri=None), artifact_store=AuthorityStore()
+        )
     with pytest.raises(ValueError, match="byte_size"):
         replace(source, byte_size=-1)
 
@@ -649,6 +651,8 @@ def test_corpus_document_rejects_partial_representation_and_invalid_pinned_path(
         f"document/../session--{corpus_suffix(source.doc_id)}",
         f"document/con--{corpus_suffix(source.doc_id)}",
         f"document/a/b/c/d/e/session--{corpus_suffix(source.doc_id)}",
+        f"document/{'a' * 61}--{corpus_suffix(source.doc_id)}",
+        f"document/{'t' * 49}/session--{corpus_suffix(source.doc_id)}",
     ):
         assert not is_valid_corpus_folder(bad, doc_id=source.doc_id)
         broken = replace(source, corpus_pinned_path=bad)

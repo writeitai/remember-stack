@@ -798,6 +798,43 @@ def test_promoted_files_only_capture_reuses_pinned_path_and_excludes_original_on
     assert int(mid_breakdown.corpus_original_copy_bytes) == 0
     assert int(mid_breakdown.canonical_raw_bytes) == len(raw_bytes)
 
+    # Promoted originals must also require registered byte_size and reject truncation.
+    promoted_no_len = promoted.__class__(**{**promoted.__dict__, "byte_size": None})
+    with pytest.raises(
+        ManagedStorageCaptureUnavailable,
+        match="^capture_corpus_original_length_missing$",
+    ):
+        _run_corpus_capture(
+            tmp_path=tmp_path / "promoted_no_len",
+            raw_objects={promoted.raw_uri: raw_bytes},
+            artifact_objects=artifact_objects,
+            corpus_objects=corpus_objects,
+            raw_refs=[(promoted.raw_uri, raw_hash, str(len(raw_bytes)))],
+            artifact_refs=promoted_artifact_refs,
+            corpus_seeds=[
+                NativeCorpusDocument(
+                    doc_id=promoted.doc_id, paths=(pinned,), document=promoted_no_len
+                )
+            ],
+        )
+    truncated_corpus = {**corpus_objects, f"{pinned}/original.txt": b"short"}
+    with pytest.raises(
+        ManagedStorageCaptureUnavailable, match="^capture_reference_length_mismatch$"
+    ):
+        _run_corpus_capture(
+            tmp_path=tmp_path / "promoted_truncated",
+            raw_objects={promoted.raw_uri: raw_bytes},
+            artifact_objects=artifact_objects,
+            corpus_objects=truncated_corpus,
+            raw_refs=[(promoted.raw_uri, raw_hash, str(len(raw_bytes)))],
+            artifact_refs=promoted_artifact_refs,
+            corpus_seeds=[
+                NativeCorpusDocument(
+                    doc_id=promoted.doc_id, paths=(pinned,), document=promoted
+                )
+            ],
+        )
+
 
 def test_files_only_stray_file_and_archive_republish_across_capture_boundary(
     tmp_path: Path,

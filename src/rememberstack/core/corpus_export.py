@@ -174,14 +174,11 @@ class CorpusDocument:
             self.manifest_hash,
             self.pageindex_uri,
         )
-        if self.representation_id is None:
-            if any(value is not None for value in rep_fields):
-                raise ValueError(
-                    "unconverted corpus document must not carry representation fields"
-                )
-        elif any(value is None for value in rep_fields):
+        if self.representation_id is None and any(
+            value is not None for value in rep_fields
+        ):
             raise ValueError(
-                "converted corpus document must carry all representation fields"
+                "unconverted corpus document must not carry representation fields"
             )
         if self.byte_size is not None and self.byte_size < 0:
             raise ValueError("corpus document byte_size must be non-negative")
@@ -279,9 +276,9 @@ def is_valid_corpus_folder(path: str, *, doc_id: UUID) -> bool:
         return False
     parts = path.split("/")
     leaf_slug = parts[-1].rsplit("--", 1)[0]
-    if leaf_slug in _RESERVED:
+    if len(leaf_slug) > 60 or leaf_slug in _RESERVED:
         return False
-    return all(topic not in _RESERVED for topic in parts[1:-1])
+    return all(len(topic) <= 48 and topic not in _RESERVED for topic in parts[1:-1])
 
 
 def _normalize(value: str, limit: int) -> str:
@@ -836,11 +833,11 @@ def render_navigation(
     lines = [
         "# Corpus reader",
         "",
-        "One completed reading per live document.",
+        "One served document per live lineage (converted reading or files_only original).",
         "",
         "Read type/topic/navigation _index.md, then a folder's _index.md, then reader.html or its original.",
         "New stored uploads leave the served reading intact until processing completes.",
-        "Folders move when type, topic or title changes. Store doc_id and re-resolve through MCP p3_path.",
+        "Folders move when type, topic or title changes, except files first published as files_only whose folder path stays pinned through promotion. Store doc_id and re-resolve through MCP p3_path.",
         "Offline lookup: sha256(doc_id.bytes).hexdigest()[:24], then",
         "find <root> -type d -name '*--<suffix>'",
         "The suffix is the only stable part of a folder path; navigation pages do not move folders.",

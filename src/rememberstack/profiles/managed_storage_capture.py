@@ -597,11 +597,11 @@ class StorageCaptureCatalog:
             return
         original_file = original_name(document.mime)
         original_bytes = None if document.byte_size is None else str(document.byte_size)
+        if original_bytes is None:
+            raise ManagedStorageCaptureUnavailable(
+                "capture_corpus_original_length_missing"
+            )
         if not document.has_representation:
-            if original_bytes is None:
-                raise ManagedStorageCaptureUnavailable(
-                    "capture_corpus_original_length_missing"
-                )
             files: dict[str, str] = {
                 original_file: "documents.corpus_original",
                 "document.json": "documents.corpus_derivative",
@@ -609,8 +609,10 @@ class StorageCaptureCatalog:
             indexes = render_document_indexes(((original_file, "", ""),))
             files.update({name: "corpus.navigation" for name in indexes})
         else:
-            assert document.conversion_uri is not None
-            assert document.manifest_hash is not None
+            if document.conversion_uri is None or document.manifest_hash is None:
+                raise ManagedStorageCaptureUnavailable(
+                    "capture_conversion_manifest_digest_missing"
+                )
             payload = json.loads(
                 self._read_manifest(
                     spool=spool,

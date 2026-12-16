@@ -483,7 +483,11 @@ def test_schema_change_is_only_nullable_marker_and_cleanup_paths(
 def test_files_only_selection_and_promotion_boundary_in_pg(
     engine: Engine, corpus
 ) -> None:
-    """D185: select served files_only docs, keep them live during promotion, exclude unserved."""
+    """D185: select served files_only docs, keep them live through promotion and metadata merge."""
+    from rememberstack.core.corpus_export import desired_export_revision
+    from rememberstack.model.document_metadata import DocumentMetadata
+    from rememberstack.spine.document_metadata import merge_converter_metadata_on
+
     raw_bytes = b"session transcript\n"
     stored = files_only_document(
         doc_id=uuid4(),
@@ -497,6 +501,7 @@ def test_files_only_selection_and_promotion_boundary_in_pg(
     assert not selected[0].has_representation
     assert selected[0].byte_size == len(raw_bytes)
     assert selected[0].corpus_pinned_path is None
+    initial_revision = desired_export_revision(selected[0])
     artifacts = AuthorityStore()
     export = load_document_export(selected[0], artifact_store=artifacts)
     assert artifacts.reads == []
@@ -506,13 +511,9 @@ def test_files_only_selection_and_promotion_boundary_in_pg(
         "_index.md",
     }
 
-    # Once pinned, the served original stays selectable during promotion (status='converting'/'failed').
-    pinned = selected[0].path
+    # Promotion starting BEFORE first publication (corpus_pinned_path still NULL) keeps
+    # the served version selectable even through converting/failed transitions.
     with engine.begin() as connection:
-        connection.execute(
-            text("UPDATE documents SET corpus_pinned_path = :p WHERE doc_id = :doc"),
-            {"p": pinned, "doc": stored.doc_id},
-        )
         connection.execute(
             text(
                 "UPDATE document_versions SET processing = 'sources', status = 'converting' "
@@ -520,18 +521,40 @@ def test_files_only_selection_and_promotion_boundary_in_pg(
             ),
             {"v": stored.version_id},
         )
-    during_promo = _select(engine, doc_id=stored.doc_id)
-    assert len(during_promo) == 1
-    assert during_promo[0].path == pinned
-    assert not during_promo[0].has_representation
+    before_pin_promo = _select(engine, doc_id=stored.doc_id)
+    assert len(before_pin_promo) == 1
+    assert not before_pin_promo[0].has_representation
 
-    # An unpinned, non-files_only version with no representation is NOT selected.
-    unpinned = files_only_document(
-        doc_id=uuid4(),
-        version_id=uuid4(),
-        content_hash=digest(b"not-files-only"),
-        raw_uri="uploads/" + "e" * 32,
-        byte_size=14,
-    )
-    _seed_files_only(engine, unpinned, processing="sources")
-    assert _select(engine, doc_id=unpinned.doc_id) == []
+    # Pin and publish marker, then simulate converter metadata merge during structuring
+    # (before current_representation_id commits): marker, title, and revision stay stable.
+    pinned = selected[0].path
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE documents SET corpus_pinned_path = :p, corpus_published_revision = :rev "
+                "WHERE doc_id = :doc"
+            ),
+            {"p": pinned, "rev": initial_revision, "doc": stored.doc_id},
+        )
+        merge_converter_metadata_on(
+            connection=connection,
+            version_id=stored.version_id,
+            metadata=DocumentMetadata(title="Converter Extracted Title"),
+            mapping_version="test",
+        )
+    during_structuring = _select(engine, doc_id=stored.doc_id)
+    assert len(during_structuring) == 1
+    assert during_structuring[0].path == pinned
+    assert during_structuring[0].title is None
+    assert during_structuring[0].corpus_published_revision == initial_revision
+    assert desired_export_revision(during_structuring[0]) == initial_revision
+
+    # An ingesting version with no representation is NOT selected even if lineage has a pin.
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE document_versions SET status = 'ingesting' WHERE version_id = :v"
+            ),
+            {"v": stored.version_id},
+        )
+    assert _select(engine, doc_id=stored.doc_id) == []

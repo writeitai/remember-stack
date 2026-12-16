@@ -69,10 +69,18 @@ def corpus_changed_on(
 
 
 def corpus_version_changed_on(*, connection: Connection, version_id: UUID) -> None:
-    """A canonical metadata change affects only a served version, not parked input."""
+    """A converter metadata change affects only a served converted reading.
+
+    During promotion of a ``files_only`` version (``current_representation_id IS
+    NULL``), converter metadata merges before structure commits; deferring
+    invalidation until ``record_section_tree`` keeps the published original live.
+    """
     doc_id = connection.execute(
-        text("""SELECT doc_id FROM documents
-        WHERE current_version_id = :v AND deleted_at IS NULL"""),
+        text("""SELECT d.doc_id FROM documents d
+        JOIN document_versions v ON v.version_id = d.current_version_id
+        WHERE d.current_version_id = :v
+          AND d.deleted_at IS NULL
+          AND v.current_representation_id IS NOT NULL"""),
         {"v": version_id},
     ).scalar_one_or_none()
     if doc_id is not None:

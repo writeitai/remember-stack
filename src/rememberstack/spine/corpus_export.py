@@ -97,7 +97,13 @@ SELECT d.doc_id, d.source_kind, d.source_ref, d.source_uri,
        r.representation_id, r.route, r.markdown_uri, r.markdown_hash,
        r.conversion_uri, r.manifest_hash,
        g.structure_generation_id, g.pageindex_uri,
-       c.raw_uri, c.mime, c.byte_size, m.family, m.title, m.file_name,
+       c.raw_uri, c.mime, c.byte_size, m.family,
+       CASE
+         WHEN v.current_representation_id IS NULL AND m.provenance->>'title' = 'source'
+         THEN NULL
+         ELSE m.title
+       END AS title,
+       m.file_name,
        s.summary AS root_summary, s.placement_path
 FROM public.documents d
 JOIN public.document_versions v
@@ -127,10 +133,8 @@ WHERE d.deleted_at IS NULL
     )
     OR (
       v.current_representation_id IS NULL
-      AND (
-        (v.processing = 'files_only' AND v.status = 'ready')
-        OR d.corpus_pinned_path IS NOT NULL
-      )
+      AND v.processing IS NOT NULL
+      AND v.status <> 'ingesting'
     )
   )
 """

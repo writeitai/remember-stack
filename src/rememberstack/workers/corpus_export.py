@@ -86,11 +86,16 @@ def load_document_export(
         return render_document(
             document, files=(original,), reader=None, disclosure=None, policy=policy
         )
-    assert document.conversion_uri is not None
-    assert document.manifest_hash is not None
-    assert document.markdown_uri is not None
-    assert document.markdown_hash is not None
-    assert document.pageindex_uri is not None
+    if (
+        document.conversion_uri is None
+        or document.manifest_hash is None
+        or document.markdown_uri is None
+        or document.markdown_hash is None
+        or document.pageindex_uri is None
+    ):
+        raise ValueError(
+            "converted corpus document is missing required E0 artifact addresses"
+        )
     manifest = _read(artifact_store, document.conversion_uri, document.manifest_hash)
     inventory = _Inventory.model_validate_json(manifest)
     if inventory.markdown_sha256 != document.markdown_hash:

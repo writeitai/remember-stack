@@ -1286,7 +1286,10 @@ def test_files_only_and_promoted_capture_accounts_original_once_in_pg_minio(
         # Cut 3: archive across boundary -> corpus folder removed/staging, raw still counted once.
         with engine.begin() as connection:
             connection.execute(
-                text("UPDATE documents SET archived_at = now() WHERE doc_id = :id"),
+                text(
+                    "UPDATE documents SET archived_at = now(), archived_by = 'caller' "
+                    "WHERE doc_id = :id"
+                ),
                 {"id": doc.doc_id},
             )
         assert publisher.publish_corpus(doc_id=doc.doc_id)
@@ -1301,7 +1304,10 @@ def test_files_only_and_promoted_capture_accounts_original_once_in_pg_minio(
         # Cut 4: unarchive & republish at exact same pinned path -> original excluded once again.
         with engine.begin() as connection:
             connection.execute(
-                text("UPDATE documents SET archived_at = NULL WHERE doc_id = :id"),
+                text(
+                    "UPDATE documents SET archived_at = NULL, archived_by = NULL "
+                    "WHERE doc_id = :id"
+                ),
                 {"id": doc.doc_id},
             )
         assert publisher.publish_corpus(doc_id=doc.doc_id)

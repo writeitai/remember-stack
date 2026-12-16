@@ -1410,6 +1410,9 @@ def test_files_only_publish_promote_in_place_and_archive_unarchive(
     )
     _seed_files_only(state.engine, doc)
 
+    # Publish fixture's pre-seeded document first so assert_tree() reflects the whole DB.
+    assert state.publish()
+
     # Publish files_only: exact 3 files, pins corpus_pinned_path, zero artifact reads.
     assert state.publish(doc.doc_id)
     pinned = doc.path
@@ -1546,7 +1549,10 @@ def test_files_only_publish_promote_in_place_and_archive_unarchive(
     # Archive removes the folder while keeping corpus_pinned_path; unarchive republishes at pinned.
     with state.engine.begin() as connection:
         connection.execute(
-            text("UPDATE documents SET archived_at = now() WHERE doc_id = :id"),
+            text(
+                "UPDATE documents SET archived_at = now(), archived_by = 'caller' "
+                "WHERE doc_id = :id"
+            ),
             {"id": doc.doc_id},
         )
     assert state.publish(doc.doc_id)
@@ -1560,7 +1566,10 @@ def test_files_only_publish_promote_in_place_and_archive_unarchive(
             == pinned
         )
         connection.execute(
-            text("UPDATE documents SET archived_at = NULL WHERE doc_id = :id"),
+            text(
+                "UPDATE documents SET archived_at = NULL, archived_by = NULL "
+                "WHERE doc_id = :id"
+            ),
             {"id": doc.doc_id},
         )
     assert state.publish(doc.doc_id)

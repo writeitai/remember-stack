@@ -151,6 +151,7 @@ def authority(
         content_hash=digest(raw),
         markdown_hash=digest(markdown),
         manifest_hash=digest(manifest),
+        byte_size=len(raw),
     )
     assert (
         source.markdown_uri is not None

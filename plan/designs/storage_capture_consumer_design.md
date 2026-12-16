@@ -224,7 +224,8 @@ desired folder (at `corpus_pinned_path` when pinned).
 
 - **Converted readings (`sources` or `full`, including promoted files):** expand
   known original/derivative files through the hash-bound immutable E0 conversion
-  manifest; never use mutable corpus metadata as publication authority.
+  manifest and check `original<suffix>` against `content_objects.byte_size`;
+  never use mutable corpus metadata as publication authority.
 - **Served unconverted originals (`files_only`, or a `files_only` document whose
   promotion has not yet committed a representation):** no conversion manifest
   exists, so capture derives the expected three-file folder directly from the

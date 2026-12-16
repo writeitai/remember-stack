@@ -570,7 +570,7 @@ def test_forget_and_reapply_erases_files_only_folder_and_pinned_path(
                 pending = (
                     connection.execute(
                         text("""SELECT processing_id FROM processing_state
-                    WHERE stage = 'forget' AND status IN ('pending', 'deferred')""")
+                    WHERE stage = 'forget' AND status = 'pending'""")
                     )
                     .scalars()
                     .all()

@@ -926,9 +926,12 @@ for committing this pointer, which would create a trigger cycle.
 If served v1 (whether converted or `files_only`) is followed by stored/processing/parked/failed
 v2, keep **all of v1's folder**, including v1's original. Likewise, when a served
 `files_only` version is promoted to `sources` or `full`, keep its published
-original-only folder intact while conversion runs or if promotion pauses/fails;
-the export revision depends only on the served files, not on the pending target
-level, so `p3_path` stays available until the converted representation commits.
+original-only folder intact while conversion and structuring run or if promotion
+pauses/fails — even if promotion starts before the first publication writes
+`corpus_pinned_path`, or if converter metadata merges a source-provenance title
+before `record_section_tree` commits `current_representation_id`. The export
+revision depends only on the served files and pre-conversion title until the
+converted representation commits, so `p3_path` stays available throughout.
 When v2 or the promoted representation completes, publish its whole reading. A
 lineage with no served version (for example, a new `sources`/`full` upload still
 converting, parked or failed) has no folder; its stored original is accessible by
