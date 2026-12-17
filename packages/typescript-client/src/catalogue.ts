@@ -208,6 +208,7 @@ async function parseIngest({args,pathResolver,maxBodyBytes}:{args:Record<string,
   catch(error) {refuse({detail:(error as Error).message});}
   const tags=tagList({args,key:'tags'})??[];
   const allow_forgotten='allow_forgotten' in args?args.allow_forgotten:false;if(typeof allow_forgotten!=='boolean')refuse({detail:'allow_forgotten must be a boolean.'});
+  const hasProcessing='processing' in args&&args.processing!==undefined;const processing=hasProcessing?args.processing:null;if(hasProcessing&&!['files_only','sources','full'].includes(processing as string))refuse({detail:"processing must be 'files_only', 'sources', or 'full'."});
   if((source_kind===null)!==(source_ref===null)||(source_kind===null&&(source_modified_at!==null||source_version_ref!==null||versioning_mode!=='snapshot'||version_key!==null||effective_from!==null||effective_until!==null)))throw new ToolArgumentError({error:new ToolError({code:'source_lineage_pair',detail:'source_kind and source_ref must be supplied together with lineage fields.',status_code:null,retryable:false,agent_action:'Send both source_kind and source_ref, or neither.'})});
   if(effective_until!==null&&effective_from===null)refuse({detail:'effective_until requires effective_from.'});
   if(effective_from!==null) {
@@ -233,5 +234,5 @@ async function parseIngest({args,pathResolver,maxBodyBytes}:{args:Record<string,
     const inferred=inferUploadMime({filename});body={content,filename,mime:mime??(text!==null&&!inferred.startsWith('text/')?'text/plain':inferred)};
   }
   bodySize({content:body.content,maxBodyBytes});
-  return {...body,title:title||null,source_kind,source_ref,source_modified_at,versioning_mode,source_version_ref,version_key,effective_from,effective_until,tags,allow_forgotten};
+  return {...body,title:title||null,source_kind,source_ref,source_modified_at,versioning_mode,source_version_ref,version_key,effective_from,effective_until,tags,allow_forgotten,processing};
 }

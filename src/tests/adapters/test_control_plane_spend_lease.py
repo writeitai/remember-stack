@@ -1821,6 +1821,8 @@ def test_every_published_route_is_gated_or_named_ungated() -> None:
         ("GET", "/operations"),
         # D143: reading the layer states is a metadata read like /deployment.
         ("GET", "/processing-layers"),
+        # D185: reading supported ingest processing levels is a metadata read.
+        ("GET", "/ingest/processing-levels"),
         ("POST", "/documents/{doc_id}/archive"),
         ("POST", "/documents/{doc_id}/unarchive"),
         ("DELETE", "/documents/{doc_id}/effective-periods"),

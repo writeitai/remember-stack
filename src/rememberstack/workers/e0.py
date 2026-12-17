@@ -107,6 +107,7 @@ from rememberstack.model import FileHints
 from rememberstack.model import ForgetNotCompleteError
 from rememberstack.model import IngestedVersion
 from rememberstack.model import IngestPrincipal
+from rememberstack.model import IngestProcessingLevels
 from rememberstack.model import ModelRequest
 from rememberstack.model import NonRetryableHandlerError
 from rememberstack.model import ObjectAlreadyExistsError
@@ -114,6 +115,10 @@ from rememberstack.model import ObjectKey
 from rememberstack.model import OriginalNotWrittenError
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
+from rememberstack.model import ProcessingLevel
+from rememberstack.model import ProcessingLevelAdmissionMismatchError
+from rememberstack.model import ProcessingLevelConflictError
+from rememberstack.model import ProcessingLevelUnavailableError
 from rememberstack.model import ProviderAccountingError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ProviderCallUsage
@@ -127,6 +132,7 @@ from rememberstack.model import SkeletonCheckRecord
 from rememberstack.model import SkeletonCheckResponse
 from rememberstack.model import SnappedSection
 from rememberstack.model import SourceLocator
+from rememberstack.model import StorageOnlyAdmissionRequiredError
 from rememberstack.model import StoredObjectRefusedError
 from rememberstack.model import StructureRouteTag
 from rememberstack.model import StructureSource
@@ -282,6 +288,7 @@ class UploadIngestor:
         admission: IngestAdmission,
         meter_scope: ManagedMeterScope | None = None,
         routable_mimes: Collection[str],
+        default_processing: ProcessingLevel | None = None,
     ) -> None:
         """Bind the connector to the catalog and the deployment's raw bucket.
 
@@ -294,6 +301,27 @@ class UploadIngestor:
         self._admission = admission
         self._meter_scope = meter_scope
         self._routable = frozenset(routable_mimes)
+        self._default_processing: ProcessingLevel | None = default_processing
+
+    def _effective_default_processing(self) -> ProcessingLevel | None:
+        if (
+            self._meter_scope is not None
+            and self._meter_scope.default_processing is not None
+        ):
+            return self._meter_scope.default_processing
+        return self._default_processing
+
+    def _allow_storage_only(self) -> bool:
+        if self._meter_scope is None:
+            return True
+        return self._meter_scope.allow_storage_only
+
+    def processing_levels(self) -> IngestProcessingLevels:
+        """Supported per-file processing levels and default for preflight (D185)."""
+        return self._catalog.processing_levels(
+            default_processing=self._effective_default_processing(),
+            allow_files_only=self._allow_storage_only(),
+        )
 
     def ingest(
         self,
@@ -302,6 +330,8 @@ class UploadIngestor:
         upload: DocumentUpload,
         ingested_by: IngestPrincipal | None = None,
         lane: ProcessingLane = ProcessingLane.STEADY,
+        storage_only_admitted: bool = False,
+        storage_registration_id: UUID | None = None,
     ) -> IngestedVersion:
         """Ingest one uploaded file and enqueue its convert work.
 
@@ -354,9 +384,12 @@ class UploadIngestor:
                 source_path=upload.source_path,
                 tags=upload.tags,
                 allow_forgotten=upload.allow_forgotten,
+                processing=upload.processing,
+                storage_registration_id=storage_registration_id,
             ),
             lane=lane,
             upload=upload,
+            storage_only_admitted=storage_only_admitted,
         )
 
     def ingest_stored(
@@ -372,6 +405,9 @@ class UploadIngestor:
         ingested_by: IngestPrincipal | None = None,
         lane: ProcessingLane = ProcessingLane.STEADY,
         allow_forgotten: bool = False,
+        processing: ProcessingLevel | None = None,
+        storage_only_admitted: bool = False,
+        storage_registration_id: UUID | None = None,
     ) -> IngestedVersion:
         """Ingest one file a client already wrote to the raw store (D147).
 
@@ -524,6 +560,8 @@ class UploadIngestor:
                 declared_title=title,
                 source_path=source_path,
                 allow_forgotten=allow_forgotten,
+                processing=processing,
+                storage_registration_id=storage_registration_id,
             )
         except ValueError as refusal:
             # Invalid metadata: refused before registration.
@@ -541,6 +579,14 @@ class UploadIngestor:
                 lane=lane,
                 metered=self._meter_scope is not None,
                 routable_mimes=routable,
+                default_processing=self._effective_default_processing(),
+                allow_storage_only=self._allow_storage_only(),
+                storage_only_admitted=storage_only_admitted,
+                meter_identity_key=(
+                    self._meter_scope.identity_key
+                    if self._meter_scope is not None
+                    else None
+                ),
             )
         except RawKeyDiscardedError as refusal:
             # A discarded key is never kept; registration committed a new
@@ -548,7 +594,13 @@ class UploadIngestor:
             raise StoredObjectRefusedError(
                 refusal=refusal, raw_object_deleted=True
             ) from refusal
-        except DocumentForgottenError as refusal:
+        except (
+            DocumentForgottenError,
+            ProcessingLevelConflictError,
+            ProcessingLevelUnavailableError,
+            StorageOnlyAdmissionRequiredError,
+            ProcessingLevelAdmissionMismatchError,
+        ) as refusal:
             # Registration committed the discard item unless a content keeps
             # the key.
             raise StoredObjectRefusedError(
@@ -606,6 +658,8 @@ class UploadIngestor:
         sync_cycle_id: UUID | None,
         ingested_by: IngestPrincipal | None = None,
         lane: ProcessingLane = ProcessingLane.STEADY,
+        storage_only_admitted: bool = False,
+        storage_registration_id: UUID | None = None,
     ) -> IngestedVersion:
         """Ingest one WATCHED observation of a lineage (D55).
 
@@ -654,9 +708,15 @@ class UploadIngestor:
             effective_until=upload.effective_until,
             tags=upload.tags,
             allow_forgotten=upload.allow_forgotten,
+            processing=upload.processing,
+            storage_registration_id=storage_registration_id,
         )
         return self._store_and_register(
-            deployment_id=deployment_id, record=record, lane=lane, upload=upload
+            deployment_id=deployment_id,
+            record=record,
+            lane=lane,
+            upload=upload,
+            storage_only_admitted=storage_only_admitted,
         )
 
     def _store_and_register(
@@ -666,6 +726,7 @@ class UploadIngestor:
         record: UploadRecord,
         lane: ProcessingLane,
         upload: DocumentUpload,
+        storage_only_admitted: bool = False,
     ) -> IngestedVersion:
         """Write the original only if needed, then register it (D165 §6.2).
 
@@ -680,7 +741,16 @@ class UploadIngestor:
         lookup (the original must be written) or when the key was discarded
         meanwhile (a fresh key is used).
         """
-        self._catalog.check_registration(record=record)
+        default_processing = self._effective_default_processing()
+        allow_storage_only = self._allow_storage_only()
+        metered = self._meter_scope is not None
+        self._catalog.check_registration(
+            record=record,
+            metered=metered,
+            default_processing=default_processing,
+            allow_storage_only=allow_storage_only,
+            storage_only_admitted=storage_only_admitted,
+        )
         base = record.raw_uri
         for _ in range(_REGISTRATION_ATTEMPTS):
             kept = self._catalog.raw_object_key(content_hash=record.content_hash)
@@ -706,9 +776,17 @@ class UploadIngestor:
                     record=record.model_copy(update={"raw_uri": key}),
                     convert_component_version=E0_CONVERT_VERSION,
                     lane=lane,
-                    metered=self._meter_scope is not None,
+                    metered=metered,
                     routable_mimes=self._routable_for(upload=upload),
                     original_written=kept is None,
+                    default_processing=default_processing,
+                    allow_storage_only=allow_storage_only,
+                    storage_only_admitted=storage_only_admitted,
+                    meter_identity_key=(
+                        self._meter_scope.identity_key
+                        if self._meter_scope is not None
+                        else None
+                    ),
                 )
             except (OriginalNotWrittenError, RawKeyDiscardedError):
                 continue
@@ -892,6 +970,8 @@ class ConvertHandler:
         source = self._catalog.convert_source(
             version_id=_payload_uuid(work=work, field="version_id")
         )
+        if source.processing == "files_only":
+            raise NonRetryableHandlerError("files_only_version_cannot_convert")
         oversized = source.byte_size is not None and exceeds_reading_limit(
             mime=source.mime, byte_size=source.byte_size
         )
@@ -1492,6 +1572,19 @@ class ConvertHandler:
         """Record the version's one content-free measurement."""
         scope = self._meter_scope
         assert scope is not None
+        try:
+            processing_profile_id = self._processing_profile_id(
+                cost_class=cost_class,
+                converter_version=token_operands.converter_version
+                if token_operands is not None
+                else None,
+                processing=source.processing,
+            )
+        except ProcessingLevelUnavailableError as err:
+            self._catalog.mark_version_failed(
+                version_id=source.version_id, error=str(err)
+            )
+            raise NonRetryableHandlerError(str(err)) from err
         self._catalog.record_measurement(
             draft=ManagedMeasurementDraft(
                 measurement_id=uuid4(),
@@ -1512,12 +1605,7 @@ class ConvertHandler:
                     if token_operands is not None
                     else algorithm_version
                 ),
-                processing_profile_id=self._processing_profile_id(
-                    cost_class=cost_class,
-                    converter_version=token_operands.converter_version
-                    if token_operands is not None
-                    else None,
-                ),
+                processing_profile_id=processing_profile_id,
                 measured_at=datetime.now(timezone.utc),
                 identity_key=scope.identity_key,
                 provider_cost_tariffs=scope.provider_cost_tariffs
@@ -1542,10 +1630,11 @@ class ConvertHandler:
         converter_version: str | None,
         include_supplier_tariffs: bool = True,
         measured_layer_profile: str | None = None,
+        processing: ProcessingLevel | None = None,
     ) -> str:
         """Bind v4 dispatch to the same converter, layers and finite PDF profile."""
         layer_profile = measured_layer_profile or self._catalog.processing_profile_id(
-            cost_class=cost_class
+            cost_class=cost_class, processing=processing
         )
         if converter_version is None:
             return layer_profile
@@ -1591,6 +1680,16 @@ class ConvertHandler:
         scope = self._meter_scope
         profile = self._token_profile
         assert scope is not None
+        if source.processing == "files_only":
+            raise ConversionError("d185_files_only_cannot_dispatch")
+        if (
+            source.processing == "sources"
+            and layer_profile != f"{measurement.cost_class}-sources-v1"
+        ) or (
+            source.processing == "full"
+            and layer_profile != f"{measurement.cost_class}-standard-v1"
+        ):
+            raise ConversionError("d185_processing_level_profile_mismatch")
         if (
             profile is None
             or measurement.org_id != scope.org_id

@@ -299,7 +299,11 @@ class WorkLedger:
         with self._engine.begin() as connection:
             take_layer_fence_on(connection=connection)
             configured = layer_configuration_on(connection=connection).configured
-            if not configured and empty is not None:
+            version_processing = connection.execute(
+                _SELECT_VERSION_PROCESSING, {"version_id": boundary.version_id}
+            ).scalar_one_or_none()
+            use_boundary = configured or version_processing in {"files_only", "sources"}
+            if not use_boundary and empty is not None:
                 return _complete_empty_obs_flush_on(
                     connection=connection,
                     processing_id=processing_id,
@@ -316,7 +320,7 @@ class WorkLedger:
                 raise WorkNotRunningError(
                     f"processing row {processing_id} is not running; cannot complete"
                 )
-            if not configured:
+            if not use_boundary:
                 return tuple(
                     enqueue_on(connection=connection, work=work) for work in follow_up
                 )
@@ -453,8 +457,14 @@ class WorkLedger:
                 chunker_version=barrier.chunker_version,
                 extractor_version=barrier.extractor_version,
             ):
-                if layer_configuration_on(connection=connection).configured:
-                    # D143: the facts boundary of a configured deployment.
+                if (
+                    layer_configuration_on(connection=connection).configured
+                    or connection.execute(
+                        _VERSION_HAS_GAPS, {"version_id": barrier.version_id}
+                    ).scalar_one()
+                ):
+                    # D143/D185: the facts boundary of a configured deployment
+                    # or a version with recorded per-file gaps.
                     outcomes.extend(
                         facts_boundary_on(
                             connection=connection,
@@ -494,7 +504,6 @@ class WorkLedger:
         version, enqueues the ordered observation flush stage for the version.
         """
         from rememberstack.spine.processing_layers import facts_entered_on
-        from rememberstack.spine.processing_layers import layer_configuration_on
         from rememberstack.spine.processing_layers import take_layer_fence_on
         from rememberstack.workers.base import ClaimNormalizeBarrier
 
@@ -505,7 +514,6 @@ class WorkLedger:
         with self._engine.begin() as connection:
             # D143 §3.3: the layer fence comes before the barrier locks.
             take_layer_fence_on(connection=connection)
-            configured = layer_configuration_on(connection=connection).configured
             claim_id = connection.execute(
                 _SELECT_TARGET_ID, {"processing_id": processing_id}
             ).scalar_one()
@@ -572,10 +580,10 @@ class WorkLedger:
                         normalize_version=barrier.normalize_component_version,
                     ):
                         continue
-                    # D143 §4.3: a sibling sharing the claim runs fact work only
+                    # D143 §4.3 / D185: a sibling sharing the claim runs fact work only
                     # once advance admitted it; entering facts later opens its
                     # flush itself when every claim is already normalised.
-                    if configured and not facts_entered_on(
+                    if not facts_entered_on(
                         connection=connection, version_id=version_id
                     ):
                         continue
@@ -1328,7 +1336,12 @@ def _reach_layer_frontier(
     from rememberstack.spine.processing_layers import frontier_reached_on
     from rememberstack.spine.processing_layers import layer_configuration_on
 
-    if not layer_configuration_on(connection=connection).configured:
+    if (
+        not layer_configuration_on(connection=connection).configured
+        and not connection.execute(
+            _VERSION_HAS_GAPS, {"version_id": row.version_id}
+        ).scalar_one()
+    ):
         return []
     return frontier_reached_on(
         connection=connection,
@@ -2545,6 +2558,14 @@ _SELECT_TARGET_ID = text(
     """
     SELECT target_id FROM processing_state WHERE processing_id = :processing_id
     """
+)
+
+_SELECT_VERSION_PROCESSING = text(
+    "SELECT processing FROM document_versions WHERE version_id = :version_id"
+)
+
+_VERSION_HAS_GAPS = text(
+    "SELECT EXISTS (SELECT 1 FROM processing_layer_gaps WHERE version_id = :version_id)"
 )
 
 _VERSIONS_WITH_CLAIM_OCCURRENCE = text(

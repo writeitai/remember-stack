@@ -142,11 +142,24 @@ class PendingProcessingQuote(BaseModel):
     expires_at: AwareDatetime
 
 
+ProcessingLevel = Literal["files_only", "sources", "full"]
+"""D185 per-file processing level: stored original only, searchable sources, or full memory."""
+
+PROCESSING_LEVELS: Final[tuple[ProcessingLevel, ...]] = (
+    "files_only",
+    "sources",
+    "full",
+)
+
+
 class VersionPipelineReadiness(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     version_id: UUID
     ready: bool
     stages: tuple[PipelineStageReadiness, ...]
+    processing: ProcessingLevel | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     pending_processing_quote: PendingProcessingQuote | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -160,6 +173,14 @@ DocumentStatusFilter = Literal[
 ]
 
 
+class IngestProcessingLevels(BaseModel):
+    """Per-file processing levels accepted by this deployment and its default (D185)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    levels: tuple[ProcessingLevel, ...]
+    default: ProcessingLevel
+
+
 class DocumentVersionSummary(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     version_id: UUID
@@ -167,6 +188,9 @@ class DocumentVersionSummary(BaseModel):
     status: DocumentStatus
     ingested_at: datetime
     error: str | None = None
+    processing: ProcessingLevel | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     pending_processing_quote: PendingProcessingQuote | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -1417,9 +1441,18 @@ class IngestedVersion(BaseModel):
     state comes from readiness."""
     version_key: str | None = None
     """The version's caller-chosen key (D140), ``None`` when it has none."""
+    processing: ProcessingLevel | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    """Effective D185 per-file processing level (None for legacy pre-D185 rows)."""
     processing_admission: Literal["not_required", "pending"] = Field(
         default="not_required", exclude=True
     )
+    byte_size: int | None = Field(default=None, exclude=True)
+    opaque_lineage_id: str | None = Field(default=None, exclude=True)
+    opaque_source_version_id: str | None = Field(default=None, exclude=True)
+    storage_registration_id: UUID | None = Field(default=None, exclude=True)
+    registered_at: datetime | None = Field(default=None, exclude=True)
 
 
 # ---------------------------------------------------------------------------

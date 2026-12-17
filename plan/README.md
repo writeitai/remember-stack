@@ -270,3 +270,7 @@ For classifying transient S3/object-store failures without re-enabling automatic
 boto retries (`ObjectStoreUnavailableError`, HTTP 503 with retryable structured
 envelope, D158 single-record logging, and worker dependency-outage backoff), see
 [D165's design](designs/object_store_unavailable_design.md).
+
+For per-file processing levels (`files_only`, `sources`, `full`), deployment layer ceilings,
+managed storage-only admission, O(1) partial-coverage search boundary disclosure, and explicit
+per-version promotion, see [D185's design](designs/file_processing_levels_design.md).

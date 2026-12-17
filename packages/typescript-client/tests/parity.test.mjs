@@ -124,13 +124,13 @@ test('explicit memory mode requires a matching issuer response without a second 
     return Response.json({project: writes.length === 1 ? {} : {memory_mode: 'full'}});
   }}});
   try {
-    for (let i = 0; i < 2; i++) {
-      await assert.rejects(client.account.createProject({name: 'Research', memoryMode: 'sources'}), {
+    for (const mode of ['sources', 'files_only']) {
+      await assert.rejects(client.account.createProject({name: 'Research', memoryMode: mode}), {
         name: MemoryApiError.name, detail: /Check the Project/,
       });
     }
     await client.account.createProject({name: 'Research', memoryMode: 'full'});
-    assert.deepEqual(writes, ['sources', 'sources', 'full']);
+    assert.deepEqual(writes, ['sources', 'files_only', 'full']);
   } finally {client.close();}
 });
 

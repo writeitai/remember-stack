@@ -6,6 +6,7 @@ import type { OutputPendingProcessingQuote } from './OutputPendingProcessingQuot
 import type { OutputPipelineStageReadiness } from './OutputPipelineStageReadiness';
 export type OutputVersionPipelineReadiness = {
     pending_processing_quote?: OutputPendingProcessingQuote | null;
+    processing?: 'files_only' | 'sources' | 'full' | null;
     ready: boolean;
     stages: Array<OutputPipelineStageReadiness>;
     version_id: string;

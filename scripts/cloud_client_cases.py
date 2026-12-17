@@ -124,6 +124,18 @@ def cloud_account_cases() -> list[tuple[str, dict[str, Any], Any, int, str]]:
             "projects create --name Research --monthly-cap 25.00 --memory-mode sources --idempotency-key sources-attempt",
         ),
         (
+            "create_project",
+            {
+                "name": "Research",
+                "monthly_subcap_credits": "25.00",
+                "memory_mode": "files_only",
+                "idempotency_key": "files-only-attempt",
+            },
+            {"project": {**project, "memory_mode": "files_only"}},
+            200,
+            "projects create --name Research --monthly-cap 25.00 --memory-mode files_only --idempotency-key files-only-attempt",
+        ),
+        (
             "request_project_provisioning",
             {"project_id": PROJECT_ID, "idempotency_key": "setup-attempt"},
             {"deployment_id": DEPLOYMENT_ID, "request_id": RECORD_ID},

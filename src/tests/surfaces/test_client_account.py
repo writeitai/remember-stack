@@ -294,7 +294,7 @@ def test_project_writes_preserve_retry_key_and_issuer_response(
     assert len({request.content for request in fake.requests}) == 1
 
 
-@pytest.mark.parametrize("mode", ["full", "sources"])
+@pytest.mark.parametrize("mode", ["full", "sources", "files_only"])
 def test_create_project_confirms_explicit_mode(
     mode: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -308,13 +308,16 @@ def test_create_project_confirms_explicit_mode(
     assert json.loads(request.content)["memory_mode"] == mode
 
 
+@pytest.mark.parametrize("mode", ["sources", "files_only"])
 @pytest.mark.parametrize("reply", [CREATED, {"project": {"memory_mode": "full"}}])
-def test_create_project_requires_confirmation_of_sources(reply: object) -> None:
+def test_create_project_requires_confirmation_of_explicit_mode(
+    mode: str, reply: object
+) -> None:
     """An old issuer or a replay with another mode cannot signal success."""
     fake = FakeAccount(reply)
     with Client(api_key=TOKEN, transport=fake.transport) as client:
         with pytest.raises(MemoryApiError, match="Check the Project"):
-            client.account.create_project(name="Research", memory_mode="sources")
+            client.account.create_project(name="Research", memory_mode=mode)  # type: ignore[arg-type]
     assert len(fake.requests) == 1
 
 

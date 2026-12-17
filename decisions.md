@@ -7935,6 +7935,14 @@ reviews [r1](design/reviews/REVIEW_gpt-6.1-sol_d142_design_r1_2026-10-21.md),
 > upgrade holds its place in snapshot lineage ordering until funded and finished or cancelled.
 > Unmetered self-hosted deployments keep D143's unchanged automatic backfill.
 
+> **Deployment-scope-only clause superseded by [D185](#d185-per-file-processing-levels-and-explicit-per-version-promotion) (2026-12-16).**
+> Deployment-wide `deployment_processing_layers` settings remain the **ceiling** for what a
+> deployment can process and serve, while D185 adds per-file processing levels (`files_only`,
+> `sources`, `full`) recorded on `document_versions.processing`, per-version boundary and
+> readiness evaluation, zero-overhead conservative boundary disclosure, and explicit per-version
+> promotion. Legacy versions with `processing IS NULL` and all layer fence, lineage-ordering,
+> and per-request read-narrowing rules remain binding.
+
 **Status:** accepted (design approved by GPT-6.1 Sol review round 9, 2026-10-23); binding on
 merge of PR #515; implementation is not implied.
 **Date:** 2026-10-23.
@@ -11858,3 +11866,90 @@ Rule 4 by repeating conversion, OCR, and chunk embedding and alters version hist
 (native storage capture exports upgrade outcomes automatically). No reuse boundary changes
 (Rule 4) and no `memory_v1` view or catalog read regressions (Rule 5). Unmetered self-hosted
 deployments are unaffected. Controlled cloud billing and owner authorization live in UMC.
+
+
+## D185. Per-file processing levels and explicit per-version promotion
+
+**Status:** accepted (owner-approved direction, 2026-12-16); binding design in
+[file_processing_levels_design.md](plan/designs/file_processing_levels_design.md).
+**Date:** 2026-12-16.
+
+**Context.** Teams store mixed workloads in one deployment and one read-only mount: audit
+transcripts or raw binaries that should stay stored without AI processing, manuals that need
+passage search without entity/fact extraction, and decisions that need full claims and fact
+memory. Splitting a single task across separate deployments solely to vary processing depth
+fragments browsing, access control, and agent context. D143's deployment-wide layer toggles
+already define the stage boundaries and D184 already provides a separate immutable
+`layer_upgrade` scope for sources-to-full promotion; D185 extends them to per-file processing
+levels while keeping deployment-wide layers as the hard ceiling.
+
+**Decision.**
+
+1. **Three per-file processing levels on `document_versions.processing` (migration `p9_86_0107`).**
+   Add nullable `document_versions.processing text CHECK (processing IS NULL OR processing IN
+   ('files_only', 'sources', 'full'))` and nullable `documents.corpus_pinned_path text`
+   for stable mount paths across promotion. Legacy rows stay `NULL` and preserve pre-D185
+   behavior; every newly created version records its exact processing level.
+2. **File policy, explicit override safety, and duplicate/conflict rules.**
+   - New uploads without an explicit `processing` override use the configured default
+     (`ManagedMeterScope.default_processing`, `SelfHostSettings.default_processing`, or the
+     deployment layer ceiling when unset).
+   - Named-source revisions (`source_kind`, `source_ref`) inherit the lineage's stored file
+     policy rather than following later default changes.
+   - An explicit override matching the existing duplicate or lineage policy is an idempotent
+     no-op/continuation; an explicit conflict fails closed with HTTP `409 processing_level_conflict`
+     before storing bytes or dispatching work.
+   - Explicit overrides use dedicated `POST /ingest/with-processing?processing=...` (reusing
+     `/ingest` auth, body-size guard, spend gate, and principal headers) plus
+     `GET /ingest/processing-levels` preflight so older engines fail closed with `404` rather
+     than silently ignoring a query parameter and triggering unintended AI processing. Existing
+     clients calling `POST /ingest` keep unchanged behavior.
+3. **`files_only` registration and managed storage-only admission.**
+   - A `files_only` version writes durable bytes, `document_versions` (`processing='files_only'`,
+     `status='ready'`, `current_representation_id=NULL`), `document_metadata`, advances
+     `documents.current_version_id`, and enqueues `publish_corpus` atomically — with zero
+     `convert` work, zero `processing_layer_gaps`, and zero `managed_ingest_measurements` rows.
+   - Self-hosted deployments allow `files_only` directly. Managed deployments (`meter_scope`
+     configured) fail closed unless both `ManagedMeterScope.allow_storage_only` is true and the
+     trusted host wrapper marks the request/call as synchronously storage-admitted
+     (`STORAGE_ONLY_ADMITTED_STATE_KEY` on ASGI `scope["state"]` or
+     `storage_only_admitted=True` on Python entry points), preventing unfunded storage without
+     generating fake AI ingest measurements.
+4. **Mixed-project enforcement, readiness, and honest search boundaries (Rule 5).**
+   - `ConvertHandler` refuses `files_only` versions, selects `-sources-v1` or `-standard-v1`
+     from `document_versions.processing`, enforces the deployment layer ceiling, and re-verifies
+     that accepted v4 measurements match `document_versions.processing`.
+   - `claims_boundary_on`, `advance_on`, `ProcessingLayerCatalog.seed`, `layer_states_on`,
+     `BackfillSeeder`, and `PipelineReadinessCatalog.inspect` evaluate each version against its
+     recorded level so deliberate `files_only` and `sources` files never leak into automatic
+     backfill, never keep `GET /processing-layers` stuck in `backfilling`, and report ready once
+     their own target stages finish.
+   - `admit_layers_on` adds zero search-time queries, indexes, or counters: on configured
+     file-level capable deployments it records a conservative static partial-coverage boundary
+     (`LayerAdmission.partial`) so empty answers become `NegativeKind.BOUNDARY` ("no matching
+     indexed evidence") rather than claiming deployment-wide absence, while hit-returning reads
+     remain completely unchanged.
+5. **Explicit per-version promotion (`rememberstack.spine.file_promotion`).**
+   - Promotion is exposed only through explicit internal Python entry points
+     (`inspect_file_promotion`, `promote_versions`) — never via default changes, `setup`,
+     re-upload, or unmanaged public HTTP routes.
+   - `files_only -> sources|full` validates eligibility (live, non-archived, current if living,
+     chronological snapshot predecessor ordering, deployment ceiling, routable MIME), keeps
+     `documents.current_version_id` pointing at the version so the mounted original stays live,
+     updates `processing` and `status='converting'`, and enqueues `convert` (reusing ordinary
+     v4 ingest metering when managed).
+   - `sources -> full` preserves paid source work (Rule 4): managed deployments delegate to
+     D184 `begin_managed_layer_upgrade(..., version_ids=..., enable_deployment_layers=False)`
+     without flipping `deployment_processing_layers` (updating `document_versions.processing` to
+     `'full'` only when the upgrade succeeds), while unmetered self-hosted deployments advance
+     the version's claims gap directly (refusing any version that carries a managed measurement).
+
+**Alternatives.** Encoding `files_only` as a synthetic managed measurement profile (creates
+fake zero-token AI receipts and collides with the single `ingest` measurement key); exposing
+`?processing=` on `POST /ingest` alone (older FastAPI servers silently ignore unknown query
+parameters and charge AI credits); counting excluded files on every search query (violates
+Rule 5 / D180).
+
+**Consequences.** Additive D160-safe migration (`p9_86_0107`), zero reuse-boundary changes
+(Rule 4), zero extra read-path SQL queries or indexes (Rule 5), and clean separation between
+engine invariants, mount publication/capture, and UMC billing/control-plane authorization.

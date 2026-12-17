@@ -373,15 +373,15 @@ def _payload(result: dict[str, object]) -> dict[str, object]:
 
 
 def test_ingest_tool_publishes_the_d140_arguments() -> None:
-    """A changed input schema is a new tool version (D136); D159 raised it to 4."""
+    """A changed input schema is a new tool version (D136); D185 raised it to 5."""
     definition = tool(INGEST_TOOL_NAME)
     properties = cast("dict[str, object]", definition.input_schema["properties"])
 
-    assert definition.tool_version == 4
+    assert definition.tool_version == 5
     assert {"version_key", "effective_from", "effective_until"} <= set(properties)
     assert {item.name: item.tool_version for item in memory_tools()}[
         INGEST_TOOL_NAME
-    ] == 4
+    ] == 5
 
 
 def _remote(client: MemoryClient) -> EngineMcpServer:

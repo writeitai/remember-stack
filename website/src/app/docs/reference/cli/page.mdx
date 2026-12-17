@@ -210,6 +210,7 @@ remember ingest FILE [--filename NAME] [--mime MIME] [--title TITLE]
                      [--version-key KEY]
                      [--effective-from ISO8601 [--effective-until ISO8601]]
                      [--tag TAG]... [--allow-forgotten]
+                     [--processing {files_only,sources,full}]
                      [--api-url URL] [--api-key KEY] [--project PROJECT]
 ```
 
@@ -227,8 +228,8 @@ document; nothing is processed again.
 A file over 100,000,000 bytes, up to 5 GiB, is sent in parts straight to
 storage, with progress on stderr unless you pass `--json`. Ctrl-C cancels it
 and exits with status 130. Such a file can take only `--filename`, `--mime`,
-`--title` and `--allow-forgotten`: the other options are refused with exit
-status 2, and tags are added afterwards with
+`--title`, `--allow-forgotten` and `--processing`: the other options are
+refused with exit status 2, and tags are added afterwards with
 [`remember documents tag`](#remember-documents-tag). See
 [Large files](/docs/guides/ingest-files#large-files).
 
@@ -249,6 +250,7 @@ status 2, and tags are added afterwards with
 | `--effective-until` | none | When it stops being in force (excluded), later than `--effective-from`. Omitted: until the next declared start. |
 | `--tag` | none | A registered tag, by name or id, to add to the document. Repeat it for several. Ingest only adds tags; see [Tags](/docs/reference/http-api/ingest#tags). |
 | `--allow-forgotten` | off | Add back content of a [forgotten](#remember-forget) document. Without it such a file is refused (`error: API 409: …document_forgotten…`); with it, it is accepted once that forget is no longer erasing and comes back under a new `doc_id`. See [Adding forgotten content back](/docs/reference/http-api/ingest#adding-forgotten-content-back). |
+| `--processing` | deployment default (or existing named source policy) | Per-file processing level: `files_only` (store and publish original read-only without conversion or AI), `sources` (passage search without claims/facts), or `full` (all stages). Preflights `GET /ingest/processing-levels` before uploading bytes so legacy deployments fail closed instead of silently running another level. |
 
 Supply ISO 8601 timestamps with `Z` or a numeric UTC offset for ingest,
 as-of reads and date filters. The CLI converts them to UTC. For version keys
@@ -314,6 +316,7 @@ read errors as JSON. See [Wait until a document is queryable](/docs/guides/wait-
 ```text
 remember documents list [--limit N] [--cursor CURSOR]
                         [--status {ingesting,converting,structuring,ready,failed}]
+                        [--processing {files_only,sources,full}]
                         [--include-archived]
                         [--api-url URL] [--api-key KEY] [--project PROJECT]
 remember documents search [QUERY] [--family FAMILY]... [--author NAME_OR_ADDRESS]...
@@ -346,7 +349,9 @@ remember documents clear-effective-periods DOC_ID
 shape of [`DocumentPage`](/docs/reference/result-types#documentpage). Pass the
 page's `next_cursor` to `--cursor` to read the next page; `next_cursor` is `null` on
 the last page. `--limit` is 1 to 200 (default 50). `--status` keeps only
-documents whose newest version has that status. `--include-archived` also
+documents whose newest version has that status. `--processing` keeps only
+documents whose newest version has that processing level (`files_only`,
+`sources`, or `full`). `--include-archived` also
 lists archived documents, each with `archived_at`.
 
 ```bash
@@ -1017,7 +1022,7 @@ does not cover the project.
 |---|---|
 | `remember projects list` | Covered projects you can access, and the `is_owner` flag. |
 | `remember projects show PROJECT_ID` | One project's details, including its monthly cap and deployment. |
-| `remember projects create --json --name NAME [--memory-mode MODE] [--monthly-cap CREDITS] [--idempotency-key KEY]` | The new project under `project`. Use `sources` for searchable files or `full` for full memory (default). Omit the cap for no project limit. |
+| `remember projects create --json --name NAME [--memory-mode MODE] [--monthly-cap CREDITS] [--idempotency-key KEY]` | The new project under `project`. Use `files_only` to store originals on the mount without AI processing, `sources` for searchable files, or `full` for full memory (default). Omit the cap for no project limit. |
 | `remember projects set-cap PROJECT_ID (--monthly-cap CREDITS \| --clear)` | The project with its new cap or with the cap cleared. |
 | `remember projects provision PROJECT_ID [--idempotency-key KEY]` | Request wallet-funded setup. Returns `request_id` and `deployment_id`. |
 | `remember projects quotes PROJECT_ID` | Open processing quotes with their maximum charges, digests and frozen cost-plus terms when available. |

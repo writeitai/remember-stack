@@ -261,6 +261,38 @@ _UPLOAD_ERRORS: Final[dict[str, tuple[bool, str]]] = {
     ),
 }
 
+# Per-file processing level codes (D185): non-retryable, kept before status rules
+# so 403 storage_only_admission_required is not rewritten to insufficient_permission.
+_PROCESSING_ERRORS: Final[dict[str, str]] = {
+    "processing_level_conflict": (
+        "This file or named source already exists at a different processing"
+        " level. Omit processing to keep its existing level or ask the user"
+        " before promoting."
+    ),
+    "processing_level_unavailable": (
+        "The requested processing level is not available on this deployment."
+        " Choose a supported level or omit processing."
+    ),
+    "storage_only_not_supported": (
+        "files_only storage is not enabled on this deployment. Choose sources"
+        " or full, or ask the operator to enable storage-only uploads."
+    ),
+    "storage_only_admission_required": (
+        "Storage-only upload requires managed admission; do not retry unchanged."
+    ),
+    "processing_level_admission_mismatch": (
+        "Retry with an explicit processing level matching this file's existing policy."
+    ),
+    "processing_levels_unsupported": (
+        "This deployment does not support explicit per-file processing"
+        " selection. Upgrade the deployment or omit processing."
+    ),
+    "processing_level_unconfirmed": (
+        "Inspect the document's actual processing level before retrying; do"
+        " not assume the requested level was applied."
+    ),
+}
+
 
 def _map_http_error(
     *,
@@ -278,6 +310,14 @@ def _map_http_error(
             status_code=status_code,
             retryable=retryable,
             agent_action=action,
+        )
+    if explicit_code in _PROCESSING_ERRORS:
+        return ToolError(
+            code=explicit_code,
+            detail=detail,
+            status_code=status_code,
+            retryable=False,
+            agent_action=_PROCESSING_ERRORS[explicit_code],
         )
     code, reason_code = _split_detail_code(detail=detail)
     if explicit_code is not None:

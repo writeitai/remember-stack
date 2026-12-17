@@ -20,8 +20,13 @@ unchanged automatic backfill.
 
 1. **One-way `sources` to `full` only.** An upgrade scope targets `claims` and
    `facts` on a version whose original `ingest` measurement completed under a
-   `-sources-v1` profile with provider-cost tariffs attached. Downgrades,
-   claims-only upgrades, and per-file mode switches are out of scope.
+   `-sources-v1` profile with provider-cost tariffs attached. Downgrades and
+   claims-only upgrades are out of scope. Under [D185](file_processing_levels_design.md),
+   per-version promotion in a mixed deployment reuses this same `layer_upgrade`
+   scope with explicit `version_ids` and `enable_deployment_layers=False` without
+   mutating `deployment_processing_layers`, excludes `files_only` versions in their
+   own skipped bucket, and treats earlier live `files_only` snapshot editions as
+   unsettled predecessors.
 2. **Original receipt immutability.** The parent `'ingest'` row in
    `managed_ingest_measurements`, its `managed_ingest_outcomes` row, its
    `managed_provider_calls` slots, and its `managed_provider_cost_attestations`

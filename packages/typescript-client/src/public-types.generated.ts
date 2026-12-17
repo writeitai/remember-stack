@@ -72,6 +72,7 @@ export type { OutputIdentityPairDecision as IdentityPairDecision, IdentityPairDe
 export type { OutputIdentityPairDecisionRequest as IdentityPairDecisionRequest, IdentityPairDecisionRequest as IdentityPairDecisionRequestInput } from './generated';
 export type { OutputIdentityRegime as IdentityRegime, IdentityRegime as IdentityRegimeInput } from './generated';
 export type { OutputIdentityUnmerge as IdentityUnmerge, IdentityUnmerge as IdentityUnmergeInput } from './generated';
+export type { OutputIngestProcessingLevels as IngestProcessingLevels, IngestProcessingLevels as IngestProcessingLevelsInput } from './generated';
 export type { OutputIngestedVersion as IngestedVersion, IngestedVersion as IngestedVersionInput } from './generated';
 export type { OutputIssuedKey as IssuedKey, IssuedKey as IssuedKeyInput } from './generated';
 export type { OutputKFreshness as KFreshness, KFreshness as KFreshnessInput } from './generated';
@@ -88,6 +89,7 @@ export type { OutputPendingRevocations as PendingRevocations, PendingRevocations
 export type { OutputPipelineReadinessReport as PipelineReadinessReport, PipelineReadinessReport as PipelineReadinessReportInput } from './generated';
 export type { OutputPipelineStageReadiness as PipelineStageReadiness, PipelineStageReadiness as PipelineStageReadinessInput } from './generated';
 export type { OutputProcessingLayerStates as ProcessingLayerStates, ProcessingLayerStates as ProcessingLayerStatesInput } from './generated';
+export type { OutputProcessingLevel as ProcessingLevel, ProcessingLevel as ProcessingLevelInput } from './generated';
 export type { OutputQueryErrorCode as QueryErrorCode, QueryErrorCode as QueryErrorCodeInput } from './generated';
 export type { OutputQueryResult as QueryResult, QueryResult as QueryResultInput } from './generated';
 export type { OutputRankedItem as RankedItem, RankedItem as RankedItemInput } from './generated';

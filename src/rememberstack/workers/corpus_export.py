@@ -73,7 +73,29 @@ def load_document_export(
     policy: CorpusPolicy = DEFAULT_CORPUS_POLICY,
     git_targets: GitTargets | None = None,
 ) -> DocumentExport:
-    """Select exact E0 files from recorded URIs, checking inventory integrity."""
+    """Select exact E0 files from recorded URIs, or the original alone for files_only."""
+    original = CopyFile(
+        path=original_name(document.mime),
+        store="raw",
+        uri=document.raw_uri,
+        sha256=document.content_hash,
+        kind="original",
+        media_type=document.mime,
+    )
+    if not document.has_representation:
+        return render_document(
+            document, files=(original,), reader=None, disclosure=None, policy=policy
+        )
+    if (
+        document.conversion_uri is None
+        or document.manifest_hash is None
+        or document.markdown_uri is None
+        or document.markdown_hash is None
+        or document.pageindex_uri is None
+    ):
+        raise ValueError(
+            "converted corpus document is missing required E0 artifact addresses"
+        )
     manifest = _read(artifact_store, document.conversion_uri, document.manifest_hash)
     inventory = _Inventory.model_validate_json(manifest)
     if inventory.markdown_sha256 != document.markdown_hash:
@@ -81,14 +103,7 @@ def load_document_export(
     markdown = _read(artifact_store, document.markdown_uri, document.markdown_hash)
     pageindex = artifact_store.read_bytes(key=ObjectKey(document.pageindex_uri))
     files = [
-        CopyFile(
-            path=original_name(document.mime),
-            store="raw",
-            uri=document.raw_uri,
-            sha256=document.content_hash,
-            kind="original",
-            media_type=document.mime,
-        ),
+        original,
         CopyFile(
             path="document.md",
             store="artifacts",

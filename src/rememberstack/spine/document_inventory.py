@@ -53,6 +53,7 @@ from rememberstack.model import DocumentPage
 from rememberstack.model import DocumentStatusFilter
 from rememberstack.model import DocumentSummary
 from rememberstack.model import DocumentVersionSummary
+from rememberstack.model import ProcessingLevel
 from rememberstack.spine.pending_processing_quotes import pending_processing_quotes_on
 from rememberstack.spine.tags import LINEAGE_TAG_NAMES_SQL
 
@@ -75,6 +76,7 @@ _PAGE = text(
            v.status::text AS status,
            v.ingested_at,
            v.error,
+           v.processing,
            -- Read in the same statement as `latest`, so the two describe one
            -- snapshot. An earlier build bounded `latest` by a watermark and
            -- left this unbounded, which reported a document as failed and
@@ -88,7 +90,8 @@ _PAGE = text(
            {LINEAGE_TAG_NAMES_SQL} AS tags
     FROM documents d
     JOIN LATERAL (
-      SELECT dv.version_id, dv.version_no, dv.status, dv.ingested_at, dv.error
+      SELECT dv.version_id, dv.version_no, dv.status, dv.ingested_at, dv.error,
+             dv.processing
       FROM document_versions dv
       WHERE dv.doc_id = d.doc_id
         -- Tombstoned versions are not the document's current state. Deleting
@@ -107,6 +110,7 @@ _PAGE = text(
       -- placeholder compared against NULL, and refuses the statement rather
       -- than guessing.
       AND (CAST(:status AS text) IS NULL OR v.status::text = CAST(:status AS text))
+      AND (CAST(:processing AS text) IS NULL OR v.processing = CAST(:processing AS text))
       AND (
         CAST(:cursor_at AS timestamptz) IS NULL
         OR (d.first_seen_at, d.doc_id)
@@ -132,7 +136,9 @@ class DocumentInventory:
         limit: int = DEFAULT_PAGE_SIZE,
         cursor: str | None = None,
         status: DocumentStatusFilter | None = None,
+        processing: ProcessingLevel | None = None,
         include_archived: bool = False,
+        include_processing: bool = False,
         include_pending_quote: bool = False,
     ) -> DocumentPage:
         """One page of documents, ordered by when each lineage was first seen.
@@ -146,10 +152,13 @@ class DocumentInventory:
         listed only with ``include_archived`` (D159).
         """
         size = max(1, min(int(limit), MAX_PAGE_SIZE))
-        scope = cursor_scope_hash(
-            {"status": status, "include_archived": include_archived},
-            deployment_id=deployment_id,
-        )
+        scope_payload: dict[str, object] = {
+            "status": status,
+            "include_archived": include_archived,
+        }
+        if processing is not None:
+            scope_payload["processing"] = processing
+        scope = cursor_scope_hash(scope_payload, deployment_id=deployment_id)
         cursor_at, cursor_doc = _decode_cursor(cursor=cursor, scope_hash=scope)
         with self._engine.connect().execution_options(
             isolation_level="REPEATABLE READ"
@@ -160,6 +169,7 @@ class DocumentInventory:
                     {
                         "limit": size + 1,
                         "status": status,
+                        "processing": processing,
                         "include_archived": include_archived,
                         "cursor_at": cursor_at,
                         "cursor_doc": cursor_doc,
@@ -194,6 +204,9 @@ class DocumentInventory:
                     status=row["status"],
                     ingested_at=row["ingested_at"],
                     error=row["error"],
+                    processing=row["processing"]
+                    if include_processing or processing is not None
+                    else None,
                     pending_processing_quote=pending_quotes.get(row["version_id"]),
                 ),
                 serving=bool(row["serving"]),

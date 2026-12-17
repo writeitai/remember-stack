@@ -48,6 +48,7 @@ from pydantic import ValidationError
 from remember.errors import MemoryApiError
 from remember.errors import RateLimited
 from remember.models import IngestedVersion
+from remember.models import ProcessingLevel
 
 #: The largest body either client sends in one request: remember.dev's
 #: request cap (its engine cap and Cloudflare's 100 MB proxy limit).
@@ -117,6 +118,7 @@ class _Started(BaseModel):
 
     part_size: StrictInt = Field(gt=0)
     parts: list[_StartedPart]
+    processing: ProcessingLevel | None = None
 
 
 @dataclass(frozen=True)
@@ -180,6 +182,7 @@ def upload_large_file(
     title: str | None,
     source_path: str | None,
     allow_forgotten: bool,
+    processing: ProcessingLevel | None = None,
     unsupported: Sequence[str],
     on_progress: Callable[[int, int], None] | None,
 ) -> IngestedVersion | None:
@@ -187,17 +190,30 @@ def upload_large_file(
 
     Returns the complete's JSON answer (an ``IngestedVersion``), or ``None``
     when the deployment has no large-file upload, so the caller sends one
-    ``POST /ingest`` instead. ``unsupported`` names the options the call set
-    that the upload cannot carry; on a host that has the upload, the call is
-    refused with ``ValueError`` after the upload it started is aborted.
+    ``POST /ingest`` (or ``POST /ingest/with-processing``) instead.
+    ``unsupported`` names the options the call set that the upload cannot
+    carry; on a host that has the upload, the call is refused with
+    ``ValueError`` after the upload it started is aborted.
     """
-    answer = _start(send=send, decoded=decoded, size=source.size, mime=mime)
+    answer = _start(
+        send=send, decoded=decoded, size=source.size, mime=mime, processing=processing
+    )
     if answer is None:
         return None
     payload, status = answer
     upload_path = f"/uploads/{quote(_upload_id(payload, status=status), safe='')}"
     try:
         started = _started(payload, status=status, size=source.size)
+        if processing is not None and started.processing != processing:
+            raise MemoryApiError(
+                status_code=status,
+                code="processing_level_unconfirmed",
+                detail=(
+                    f"POST /uploads did not confirm requested processing level"
+                    f" {processing!r}; the upload was aborted and nothing was stored."
+                ),
+                retryable=False,
+            )
         if unsupported:
             raise ValueError(
                 "Files over 100,000,000 bytes are sent with the large-file upload,"
@@ -240,10 +256,18 @@ def upload_large_file(
 
 
 def _start(
-    *, send: _Send, decoded: _Decoded, size: int, mime: str
+    *,
+    send: _Send,
+    decoded: _Decoded,
+    size: int,
+    mime: str,
+    processing: ProcessingLevel | None = None,
 ) -> tuple[object, int] | None:
     """Start the upload once: its answer and status, or ``None`` without the route."""
-    response = send("POST", "/uploads", json={"size": size, "mime": mime})
+    body: dict[str, object] = {"size": size, "mime": mime}
+    if processing is not None:
+        body["processing"] = processing
+    response = send("POST", "/uploads", json=body)
     if response.status_code == 404 and _no_such_route(response):
         # The engine's own 404 for an unknown route: a self-hosted engine,
         # which takes any size in one request. Any other 404 is raised.

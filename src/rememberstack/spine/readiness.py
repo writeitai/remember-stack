@@ -144,6 +144,7 @@ class PipelineReadinessCatalog:
         discharged_as_skipped: bool = True,
         include_blockers: bool = False,
         include_pending_quote: bool = False,
+        include_processing: bool = False,
     ) -> PipelineReadinessReport:
         """Return readiness without mutating or waiting for the pipeline.
 
@@ -254,6 +255,16 @@ class PipelineReadinessCatalog:
                 )
             configuration = layer_configuration_on(connection=connection)
             expected_layers = configuration.served if layers is None else layers
+            version_targets = (
+                {
+                    UUID(str(row["version_id"])): row
+                    for row in connection.execute(
+                        _VERSION_PROCESSING_TARGETS, {"version_ids": lookup_ids}
+                    ).mappings()
+                }
+                if lookup_ids
+                else {}
+            )
             projection_statuses = (
                 managed_projection_statuses_on(
                     connection=connection, version_ids=lookup_ids
@@ -350,15 +361,48 @@ class PipelineReadinessCatalog:
         claims_reconciles = {
             UUID(str(row["target_id"])): row for row in claims_reconcile_rows
         }
-        facts_expected = ProcessingLayer.FACTS in expected_layers
         versions: list[VersionPipelineReadiness] = []
         for version_id in version_ids:
+            target_info = version_targets.get(version_id)
+            processing = (
+                target_info["processing"]
+                if include_processing and target_info is not None
+                else None
+            )
+            if layers is not None:
+                version_layers = layers
+            elif target_info is not None and target_info["processing"] == "files_only":
+                version_layers = frozenset()
+            elif (
+                target_info is not None
+                and target_info["processing"] == "sources"
+                and not bool(target_info["has_active_upgrade"])
+            ):
+                version_layers = frozenset({ProcessingLayer.SOURCES})
+            else:
+                version_layers = expected_layers
+            if (
+                layers is None
+                and target_info is not None
+                and target_info["processing"] == "files_only"
+            ):
+                versions.append(
+                    VersionPipelineReadiness(
+                        version_id=version_id,
+                        ready=target_info["version_status"] == "ready",
+                        stages=(),
+                        processing=processing,
+                        pending_processing_quote=None,
+                    )
+                )
+                continue
+            version_facts_expected = ProcessingLayer.FACTS in version_layers
             stage_rows: list[PipelineStageReadiness] = []
             for stage, configured_version in self._expected:
                 layer = processing_stage_layer(
-                    stage=stage, facts_expected=facts_expected
+                    stage=stage, facts_expected=version_facts_expected
                 )
-                if layer not in expected_layers:
+                if layer not in version_layers:
                     continue
                 component_version = configured_version
                 row = by_key.get((version_id, stage, component_version))
@@ -430,7 +474,7 @@ class PipelineReadinessCatalog:
                 )
             stages = (
                 _with_dead_letter_blockers(
-                    stages=stage_rows, facts_expected=facts_expected
+                    stages=stage_rows, facts_expected=version_facts_expected
                 )
                 if include_blockers
                 else tuple(stage_rows)
@@ -444,6 +488,7 @@ class PipelineReadinessCatalog:
                         for item in stages
                     ),
                     stages=stages,
+                    processing=processing,
                     pending_processing_quote=pending_quotes.get(version_id),
                 )
             )
@@ -551,6 +596,25 @@ _VERSION_WORK = text(
     FROM processing_state
     WHERE target_kind = 'document_version'
       AND target_id IN :version_ids
+    """
+).bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
+
+_VERSION_PROCESSING_TARGETS = text(
+    """
+    SELECT v.version_id, v.processing, v.status::text AS version_status,
+           EXISTS (
+             SELECT 1 FROM managed_ingest_measurements u
+             LEFT JOIN managed_ingest_outcomes uo ON uo.measurement_id = u.measurement_id
+             WHERE u.upgrade_version_id = v.version_id
+               AND u.measurement_scope = 'layer_upgrade'
+               AND u.delivery_state IN ('pending', 'parked', 'accepted')
+               AND uo.measurement_id IS NULL
+           ) AS has_active_upgrade
+    FROM document_versions v
+    JOIN documents d ON d.doc_id = v.doc_id
+    WHERE v.version_id IN :version_ids
+      AND v.deleted_at IS NULL
+      AND d.deleted_at IS NULL
     """
 ).bindparams(bindparam("version_ids", expanding=True, type_=Uuid()))
 

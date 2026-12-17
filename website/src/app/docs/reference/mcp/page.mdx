@@ -197,8 +197,9 @@ Give exactly one body: `text`, `content_base64` or `path`.
 | `effective_until` | string | no | Exclusive end of that period with a UTC offset, later than `effective_from`. Without it the period lasts until the next declared start. |
 | `tags` | array of strings | no | At most 64, no repeats, each 1–128 characters after Unicode NFC. Registered tags, by name (any letter case) or `tag_id`, to add to the document. Ingest never removes a tag. An unregistered tag refuses the whole call with `unknown_tag` before anything is stored. See [`list_tags`](#list_tags). |
 | `allow_forgotten` | boolean | no | Default `false`. Add back content of a [forgotten](#forget_document) document. Without it such content is refused with `document_forgotten`; with it, it is refused with `forget_not_complete` while that forget is still erasing, and otherwise comes back under a new `doc_id`. The tool description tells the agent to set it only after the user confirms. |
+| `processing` | `"files_only"`, `"sources"`, or `"full"` | no | Optional per-file processing level. `"files_only"` stores and publishes the original read-only without conversion or AI; `"sources"` converts and indexes passages without claims or facts; `"full"` runs all applicable stages. Omit to use the deployment default for new files or inherit an existing named source's policy. |
 
-`ingest` is at tool version 4; the `allow_forgotten` argument raised it from 3.
+`ingest` is at tool version 5; the `processing` argument raised it from 4.
 Unknown keys are refused. What a key and a period do:
 [Versions in force](/docs/reference/http-api/ingest#versions-in-force). The input schema enforces the one-body rule with
 `oneOf`.
@@ -239,6 +240,11 @@ read until an operator adds a route if needed and runs
 `remember ops resume-no-route`. The reply then has `pipeline.status` `parked_no_route`, no
 `next_tool` or `poll_with`, and guidance telling the agent to tell the user
 instead of polling readiness.
+
+`processing: "files_only"` means the original is registered for read-only mount
+publication without conversion, indexing, or AI extraction. The reply then has
+`pipeline.status` `stored_files_only`, no `next_tool` or `poll_with`, and
+guidance not to wait on conversion or poll `pipeline_readiness` for recall.
 
 The server does not check body size itself. The deployment refuses a body
 over its limit, and the tool returns `body_too_large`.<Cloud> remember.dev's limit is
@@ -744,6 +750,12 @@ them. Every tool returns the same JSON:
 | `document_not_found` | 404 | no | `archive_document`, `unarchive_document`, `forget_document`: no such document (forgetting a forgotten document again returns its existing record). `section_history`, `document_references`, `update_document_tags`: no such document, or it is forgotten. |
 | `document_forgotten` | 409 | no | `ingest` of content that belongs to a forgotten document, without `allow_forgotten`. |
 | `forget_not_complete` | 409 | no | `ingest` with `allow_forgotten` while the matching forget is still erasing. |
+| `processing_level_conflict` | 409 | no | `ingest` with an explicit `processing` that conflicts with an existing duplicate version or named source policy. |
+| `processing_level_unavailable`, `storage_only_not_supported` | 409 | no | `ingest` requested a `processing` level the deployment does not support or enable. |
+| `processing_level_admission_mismatch` | 409 | no | Managed admission did not match the existing file's stored processing policy; retry with the explicit existing level. |
+| `storage_only_admission_required` | 403 | no | Managed `files_only` upload reached the engine without storage-only admission. |
+| `processing_levels_unsupported` | 404 or `null` | no | Explicit `processing` requested against a deployment or backend that does not support per-file processing selection. Nothing was stored. |
+| `processing_level_unconfirmed` | 200 or `null` | no | The deployment or backend did not confirm the requested explicit `processing` level. |
 | `unknown_tag` | 422, or 404 for `update_tag` and `delete_tag` | no | A tag the call names is not registered. `detail` names every one. |
 | `conflict` | 409 | no | `create_tag` or `update_tag`: a tag with that name, in any letter case, is already registered. |
 | `tag_limit_exceeded` | 409 | no | The deployment would have more than 10,000 tags, or the document more than 64. Nothing changed. |

@@ -93,8 +93,9 @@ interface StartedPart {part_number:number;url:string;}
  * carry; on a host that has the upload, the call is refused with
  * InputValidationError after the upload it started is aborted.
  */
-export async function uploadLargeFile({exchange,checked,storage,source,mime,filename,title,sourcePath,allowForgotten,unsupported,onProgress,signal,timeoutMs,controllers}:{
+export async function uploadLargeFile({exchange,checked,storage,source,mime,filename,title,sourcePath,allowForgotten,processing,unsupported,onProgress,signal,timeoutMs,controllers}:{
   exchange:Exchange;checked:Checked;storage:HttpTransport;source:UploadSource;mime:string;filename:string;title?:string|null;sourcePath?:string|null;allowForgotten:boolean;
+  processing?:'files_only'|'sources'|'full'|null;
   unsupported:readonly string[];onProgress?:((progress:UploadProgress)=>void)|undefined;signal?:AbortSignal|undefined;timeoutMs:number;controllers:Set<AbortController>;
 }):Promise<OutputIngestedVersion|null> {
   if(signal?.aborted)throw new AbortError({cause:signal.reason});
@@ -104,7 +105,9 @@ export async function uploadLargeFile({exchange,checked,storage,source,mime,file
   signal?.addEventListener('abort',cancel,{once:true});
   controllers.add(upload);
   try {
-    const answer=await exchange({method:'POST',path:'/uploads',body:{size:source.size,mime},signal:upload.signal,timeoutMs,read:async({response,authorization})=>{
+    const startBody:Record<string,unknown>={size:source.size,mime};
+    if(processing!=null)startBody.processing=processing;
+    const answer=await exchange({method:'POST',path:'/uploads',body:startBody,signal:upload.signal,timeoutMs,read:async({response,authorization})=>{
       // The engine's own 404 for an unknown route: a self-hosted engine, which takes any size in one request.
       if(response.status===404&&await noSuchRoute({response}))return null;
       return {payload:await checked({response,path:'/uploads',authorization}),status:response.status};
@@ -113,6 +116,9 @@ export async function uploadLargeFile({exchange,checked,storage,source,mime,file
     const uploadPath=`/uploads/${encodeURIComponent(uploadId({payload:answer.payload,status:answer.status}))}`;
     try {
       const parts=startedParts({payload:answer.payload,status:answer.status,size:source.size});
+      const confirmed=(answer.payload as {processing?:unknown}).processing;
+      if(processing!=null&&confirmed!==processing)throw new MemoryApiError({statusCode:answer.status,code:'processing_level_unconfirmed',retryable:false,
+        detail:`POST /uploads did not confirm requested processing level '${processing}'; the upload was aborted and nothing was stored.`});
       if(unsupported.length)throw new InputValidationError({detail:'Files over 100,000,000 bytes are sent with the large-file upload, which records the filename, title, source path and MIME type'
         +` only; it cannot carry ${unsupported.join(', ')}. Send the file without them`
         +(unsupported.includes('tags')?', then add the tags with `remember documents tag <doc_id> --add <tag>` (updateDocumentTags({add})).':'.')});

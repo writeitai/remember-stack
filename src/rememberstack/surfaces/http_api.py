@@ -142,10 +142,15 @@ from rememberstack.model import ForgetNotFoundError
 from rememberstack.model import IngestedVersion
 from rememberstack.model import IngestPrincipal
 from rememberstack.model import IngestPrincipalKind
+from rememberstack.model import IngestProcessingLevels
 from rememberstack.model import ObjectStoreUnavailableError
 from rememberstack.model import PairDecisionError
 from rememberstack.model import PerimeterCredential
 from rememberstack.model import PipelineReadinessReport
+from rememberstack.model import ProcessingLevel
+from rememberstack.model import ProcessingLevelAdmissionMismatchError
+from rememberstack.model import ProcessingLevelConflictError
+from rememberstack.model import ProcessingLevelUnavailableError
 from rememberstack.model import ProviderCallError
 from rememberstack.model import ReadEmbeddingCost
 from rememberstack.model import ReadinessRequirements
@@ -153,6 +158,7 @@ from rememberstack.model import ReferenceBodyError
 from rememberstack.model import SearchRequest
 from rememberstack.model import SpendLeaseRefused
 from rememberstack.model import SpendLeaseUnavailable
+from rememberstack.model import StorageOnlyAdmissionRequiredError
 from rememberstack.model import TagConflictError
 from rememberstack.model import TagLimitError
 from rememberstack.model import ToolDescriptor
@@ -1740,6 +1746,12 @@ def _mount_pipeline_readiness(*, app: FastAPI) -> None:
         deployment: _Deployment,
         request: Annotated[PipelineReadinessRequest, Body()],
         include_blockers: Annotated[bool, Query()] = False,
+        include_processing: Annotated[
+            bool,
+            Query(
+                description="Include each requested version's recorded processing level."
+            ),
+        ] = False,
         include_pending_quote: Annotated[bool, Query()] = False,
     ) -> PipelineReadinessReport:
         """Inspect exact pipeline and explicitly requested capabilities."""
@@ -1748,6 +1760,7 @@ def _mount_pipeline_readiness(*, app: FastAPI) -> None:
             require=request.require,
             include_blockers=include_blockers,
             include_pending_quote=include_pending_quote,
+            **({"include_processing": True} if include_processing else {}),
         )
 
 
@@ -1760,7 +1773,20 @@ def _mount_document_inventory(*, app: FastAPI) -> None:
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
         cursor: Annotated[str | None, Query()] = None,
         status: Annotated[DocumentStatusFilter | None, Query()] = None,
+        processing: Annotated[
+            ProcessingLevel | None,
+            Query(
+                description=(
+                    "Filter on the newest version's D185 per-file processing level"
+                    " (files_only, sources, or full)."
+                )
+            ),
+        ] = None,
         include_archived: Annotated[bool, Query()] = False,
+        include_processing: Annotated[
+            bool,
+            Query(description="Include the processing level of each latest version."),
+        ] = False,
         include_pending_quote: Annotated[bool, Query()] = False,
     ) -> DocumentPage:
         """One page of documents, newest lineage first.
@@ -1776,6 +1802,11 @@ def _mount_document_inventory(*, app: FastAPI) -> None:
         Archived documents (D159) are history: listed, with ``archived_at``,
         only when ``include_archived`` is true.
         """
+        processing_arg: dict[str, Any] = {}
+        if processing is not None:
+            processing_arg["processing"] = processing
+        if include_processing:
+            processing_arg["include_processing"] = True
         try:
             return _served(deployment.documents).list_documents(
                 deployment_id=deployment.deployment_id,
@@ -1784,6 +1815,7 @@ def _mount_document_inventory(*, app: FastAPI) -> None:
                 status=status,
                 include_archived=include_archived,
                 include_pending_quote=include_pending_quote,
+                **processing_arg,
             )
         except ValueError as error:
             # A cursor that does not parse. 400 rather than a silent restart:
@@ -2604,6 +2636,16 @@ def _mount_operations(*, app: FastAPI) -> None:
             ) from error
 
 
+STORAGE_ONLY_ADMITTED_STATE_KEY: Final = "rememberstack_storage_only_admitted"
+"""ASGI ``scope['state']`` marker set by a trusted host wrapper after synchronous
+storage-only admission for managed ``files_only`` uploads (D185)."""
+
+INGESTED_VERSION_STATE_KEY: Final = "rememberstack_ingested_version"
+"""ASGI ``scope['state']`` key populated with the committed ``IngestedVersion`` on
+ingest success so host middleware can settle storage holds without parsing response
+bodies (D185)."""
+
+
 class _IngestBodyLimit:
     """ASGI guard: refuse over-cap `POST /ingest` bodies before buffering.
 
@@ -2631,7 +2673,7 @@ class _IngestBodyLimit:
         if (
             scope.get("type") != "http"
             or scope.get("method") != "POST"
-            or path != "/ingest"
+            or path not in {"/ingest", "/ingest/with-processing"}
         ):
             await self._app(scope, receive, send)  # type: ignore[operator]
             return
@@ -2718,12 +2760,222 @@ def _forgotten_http_error(
     )
 
 
+def _processing_level_http_error(
+    error: (
+        ProcessingLevelConflictError
+        | ProcessingLevelUnavailableError
+        | StorageOnlyAdmissionRequiredError
+        | ProcessingLevelAdmissionMismatchError
+    ),
+) -> HTTPException:
+    """Map D185 per-file processing refusals to structured HTTP errors."""
+    return HTTPException(status_code=error.status_code, detail=error.detail)
+
+
 def _mount_ingest(
     *, app: FastAPI, max_body_bytes: int | None, trusted_principal_source: bool = False
 ) -> None:
-    """Add the D62 lineage-aware push surface over the E0 ingest gate."""
+    """Add the D62/D185 lineage-aware push surface over the E0 ingest gate."""
 
-    @app.post("/ingest", tags=["client"], response_model=IngestedVersion)
+    @app.get(
+        "/ingest/processing-levels",
+        tags=["client"],
+        response_model=IngestProcessingLevels,
+    )
+    def ingest_processing_levels(deployment: _Deployment) -> IngestProcessingLevels:
+        """Report which D185 per-file processing levels this deployment accepts."""
+        ingest = _served(deployment.ingest)
+        levels_fn = getattr(ingest, "processing_levels", None)
+        if callable(levels_fn):
+            result = levels_fn()
+            if isinstance(result, IngestProcessingLevels):
+                return result
+        if deployment.processing_layers is not None:
+            states = deployment.processing_layers.states()
+            full_allowed = states.claims != "disabled" and states.facts != "disabled"
+            levels: tuple[ProcessingLevel, ...] = (
+                ("files_only", "sources", "full")
+                if full_allowed
+                else ("files_only", "sources")
+            )
+            return IngestProcessingLevels(
+                levels=levels, default="full" if full_allowed else "sources"
+            )
+        return IngestProcessingLevels(
+            levels=("files_only", "sources", "full"), default="full"
+        )
+
+    def _run_ingest(
+        *,
+        deployment: ApiDeployment,
+        request: Request,
+        content: bytes,
+        filename: str,
+        mime: str,
+        title: str | None,
+        source_kind: str | None,
+        source_ref: str | None,
+        source_modified_at: ISODateTime | None,
+        versioning_mode: Literal["snapshot", "living"],
+        source_version_ref: str | None,
+        source_path: str | None,
+        version_key: str | None,
+        effective_from: ISODateTime | None,
+        effective_until: ISODateTime | None,
+        tags: list[TagRef] | None,
+        allow_forgotten: bool,
+        principal_kind: str | None,
+        principal_ref: str | None,
+        processing: ProcessingLevel | None,
+    ) -> IngestedVersion:
+        ingest = _served(deployment.ingest)
+        deployment_id = deployment.deployment_id
+        if max_body_bytes is not None and len(content) > max_body_bytes:
+            # the ASGI guard already refused honest requests; this backstop
+            # holds if a server ever passes an unframed oversized body through
+            raise HTTPException(status_code=413, detail="body_too_large")
+        if (source_kind is None) != (source_ref is None):
+            raise HTTPException(
+                status_code=422,
+                detail="source_kind and source_ref must be supplied together",
+            )
+        # The headers are taken RAW and are not validated at request binding.
+        # An untrusted source must discard them without inspection: if malformed
+        # attribution could 422, a metadata concern would still fail an
+        # otherwise valid upload, which is exactly what ignoring is for. A
+        # configured perimeter publishes its context before this handler; only
+        # full WRITE authority may make the immutable attribution assertion.
+        context = getattr(request.state, "perimeter_context", None)
+        attribution_requires_write = deployment.auth is not None
+        may_assert_principal = not attribution_requires_write or (
+            context is not None and context.may(required=PerimeterScope.WRITE)
+        )
+        if not trusted_principal_source or not may_assert_principal:
+            principal_kind, principal_ref = None, None
+        ingested_by = _parse_ingest_principal(kind=principal_kind, ref=principal_ref)
+        # An old structural IngestPort has no `ingested_by` or
+        # `storage_only_admitted` keyword; pass each only when set.
+        extra_kwargs: dict[str, Any] = {}
+        if ingested_by is not None:
+            extra_kwargs["ingested_by"] = ingested_by
+        if bool(getattr(request.state, STORAGE_ONLY_ADMITTED_STATE_KEY, False)):
+            extra_kwargs["storage_only_admitted"] = True
+            registration_id = getattr(
+                request.state, "rememberstack_storage_registration_id", None
+            )
+            if isinstance(registration_id, UUID):
+                extra_kwargs["storage_registration_id"] = registration_id
+        try:
+            source_modified_at = optional_utc(
+                source_modified_at, field="source_modified_at"
+            )
+            effective_from = optional_utc(effective_from, field="effective_from")
+            effective_until = optional_utc(effective_until, field="effective_until")
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        if effective_until is not None and (
+            effective_from is None or effective_until <= effective_from
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="effective_until requires an earlier effective_from",
+            )
+        if effective_from is not None and versioning_mode != "snapshot":
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "effective_time_requires_snapshot",
+                    "message": "effective periods require versioning_mode=snapshot",
+                },
+            )
+        upload = DocumentUpload(
+            filename=filename,
+            mime=mime,
+            content=content,
+            title=title,
+            source_path=source_path,
+            version_key=version_key,
+            effective_from=effective_from,
+            effective_until=effective_until,
+            tags=tuple(tags or ()),
+            allow_forgotten=allow_forgotten,
+            processing=processing,
+        )
+        if source_kind is None or source_ref is None:
+            if (
+                source_modified_at is not None
+                or source_version_ref is not None
+                or versioning_mode != "snapshot"
+                or version_key is not None
+                or effective_from is not None
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "source timestamps, revisions, living mode, version keys"
+                        " and effective periods require source_kind/source_ref"
+                    ),
+                )
+            try:
+                result = ingest.ingest(
+                    deployment_id=deployment_id, upload=upload, **extra_kwargs
+                )
+            except ContentDetectionError as error:
+                raise HTTPException(status_code=422, detail=error.code) from error
+            except (DocumentForgottenError, ForgetNotCompleteError) as error:
+                raise _forgotten_http_error(error) from error
+            except (UnknownTagError, TagLimitError) as error:
+                raise _tag_errors(error) from error
+            except (
+                ProcessingLevelConflictError,
+                ProcessingLevelUnavailableError,
+                StorageOnlyAdmissionRequiredError,
+                ProcessingLevelAdmissionMismatchError,
+            ) as error:
+                raise _processing_level_http_error(error) from error
+            setattr(request.state, INGESTED_VERSION_STATE_KEY, result)
+            return result
+        try:
+            result = ingest.ingest_observed(
+                deployment_id=deployment_id,
+                source_kind=source_kind,
+                source_ref=source_ref,
+                upload=upload,
+                versioning_mode=versioning_mode,
+                source_modified_at=source_modified_at,
+                source_version_ref=source_version_ref,
+                sync_cycle_id=None,
+                **extra_kwargs,
+            )
+        except ContentDetectionError as error:
+            raise HTTPException(status_code=422, detail=error.code) from error
+        except (DocumentForgottenError, ForgetNotCompleteError) as error:
+            raise _forgotten_http_error(error) from error
+        except (
+            EffectivePeriodConflictError,
+            VersionKeyConflictError,
+            EffectiveTimeNotSupportedError,
+        ) as error:
+            raise _effective_time_errors(error) from error
+        except (UnknownTagError, TagLimitError) as error:
+            raise _tag_errors(error) from error
+        except (
+            ProcessingLevelConflictError,
+            ProcessingLevelUnavailableError,
+            StorageOnlyAdmissionRequiredError,
+            ProcessingLevelAdmissionMismatchError,
+        ) as error:
+            raise _processing_level_http_error(error) from error
+        setattr(request.state, INGESTED_VERSION_STATE_KEY, result)
+        return result
+
+    # Released clients reject extra response keys. The explicit route returns the level.
+    @app.post(
+        "/ingest",
+        tags=["client"],
+        response_model=IngestedVersion,
+        response_model_exclude={"processing"},
+    )
     def ingest_document(
         deployment: _Deployment,
         request: Request,
@@ -2812,10 +3064,6 @@ def _mount_ingest(
             str | None,
             Header(
                 alias="X-Ingest-Principal-Kind",
-                # Bound raw so an untrusted deployment can discard the pair
-                # before validating it; the real contract is described here
-                # because request-time validation would let malformed
-                # metadata fail an ingest that should simply ignore it.
                 description=(
                     "One of: user | api_credential | service. Sent with"
                     " X-Ingest-Principal-Ref. Ignored unless the deployment"
@@ -2853,118 +3101,174 @@ def _mount_ingest(
         forged is recorded either way, and refusing would let a metadata
         concern fail an otherwise valid ingest.
         """
-        ingest = _served(deployment.ingest)
-        deployment_id = deployment.deployment_id
-        if max_body_bytes is not None and len(content) > max_body_bytes:
-            # the ASGI guard already refused honest requests; this backstop
-            # holds if a server ever passes an unframed oversized body through
-            raise HTTPException(status_code=413, detail="body_too_large")
-        if (source_kind is None) != (source_ref is None):
-            raise HTTPException(
-                status_code=422,
-                detail="source_kind and source_ref must be supplied together",
-            )
-        # The headers are taken RAW and are not validated at request binding.
-        # An untrusted source must discard them without inspection: if malformed
-        # attribution could 422, a metadata concern would still fail an
-        # otherwise valid upload, which is exactly what ignoring is for. A
-        # configured perimeter publishes its context before this handler; only
-        # full WRITE authority may make the immutable attribution assertion.
-        context = getattr(request.state, "perimeter_context", None)
-        attribution_requires_write = deployment.auth is not None
-        may_assert_principal = not attribution_requires_write or (
-            context is not None and context.may(required=PerimeterScope.WRITE)
-        )
-        if not trusted_principal_source or not may_assert_principal:
-            principal_kind, principal_ref = None, None
-        ingested_by = _parse_ingest_principal(kind=principal_kind, ref=principal_ref)
-        # An old structural IngestPort has no `ingested_by` keyword; passing it
-        # unconditionally would break an unattributed call that used to work.
-        attribution = {} if ingested_by is None else {"ingested_by": ingested_by}
-        try:
-            source_modified_at = optional_utc(
-                source_modified_at, field="source_modified_at"
-            )
-            effective_from = optional_utc(effective_from, field="effective_from")
-            effective_until = optional_utc(effective_until, field="effective_until")
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-        if effective_until is not None and (
-            effective_from is None or effective_until <= effective_from
-        ):
-            raise HTTPException(
-                status_code=422,
-                detail="effective_until requires an earlier effective_from",
-            )
-        if effective_from is not None and versioning_mode != "snapshot":
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "code": "effective_time_requires_snapshot",
-                    "message": "effective periods require versioning_mode=snapshot",
-                },
-            )
-        upload = DocumentUpload(
+        return _run_ingest(
+            deployment=deployment,
+            request=request,
+            content=content,
             filename=filename,
             mime=mime,
-            content=content,
             title=title,
+            source_kind=source_kind,
+            source_ref=source_ref,
+            source_modified_at=source_modified_at,
+            versioning_mode=versioning_mode,
+            source_version_ref=source_version_ref,
             source_path=source_path,
             version_key=version_key,
             effective_from=effective_from,
             effective_until=effective_until,
-            tags=tuple(tags or ()),
+            tags=tags,
             allow_forgotten=allow_forgotten,
+            principal_kind=principal_kind,
+            principal_ref=principal_ref,
+            processing=None,
         )
-        if source_kind is None or source_ref is None:
-            if (
-                source_modified_at is not None
-                or source_version_ref is not None
-                or versioning_mode != "snapshot"
-                or version_key is not None
-                or effective_from is not None
-            ):
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        "source timestamps, revisions, living mode, version keys"
-                        " and effective periods require source_kind/source_ref"
-                    ),
+
+    @app.post(
+        "/ingest/with-processing", tags=["client"], response_model=IngestedVersion
+    )
+    def ingest_document_with_processing(
+        deployment: _Deployment,
+        request: Request,
+        content: Annotated[bytes, Body(media_type="application/octet-stream")],
+        filename: Annotated[str, Query(min_length=1)],
+        mime: Annotated[str, Query(min_length=1)],
+        processing: Annotated[
+            ProcessingLevel,
+            Query(
+                description=(
+                    "Explicit D185 per-file processing level: files_only, sources, or full."
+                    " Uses a dedicated route so older engines fail closed with 404 rather"
+                    " than silently ignoring the selection."
                 )
-            try:
-                return ingest.ingest(
-                    deployment_id=deployment_id, upload=upload, **attribution
+            ),
+        ],
+        title: str | None = None,
+        source_kind: Annotated[str | None, Query(min_length=1)] = None,
+        source_ref: Annotated[str | None, Query(min_length=1)] = None,
+        source_modified_at: Annotated[
+            ISODateTime | None,
+            Query(description="When the source last changed. Include a UTC offset."),
+        ] = None,
+        versioning_mode: Literal["snapshot", "living"] = "snapshot",
+        source_version_ref: str | None = None,
+        source_path: Annotated[
+            str | None,
+            Query(
+                min_length=1,
+                description=(
+                    "Where the file lives at its source (a folder path or URL)."
+                    " Recorded with this version's metadata and observed"
+                    " names, so the document can later be found by it."
+                ),
+            ),
+        ] = None,
+        version_key: Annotated[
+            str | None,
+            Query(
+                min_length=1,
+                max_length=VERSION_KEY_MAX_LEN,
+                description=(
+                    "Your immutable key for this version, unique within the"
+                    " document (for example a publisher's edition id). A new"
+                    " key always creates a version; an existing key is"
+                    " accepted only when re-sending the latest version's"
+                    " bytes. Requires source_kind/source_ref."
+                ),
+            ),
+        ] = None,
+        effective_from: Annotated[
+            ISODateTime | None,
+            Query(
+                description=(
+                    "Start (inclusive) of the period this version's text is in force."
+                    " Include a UTC offset. Requires source_kind/source_ref and"
+                    " versioning_mode=snapshot."
                 )
-            except ContentDetectionError as error:
-                raise HTTPException(status_code=422, detail=error.code) from error
-            except (DocumentForgottenError, ForgetNotCompleteError) as error:
-                raise _forgotten_http_error(error) from error
-            except (UnknownTagError, TagLimitError) as error:
-                raise _tag_errors(error) from error
-        try:
-            return ingest.ingest_observed(
-                deployment_id=deployment_id,
-                source_kind=source_kind,
-                source_ref=source_ref,
-                upload=upload,
-                versioning_mode=versioning_mode,
-                source_modified_at=source_modified_at,
-                source_version_ref=source_version_ref,
-                sync_cycle_id=None,
-                **attribution,
-            )
-        except ContentDetectionError as error:
-            raise HTTPException(status_code=422, detail=error.code) from error
-        except (DocumentForgottenError, ForgetNotCompleteError) as error:
-            raise _forgotten_http_error(error) from error
-        except (
-            EffectivePeriodConflictError,
-            VersionKeyConflictError,
-            EffectiveTimeNotSupportedError,
-        ) as error:
-            raise _effective_time_errors(error) from error
-        except (UnknownTagError, TagLimitError) as error:
-            raise _tag_errors(error) from error
+            ),
+        ] = None,
+        effective_until: Annotated[
+            ISODateTime | None,
+            Query(
+                description=(
+                    "Declared end (exclusive) of that period. Include a UTC offset."
+                    " Without it the period lasts until the next declared start."
+                )
+            ),
+        ] = None,
+        tags: Annotated[
+            list[TagRef] | None,
+            Query(
+                max_length=TAGS_PER_DOCUMENT_MAX,
+                description=(
+                    "Registered tags (name or tag_id; repeat the parameter)"
+                    " added to the document's tags. Ingest never removes a"
+                    " tag, and tags never decide whether a version is"
+                    " created. Any unregistered tag refuses the ingest with"
+                    " 422 unknown_tag before anything is stored."
+                ),
+            ),
+        ] = None,
+        allow_forgotten: Annotated[
+            bool,
+            Query(
+                description=(
+                    "Add back content of a forgotten document, for this request"
+                    " only. Without it such content is refused with 409"
+                    " document_forgotten. Accepted once that forget is no longer"
+                    " erasing (409 forget_not_complete until then); the"
+                    " document comes back under a new doc_id."
+                )
+            ),
+        ] = False,
+        principal_kind: Annotated[
+            str | None,
+            Header(
+                alias="X-Ingest-Principal-Kind",
+                description=(
+                    "One of: user | api_credential | service. Sent with"
+                    " X-Ingest-Principal-Ref. Ignored unless the deployment"
+                    " declares a trusted principal source and, where API"
+                    " authentication is configured, the presenting credential"
+                    " carries full write authority; malformed values are 422"
+                    " only for a trusted assertion."
+                ),
+            ),
+        ] = None,
+        principal_ref: Annotated[
+            str | None,
+            Header(
+                alias="X-Ingest-Principal-Ref",
+                description=(
+                    "Opaque caller-stable actor id, 1..255 printable ASCII"
+                    " characters. Sent with X-Ingest-Principal-Kind."
+                ),
+            ),
+        ] = None,
+    ) -> IngestedVersion:
+        """Push one file with an explicit D185 per-file processing level."""
+        return _run_ingest(
+            deployment=deployment,
+            request=request,
+            content=content,
+            filename=filename,
+            mime=mime,
+            title=title,
+            source_kind=source_kind,
+            source_ref=source_ref,
+            source_modified_at=source_modified_at,
+            versioning_mode=versioning_mode,
+            source_version_ref=source_version_ref,
+            source_path=source_path,
+            version_key=version_key,
+            effective_from=effective_from,
+            effective_until=effective_until,
+            tags=tags,
+            allow_forgotten=allow_forgotten,
+            principal_kind=principal_kind,
+            principal_ref=principal_ref,
+            processing=processing,
+        )
 
 
 def _mount_connectors(*, app: FastAPI) -> None:
@@ -3386,7 +3690,7 @@ _READ_ROUTES: Final = frozenset(
 def _spend_gated_route(*, method: str, path: str) -> tuple[str, str | None] | None:
     """Return ``(path_id, operation_name)`` for D46 spend-gated engine routes."""
     normalized = path.rstrip("/") or "/"
-    if method == "POST" and normalized == "/ingest":
+    if method == "POST" and normalized in {"/ingest", "/ingest/with-processing"}:
         return ("ingest", None)
     if (method, normalized) in _READ_ROUTES:
         return ("search", None)

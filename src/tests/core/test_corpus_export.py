@@ -12,6 +12,7 @@ from uuid import UUID
 from markdown_it import MarkdownIt
 import pytest
 
+from rememberstack.core.corpus_export import CopyFile
 from rememberstack.core.corpus_export import corpus_suffix
 from rememberstack.core.corpus_export import corpus_topics
 from rememberstack.core.corpus_export import corpus_type
@@ -19,6 +20,7 @@ from rememberstack.core.corpus_export import CORPUS_TYPES
 from rememberstack.core.corpus_export import CorpusPolicy
 from rememberstack.core.corpus_export import desired_export_revision
 from rememberstack.core.corpus_export import GeneratedFile
+from rememberstack.core.corpus_export import is_valid_corpus_folder
 from rememberstack.core.corpus_export import original_name
 from rememberstack.core.corpus_export import published_corpus_revision
 from rememberstack.core.corpus_export import render_navigation
@@ -26,7 +28,9 @@ from rememberstack.core.corpus_export import title_slug
 from rememberstack.core.format_registry import FAMILIES
 from rememberstack.workers.corpus_export import load_document_export
 from tests.corpus_export_support import authority
+from tests.corpus_export_support import AuthorityStore
 from tests.corpus_export_support import document
+from tests.corpus_export_support import files_only_document
 
 
 def test_suffix_uses_uuid_bytes_and_needs_no_retained_metadata() -> None:
@@ -498,3 +502,159 @@ def test_offline_suffix_lookup_survives_navigation_pages_and_scrub(
         assert subprocess.check_output(
             ["find", str(tmp_path), "-type", "d", "-name", f"*--{suffix}"], text=True
         ).strip() == str(folder)
+
+
+def test_files_only_export_skips_artifacts_and_writes_original_plus_metadata() -> None:
+    source = files_only_document()
+    assert not source.has_representation
+    assert source.path == f"document/session-log-txt--{corpus_suffix(source.doc_id)}"
+    artifacts = AuthorityStore()
+    export = load_document_export(source, artifact_store=artifacts)
+    assert artifacts.reads == []
+    assert export.path == source.path
+    assert export.revision == desired_export_revision(source)
+    by_path = {file.path: file for file in export.files}
+    assert set(by_path) == {"original.txt", "document.json", "_index.md"}
+    original = by_path["original.txt"]
+    assert isinstance(original, CopyFile)
+    assert (original.store, original.uri, original.sha256, original.kind) == (
+        "raw",
+        source.raw_uri,
+        source.content_hash,
+        "original",
+    )
+    metadata_file = by_path["document.json"]
+    assert isinstance(metadata_file, GeneratedFile)
+    metadata = json.loads(metadata_file.content)
+    assert metadata["representation_id"] is None
+    assert metadata["structure_generation_id"] is None
+    assert metadata["topics"] == []
+    assert metadata["original_mime"] == "text/plain"
+    assert metadata["original_sha256"] == source.content_hash
+    assert metadata["export_revision"] == export.revision
+    assert [entry["path"] for entry in metadata["files"]] == ["original.txt"]
+    assert "coverage" not in metadata
+    assert "derivation_ranges" not in metadata
+    index_file = by_path["_index.md"]
+    assert isinstance(index_file, GeneratedFile)
+    index_text = index_file.content.decode()
+    assert "State: ready" in index_text
+    assert "[Open the original](original.txt)." in index_text
+    assert "reader.html" not in index_text
+    assert "Files only:" in index_text
+
+
+def test_pinned_path_stays_stable_across_promotion_without_revision_churn() -> None:
+    unconverted = files_only_document()
+    initial_path = unconverted.path
+    initial_revision = desired_export_revision(unconverted)
+    pinned = replace(unconverted, corpus_pinned_path=initial_path)
+    assert pinned.path == initial_path
+    assert desired_export_revision(pinned) == initial_revision
+    assert (
+        published_corpus_revision(
+            replace(pinned, corpus_published_revision=initial_revision),
+            version_id=pinned.version_id,
+        )
+        == initial_revision
+    )
+
+    promoted_source, artifacts, _ = authority()
+    promoted = replace(
+        promoted_source,
+        doc_id=unconverted.doc_id,
+        version_id=unconverted.version_id,
+        content_hash=unconverted.content_hash,
+        raw_uri=unconverted.raw_uri,
+        mime="text/plain",
+        family="text",
+        title="Extracted Formal Title",
+        placement_path="Operations/Logs",
+        corpus_pinned_path=initial_path,
+    )
+    assert promoted.has_representation
+    assert promoted.path == initial_path
+    assert desired_export_revision(promoted) != initial_revision
+    promoted_export = load_document_export(promoted, artifact_store=artifacts)
+    assert promoted_export.path == initial_path
+    names = {file.path for file in promoted_export.files}
+    assert {"original.txt", "document.md", "reader.html", "pageindex.json"}.issubset(
+        names
+    )
+    assert (
+        len(
+            [
+                file
+                for file in promoted_export.files
+                if file.path.startswith("original.")
+            ]
+        )
+        == 1
+    )
+
+    nav = render_navigation([promoted])
+    assert "document/_index.md" in nav
+    assert "document/operations/_index.md" not in nav
+    assert (
+        posixpath.basename(initial_path) + "/_index.md"
+        in nav["document/_index.md"].decode()
+    )
+    assert "- [document](document/_index.md): 1 document(s)" in nav["llms.txt"].decode()
+
+
+def test_files_only_navigation_and_git_link_boundary() -> None:
+    log_doc = files_only_document(
+        number=1, source_kind="git", source_ref="repo:logs/session.txt"
+    )
+    nav = render_navigation([log_doc])
+    listing = nav["document/_index.md"].decode()
+    assert posixpath.basename(log_doc.path) + "/_index.md" in listing
+    assert "files only" in listing
+
+    linking_source, artifacts, _ = authority(
+        markdown=b"See [session log](../logs/session.txt) and [self](guide.md).\n"
+    )
+    linking = replace(
+        linking_source, source_kind="git", source_ref="repo:docs/guide.md"
+    )
+    export = load_document_export(
+        linking,
+        artifact_store=artifacts,
+        git_targets=lambda refs: (
+            {log_doc.source_ref: log_doc} if log_doc.source_ref in refs else {}
+        ),
+    )
+    reader = next(file for file in export.files if file.path == "reader.html")
+    assert isinstance(reader, GeneratedFile)
+    html_text = reader.content.decode()
+    assert "session log" in html_text
+    assert corpus_suffix(log_doc.doc_id) not in html_text
+
+
+def test_corpus_document_rejects_partial_representation_and_invalid_pinned_path() -> (
+    None
+):
+    source = files_only_document()
+    with pytest.raises(ValueError, match="unconverted corpus document"):
+        replace(source, markdown_uri="e0/fake.md")
+    with pytest.raises(ValueError, match="missing required E0 artifact addresses"):
+        load_document_export(
+            replace(document(), markdown_uri=None), artifact_store=AuthorityStore()
+        )
+    with pytest.raises(ValueError, match="byte_size"):
+        replace(source, byte_size=-1)
+
+    other_suffix = corpus_suffix(UUID(int=99999))
+    for bad in (
+        f"document/session--{other_suffix}",
+        f"unknown/session--{corpus_suffix(source.doc_id)}",
+        f"document/../session--{corpus_suffix(source.doc_id)}",
+        f"document/con--{corpus_suffix(source.doc_id)}",
+        f"document/a/b/c/d/e/session--{corpus_suffix(source.doc_id)}",
+        f"document/{'a' * 61}--{corpus_suffix(source.doc_id)}",
+        f"document/{'t' * 49}/session--{corpus_suffix(source.doc_id)}",
+    ):
+        assert not is_valid_corpus_folder(bad, doc_id=source.doc_id)
+        broken = replace(source, corpus_pinned_path=bad)
+        with pytest.raises(ValueError, match="invalid corpus_pinned_path"):
+            _ = broken.path
