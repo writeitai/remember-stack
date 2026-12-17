@@ -8,6 +8,7 @@ Profile activation, lifecycle removal and scheduling are composed separately.
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from dataclasses import replace
 from datetime import timedelta
 import math
 from uuid import UUID
@@ -68,10 +69,18 @@ def corpus_changed_on(
 
 
 def corpus_version_changed_on(*, connection: Connection, version_id: UUID) -> None:
-    """A canonical metadata change affects only a served version, not parked input."""
+    """A converter metadata change affects only a served converted reading.
+
+    During promotion of a ``files_only`` version (``current_representation_id IS
+    NULL``), converter metadata merges before structure commits; deferring
+    invalidation until ``record_section_tree`` keeps the published original live.
+    """
     doc_id = connection.execute(
-        text("""SELECT doc_id FROM documents
-        WHERE current_version_id = :v AND deleted_at IS NULL"""),
+        text("""SELECT d.doc_id FROM documents d
+        JOIN document_versions v ON v.version_id = d.current_version_id
+        WHERE d.current_version_id = :v
+          AND d.deleted_at IS NULL
+          AND v.current_representation_id IS NOT NULL"""),
         {"v": version_id},
     ).scalar_one_or_none()
     if doc_id is not None:
@@ -245,9 +254,30 @@ class CorpusPublicationCatalog:
     def clear(
         self, *, lock: CorpusPublicationLock, doc_id: UUID
     ) -> CorpusDocument | None:
-        """Clear before store mutation, then read authority after acquiring the lock."""
+        """Clear before store mutation, then read authority after acquiring the lock.
+
+        When first publishing an unconverted ``files_only`` document (D185),
+        persist its validated initial path in ``corpus_pinned_path`` before any
+        object write so later promotion keeps the original in place.
+        """
         with lock.transaction() as connection:
             document = document_on(connection=connection, doc_id=doc_id)
+            if (
+                document is not None
+                and not document.has_representation
+                and document.corpus_pinned_path is None
+            ):
+                pinned = connection.execute(
+                    text("""UPDATE documents
+                    SET corpus_published_revision = NULL,
+                        corpus_pinned_path = COALESCE(corpus_pinned_path, :path)
+                    WHERE doc_id = :doc
+                    RETURNING corpus_pinned_path"""),
+                    {"doc": doc_id, "path": document.path},
+                ).scalar_one_or_none()
+                if pinned is None:
+                    return None
+                return replace(document, corpus_pinned_path=pinned)
             connection.execute(
                 text("""UPDATE documents SET corpus_published_revision = NULL
                 WHERE doc_id = :doc"""),

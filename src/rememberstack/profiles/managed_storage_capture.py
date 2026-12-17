@@ -36,9 +36,10 @@ from rememberstack.adapters.fsit_storage_capture import ProviderItem
 from rememberstack.adapters.fsit_storage_capture import ProviderManifest
 from rememberstack.adapters.fsit_storage_capture import ProviderPage
 from rememberstack.adapters.fsit_storage_capture import ProviderRequest
-from rememberstack.core.corpus_export import corpus_suffix
+from rememberstack.core.corpus_export import CORPUS_FOLDER_PATTERN
 from rememberstack.core.corpus_export import CORPUS_TYPES
 from rememberstack.core.corpus_export import desired_export_revision
+from rememberstack.core.corpus_export import is_valid_corpus_folder
 from rememberstack.core.corpus_export import original_name
 from rememberstack.core.corpus_export import PIPELINE_ASSET_KINDS
 from rememberstack.core.corpus_export import READER_ASSET_KINDS
@@ -104,7 +105,7 @@ _REFERENCE_ATTEMPT = re.compile(rf"{_UUID}/{_SHA}/references/{_SHA}\.ndjson")
 _UPLOAD = re.compile(r"uploads/[A-Za-z0-9_-]{32}")
 _SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 _CORPUS_PARENT = rf"(?:{'|'.join(CORPUS_TYPES)})(?:/{_SLUG}){{0,4}}"
-_CORPUS_FOLDER = re.compile(rf"{_CORPUS_PARENT}/{_SLUG}--[0-9a-f]{{24}}")
+_CORPUS_FOLDER = CORPUS_FOLDER_PATTERN
 _CORPUS_KEY = re.compile(rf"(?P<folder>{_CORPUS_FOLDER.pattern})/(?P<file>.+)")
 _CORPUS_NAVIGATION = re.compile(rf"(?:{_CORPUS_PARENT}/)?(?:~/[a-z2-7]+/)*_index\.md")
 _ASSET_NAME = TypeAdapter(AssetName)
@@ -573,56 +574,81 @@ class StorageCaptureCatalog:
 
         Cleanup paths alone never imply publication. An old folder, a cleared
         or stale marker, or a deleted/unselected document leaves only staging.
-        Read the hash-bound immutable E0 inventory, never mutable document.json.
+        Read the hash-bound immutable E0 inventory for converted readings, and
+        derive unconverted files_only folders directly from DB authority; never
+        use mutable document.json as publication authority.
         """
         document = seed.document
+        for path in seed.paths:
+            if not is_valid_corpus_folder(path, doc_id=seed.doc_id):
+                raise ManagedStorageCaptureUnavailable("capture_corpus_path_invalid")
+        if document is not None and document.corpus_pinned_path is not None:
+            if not is_valid_corpus_folder(
+                document.corpus_pinned_path, doc_id=seed.doc_id
+            ):
+                raise ManagedStorageCaptureUnavailable("capture_corpus_path_invalid")
         published = (
             document is not None
             and document.doc_id == seed.doc_id
             and seed.paths == (document.path,)
             and document.corpus_published_revision == desired_export_revision(document)
         )
-        for path in seed.paths:
-            if not _CORPUS_FOLDER.fullmatch(path) or not path.endswith(
-                "--" + corpus_suffix(seed.doc_id)
-            ):
-                raise ManagedStorageCaptureUnavailable("capture_corpus_path_invalid")
         if not published or document is None:
             return
-        payload = json.loads(
-            self._read_manifest(
-                spool=spool,
-                provider=provider,
-                role="artifacts",
-                key=document.conversion_uri,
-                expected_digest=document.manifest_hash,
+        original_file = original_name(document.mime)
+        original_bytes = None if document.byte_size is None else str(document.byte_size)
+        if original_bytes is None:
+            raise ManagedStorageCaptureUnavailable(
+                "capture_corpus_original_length_missing"
             )
-        )
-        files = {
-            original_name(document.mime): "documents.corpus_original",
-            "document.md": "documents.corpus_derivative",
-            READER_PAGE: "documents.corpus_derivative",
-            "pageindex.json": "documents.corpus_derivative",
-            "document.json": "documents.corpus_derivative",
-        }
-        if payload.get("source_map") is not None:
-            files["source_map.json"] = "documents.corpus_derivative"
-        for asset in payload["derived_assets"]:
-            name = _ASSET_NAME.validate_python(asset["name"])
-            if asset["kind"] in PIPELINE_ASSET_KINDS:
-                continue
-            if asset["kind"] not in READER_ASSET_KINDS:
+        if not document.has_representation:
+            files: dict[str, str] = {
+                original_file: "documents.corpus_original",
+                "document.json": "documents.corpus_derivative",
+            }
+            indexes = render_document_indexes(((original_file, "", ""),))
+            files.update({name: "corpus.navigation" for name in indexes})
+        else:
+            if document.conversion_uri is None or document.manifest_hash is None:
                 raise ManagedStorageCaptureUnavailable(
-                    "capture_corpus_asset_kind_unknown"
+                    "capture_conversion_manifest_digest_missing"
                 )
-            key = "media/" + name
-            if key in files:
-                raise ManagedStorageCaptureUnavailable("capture_corpus_asset_duplicate")
-            files[key] = "documents.corpus_derivative"
-        indexes = render_document_indexes(
-            (name, "", "") for name in files if name != "document.json"
-        )
-        files.update({name: "corpus.navigation" for name in indexes})
+            payload = json.loads(
+                self._read_manifest(
+                    spool=spool,
+                    provider=provider,
+                    role="artifacts",
+                    key=document.conversion_uri,
+                    expected_digest=document.manifest_hash,
+                )
+            )
+            files = {
+                original_file: "documents.corpus_original",
+                "document.md": "documents.corpus_derivative",
+                READER_PAGE: "documents.corpus_derivative",
+                "pageindex.json": "documents.corpus_derivative",
+                "document.json": "documents.corpus_derivative",
+            }
+            if payload.get("source_map") is not None:
+                files["source_map.json"] = "documents.corpus_derivative"
+            for asset in payload["derived_assets"]:
+                name = _ASSET_NAME.validate_python(asset["name"])
+                if asset["kind"] in PIPELINE_ASSET_KINDS:
+                    continue
+                if asset["kind"] not in READER_ASSET_KINDS:
+                    raise ManagedStorageCaptureUnavailable(
+                        "capture_corpus_asset_kind_unknown"
+                    )
+                key = "media/" + name
+                if key in files:
+                    raise ManagedStorageCaptureUnavailable(
+                        "capture_corpus_asset_duplicate"
+                    )
+                files[key] = "documents.corpus_derivative"
+            indexes = render_document_indexes(
+                (name, "", "") for name in files if name != "document.json"
+            )
+            files.update({name: "corpus.navigation" for name in indexes})
         for name, native_class in files.items():
             self._reference(
                 spool=spool,
@@ -631,7 +657,11 @@ class StorageCaptureCatalog:
                 key=document.path + "/" + name,
                 native_class=native_class,
                 native_id=f"{seed.doc_id}:{document.corpus_published_revision}:{name}",
-                recorded_bytes=None,
+                recorded_bytes=(
+                    original_bytes
+                    if native_class == "documents.corpus_original"
+                    else None
+                ),
                 required=True,
             )
 

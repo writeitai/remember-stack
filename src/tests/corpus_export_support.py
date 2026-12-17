@@ -46,6 +46,38 @@ def document(number: int = 1, **changes: object) -> CorpusDocument:
     return replace(source, **changes)  # type: ignore[arg-type]
 
 
+def files_only_document(number: int = 1, **changes: object) -> CorpusDocument:
+    """One served unconverted files_only document with no representation rows."""
+    source = CorpusDocument(
+        doc_id=UUID(int=5000 + number),
+        version_id=UUID(int=6000 + number),
+        representation_id=None,
+        structure_generation_id=None,
+        version_no=1,
+        source_kind="upload",
+        source_ref=None,
+        source_uri=None,
+        source_date=datetime(2025, 1, 2, tzinfo=UTC),
+        title=None,
+        file_name="session-log.txt",
+        lineage_title="session-log",
+        mime="text/plain",
+        family="text",
+        route=None,
+        content_hash="9" * 64,
+        raw_uri="uploads/" + "f" * 32,
+        markdown_uri=None,
+        markdown_hash=None,
+        conversion_uri=None,
+        manifest_hash=None,
+        pageindex_uri=None,
+        placement_path=None,
+        root_summary=None,
+        byte_size=42,
+    )
+    return replace(source, **changes)  # type: ignore[arg-type]
+
+
 class AuthorityStore:
     """Only exact reads/immutable creates: no listing or mutable capabilities."""
 
@@ -119,6 +151,12 @@ def authority(
         content_hash=digest(raw),
         markdown_hash=digest(markdown),
         manifest_hash=digest(manifest),
+        byte_size=len(raw),
+    )
+    assert (
+        source.markdown_uri is not None
+        and source.conversion_uri is not None
+        and source.pageindex_uri is not None
     )
     artifact_store = AuthorityStore(
         {
