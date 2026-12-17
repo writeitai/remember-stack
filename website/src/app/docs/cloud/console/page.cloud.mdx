@@ -9,8 +9,9 @@ export const metadata = {
 
 Open [the console](/app) and select the organisation and Project you want
 to work in. **Overview** shows the active Project and how to connect an
-agent. On first setup, follow the prompts to fund the organisation, request
-Project setup, set a spending limit, connect an agent or upload a file, and
+agent. On first setup, fund the organisation with Credits, request Project
+setup and wait until it is ready. Owners can set a spending limit if they
+want one. When the Project is ready, connect an agent or upload a file and
 try a search.
 Only owners can buy Credits or set the organisation's cap. Select a ready
 deployment before opening its memory. If it is still starting or blocked,
@@ -22,8 +23,9 @@ for the state and what you can do next.
 1. Select the destination Project and open **Memory → Documents**. Choose
    **Add documents**.
 2. Choose or drop one [supported file](/docs/guides/file-types). The
-   browser checks the [upload limit](/docs/cloud/limits#ingest). An owner
-   or a member who has access to the Project can upload.
+   browser sends files over 100,000,000 bytes in parts, up to 5 GiB per file.
+   The upload registers as one document. An owner or a member with access
+   to the Project can upload. See [upload and processing limits](/docs/cloud/limits#ingest).
 3. Keep the page open until you see the upload result. **The deployment
    accepted this file** means the file reached the engine. Processing
    continues after the upload, and an identical file already present

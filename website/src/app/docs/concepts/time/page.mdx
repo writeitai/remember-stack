@@ -20,6 +20,20 @@ claim knows when its source said it. Every fact knows when the memory
 learned it and when the memory stopped believing it. And every query says
 which time it is asking about.
 
+## Choose the question first
+
+| Question | Read |
+|---|---|
+| What did the January note say? | Read the claim and its source passage. |
+| Who works on the migration now? | Read the current facts. |
+| Who worked on it on 1 March? | Set the facts' validity time to 1 March. |
+| What had memory recorded by 1 March? | Use the belief-time query in [Ask about the past](/docs/guides/ask-about-the-past). |
+| Which edition of the plan applied on 1 March? | Use the document's [declared effective period](/docs/guides/versions-in-force). |
+
+When a name is ambiguous or the evidence is missing, see
+[Reading a result](/docs/concepts/reading-results) for how the engine reports
+the outcome and whether a limit shortened the results.
+
 ## Three clocks
 
 RememberStack keeps three separate clocks for what sources say. Mixing them

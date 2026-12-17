@@ -34,7 +34,8 @@ SUMMARY = (
     "(`pip install remember`)."
 )
 CLOUD_SUMMARY = (
-    " remember.dev runs RememberStack for you, one isolated deployment per project."
+    " remember.dev runs the engine for you. Sign in, choose a ready Project, "
+    "and send one note. See the Quickstart for Project setup and quote approval."
 )
 AGENT_NOTE = (
     "Agents with a shell use the published CLI with `uvx remember`. "

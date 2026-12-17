@@ -7,24 +7,28 @@ export const metadata = {
 
 <AppliesTo products={["remember.dev", "self-hosted"]} />
 
-By the end of this page you will have sent a document to RememberStack,
-waited for it to be processed, and asked a question that it answers with a
-fact and the passage behind it.
+Send one stand-up note to RememberStack and ask who owns the invoice
+exporter. The result identifies John and points to the sentence in the note.
 
-*RememberStack is the open-source memory engine. The client and CLI are
-available for Python, with the Node.js package built from the same source.<Cloud> remember.dev runs RememberStack for you.</Cloud>*<Cloud> This page works
-with either.</Cloud>
+<Cloud>Choose a hosted remember.dev Project or a self-hosted deployment
+below. The same note and question work with either.</Cloud>
 
-## 1. Get an endpoint
+<span id="get-an-endpoint" />
+
+## 1. Prepare your Project or deployment
 
 <Tabs>
 
 <Tab cloud label="remember.dev">
 
-1. Sign in at [remember.dev/app](https://remember.dev/app).
-2. Open **Settings → API keys** and create a key. The defaults (your
-   projects; read, write and account read) are what this page needs.
-3. Copy the key. It starts with `rmb_` and is shown once.
+1. [Sign in](https://remember.dev/app) and choose a Project you can use.
+2. If the Project is still preparing, wait for **Ready**. An organisation
+   owner setting up a new Project can use
+   [eligible Start Credits or add Credits](/docs/cloud/pricing#fund-your-organisation-and-set-up-a-project),
+   then request setup. Members can use a ready Project assigned to them.
+3. Under **Settings → API keys**, create a key for that Project with
+   `memory:read`, `memory:write` and `account:read`. Copy the key when it
+   is shown. It starts with `rmb_`.
 
 Any member can create a key for the projects they can use. Instead of
 copying a key, you can also run `remember login` after installing the
@@ -71,9 +75,10 @@ is reachable from this machine only. To open it to others, see
   (see the [TypeScript SDK reference](/docs/reference/typescript-sdk#install)).
 - **curl**: use curl 7.87 or later for the upload examples.
 
-The current release is
-[v0.24.3](https://github.com/writeitai/remember-stack/releases/tag/v0.24.3)
-([on PyPI](https://pypi.org/project/remember/0.24.3/)).
+These examples use the
+[v0.24.3 release](https://github.com/writeitai/remember-stack/releases/tag/v0.24.3)
+([Python package](https://pypi.org/project/remember/0.24.3/)). See the
+[changelog](/docs/project/changelog) for version-specific changes.
 
 ## 3. Point the client at your endpoint
 
@@ -117,7 +122,8 @@ invoice exporter needs a rewrite. Dana agreed and will tell finance.
 John owns the invoice exporter.
 ```
 
-Send it to your deployment.
+Upload the note. The upload receipt contains a `version_id`, which
+identifies this exact copy. Keep it for the readiness check.
 
 <ClientTabs>
 
@@ -186,6 +192,27 @@ curl --fail-with-body --silent --show-error \
 `created` is true the first time. Send the same bytes again and it is
 false. Nothing new is stored<Cloud> and nothing is charged</Cloud>.
 
+<Cloud>
+
+### If remember.dev is waiting for approval
+
+Open the Project's pending quote. Review the maximum processing charge and
+the separate storage estimate. A key with `account:read` can read that
+quote. With the same Project key and `memory:write`, approve the quote only
+after accepting its terms. Use the quote ID and exact digest from the quote.
+For example:
+
+```sh
+uvx remember projects quotes PROJECT_ID --quote-id QUOTE_ID
+uvx remember projects continue-quote PROJECT_ID QUOTE_ID --quote-digest DIGEST
+```
+
+The upload is already stored. Approval allows processing to continue when
+Credits and caps allow. [Project and quote
+commands](/docs/reference/cli#remember-projects).
+
+</Cloud>
+
 ## 5. Wait until it is processed
 
 Use the `version_id` from your ingest result in place of `VERSION_ID`.
@@ -225,8 +252,9 @@ curl --fail-with-body --silent --show-error "$REMEMBER_API_URL/readiness" \
   -d '{"version_ids":["VERSION_ID"],"require":{"pipeline":true,"p1":true,"live_graph":true,"p3":false}}'
 ```
 
-Repeat every 15 seconds or longer until `ready` is true. Stop if a stage
-reports `dead_letter`.
+Repeat every 15 seconds or longer until `ready` is true. If a stage
+reports `dead_letter`, it has stopped retrying. Check its error before
+waiting again.
 
 </ClientTab>
 
@@ -279,7 +307,7 @@ curl --fail-with-body --silent --show-error "$REMEMBER_API_URL/operations/facts_
 
 </ClientTabs>
 
-The result is an envelope. Look for:
+The response groups results and their evidence. Look for:
 
 - `facts`: each fact, such as John owns the invoice exporter, with its
   `validity` (when it held) and `evidence_count`;

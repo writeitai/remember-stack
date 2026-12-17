@@ -1156,8 +1156,8 @@ deployment never held, and processing that was still running for it stops.
 
 A background job then erases everything derived from the document: its rows,
 its stored originals and processed files, its corpus folders and the
-navigation that listed it, and the compiled knowledge pages that cited it,
-which are rebuilt without it. Facts and entities another document also
+navigation that listed it. The supported document pipeline does not create
+compiled knowledge pages. Facts and entities another document also
 supports stay, with any wording that came from the forgotten document
 recomputed from what survives; a fact only this document supported is
 deleted. The job looks again after a quiet period and repeats until a pass
@@ -1167,17 +1167,13 @@ erased too. Nothing else in the deployment waits for it.
 What remains is the forget record: IDs, content hashes and progress, never
 text.
 
-Knowledge pages a person or an agent wrote are never rewritten. While such a
-page still cites the document, the record stays `waiting_for_redaction` and
-lists the page in `blocking_k_paths`; once its owner removes the citation (and
-any quoted text), the forget completes.
+The response schema also defines `waiting_for_redaction` and
+`blocking_k_paths` for installations with authored knowledge artifacts.
 
 There is no undo. The same content can only be ingested again on purpose,
 with [`allow_forgotten`](#adding-forgotten-content-back).
 
-The route starts no pipeline work<Cloud>, so it has no spend hold</Cloud>. The
-background job's model calls (entity profile refreshes and rebuilt compiled
-pages) are recorded as ordinary work.
+The route starts no pipeline work<Cloud>, so it has no spend hold</Cloud>. Any model work for entity profile refreshes is recorded as ordinary work.
 
 ### Response
 

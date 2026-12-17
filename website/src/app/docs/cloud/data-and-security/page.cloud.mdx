@@ -20,12 +20,11 @@ Each project has its own deployment. A deployment has:
 - its own storage buckets for source files and derived artifacts;
 - its own credentials and signing key;
 - its own model provider key;
-- its own hostname, `https://<deployment-id>.dp.remember.dev`.
+- its own URL on the shared API, `https://api.remember.dev/d/DEPLOYMENT_ID`.
 
-Deployments share physical hosts, but not databases, buckets or
-credentials. There are no tenant rows inside one shared engine, and
-projects inside the same organisation are isolated from each other as
-strictly as projects of different customers.
+Projects use separate databases on a shared PostgreSQL service, and
+separate storage and credentials. The same boundary applies to two Projects
+inside one organisation and to Projects owned by different organisations.
 
 An API key names the organisation and the projects it covers. A deployment
 accepts it only if it covers that deployment's project; every other
@@ -33,17 +32,16 @@ deployment refuses it.
 
 ## How requests reach your deployment
 
-Your client connects straight to your deployment's hostname. The
-`*.dp.remember.dev` addresses point at a remember.dev gateway that routes
-the connection by hostname without decrypting it; TLS ends inside your
-deployment. The gateway holds no certificate or key for your hostname.
+Your client reaches the shared memory API through Cloudflare at
+`api.remember.dev`. The API uses the deployment ID in the path to route the
+request to the selected Project.
 
 The console and the account API (`https://remember.dev/app/api`) handle
 sign-in, keys, projects and billing. They do not relay your memory
 requests. When the console shows your memory, your browser fetches it from
 the deployment directly with a 10-minute, read-only credential.
 
-**Hosted MCP is the exception.** When an agent uses
+When an agent uses
 [hosted MCP](/docs/cloud/hosted-mcp) at `https://remember.dev/mcp`, the tool
 call and its result pass through Cloudflare, which terminates TLS for
 `remember.dev`, and through remember.dev's account service on their way to
@@ -95,7 +93,7 @@ replication.
 | Stripe | Your billing email, payment details and the amounts you buy | Payments and tax |
 | Google | Your sign-in, if you use Google sign-in | Authentication |
 | Brevo | Your email address and the transactional message. Your address on the product news list, unless you stopped product news | Sign-in links, invitation emails and product news |
-| Cloudflare | Traffic to the website, the console and the account API. On hosted MCP, the content of tool calls and their results. Not traffic to your deployment's hostname | DNS, the website, the console's front door and hosted MCP |
+| Cloudflare | Traffic to the website, the console and the account API. On hosted MCP, the content of tool calls and their results. Traffic to the shared memory API at `api.remember.dev` | DNS, the website, the console's front door and hosted MCP |
 
 Each project has its own OpenRouter key with its own spending limit.
 

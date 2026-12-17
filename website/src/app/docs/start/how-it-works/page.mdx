@@ -7,12 +7,14 @@ export const metadata = {
 
 <AppliesTo products={["remember.dev", "self-hosted"]} />
 
-This page follows one document through RememberStack. The team in the
-example is working on a billing migration. Dana is the product lead and
-John is an engineer. The document is the notes from Thursday's stand-up.
+Ask when the billing migration will ship. RememberStack returns October
+and points to Thursday's stand-up note: “John said the billing migration
+moves from June to October.” If you also upload the earlier plan, a
+history query can show when June was the target and cite that source.
 
-Follow the [Quickstart](/docs/start/quickstart) to run the workflow yourself,
-or give your agent the [Remember skill](/docs/start/skills) to run it through MCP.
+Use the [Quickstart](/docs/start/quickstart) to try the example yourself.
+The [Remember skill](/docs/start/skills) gives a coding agent instructions
+for storing and finding notes.
 
 ## 1. You send the document
 
@@ -219,9 +221,10 @@ them, and ranks the facts it finds there. The result contains:
 - the fact it replaced, if you ask for history;
 - anything contradicting it.
 
-No language model writes this answer; the question is only embedded for
-the semantic part of the search. The same question returns the same answer
-until the memory changes.
+The engine returns stored facts and evidence. A semantic search may use
+an embedding of the question. Your agent can use the returned facts to
+write its answer. A new source, a different time filter or a change in
+which records are ready can change the result.
 
 ## 6. You check the answer
 

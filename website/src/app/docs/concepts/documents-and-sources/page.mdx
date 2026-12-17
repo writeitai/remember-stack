@@ -370,12 +370,10 @@ been stored, not to change what the memory believes.
 
 At once the document, its passages and claims are gone from every read, and
 its `doc_id` answers like one the deployment never held. A background job then
-erases its stored files, corpus folders and the compiled knowledge pages that
-cited it, which are rebuilt without it. A fact that only the document
-supported is deleted; a fact other documents also support stays, reworded
-from what survives. The forget record (IDs and progress, never text) follows
-the job: `erasing`, then `complete`, or `waiting_for_redaction` while a
-knowledge page someone wrote still cites the document.
+erases its stored files and corpus folders. A fact that only the document
+supported is deleted. A fact other documents also support stays, reworded
+from what survives. The forget record tracks the job with IDs and status.
+The supported document pipeline does not produce compiled knowledge pages.
 
 Until that job finishes, normally within seconds to minutes, the erased rows
 are hidden but still stored. During that window a

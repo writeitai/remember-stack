@@ -137,7 +137,7 @@ console.log(await Client.fromEnv({ project: 'docs' }).deploymentBuildInfo());
 ```bash
 curl -s "https://remember.dev/app/api/v1/keys/self/project?project=docs" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
-# {"project": "…", "name": "docs", "api_url": "https://<deployment-id>.dp.remember.dev"}
+# {"project": "…", "name": "docs", "api_url": "https://api.remember.dev/d/DEPLOYMENT_ID"}
 
 curl -s "$REMEMBER_API_URL/deployment" \
   -H "Authorization: Bearer $REMEMBER_API_KEY"
@@ -167,6 +167,10 @@ A key with `account:manage` can create more keys through `remember keys create`,
 A key created through an [MCP connection](/docs/cloud/hosted-mcp#account-tools)
 expires no later than the connection and is revoked when the connection
 ends. Create keys that should last in the console.
+
+The [hosted key limits](/docs/cloud/limits#api-keys) allow up to 100 Projects
+when a key lists them explicitly. Organisation-wide coverage follows the
+key's permissions.
 
 ## Revoke a key
 

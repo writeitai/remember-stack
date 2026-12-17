@@ -7,11 +7,10 @@ export const metadata = {
 
 <AppliesTo products={["remember.dev", "self-hosted"]} />
 
-RememberStack does its thinking when you write, not when you ask. Reading a
-document, splitting it into claims, resolving who is who and deciding what is
-true all happen once, in the background, after ingest. That is why a query
-can answer from settled facts without calling a language model, and why the
-same question gets the same answer twice.
+After you send a file, background workers turn it into readable passages,
+extract what the source said and update the facts. Once those facts are
+queryable, a read can return them with supporting passages. A new source
+or a change in the time or scope of a read can change the result.
 
 The cost is that knowledge is not queryable the instant you send it.
 Processing a document takes minutes, not milliseconds. This page explains
@@ -30,7 +29,7 @@ at a time, with some stages running in parallel:
 | Stage | What it does | Uses a model |
 |---|---|---|
 | `ingest` | Stores the bytes once per content hash and records a new version, or returns the existing one if the bytes are unchanged. Runs inside the API call. | No |
-| `convert` | Turns the file into Markdown text (`document.md`) and a grid of blocks. Text and office formats convert without a model; images are read with OCR and described by a vision model. | For images, and for OCR routes you configure |
+| `convert` | Turns the file into Markdown text (`document.md`) and a grid of blocks. Text and office formats convert without a model; converters configured for OCR or image description can use models. | Depends on the converter |
 | `structure` | Finds the document's sections from its headings, gives each a role, and writes short section summaries used only for orientation. | Yes (roles and summaries) |
 | `chunk` | Cuts the text into chunks: non-overlapping runs of whole blocks. | No |
 | `embed_chunk` | Computes a vector for each chunk for semantic search. | Embedding model |
@@ -61,7 +60,7 @@ The stages fall into three layers, each built from the one before:
 |---|---|---|
 | `sources` | `convert`, `structure`, `chunk`, `embed_chunk` | Documents, sections and chunks. Always on. |
 | `claims` | `extract_claims`, `ground_claims`, `embed_claim`, `reconcile` | Claims and claim search. |
-| `facts` | `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, `converge_identities`, and the full `reconcile` | Entities, facts, the entity graph and knowledge pages. |
+| `facts` | `normalize_relations`, `adjudicate_observations`, `adjudicate_supersession`, `label_relation`, `converge_identities`, and the full `reconcile` | Entities, facts and the entity graph. |
 
 Every layer is on by default. A self-hosted operator can switch the facts
 layer off, or both the claims and the facts layer, with
@@ -104,13 +103,13 @@ deleted inputs, and successful batches remain checkpointed on retry. Worker
 count, overlapping facts, entity-profile refresh and provider latency still
 bound throughput; increasing concurrency does not guarantee a linear speedup.
 
-## No model on the read path
+## What runs at read time
 
-Once processing is done, reading is cheap and repeatable. The
-[assured operations](/docs/concepts/retrieval) and retrieval primitives run on
-PostgreSQL and embedding search only. The one outside call a query may make
-is to embed the query text for semantic search. No language model rewrites,
-ranks or summarises your answer at read time.
+During ingestion, the engine can write section summaries to help readers
+navigate a document. At read time, the
+[retrieval operations](/docs/concepts/retrieval) select and check stored
+results. Semantic search can call an embedding model for the query. The
+engine returns the matching facts and passages for the caller to use.
 
 ## Stage statuses
 

@@ -439,9 +439,10 @@ its timeout. Check `parked` in the ingest result before you wait;
 
 ## Large files
 
-On remember.dev, `remember ingest` and both SDKs send a file over
-100,000,000 bytes through the large-file upload, with the same command or
-call. The deployment hands out one upload address per part, and the client
+On remember.dev, the console and supported clients send files over
+100,000,000 bytes in parts. The same `remember ingest` command or SDK call
+works with `remember` 0.24.3 and `@rememberdev/client` 0.1.10 or later.
+For the browser flow, see [Upload a document](/docs/cloud/console#upload-a-document). The deployment hands out one upload address per part, and the client
 sends the parts straight to storage, four at a time. It reads each part from
 the file only when it sends it, so it never holds the whole file in memory.
 Then it asks the deployment to register the file, which answers as an

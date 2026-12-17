@@ -1,49 +1,90 @@
 export const metadata = {
   title: "Files and mounts",
-  description: "Browse an eligible remember.dev project's corpus as files, or query it through the CLI, SDK and MCP.",
+  description: "Open ready Project files on your computer through a read-only mount, then close the mount session.",
 };
 
 # Files and mounts
 
 <AppliesTo products={["remember.dev"]} />
 
-A project's corpus is a read-only folder tree: one folder per processed
-document, grouped by type, with an index file at every level, so an agent can
-explore it with `ls`, `cat` and `grep`. A self-hosted deployment publishes the
-same tree; see [Filesystem views](/docs/self-hosting/filesystem-views).
+Mount a Project when you want an agent to open its published files with
+ordinary commands such as `ls` and `cat`. The mount is read-only. Both
+**Full memory** and **Searchable files** Projects can be mounted once
+setup is complete and corpus mounting is enabled. Use the
+[ingest guide](/docs/guides/ingest-files) to add a file and
+[retrieval](/docs/concepts/retrieval) to query it.
 
-Any set-up remember.dev project with corpus mounting enabled — whether
-**Full memory** or **Searchable files** — can be mounted. Run
-`remember mount DIR` with a key that has `memory:read` on the project and the
-[mountable](https://mountable.io) client installed. The command stays in the
-foreground until you press Ctrl-C or run `remember unmount DIR` in another
-terminal. A document still being processed appears once it is ready. An
-archived project cannot be mounted.
+## Mount a Project
 
-Each mount has its own mount session, which `remember mount` tries to close
-when the mount ends. If it cannot, it prints the command that closes it, and
-the session still ends at its expiry. A session lasts at most 12 hours and never beyond the key's expiry.
-When it ends, the mount ends too; run `remember mount` again. See
-[`remember mount`](/docs/reference/cli#remember-mount) for the arguments and the
-[mount session commands](/docs/reference/cli#remember-mount-sessions) to
-inspect or close a session.
+1. Choose a ready Project in the console and note its name. Archived
+   Projects cannot be mounted.
+2. Install the [remember CLI](/docs/reference/cli) and the [mountable.io
+   client](https://mountable.io/). On supported Linux and macOS systems,
+   install the latter with `uv tool install mountable` or
+   `npm install --global --ignore-scripts mountable-cli`. Linux needs FUSE
+   (`/dev/fuse`). See the mountable.io guides for
+   [macOS 26 on Apple Silicon](https://github.com/writeitai/mountable#macos)
+   and [Windows beta with WinFsp](https://github.com/writeitai/mountable#windows-beta).
+3. Run `remember login` and approve `memory:read` for that Project, or
+   supply a key with that permission through `REMEMBER_API_KEY`.
+4. On Linux or macOS, create a local folder for the files. Replace
+   `Default` with your Project's name. You can also use its ID.
 
-## Query the corpus
+```sh
+mkdir -p "$HOME/remember-files"
+remember mount "$HOME/remember-files" --project "Default"
+```
 
-You can also find documents, passages and related facts through the CLI,
-SDK and MCP:
+On Windows, give the command an unused drive letter such as `X:`, or a
+path that does not exist yet. Put the standalone beta `mountable.exe` on
+`PATH` as described in the Windows guide.
 
-- **Your coding agent** reads the memory through [hosted MCP](/docs/cloud/hosted-mcp)
-  or `remember mcp`: passage and document tools (`claims_and_sources_context`,
-  `search_documents`, `adjacent_chunks`) work in both modes; entity and fact
-  tools (`resolve_entity`, `facts_context`) apply to **Full memory** projects.
-- **Documents** are listed by `GET /documents`, and their passages are found
-  with [search](/docs/reference/http-api/search).
-- **Anything tabular**, such as every fact about one entity or every
-  document from one source, is one [SQL query](/docs/guides/sql) over the
-  query space.
+Wait until the terminal prints a line with `"event": "mounted"`. Leave
+the mount command running. In another
+terminal, run `ls "$HOME/remember-files"` and open
+`"$HOME/remember-files/_index.md"` to browse the tree. Give an agent that
+runs elsewhere access to the mount in its own environment or connect it
+through the [API or MCP](/docs/start/connect-your-agent).
 
-If your agent runs in a sandbox, give it an API key in `REMEMBER_API_KEY`
-and either install the `remember` package there or connect the agent to
-hosted MCP with the key in the `Authorization` header. See
-[API keys and sign-in](/docs/cloud/tokens-and-sign-in).
+## What the folder contains
+
+The Project publishes a read-only collection of ready documents called
+its **corpus**. Each published document has a folder with its original
+and available reading files, such as converted Markdown and source maps.
+A document can be stored in the Project before it appears here. While a new
+reading is processing or parked, the previous completed reading can stay
+visible. A publication can briefly show files from both versions, and a
+change in title or type can move a folder. Check the document and version
+IDs in `document.json` before citing a specific edition.
+
+For the shared folder layout and version markers, see
+[Filesystem views](/docs/self-hosting/filesystem-views). Self-hosted
+operators publish the same kind of tree to object storage and choose
+their own read-only filesystem tool, credentials and cache settings.
+The hosted mount uses the mountable.io client and a remember.dev session.
+
+## Query the Project
+
+Both modes can search documents and passages through the CLI, SDK and
+[hosted MCP](/docs/cloud/hosted-mcp). Use `search_documents` to find
+documents or `adjacent_chunks` to read around a passage. Use
+`resolve_entity` and `facts_context` with a **Full memory** Project.
+[Hosted compatibility](/docs/cloud/compatibility#served-routes) lists the
+available routes by mode.
+
+## Stop the mount
+
+Press Ctrl-C in the terminal running the mount or run
+`remember unmount "$HOME/remember-files"` in another terminal. Use the path
+or drive letter you originally mounted.
+
+The `remember` command opens a short-lived session for the Project and
+passes a one-time ticket to `mountable` over standard input. Your
+remember.dev key is the credential for starting this workflow. The session
+lasts up to 12 hours and ends by the key's expiry. When the mount exits,
+`remember` tries to close the session. If cleanup fails, run the session
+close command it prints. Revoking a session ends its running mount. Files
+already copied elsewhere remain wherever they were saved.
+
+[Mount command](/docs/reference/cli#remember-mount) ·
+[Inspect or close a session](/docs/reference/cli#remember-mount-sessions).
