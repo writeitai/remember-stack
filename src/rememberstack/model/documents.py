@@ -18,6 +18,7 @@ from pydantic import Field
 from pydantic import model_validator
 
 from remember.models import IngestedVersion as IngestedVersion  # noqa: F401
+from remember.models import ProcessingLevel
 from remember.models import TagRef
 from remember.models import TAGS_PER_DOCUMENT_MAX
 from remember.models import VERSION_KEY_MAX_LEN
@@ -88,6 +89,8 @@ class DocumentUpload(BaseModel):
     allow_forgotten: bool = False
     """D159 §3.6: add back content a forget record guards, for this request
     only, once that record is no longer ``erasing``."""
+    processing: ProcessingLevel | None = None
+    """D185: explicit per-file processing override, or None to use the default / lineage policy."""
 
     @model_validator(mode="after")
     def _period_is_well_formed(self) -> Self:
@@ -135,6 +138,10 @@ class UploadRecord(BaseModel):
     allow_forgotten: bool = False
     """D159 §3.6: release the forget records this request matches, in the
     registration transaction, instead of being refused by them."""
+    processing: ProcessingLevel | None = None
+    """D185: caller-requested processing level, or None when omitted."""
+    storage_registration_id: UUID | None = None
+    """Internal storage reservation supplied by the trusted host only."""
 
     @model_validator(mode="after")
     def _period_is_well_formed(self) -> Self:
@@ -168,6 +175,8 @@ class ConvertSource(BaseModel):
     """The file name recorded in the version's D134 metadata (D138 hints)."""
     source_path: str | None = None
     """The source path recorded in the version's D134 metadata."""
+    processing: ProcessingLevel | None = None
+    """D185: recorded per-version processing level (None for legacy rows)."""
 
 
 class RepresentationRecord(BaseModel):
@@ -227,6 +236,108 @@ class SyntheticRootRecord(BaseModel):
 
 class DocumentVersionNotFoundError(Exception):
     """A stage referenced a document version the spine does not know."""
+
+
+class ProcessingLevelConflictError(Exception):
+    """Explicit processing level conflicts with an existing duplicate or lineage policy (D185)."""
+
+    status_code = 409
+    code = "processing_level_conflict"
+
+    def __init__(
+        self,
+        *,
+        existing_processing: ProcessingLevel | None,
+        requested_processing: ProcessingLevel,
+        doc_id: UUID,
+        version_id: UUID | None = None,
+    ) -> None:
+        super().__init__(
+            f"requested processing={requested_processing!r} conflicts with existing"
+            f" level {existing_processing!r} for document {doc_id}"
+        )
+        self.existing_processing = existing_processing
+        self.requested_processing = requested_processing
+        self.doc_id = doc_id
+        self.version_id = version_id
+        self.detail = {
+            "code": self.code,
+            "message": str(self),
+            "existing_processing": existing_processing,
+            "requested_processing": requested_processing,
+            "doc_id": str(doc_id),
+            **({"version_id": str(version_id)} if version_id is not None else {}),
+        }
+
+
+class ProcessingLevelUnavailableError(Exception):
+    """Requested processing level is forbidden by deployment ceiling or capability (D185)."""
+
+    status_code = 409
+
+    def __init__(
+        self,
+        *,
+        processing: ProcessingLevel,
+        code: str = "processing_level_unavailable",
+        message: str | None = None,
+    ) -> None:
+        text_msg = message or (
+            f"processing level {processing!r} is not available on this deployment"
+        )
+        super().__init__(text_msg)
+        self.processing = processing
+        self.code = code
+        self.detail = {"code": code, "message": text_msg, "processing": processing}
+
+
+class StorageOnlyAdmissionRequiredError(Exception):
+    """Managed files_only upload lacked trusted synchronous storage-only admission (D185)."""
+
+    status_code = 403
+    code = "storage_only_admission_required"
+
+    def __init__(self, message: str | None = None) -> None:
+        text_msg = message or (
+            "managed files_only uploads require trusted synchronous storage-only admission"
+        )
+        super().__init__(text_msg)
+        self.detail = {"code": self.code, "message": text_msg}
+
+
+class ProcessingLevelAdmissionMismatchError(Exception):
+    """Effective file policy disagrees with wrapper admission mode (D185)."""
+
+    status_code = 409
+    code = "processing_level_admission_mismatch"
+
+    def __init__(
+        self,
+        *,
+        existing_processing: ProcessingLevel,
+        storage_only_admitted: bool,
+        doc_id: UUID,
+        version_id: UUID | None = None,
+    ) -> None:
+        admission = "storage_only" if storage_only_admitted else "ai_processing"
+        text_msg = (
+            f"document {doc_id} uses existing processing={existing_processing!r},"
+            f" which conflicts with {admission} admission; retry explicitly with"
+            f" processing={existing_processing!r}"
+        )
+        super().__init__(text_msg)
+        self.existing_processing = existing_processing
+        self.storage_only_admitted = storage_only_admitted
+        self.doc_id = doc_id
+        self.version_id = version_id
+        self.detail = {
+            "code": self.code,
+            "message": text_msg,
+            "existing_processing": existing_processing,
+            "retry_with_processing": existing_processing,
+            "doc_id": str(doc_id),
+            **({"version_id": str(version_id)} if version_id is not None else {}),
+        }
 
 
 class VersionKeyConflictError(Exception):

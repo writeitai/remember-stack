@@ -25,11 +25,13 @@ from sqlalchemy.engine import Engine
 
 from rememberstack.core.metering import v4_processing_profile_id
 from rememberstack.core.metering import v4_receipt_digest
+from rememberstack.model import ProcessingLane
 from rememberstack.model.metering import EVIDENCE_UNIT
 from rememberstack.model.metering import ManagedDocumentVersionOutcomeV4
 from rememberstack.model.metering import ManagedIngestMeasurementV4
 from rememberstack.model.metering import ManagedLayerUpgradeMeasurementV1
 from rememberstack.model.metering import ManagedMeterScope
+from rememberstack.spine.processing_layers import ensure_promotion_gaps_on
 from rememberstack.spine.processing_layers import layer_configuration_on
 from rememberstack.spine.processing_layers import take_layer_fence_on
 
@@ -56,6 +58,7 @@ class LayerUpgradeSkippedCounts:
     sources_incomplete_or_failed: int = 0
     incompatible_representation: int = 0
     already_full: int = 0
+    files_only: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,12 +143,16 @@ def begin_managed_layer_upgrade(
     upgrade_request_id: UUID,
     version_ids: tuple[UUID, ...] | None = None,
     measured_at: datetime | None = None,
+    enable_deployment_layers: bool = True,
 ) -> LayerUpgradeEnrollmentResult:
-    """Enroll eligible versions for paid upgrade and enable full layers atomically.
+    """Enroll eligible versions for paid upgrade and optionally enable full layers.
 
     Runs under the exclusive layer fence so no fresh upload on a snapshot
     lineage can jump ahead of an enrolled historical edition. Idempotent when
-    replayed with the same ``upgrade_request_id``.
+    replayed with the same ``upgrade_request_id``. When
+    ``enable_deployment_layers=False`` (D185 per-version promotion), the
+    deployment layer ceiling must already permit ``claims`` and ``facts`` and
+    ``deployment_processing_layers`` is never mutated.
     """
     if scope.provider_cost_tariffs is None or scope.provider_dispatch_profile is None:
         raise LayerUpgradeError(
@@ -155,220 +162,258 @@ def begin_managed_layer_upgrade(
     now = measured_at or datetime.now(timezone.utc)
     with engine.begin() as connection:
         take_layer_fence_on(connection=connection, exclusive=True)
-        configuration = layer_configuration_on(connection=connection)
-        if not configuration.configured:
-            raise LayerUpgradeError(
-                code="deployment_not_configured",
-                message="cannot upgrade an unconfigured deployment",
-            )
-        if configuration.claims_enabled != configuration.facts_enabled:
-            raise LayerUpgradeError(
-                code="unsupported_layer_configuration",
-                message="managed layer upgrade supports sources-only to full only",
-            )
-        report = _inspect_eligibility_on(connection=connection)
-        eligible_by_id = {item.version_id: item for item in report.eligible}
-        already_same_request = {
-            row["version_id"]: row["measurement_id"]
-            for row in connection.execute(
-                _EXISTING_REQUEST_MEASUREMENTS,
-                {"upgrade_request_id": upgrade_request_id},
-            ).mappings()
-        }
-        if version_ids is not None:
-            requested_order: list[EligibleUpgradeVersion] = []
-            already_enrolled: list[UUID] = []
-            seen: set[UUID] = set()
-            for version_id in version_ids:
-                if version_id in seen:
-                    continue
-                seen.add(version_id)
-                if version_id in already_same_request:
-                    already_enrolled.append(already_same_request[version_id])
-                    continue
-                candidate = eligible_by_id.get(version_id)
-                if candidate is None:
-                    raise LayerUpgradeError(
-                        code="ineligible_upgrade_version",
-                        message=f"version {version_id} is not eligible for sources-to-full upgrade",
-                    )
-                requested_order.append(candidate)
-            covered_ids = set(already_same_request.keys()) | {
-                item.version_id for item in requested_order
-            }
-            for item in requested_order:
-                if item.versioning_mode != "snapshot":
-                    continue
-                for earlier in report.eligible:
-                    if (
-                        earlier.doc_id == item.doc_id
-                        and earlier.version_no < item.version_no
-                        and earlier.version_id not in covered_ids
-                        and earlier.existing_measurement_id is None
-                    ):
-                        raise LayerUpgradeError(
-                            code="snapshot_predecessor_omitted",
-                            message=(
-                                f"snapshot version {item.version_id} cannot enroll "
-                                f"without earlier eligible version {earlier.version_id}"
-                            ),
-                        )
-            targets = tuple(
-                sorted(
-                    requested_order,
-                    key=lambda item: (str(item.doc_id), item.version_no),
-                )
-            )
-        else:
-            already_enrolled = list(already_same_request.values())
-            targets = tuple(
-                item
-                for item in report.eligible
-                if item.version_id not in already_same_request
-            )
-
-        enrolled: list[UUID] = []
-        tariffs_json = json.dumps(
-            [tariff.model_dump(mode="json") for tariff in scope.provider_cost_tariffs]
+        return enroll_managed_layer_upgrade_on(
+            connection=connection,
+            deployment_id=deployment_id,
+            scope=scope,
+            upgrade_request_id=upgrade_request_id,
+            version_ids=version_ids,
+            measured_at=now,
+            enable_deployment_layers=enable_deployment_layers,
         )
-        for item in targets:
-            if (
-                item.existing_upgrade_request_id is not None
-                and item.existing_upgrade_request_id != upgrade_request_id
-            ):
+
+
+def enroll_managed_layer_upgrade_on(
+    *,
+    connection: Connection,
+    deployment_id: UUID,
+    scope: ManagedMeterScope,
+    upgrade_request_id: UUID,
+    version_ids: tuple[UUID, ...] | None = None,
+    measured_at: datetime | None = None,
+    enable_deployment_layers: bool = True,
+) -> LayerUpgradeEnrollmentResult:
+    """Enroll eligible versions inside a caller-owned transaction holding the exclusive fence."""
+    if scope.provider_cost_tariffs is None or scope.provider_dispatch_profile is None:
+        raise LayerUpgradeError(
+            code="provider_cost_scope_required",
+            message="managed layer upgrade requires provider-cost tariffs and dispatch profile",
+        )
+    now = measured_at or datetime.now(timezone.utc)
+    configuration = layer_configuration_on(connection=connection)
+    if not configuration.configured:
+        raise LayerUpgradeError(
+            code="deployment_not_configured",
+            message="cannot upgrade an unconfigured deployment",
+        )
+    if configuration.claims_enabled != configuration.facts_enabled:
+        raise LayerUpgradeError(
+            code="unsupported_layer_configuration",
+            message="managed layer upgrade supports sources-only to full only",
+        )
+    if not enable_deployment_layers and not (
+        configuration.claims_enabled and configuration.facts_enabled
+    ):
+        raise LayerUpgradeError(
+            code="deployment_layer_ceiling",
+            message="deployment layer ceiling does not permit full processing",
+        )
+    report = _inspect_eligibility_on(
+        connection=connection, allow_explicit_sources=version_ids is not None
+    )
+    eligible_by_id = {item.version_id: item for item in report.eligible}
+    already_same_request = {
+        row["version_id"]: row["measurement_id"]
+        for row in connection.execute(
+            _EXISTING_REQUEST_MEASUREMENTS, {"upgrade_request_id": upgrade_request_id}
+        ).mappings()
+    }
+    if version_ids is not None:
+        requested_order: list[EligibleUpgradeVersion] = []
+        already_enrolled: list[UUID] = []
+        seen: set[UUID] = set()
+        for version_id in version_ids:
+            if version_id in seen:
+                continue
+            seen.add(version_id)
+            if version_id in already_same_request:
+                already_enrolled.append(already_same_request[version_id])
+                continue
+            candidate = eligible_by_id.get(version_id)
+            if candidate is None:
                 raise LayerUpgradeError(
-                    code="version_already_enrolled_in_other_upgrade",
-                    message=(
-                        f"version {item.version_id} is already enrolled in upgrade "
-                        f"{item.existing_upgrade_request_id}"
-                    ),
+                    code="ineligible_upgrade_version",
+                    message=f"version {version_id} is not eligible for sources-to-full upgrade",
                 )
-            parent_row = (
-                connection.execute(
-                    _PARENT_MEASUREMENT_ROW,
-                    {"measurement_id": item.parent_measurement_id},
-                )
-                .mappings()
-                .one()
-            )
-            parent = ManagedIngestMeasurementV4.model_validate(
-                parent_row["v4_measurement"]
-            )
-            if (parent.org_id, parent.project_id, parent.deployment_id) != (
-                scope.org_id,
-                scope.project_id,
-                deployment_id,
-            ):
-                raise LayerUpgradeError(
-                    code="upgrade_scope_mismatch",
-                    message="parent measurement scope does not match deployment scope",
-                )
-            pdf_profile = None
-            if parent.cost_class == "doc-scan":
-                pdf_profile = scope.pdf_token_profile
+            requested_order.append(candidate)
+        covered_ids = set(already_same_request.keys()) | {
+            item.version_id for item in requested_order
+        }
+        for item in requested_order:
+            if item.versioning_mode != "snapshot":
+                continue
+            for earlier in report.eligible:
                 if (
-                    pdf_profile is None
-                    or parent.source_quantity is None
-                    or parent.max_tokens is None
-                    or parent.source_quantity > pdf_profile.max_pages
-                    or parent.canonical_source_bytes > pdf_profile.max_source_bytes
-                    or parent.max_tokens
-                    != parent.source_quantity * pdf_profile.max_tokens_per_page
+                    earlier.doc_id == item.doc_id
+                    and earlier.version_no < item.version_no
+                    and earlier.version_id not in covered_ids
+                    and earlier.existing_measurement_id is None
                 ):
                     raise LayerUpgradeError(
-                        code="incompatible_pdf_profile",
+                        code="snapshot_predecessor_omitted",
                         message=(
-                            f"version {item.version_id} PDF operands do not match the "
-                            "current runtime PDF profile"
+                            f"snapshot version {item.version_id} cannot enroll "
+                            f"without earlier eligible version {earlier.version_id}"
                         ),
                     )
-            profile_id = v4_processing_profile_id(
-                converter_version=parent.converter_version,
-                layer_profile=f"{parent.cost_class}-standard-v1",
-                pdf_token_profile=pdf_profile,
-                provider_cost_tariffs=scope.provider_cost_tariffs,
-                provider_dispatch_profile=scope.provider_dispatch_profile,
+        targets = tuple(
+            sorted(
+                requested_order, key=lambda item: (str(item.doc_id), item.version_no)
             )
-            measurement_id = upgrade_measurement_id(
-                upgrade_request_id=upgrade_request_id, version_id=item.version_id
-            )
-            receipt = ManagedLayerUpgradeMeasurementV1(
-                measurement_id=measurement_id,
-                upgrade_request_id=upgrade_request_id,
-                parent_measurement_id=parent.measurement_id,
-                parent_measurement_digest=item.parent_measurement_digest,
-                parent_outcome_digest=item.parent_outcome_digest,
-                ingest_attempt_id=f"layer-upgrade:{upgrade_request_id}:{item.version_id}",
-                org_id=scope.org_id,
-                project_id=scope.project_id,
-                deployment_id=deployment_id,
-                opaque_lineage_id=parent.opaque_lineage_id,
-                opaque_source_version_id=parent.opaque_source_version_id,
-                format_family=parent.format_family,
-                cost_class=parent.cost_class,
-                canonical_source_bytes=parent.canonical_source_bytes,
-                classifier_version=parent.classifier_version,
-                measurement_algorithm_version=parent.measurement_algorithm_version,
-                processing_profile_id=profile_id,
-                measured_at=now,
-                converter_version=parent.converter_version,
-                tokenizer_version=parent.tokenizer_version,
-                normalizer_version=parent.normalizer_version,
-                encoder_sha256=parent.encoder_sha256,
-                measured_tokens=parent.measured_tokens,
-                source_unit=parent.source_unit,
-                source_quantity=parent.source_quantity,
-                max_tokens=parent.max_tokens,
-            )
-            result = connection.execute(
-                _INSERT_UPGRADE_MEASUREMENT,
-                {
-                    "measurement_id": measurement_id,
-                    "parent_measurement_id": parent.measurement_id,
-                    "upgrade_request_id": upgrade_request_id,
-                    "doc_id": item.doc_id,
-                    "version_id": item.version_id,
-                    "ingest_attempt_id": receipt.ingest_attempt_id,
-                    "org_id": scope.org_id,
-                    "project_id": scope.project_id,
-                    "opaque_lineage_id": parent.opaque_lineage_id,
-                    "opaque_source_version_id": parent.opaque_source_version_id,
-                    "format_family": parent.format_family,
-                    "cost_class": parent.cost_class,
-                    "native_quantity": item.native_quantity,
-                    "unit": EVIDENCE_UNIT[parent.cost_class],
-                    "canonical_source_bytes": parent.canonical_source_bytes,
-                    "classifier_version": parent.classifier_version,
-                    "measurement_algorithm_version": parent.measurement_algorithm_version,
-                    "processing_profile_id": profile_id,
-                    "measured_at": now,
-                    "convert_component_version": parent_row[
-                        "convert_component_version"
-                    ],
-                    "v4_measurement": receipt.model_dump_json(exclude_none=True),
-                    "v4_final_tokens": item.final_tokens,
-                    "v4_completed_pages": item.completed_pages,
-                    "provider_cost_tariffs": tariffs_json,
-                    "provider_dispatch_profile": scope.provider_dispatch_profile,
-                },
-            )
-            if int(result.rowcount or 0) > 0:
-                enrolled.append(measurement_id)
-            else:
-                already_enrolled.append(measurement_id)
-
-        layers_enabled = False
-        if not (configuration.claims_enabled and configuration.facts_enabled):
-            connection.execute(_ENABLE_FULL_LAYERS)
-            layers_enabled = True
-
-        return LayerUpgradeEnrollmentResult(
-            upgrade_request_id=upgrade_request_id,
-            enrolled_measurement_ids=tuple(enrolled),
-            already_enrolled_measurement_ids=tuple(already_enrolled),
-            skipped=report.skipped,
-            layers_enabled=layers_enabled,
         )
+    else:
+        already_enrolled = list(already_same_request.values())
+        targets = tuple(
+            item
+            for item in report.eligible
+            if item.version_id not in already_same_request
+        )
+
+    enrolled: list[UUID] = []
+    tariffs_json = json.dumps(
+        [tariff.model_dump(mode="json") for tariff in scope.provider_cost_tariffs]
+    )
+    for item in targets:
+        if (
+            item.existing_upgrade_request_id is not None
+            and item.existing_upgrade_request_id != upgrade_request_id
+        ):
+            raise LayerUpgradeError(
+                code="version_already_enrolled_in_other_upgrade",
+                message=(
+                    f"version {item.version_id} is already enrolled in upgrade "
+                    f"{item.existing_upgrade_request_id}"
+                ),
+            )
+        parent_row = (
+            connection.execute(
+                _PARENT_MEASUREMENT_ROW, {"measurement_id": item.parent_measurement_id}
+            )
+            .mappings()
+            .one()
+        )
+        parent = ManagedIngestMeasurementV4.model_validate(parent_row["v4_measurement"])
+        if (parent.org_id, parent.project_id, parent.deployment_id) != (
+            scope.org_id,
+            scope.project_id,
+            deployment_id,
+        ):
+            raise LayerUpgradeError(
+                code="upgrade_scope_mismatch",
+                message="parent measurement scope does not match deployment scope",
+            )
+        pdf_profile = None
+        if parent.cost_class == "doc-scan":
+            pdf_profile = scope.pdf_token_profile
+            if (
+                pdf_profile is None
+                or parent.source_quantity is None
+                or parent.max_tokens is None
+                or parent.source_quantity > pdf_profile.max_pages
+                or parent.canonical_source_bytes > pdf_profile.max_source_bytes
+                or parent.max_tokens
+                != parent.source_quantity * pdf_profile.max_tokens_per_page
+            ):
+                raise LayerUpgradeError(
+                    code="incompatible_pdf_profile",
+                    message=(
+                        f"version {item.version_id} PDF operands do not match the "
+                        "current runtime PDF profile"
+                    ),
+                )
+        profile_id = v4_processing_profile_id(
+            converter_version=parent.converter_version,
+            layer_profile=f"{parent.cost_class}-standard-v1",
+            pdf_token_profile=pdf_profile,
+            provider_cost_tariffs=scope.provider_cost_tariffs,
+            provider_dispatch_profile=scope.provider_dispatch_profile,
+        )
+        measurement_id = upgrade_measurement_id(
+            upgrade_request_id=upgrade_request_id, version_id=item.version_id
+        )
+        receipt = ManagedLayerUpgradeMeasurementV1(
+            measurement_id=measurement_id,
+            upgrade_request_id=upgrade_request_id,
+            parent_measurement_id=parent.measurement_id,
+            parent_measurement_digest=item.parent_measurement_digest,
+            parent_outcome_digest=item.parent_outcome_digest,
+            ingest_attempt_id=f"layer-upgrade:{upgrade_request_id}:{item.version_id}",
+            org_id=scope.org_id,
+            project_id=scope.project_id,
+            deployment_id=deployment_id,
+            opaque_lineage_id=parent.opaque_lineage_id,
+            opaque_source_version_id=parent.opaque_source_version_id,
+            format_family=parent.format_family,
+            cost_class=parent.cost_class,
+            canonical_source_bytes=parent.canonical_source_bytes,
+            classifier_version=parent.classifier_version,
+            measurement_algorithm_version=parent.measurement_algorithm_version,
+            processing_profile_id=profile_id,
+            measured_at=now,
+            converter_version=parent.converter_version,
+            tokenizer_version=parent.tokenizer_version,
+            normalizer_version=parent.normalizer_version,
+            encoder_sha256=parent.encoder_sha256,
+            measured_tokens=parent.measured_tokens,
+            source_unit=parent.source_unit,
+            source_quantity=parent.source_quantity,
+            max_tokens=parent.max_tokens,
+        )
+        ensure_promotion_gaps_on(
+            connection=connection,
+            doc_id=item.doc_id,
+            version_id=item.version_id,
+            lane=ProcessingLane.BACKFILL,
+        )
+        result = connection.execute(
+            _INSERT_UPGRADE_MEASUREMENT,
+            {
+                "measurement_id": measurement_id,
+                "parent_measurement_id": parent.measurement_id,
+                "upgrade_request_id": upgrade_request_id,
+                "doc_id": item.doc_id,
+                "version_id": item.version_id,
+                "ingest_attempt_id": receipt.ingest_attempt_id,
+                "org_id": scope.org_id,
+                "project_id": scope.project_id,
+                "opaque_lineage_id": parent.opaque_lineage_id,
+                "opaque_source_version_id": parent.opaque_source_version_id,
+                "format_family": parent.format_family,
+                "cost_class": parent.cost_class,
+                "native_quantity": item.native_quantity,
+                "unit": EVIDENCE_UNIT[parent.cost_class],
+                "canonical_source_bytes": parent.canonical_source_bytes,
+                "classifier_version": parent.classifier_version,
+                "measurement_algorithm_version": parent.measurement_algorithm_version,
+                "processing_profile_id": profile_id,
+                "measured_at": now,
+                "convert_component_version": parent_row["convert_component_version"],
+                "v4_measurement": receipt.model_dump_json(exclude_none=True),
+                "v4_final_tokens": item.final_tokens,
+                "v4_completed_pages": item.completed_pages,
+                "provider_cost_tariffs": tariffs_json,
+                "provider_dispatch_profile": scope.provider_dispatch_profile,
+            },
+        )
+        if int(result.rowcount or 0) > 0:
+            enrolled.append(measurement_id)
+        else:
+            already_enrolled.append(measurement_id)
+
+    layers_enabled = False
+    if enable_deployment_layers and not (
+        configuration.claims_enabled and configuration.facts_enabled
+    ):
+        connection.execute(_ENABLE_FULL_LAYERS)
+        layers_enabled = True
+
+    return LayerUpgradeEnrollmentResult(
+        upgrade_request_id=upgrade_request_id,
+        enrolled_measurement_ids=tuple(enrolled),
+        already_enrolled_measurement_ids=tuple(already_enrolled),
+        skipped=report.skipped,
+        layers_enabled=layers_enabled,
+    )
 
 
 def layer_upgrade_status(
@@ -394,7 +439,9 @@ def layer_upgrade_status(
     )
 
 
-def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilityReport:
+def _inspect_eligibility_on(
+    *, connection: Connection, allow_explicit_sources: bool = False
+) -> LayerUpgradeEligibilityReport:
     """Evaluate eligibility over live versions in deterministic lineage order."""
     from rememberstack.workers.e1 import E1_EMBED_VERSION
 
@@ -411,15 +458,25 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
     sources_incomplete_or_failed = 0
     incompatible_representation = 0
     already_full = 0
+    files_only = 0
     eligible: list[EligibleUpgradeVersion] = []
 
     max_entered_snapshot_no: dict[UUID, int] = {}
     min_inflight_snapshot_no: dict[UUID, int] = {}
+    min_files_only_snapshot_no: dict[UUID, int] = {}
     for row in rows:
         if str(row["versioning_mode"]) == "living":
             continue
         doc_id = row["doc_id"]
         version_no = int(row["version_no"])
+        if (
+            row["archived_at"] is None
+            and row["version_status"] not in {"failed", "deleted"}
+            and row["version_processing"] == "files_only"
+        ):
+            prev_files_only = min_files_only_snapshot_no.get(doc_id)
+            if prev_files_only is None or version_no < prev_files_only:
+                min_files_only_snapshot_no[doc_id] = version_no
         parent_profile = (
             str(row["parent_processing_profile_id"])
             if row["parent_processing_profile_id"] is not None
@@ -443,7 +500,7 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
             and row["version_status"] not in {"failed", "deleted"}
             and row["parent_measurement_id"] is not None
             and parent_profile.endswith("-sources-v1")
-            and row["has_claims_gap"]
+            and (row["has_claims_gap"] or row["version_processing"] == "sources")
             and row["claims_gap_entered_at"] is None
             and row["claims_gap_discharged_at"] is None
             and (
@@ -463,6 +520,13 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
         mode = str(row["versioning_mode"])
         if mode == "living" and row["version_id"] != row["current_version_id"]:
             superseded_living += 1
+            continue
+        if row["version_processing"] == "files_only":
+            files_only += 1
+            continue
+        if not allow_explicit_sources and row["version_processing"] == "sources":
+            # D185: explicit per-file 'sources' versions must not be bulk-enrolled
+            # by a whole-project D184 upgrade without explicit version_ids.
             continue
         if (
             row["parent_measurement_id"] is None
@@ -492,7 +556,9 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
         if row["claims_gap_discharged_at"] is not None:
             superseded_living += 1
             continue
-        if not row["has_claims_gap"] or row["claims_gap_entered_at"] is not None:
+        if row["claims_gap_entered_at"] is not None or (
+            not row["has_claims_gap"] and row["version_processing"] != "sources"
+        ):
             already_full += 1
             continue
         if mode != "living":
@@ -502,6 +568,10 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
                 continue
             inflight_no = min_inflight_snapshot_no.get(row["doc_id"])
             if inflight_no is not None and version_no > inflight_no:
+                sources_incomplete_or_failed += 1
+                continue
+            files_only_no = min_files_only_snapshot_no.get(row["doc_id"])
+            if files_only_no is not None and version_no > files_only_no:
                 sources_incomplete_or_failed += 1
                 continue
 
@@ -550,6 +620,7 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
             sources_incomplete_or_failed=sources_incomplete_or_failed,
             incompatible_representation=incompatible_representation,
             already_full=already_full,
+            files_only=files_only,
         ),
     )
 
@@ -557,6 +628,7 @@ def _inspect_eligibility_on(*, connection: Connection) -> LayerUpgradeEligibilit
 _SELECT_ELIGIBILITY_CANDIDATES = text(
     """
     SELECT v.version_id, v.doc_id, v.version_no, v.status::text AS version_status,
+           v.processing AS version_processing,
            d.versioning_mode::text AS versioning_mode,
            d.current_version_id, d.archived_at,
            m.measurement_id AS parent_measurement_id,

@@ -11,11 +11,13 @@ from collections.abc import Collection
 from collections.abc import Sequence
 from decimal import Decimal
 import json
+from typing import cast
 from uuid import NAMESPACE_URL
 from uuid import UUID
 from uuid import uuid4
 from uuid import uuid5
 
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
@@ -30,10 +32,15 @@ from rememberstack.model import EffectiveTimeNotSupportedError
 from rememberstack.model import EnqueueWork
 from rememberstack.model import ForgetNotCompleteError
 from rememberstack.model import IngestedVersion
+from rememberstack.model import IngestProcessingLevels
 from rememberstack.model import OriginalNotWrittenError
 from rememberstack.model import PersistedSectionTree
 from rememberstack.model import PipelineStage
 from rememberstack.model import ProcessingLane
+from rememberstack.model import ProcessingLevel
+from rememberstack.model import ProcessingLevelAdmissionMismatchError
+from rememberstack.model import ProcessingLevelConflictError
+from rememberstack.model import ProcessingLevelUnavailableError
 from rememberstack.model import ProcessingTarget
 from rememberstack.model import RawKeyDiscardedError
 from rememberstack.model import RepresentationNotFoundError
@@ -42,6 +49,7 @@ from rememberstack.model import SectionTreeRecord
 from rememberstack.model import SkeletonCheckRecord
 from rememberstack.model import SkeletonStats
 from rememberstack.model import SnappedSection
+from rememberstack.model import StorageOnlyAdmissionRequiredError
 from rememberstack.model import StructureRouteTag
 from rememberstack.model import StructureSource
 from rememberstack.model import SyntheticRootRecord
@@ -71,6 +79,7 @@ from rememberstack.spine.forget import guard_forgotten_on
 from rememberstack.spine.forget import release_forgotten_on
 from rememberstack.spine.managed_metering import accepted_token_measurement_on
 from rememberstack.spine.managed_metering import AcceptedTokenMeasurement
+from rememberstack.spine.managed_metering import managed_opaque_identities
 from rememberstack.spine.managed_metering import measurement_state_on
 from rememberstack.spine.managed_metering import record_managed_measurement_on
 from rememberstack.spine.managed_metering import record_v4_conversion_on
@@ -91,6 +100,10 @@ _REGISTRATION_REFUSALS = (
     VersionKeyConflictError,
     EffectivePeriodConflictError,
     EffectiveTimeNotSupportedError,
+    ProcessingLevelConflictError,
+    ProcessingLevelUnavailableError,
+    StorageOnlyAdmissionRequiredError,
+    ProcessingLevelAdmissionMismatchError,
 )
 """Refusals decided inside registration, after the request's object may exist."""
 
@@ -98,14 +111,46 @@ _REGISTRATION_REFUSALS = (
 class DocumentCatalog:
     """E0 row writes and stage loads over an explicitly composed engine."""
 
-    def processing_profile_id(self, *, cost_class: str) -> str:
-        """The managed-meter processing profile of the layers enabled now (D143)."""
+    def processing_profile_id(
+        self, *, cost_class: str, processing: ProcessingLevel | None = None
+    ) -> str:
+        """The managed-meter processing profile for a version or deployment (D143/D185)."""
         from rememberstack.spine.processing_layers import layer_configuration_on
 
         with self._engine.connect() as connection:
-            return layer_configuration_on(connection=connection).processing_profile_id(
-                cost_class=cost_class
+            configuration = layer_configuration_on(connection=connection)
+        if processing == "files_only":
+            raise ProcessingLevelUnavailableError(
+                processing="files_only",
+                message="files_only version cannot be measured for AI processing",
             )
+        if processing == "sources":
+            return f"{cost_class}-sources-v1"
+        if processing == "full":
+            if not configuration.allows_processing(processing="full"):
+                raise ProcessingLevelUnavailableError(processing="full")
+            return f"{cost_class}-standard-v1"
+        return configuration.processing_profile_id(cost_class=cost_class)
+
+    def processing_levels(
+        self,
+        *,
+        default_processing: ProcessingLevel | None = None,
+        allow_files_only: bool = True,
+    ) -> IngestProcessingLevels:
+        """Supported per-file processing levels and default under the current ceiling (D185)."""
+        from rememberstack.spine.processing_layers import layer_configuration_on
+
+        with self._engine.connect() as connection:
+            configuration = layer_configuration_on(connection=connection)
+        return IngestProcessingLevels(
+            levels=configuration.supported_processing_levels(
+                allow_files_only=allow_files_only
+            ),
+            default=configuration.default_processing_level(
+                configured_default=default_processing
+            ),
+        )
 
     def __init__(self, *, engine: Engine) -> None:
         """Bind the catalog to the spine database."""
@@ -187,6 +232,10 @@ class DocumentCatalog:
         metered: bool = False,
         routable_mimes: Collection[str] | None = None,
         original_written: bool = True,
+        default_processing: ProcessingLevel | None = None,
+        allow_storage_only: bool = False,
+        storage_only_admitted: bool = False,
+        meter_identity_key: SecretStr | None = None,
     ) -> IngestedVersion:
         """Land one upload's rows and enqueue its convert work in one transaction.
 
@@ -245,6 +294,10 @@ class DocumentCatalog:
                     metered=metered,
                     routable_mimes=routable_mimes,
                     original_written=original_written,
+                    default_processing=default_processing,
+                    allow_storage_only=allow_storage_only,
+                    storage_only_admitted=storage_only_admitted,
+                    meter_identity_key=meter_identity_key,
                 )
             except (*_REGISTRATION_REFUSALS, RawKeyDiscardedError) as refused:
                 attempt.rollback()
@@ -276,8 +329,15 @@ class DocumentCatalog:
         metered: bool,
         routable_mimes: Collection[str] | None,
         original_written: bool,
+        default_processing: ProcessingLevel | None = None,
+        allow_storage_only: bool = False,
+        storage_only_admitted: bool = False,
+        meter_identity_key: SecretStr | None = None,
     ) -> IngestedVersion:
         """One registration inside the caller's transaction (see :meth:`record_upload`)."""
+        from rememberstack.spine.processing_layers import take_layer_fence_on
+
+        take_layer_fence_on(connection=connection)
         lineage = _lineage_locked(
             connection=connection, deployment_id=deployment_id, record=record
         )
@@ -335,8 +395,54 @@ class DocumentCatalog:
                 key=record.raw_uri,
                 content_hash=record.content_hash,
             )
+        latest = (
+            connection.execute(_SELECT_LATEST_VERSION, {"doc_id": doc_id})
+            .mappings()
+            .one_or_none()
+        )
+        live_latest = (
+            latest
+            if latest is not None and latest["deleted_at"] is None
+            else (
+                connection.execute(_SELECT_LATEST_LIVE_VERSION, {"doc_id": doc_id})
+                .mappings()
+                .one_or_none()
+            )
+        )
+        # A removed latest version is never the no-op target: bytes
+        # returning after a removal are a new observation and must be
+        # processed again, or the document would come back live while
+        # contributing nothing.
+        if record.version_key is not None:
+            # D140: a key new to the lineage always creates a version; an
+            # existing one is only an idempotent retry of the latest
+            created = resolve_version_key_on(
+                connection=connection,
+                doc_id=doc_id,
+                version_key=record.version_key,
+                content_hash=record.content_hash,
+                latest=latest,
+            )
+        else:
+            created = (
+                latest is None
+                or latest["content_hash"] != record.content_hash
+                or latest["deleted_at"] is not None
+            )
+        effective_processing = _resolve_processing_on(
+            connection=connection,
+            doc_id=doc_id,
+            record=record,
+            live_latest=live_latest,
+            created=created,
+            metered=metered,
+            default_processing=default_processing,
+            allow_storage_only=allow_storage_only,
+            storage_only_admitted=storage_only_admitted,
+        )
         if (
-            routable_mimes is not None
+            effective_processing != "files_only"
+            and routable_mimes is not None
             and record.mime in routable_mimes
             and connection.execute(
                 _ADOPT_ROUTABLE_MIME,
@@ -368,31 +474,6 @@ class DocumentCatalog:
             if routable_mimes is not None and effective_mime not in routable_mimes
             else None
         )
-        latest = (
-            connection.execute(_SELECT_LATEST_VERSION, {"doc_id": doc_id})
-            .mappings()
-            .one_or_none()
-        )
-        # A removed latest version is never the no-op target: bytes
-        # returning after a removal are a new observation and must be
-        # processed again, or the document would come back live while
-        # contributing nothing.
-        if record.version_key is not None:
-            # D140: a key new to the lineage always creates a version; an
-            # existing one is only an idempotent retry of the latest
-            created = resolve_version_key_on(
-                connection=connection,
-                doc_id=doc_id,
-                version_key=record.version_key,
-                content_hash=record.content_hash,
-                latest=latest,
-            )
-        else:
-            created = (
-                latest is None
-                or latest["content_hash"] != record.content_hash
-                or latest["deleted_at"] is not None
-            )
         version_id = uuid4() if created or latest is None else latest["version_id"]
         if created and lineage["archived_at"] is not None:
             # D159 §2.3: a changed version of an archived document is
@@ -429,8 +510,16 @@ class DocumentCatalog:
                     "source_version_ref": record.source_version_ref,
                     "sync_cycle_id": record.sync_cycle_id,
                     "ingested_by_principal_id": principal_id,
-                    "status": "converting",
+                    "status": (
+                        "ready"
+                        if effective_processing == "files_only"
+                        else "converting"
+                    ),
                     "version_key": record.version_key,
+                    "processing": effective_processing,
+                    "storage_registration_id": record.storage_registration_id
+                    if storage_only_admitted
+                    else None,
                 },
             )
             record_ingest_metadata_on(
@@ -440,6 +529,17 @@ class DocumentCatalog:
                 version_id=version_id,
                 mime=effective_mime,
             )
+            if effective_processing == "files_only":
+                from rememberstack.spine.corpus_publication import corpus_changed_on
+
+                connection.execute(
+                    _MARK_LINEAGE_CURRENT, {"doc_id": doc_id, "version_id": version_id}
+                )
+                connection.execute(
+                    _SUPERSEDE_PRIOR_VERSIONS,
+                    {"doc_id": doc_id, "version_id": version_id},
+                )
+                corpus_changed_on(connection=connection, doc_id=doc_id)
         else:
             # Lock order (D134): the document_versions row, then its
             # document_metadata row — the order conversion takes them in
@@ -498,6 +598,46 @@ class DocumentCatalog:
                     resolve_tags_on(connection=connection, tags=record.tags).values()
                 ),
             )
+        opaque_lineage_id: str | None = None
+        opaque_source_version_id: str | None = None
+        if meter_identity_key is not None:
+            opaque_lineage_id, opaque_source_version_id = managed_opaque_identities(
+                identity_key=meter_identity_key,
+                deployment_id=deployment_id,
+                doc_id=doc_id,
+                version_id=version_id,
+            )
+        if effective_processing == "files_only":
+            # Use the stored values even when the response is a duplicate.
+            registration_id, registered_at = connection.execute(
+                text(
+                    "SELECT storage_registration_id, ingested_at FROM document_versions WHERE version_id = :version_id"
+                ),
+                {"version_id": version_id},
+            ).one()
+            return IngestedVersion(
+                storage_registration_id=registration_id,
+                registered_at=registered_at,
+                deployment_id=deployment_id,
+                doc_id=doc_id,
+                version_id=version_id,
+                content_hash=record.content_hash,
+                created=created,
+                mime=effective_mime,
+                title=lineage["title"],
+                versioning_mode=lineage["versioning_mode"],
+                parked=None,
+                processing="files_only",
+                processing_admission="not_required",
+                version_key=(
+                    record.version_key
+                    if created or latest is None
+                    else latest["version_key"]
+                ),
+                byte_size=record.byte_size,
+                opaque_lineage_id=opaque_lineage_id,
+                opaque_source_version_id=opaque_source_version_id,
+            )
         convert = enqueue_on(
             connection=connection,
             work=EnqueueWork(
@@ -529,24 +669,34 @@ class DocumentCatalog:
             title=lineage["title"],
             versioning_mode=lineage["versioning_mode"],
             parked="no_route" if parked else None,
+            processing=effective_processing,
             processing_admission="pending" if metered else "not_required",
             version_key=(
                 record.version_key
                 if created or latest is None
                 else latest["version_key"]
             ),
+            byte_size=record.byte_size,
+            opaque_lineage_id=opaque_lineage_id,
+            opaque_source_version_id=opaque_source_version_id,
         )
 
-    def check_registration(self, *, record: UploadRecord) -> None:
-        """Refuse before any write what registration would refuse (D165 §6.2).
+    def check_registration(
+        self,
+        *,
+        record: UploadRecord,
+        metered: bool = False,
+        default_processing: ProcessingLevel | None = None,
+        allow_storage_only: bool = False,
+        storage_only_admitted: bool = False,
+    ) -> None:
+        """Refuse before any write what registration would refuse (D165 §6.2, D185).
 
-        Reads only: the D140 version-key ownership and, for a declared period,
-        the lineage's versioning mode and whether another version holds that
-        start. A request refused here writes nothing, so resending it writes
-        nothing either; registration checks again.
+        Reads only: the D140 version-key ownership, declared effective period,
+        and D185 processing level conflict/ceiling/admission checks. A request
+        refused here writes nothing, so resending it writes nothing either;
+        registration checks again under the lineage lock.
         """
-        if record.version_key is None and record.effective_from is None:
-            return
         with self._engine.connect() as connection:
             lineage = (
                 connection.execute(
@@ -572,6 +722,17 @@ class DocumentCatalog:
                     f" is {mode}"
                 )
             if lineage is None:
+                _resolve_processing_on(
+                    connection=connection,
+                    doc_id=record.doc_id,
+                    record=record,
+                    live_latest=None,
+                    created=True,
+                    metered=metered,
+                    default_processing=default_processing,
+                    allow_storage_only=allow_storage_only,
+                    storage_only_admitted=storage_only_admitted,
+                )
                 return
             latest = (
                 connection.execute(
@@ -579,6 +740,17 @@ class DocumentCatalog:
                 )
                 .mappings()
                 .one_or_none()
+            )
+            live_latest = (
+                latest
+                if latest is not None and latest["deleted_at"] is None
+                else (
+                    connection.execute(
+                        _SELECT_LATEST_LIVE_VERSION, {"doc_id": lineage["doc_id"]}
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
             )
             if record.version_key is not None:
                 created = resolve_version_key_on(
@@ -594,6 +766,17 @@ class DocumentCatalog:
                     or latest["content_hash"] != record.content_hash
                     or latest["deleted_at"] is not None
                 )
+            _resolve_processing_on(
+                connection=connection,
+                doc_id=lineage["doc_id"],
+                record=record,
+                live_latest=live_latest,
+                created=created,
+                metered=metered,
+                default_processing=default_processing,
+                allow_storage_only=allow_storage_only,
+                storage_only_admitted=storage_only_admitted,
+            )
             if record.effective_from is not None:
                 holder = period_holder_on(
                     connection=connection,
@@ -1268,10 +1451,46 @@ _CONVERT_PARKED_NO_ROUTE = text(
 
 _SELECT_LATEST_VERSION = text(
     """
-    SELECT version_id, content_hash, deleted_at, version_key FROM document_versions
+    SELECT version_id, content_hash, deleted_at, version_key, processing
+    FROM document_versions
     WHERE doc_id = :doc_id
     ORDER BY version_no DESC
     LIMIT 1
+    """
+)
+
+_SELECT_LATEST_LIVE_VERSION = text(
+    """
+    SELECT version_id, content_hash, deleted_at, version_key, processing
+    FROM document_versions
+    WHERE doc_id = :doc_id
+      AND deleted_at IS NULL
+    ORDER BY version_no DESC
+    LIMIT 1
+    """
+)
+
+_SELECT_LEGACY_VERSION_PROFILE = text(
+    """
+    SELECT ingest.processing_profile_id AS ingest_profile,
+           upgrade_outcome.outcome AS upgrade_outcome,
+           EXISTS (
+             SELECT 1 FROM processing_layer_gaps g
+             WHERE g.version_id = :version_id
+               AND g.layer = 'claims'
+               AND g.entered_at IS NULL
+               AND g.discharged_at IS NULL
+           ) AS open_claims_gap
+    FROM document_versions v
+    LEFT JOIN managed_ingest_measurements ingest
+      ON ingest.version_id = v.version_id
+     AND ingest.measurement_scope = 'ingest'
+    LEFT JOIN managed_ingest_measurements upgrade
+      ON upgrade.upgrade_version_id = v.version_id
+     AND upgrade.measurement_scope = 'layer_upgrade'
+    LEFT JOIN managed_ingest_outcomes upgrade_outcome
+      ON upgrade_outcome.measurement_id = upgrade.measurement_id
+    WHERE v.version_id = :version_id
     """
 )
 
@@ -1300,14 +1519,14 @@ _INSERT_VERSION = text(
     INSERT INTO document_versions (
         version_id, doc_id, content_hash, version_no, status,
         source_modified_at, source_version_ref, sync_cycle_id,
-        ingested_by_principal_id, version_key, ingested_at
+        ingested_by_principal_id, version_key, processing, storage_registration_id, ingested_at
     ) VALUES (
         :version_id, :doc_id, :content_hash,
         (SELECT coalesce(max(version_no), 0) + 1 FROM document_versions
          WHERE doc_id = :doc_id),
         CAST(:status AS document_status),
         :source_modified_at, :source_version_ref, :sync_cycle_id,
-        :ingested_by_principal_id, :version_key,
+        :ingested_by_principal_id, :version_key, :processing, :storage_registration_id,
         -- the clock under the lineage lock, so a version that arrives after
         -- an archive is stamped after the archive's retirements (D159)
         clock_timestamp()
@@ -1339,7 +1558,7 @@ _SELECT_VERSION_PRINCIPAL = text(
 
 _SELECT_CONVERT_SOURCE = text(
     """
-    SELECT v.doc_id, v.version_id, v.content_hash,
+    SELECT v.doc_id, v.version_id, v.content_hash, v.processing,
            c.mime, c.byte_size, c.raw_uri, d.title, m.file_name, m.source_path
     FROM document_versions v
     JOIN content_objects c ON c.content_hash = v.content_hash
@@ -1628,3 +1847,168 @@ _SUPERSEDE_PRIOR_VERSIONS = text(
                         WHERE version_id = :version_id)
     """
 )
+
+
+def _infer_existing_processing_on(
+    *, connection: Connection, version_id: UUID, stored_processing: str | None
+) -> ProcessingLevel | None:
+    """Resolve the effective processing level of an existing version (D185).
+
+    New D185 rows carry an exact ``document_versions.processing`` value. Legacy
+    rows (``NULL``) infer an explicit policy only from recorded ``-sources-v1``
+    or ``-standard-v1`` managed receipts (or a succeeded upgrade); ``-claims-v1``
+    and unmetered legacy rows return ``None`` so D143 deployment-ceiling
+    semantics (including claims-only deployments and automatic backfill) stay
+    intact.
+    """
+    if stored_processing in {"files_only", "sources", "full"}:
+        return cast(ProcessingLevel, stored_processing)
+    row = (
+        connection.execute(_SELECT_LEGACY_VERSION_PROFILE, {"version_id": version_id})
+        .mappings()
+        .one_or_none()
+    )
+    if row is not None:
+        if row["upgrade_outcome"] == "succeeded":
+            return "full"
+        ingest_profile = row["ingest_profile"]
+        if ingest_profile is not None:
+            profile_str = str(ingest_profile)
+            if profile_str.endswith("-sources-v1"):
+                return "sources"
+            if profile_str.endswith("-claims-v1"):
+                return None
+            return "full"
+    return None
+
+
+def _resolve_processing_on(
+    *,
+    connection: Connection,
+    doc_id: UUID,
+    record: UploadRecord,
+    live_latest: RowMapping | None,
+    created: bool,
+    metered: bool,
+    default_processing: ProcessingLevel | None,
+    allow_storage_only: bool,
+    storage_only_admitted: bool,
+) -> ProcessingLevel | None:
+    """Resolve and validate D185 per-file processing level and admission bounds.
+
+    Returns ``None`` when neither the caller nor the deployment specified an
+    explicit D185 level and the lineage holds no explicit policy, preserving
+    legacy D143 deployment-ceiling semantics (including claims-only deployments
+    and automatic self-hosted backfill).
+    """
+    from rememberstack.spine.processing_layers import layer_configuration_on
+
+    configuration = layer_configuration_on(connection=connection)
+    ceiling_fallback: ProcessingLevel = (
+        "full"
+        if (configuration.claims_enabled and configuration.facts_enabled)
+        else "sources"
+    )
+    if live_latest is not None:
+        # A legacy receipt describes that version, not a policy for future
+        # revisions. In deployment-wide mode a new revision follows the
+        # current layer configuration, including a D184 upgrade in progress.
+        existing = None
+        if (
+            not created
+            or live_latest["processing"] is not None
+            or default_processing is not None
+            or record.processing is not None
+        ):
+            existing = _infer_existing_processing_on(
+                connection=connection,
+                version_id=live_latest["version_id"],
+                stored_processing=live_latest["processing"],
+            )
+        if record.processing is not None:
+            if existing is not None and record.processing != existing:
+                raise ProcessingLevelConflictError(
+                    existing_processing=existing,
+                    requested_processing=record.processing,
+                    doc_id=doc_id,
+                    version_id=live_latest["version_id"],
+                )
+            if existing is None and not created:
+                inferred_dup: ProcessingLevel | None = (
+                    "full"
+                    if (configuration.claims_enabled and configuration.facts_enabled)
+                    else ("sources" if not configuration.claims_enabled else None)
+                )
+                if inferred_dup != record.processing:
+                    raise ProcessingLevelConflictError(
+                        existing_processing=inferred_dup,
+                        requested_processing=record.processing,
+                        doc_id=doc_id,
+                        version_id=live_latest["version_id"],
+                    )
+            effective: ProcessingLevel | None = record.processing
+        else:
+            effective = existing
+
+        if metered:
+            if effective == "files_only":
+                if not allow_storage_only:
+                    raise ProcessingLevelUnavailableError(
+                        processing="files_only",
+                        code="storage_only_not_supported",
+                        message="storage-only uploads are not enabled for this deployment",
+                    )
+                if not storage_only_admitted:
+                    raise ProcessingLevelAdmissionMismatchError(
+                        existing_processing="files_only",
+                        storage_only_admitted=False,
+                        doc_id=doc_id,
+                        version_id=live_latest["version_id"],
+                    )
+            elif storage_only_admitted:
+                raise ProcessingLevelAdmissionMismatchError(
+                    existing_processing=effective or ceiling_fallback,
+                    storage_only_admitted=True,
+                    doc_id=doc_id,
+                    version_id=live_latest["version_id"],
+                )
+        if (
+            created
+            and effective == "full"
+            and not configuration.allows_processing(processing="full")
+        ):
+            raise ProcessingLevelUnavailableError(
+                processing="full",
+                message="this deployment's layer ceiling does not permit full processing",
+            )
+        return effective
+
+    if record.processing is not None:
+        effective = record.processing
+    elif default_processing is not None:
+        effective = default_processing
+    else:
+        effective = None
+
+    if effective == "full" and not configuration.allows_processing(processing="full"):
+        raise ProcessingLevelUnavailableError(
+            processing="full",
+            message="this deployment's layer ceiling does not permit full processing",
+        )
+    if metered:
+        if effective == "files_only":
+            if not allow_storage_only:
+                raise ProcessingLevelUnavailableError(
+                    processing="files_only",
+                    code="storage_only_not_supported",
+                    message="storage-only uploads are not enabled for this deployment",
+                )
+            if not storage_only_admitted:
+                raise StorageOnlyAdmissionRequiredError()
+        elif storage_only_admitted:
+            raise ProcessingLevelAdmissionMismatchError(
+                existing_processing=effective or ceiling_fallback,
+                storage_only_admitted=True,
+                doc_id=doc_id,
+            )
+    return effective

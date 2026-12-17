@@ -70,8 +70,10 @@ configuration):
 | `REMEMBERSTACK_SELFHOST_CLAIMS_LAYER` | `true` | Process and serve the claims layer. |
 | `REMEMBERSTACK_SELFHOST_FACTS_LAYER` | `true` | Process and serve the facts layer. Requires claims. |
 
-There is no per-document, per-source-kind or per-ingest-call setting (§10). A product that needs
-different layers for different corpora uses separate deployments (D16).
+Deployment-wide settings act as the **ceiling** for what a deployment can process and serve.
+Per-file processing levels (`files_only`, `sources`, `full`) within that ceiling are governed by
+[D185](file_processing_levels_design.md); separate deployments (D16) remain the right boundary
+when access, retention, or hard layer ceilings must differ.
 
 ### 3.2 Stored state
 
@@ -702,8 +704,10 @@ database-level, with recorded or fake model providers:
 
 ## 10. Non-goals and scope boundaries
 
-- **Per-document, per-source-kind or per-ingest-call layer selection.** Coverage would become
-  per-document and retrieval could not disclose it per result; use separate deployments.
+- **Per-ingest layer selection beyond D185's three levels.** D185 adds explicit per-file
+  `files_only`, `sources`, and `full` levels bounded by the deployment ceiling and disclosed
+  via O(1) `partial` boundary checks; arbitrary per-document `claims`-without-`facts` overrides
+  and automatic downgrades remain non-goals.
 - **Deleting a disabled layer's data.** Switching off never deletes; removing a document is
   archive's and forget's job (D159).
 - **Holding a layer's in-flight work.** Switching off drains; budgets stop spend at once.

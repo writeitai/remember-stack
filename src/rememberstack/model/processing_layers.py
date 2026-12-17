@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 
 from remember.models import ProcessingLayer
+from remember.models import ProcessingLevel
 from rememberstack.model.queue import PipelineStage
 
 _STANDARD_PROFILE: Final = "standard"
@@ -72,11 +73,50 @@ class LayerConfiguration(BaseModel):
             layers = _SOURCES_PROFILE
         return f"{cost_class}-{layers}-v1"
 
+    def allows_processing(self, *, processing: ProcessingLevel) -> bool:
+        """Whether this deployment's layer ceiling permits ``processing`` (D185)."""
+        if processing == "full":
+            return self.claims_enabled and self.facts_enabled
+        return True
+
+    def default_processing_level(
+        self, *, configured_default: ProcessingLevel | None = None
+    ) -> ProcessingLevel:
+        """Resolve the default processing level for new uploads (D185)."""
+        if configured_default is not None:
+            return configured_default
+        if self.claims_enabled and self.facts_enabled:
+            return "full"
+        return "sources"
+
+    def supported_processing_levels(
+        self, *, allow_files_only: bool
+    ) -> tuple[ProcessingLevel, ...]:
+        """Ordered per-file processing levels accepted under this ceiling (D185)."""
+        levels: list[ProcessingLevel] = []
+        if allow_files_only:
+            levels.append("files_only")
+        levels.append("sources")
+        if self.claims_enabled and self.facts_enabled:
+            levels.append("full")
+        return tuple(levels)
+
 
 UNCONFIGURED: Final = LayerConfiguration(
     configured=False, claims_enabled=True, facts_enabled=True
 )
 """The configuration of a deployment that has no configuration row."""
+
+
+def processing_level_layers(
+    *, processing: ProcessingLevel
+) -> frozenset[ProcessingLayer]:
+    """The processing layers authorized by an explicit D185 level."""
+    if processing == "files_only":
+        return frozenset()
+    if processing == "sources":
+        return frozenset({ProcessingLayer.SOURCES})
+    return frozenset(ProcessingLayer)
 
 
 def profile_layers(*, processing_profile_id: str) -> frozenset[ProcessingLayer]:
@@ -137,11 +177,12 @@ class LayerAdmission(BaseModel):
     consulted: frozenset[ProcessingLayer]
     unconsulted: frozenset[ProcessingLayer] = frozenset()
     backfilling: frozenset[ProcessingLayer] = frozenset()
+    partial: frozenset[ProcessingLayer] = frozenset()
 
     @property
     def complete(self) -> bool:
-        """Every channel was consulted and none is still being backfilled."""
-        return not self.unconsulted and not self.backfilling
+        """Every channel was consulted, none is backfilling, and coverage is not partial."""
+        return not self.unconsulted and not self.backfilling and not self.partial
 
     def admits(self, *, layer: ProcessingLayer) -> bool:
         """Whether the read may consult ``layer``."""
@@ -161,6 +202,12 @@ class LayerAdmission(BaseModel):
             parts.append(
                 f"the {names} layer(s) are still being backfilled, so older"
                 " versions may not be covered yet"
+            )
+        if self.partial:
+            names = ", ".join(sorted(layer.value for layer in self.partial))
+            parts.append(
+                f"only indexed files in the {names} layer(s) were searched;"
+                " files saved at a lower processing level are not included"
             )
         return "; ".join(parts)
 

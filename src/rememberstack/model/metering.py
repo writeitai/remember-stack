@@ -19,6 +19,7 @@ from pydantic import Field
 from pydantic import model_validator
 from pydantic import SecretStr
 
+from remember.models import ProcessingLevel
 from rememberstack.model.provider_cost import SupplierTariff
 
 METER_MEASUREMENT_V4 = "rememberstack.ingest_measurement.v4"
@@ -400,6 +401,8 @@ class ManagedMeterScope(BaseModel):
     pdf_token_profile: ManagedPdfMeterProfile | None = None
     provider_cost_tariffs: tuple[SupplierTariff, ...] | None = None
     provider_dispatch_profile: Digest | None = None
+    default_processing: ProcessingLevel | None = None
+    allow_storage_only: bool = False
 
 
 class ManagedDispatchAuthorization(BaseModel):
