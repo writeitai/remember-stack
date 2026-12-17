@@ -46,9 +46,7 @@ CLOUD_ISSUER_ROUTES = {
 PARITY = TARGET.parents[2] / "contracts/parity.json"
 # The same exclusion applies to both SDKs and the CLI.
 SURFACE_EXCLUSIONS = {
-    "POST /chunks/adjacent": "The GET form accepts the same chunk ID and window and returns the same envelope.",
-    "GET /ingest/processing-levels": "D185 engine preflight route; SDK and CLI wiring ship in the stacked client PR.",
-    "POST /ingest/with-processing": "D185 explicit processing override route; SDK and CLI wiring ship in the stacked client PR.",
+    "POST /chunks/adjacent": "The GET form accepts the same chunk ID and window and returns the same envelope."
 }
 CLI_COMMANDS = {
     "GET /chunks/{chunk_id}/adjacent": "query adjacent-chunks {id} --window 2",
@@ -84,6 +82,8 @@ CLI_COMMANDS = {
     "POST /identity/merges/{merge_id}/unmerge": "identity unmerge {id}",
     "POST /identity/pairs/decision": "identity decide {id} {other_id} --keep-apart",
     "POST /ingest": "ingest {file} --title fixture",
+    "GET /ingest/processing-levels": "ingest {file} --processing sources --title fixture",
+    "POST /ingest/with-processing": "ingest {file} --processing sources --title fixture",
     "GET /lookup/observations": "lookup observations {id} --property-query team --k 7",
     "GET /lookup/relations": "lookup relations --subject-entity-id {id} --limit 7",
     "GET /operations": "operations list",
@@ -138,6 +138,10 @@ MCP_OMISSIONS = {
     },
     "The document search tool also browses documents.": {"GET /documents"},
     "MCP discovery uses tools/list.": {"GET /operations"},
+    "The ingest tool preflights processing levels and routes explicit processing overrides through POST /ingest/with-processing.": {
+        "GET /ingest/processing-levels",
+        "POST /ingest/with-processing",
+    },
 }
 
 
@@ -404,7 +408,7 @@ def verify_clients(
                 arg.format(id=ID, other_id=OTHER_ID, file=upload, references=references)
                 for arg in shlex.split(command)
             ]
-            for probe in check_cli(argv=argv, responses=responses):
+            for probe in check_cli(argv=argv, responses=responses, route=route):
                 probe.verify(
                     document=document, route=route, operation=operations[route]
                 )
@@ -413,18 +417,28 @@ def verify_clients(
 class WireProbe:
     """Record real HTTP calls while supplying deterministic success and refusal bodies."""
 
-    def __init__(self, *, responses: dict[str, Any], refuses: bool) -> None:
+    def __init__(
+        self, *, responses: dict[str, Any], refuses: bool, route: str | None = None
+    ) -> None:
         """Use the shared SDK conformance replies or reject the credential."""
         self.responses = responses
         self.refuses = refuses
+        self.route = route
         self.calls: list[tuple[dict[str, Any], Any, int]] = []
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         """Return a fixture or a 401 without contacting a running engine."""
-        status = 401 if self.refuses else 200
+        # When testing credential refusal on POST /ingest/with-processing, let its
+        # GET /ingest/processing-levels preflight succeed so the refusal hits the target route.
+        refuse_this = self.refuses and not (
+            self.route == "POST /ingest/with-processing"
+            and request.method == "GET"
+            and request.url.path == "/ingest/processing-levels"
+        )
+        status = 401 if refuse_this else 200
         response = (
             {"detail": "contract credential refused"}
-            if self.refuses
+            if refuse_this
             else select_response(request=request, fixtures=self.responses)
         )
         content_type = request.headers.get("content-type")
@@ -489,10 +503,12 @@ def check_mcp(
         yield probe
 
 
-def check_cli(*, argv: list[str], responses: dict[str, Any]) -> Iterator[WireProbe]:
+def check_cli(
+    *, argv: list[str], responses: dict[str, Any], route: str | None = None
+) -> Iterator[WireProbe]:
     """Exercise the real CLI parser and handler with successful and refused HTTP."""
     for refuses in (False, True):
-        probe = WireProbe(responses=responses, refuses=refuses)
+        probe = WireProbe(responses=responses, refuses=refuses, route=route)
         stdout, stderr = StringIO(), StringIO()
         with (
             probe.client() as client,

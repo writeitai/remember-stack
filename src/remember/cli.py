@@ -1250,6 +1250,7 @@ def _run_ingest(args: argparse.Namespace) -> int:
                 effective_until=args.effective_until,
                 tags=args.tag,
                 allow_forgotten=args.allow_forgotten,
+                processing=args.processing,
                 on_progress=progress,
             )
     except OSError as error:
@@ -1336,6 +1337,7 @@ def _run_documents(args: argparse.Namespace) -> int:
                 limit=args.limit,
                 cursor=args.cursor,
                 status=args.status,
+                processing=args.processing,
                 include_archived=args.include_archived,
             )
             print(page.model_dump_json())
@@ -1945,8 +1947,11 @@ def _add_account_commands(commands: argparse._SubParsersAction) -> None:
     create.add_argument("--monthly-cap", metavar="CREDITS")
     create.add_argument(
         "--memory-mode",
-        choices=("full", "sources"),
-        help="full memory (default) or searchable files without claims and facts",
+        choices=("full", "sources", "files_only"),
+        help=(
+            "full memory (default), searchable files without claims and facts,"
+            " or files only (stored and mounted without AI processing)"
+        ),
     )
     set_cap = project_commands.add_parser(
         "set-cap", parents=parents, help="set or clear a project's monthly cap"
@@ -2361,6 +2366,15 @@ def _build_parser(
             " longer erasing); it returns under a new doc_id"
         ),
     )
+    ingest.add_argument(
+        "--processing",
+        choices=("files_only", "sources", "full"),
+        help=(
+            "per-file processing level: files_only (store and mount without"
+            " AI), sources (passage search without claims/facts), or full"
+            " (all stages)"
+        ),
+    )
 
     readiness = commands.add_parser(
         "readiness",
@@ -2581,6 +2595,11 @@ def _build_parser(
         "--status",
         choices=("ingesting", "converting", "structuring", "ready", "failed"),
         help="only documents whose newest version has this status",
+    )
+    list_documents.add_argument(
+        "--processing",
+        choices=("files_only", "sources", "full"),
+        help="only documents whose newest version has this processing level",
     )
     list_documents.add_argument(
         "--include-archived",

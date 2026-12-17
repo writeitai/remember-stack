@@ -186,6 +186,7 @@ export type { OutputPendingRevocations } from './models/OutputPendingRevocations
 export type { OutputPipelineReadinessReport } from './models/OutputPipelineReadinessReport';
 export type { OutputPipelineStageReadiness } from './models/OutputPipelineStageReadiness';
 export type { OutputProcessingLayerStates } from './models/OutputProcessingLayerStates';
+export type { OutputProcessingLevel } from './models/OutputProcessingLevel';
 export type { OutputQueryErrorCode } from './models/OutputQueryErrorCode';
 export type { OutputQueryResult } from './models/OutputQueryResult';
 export type { OutputRankedItem } from './models/OutputRankedItem';
@@ -236,6 +237,7 @@ export type { PipelineReadinessRequest } from './models/PipelineReadinessRequest
 export type { PipelineStageReadiness } from './models/PipelineStageReadiness';
 export type { ProcessingLayer } from './models/ProcessingLayer';
 export type { ProcessingLayerStates } from './models/ProcessingLayerStates';
+export type { ProcessingLevel } from './models/ProcessingLevel';
 export type { QueryErrorCode } from './models/QueryErrorCode';
 export type { QueryResult } from './models/QueryResult';
 export type { RankedItem } from './models/RankedItem';

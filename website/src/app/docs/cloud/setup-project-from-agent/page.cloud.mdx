@@ -40,17 +40,20 @@ key management. Keep `account:read` for inspecting the project. The owner can
 enable project creation and cap changes in **Settings → Agent permissions**.
 Both switches are required when creating a project with a cap.
 
-Choose the Project's memory mode when you create it. **Full memory** (`full`,
-the default) adds claims, resolved entities and facts. **Searchable files**
-(`sources`) keeps passage search and read-only access to the published files
-on Mountable. Conversion, OCR, summaries and embeddings can still incur
-processing charges.
+Choose the Project's default memory mode when you create it. **Full memory**
+(`full`, the default) adds claims, resolved entities and facts. **Searchable
+files** (`sources`) keeps passage search and read-only access to the published
+files on Mountable. Conversion, OCR, summaries and embeddings can still incur
+processing charges. **Files only** (`files_only`) stores and publishes the
+original on the read-only mount without conversion or AI indexing; storage
+still uses Credits. Individual uploads can override the Project default with
+`--processing` / `processing`.
 
 The examples request Searchable files. For Full memory, omit the mode option
-or set it to `full`. Check `project.memory_mode` before requesting setup.
-If the issuer does not confirm your choice, inspect the Project with
-`remember projects list --json` before retrying. A new key could create
-another Project.
+or set it to `full`. For Files only, set it to `files_only`. Check
+`project.memory_mode` before requesting setup. If the issuer does not confirm
+your choice, inspect the Project with `remember projects list --json` before
+retrying. A new key could create another Project.
 
 <ClientTabs>
 

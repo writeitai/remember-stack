@@ -158,7 +158,7 @@ async function ingest(client: Client, a: Arguments, machine: boolean): Promise<v
       sourceModifiedAt: a.get('source_modified_at'), versioningMode: a.get('versioning_mode'),
       sourceVersionRef: a.get('source_version_ref'), versionKey: a.get('version_key'),
       effectiveFrom: a.get('effective_from'), effectiveUntil: a.get('effective_until'),
-      tags: a.get('tag'), allowForgotten: a.get('allow_forgotten'),
+      tags: a.get('tag'), allowForgotten: a.get('allow_forgotten'), processing: a.get('processing'),
       onProgress: progress, signal: controller.signal,
     });
   } catch (error) {
@@ -289,7 +289,8 @@ export const memoryCommands: Readonly<Record<string, MemoryCommand>> = {
   'relation hydrate': async (c, a) => json(await c.hydrateRelation({ relationId: a.get('relation_id') })),
   'relation transcript': async (c, a) => json(await c.transcriptRelation({ relationId: a.get('relation_id') })),
   'documents list': async (c, a) => page(await c.listDocuments({
-    limit: a.get('limit'), cursor: a.get('cursor'), status: a.get('status'), includeArchived: a.get('include_archived'),
+    limit: a.get('limit'), cursor: a.get('cursor'), status: a.get('status'),
+    processing: a.get('processing'), includeArchived: a.get('include_archived'),
   })),
   'documents search': async (c, a) => {
     const query = a.get<string | undefined>('query');

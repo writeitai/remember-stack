@@ -92,9 +92,11 @@ class _Inventory:
         cursor: str | None = None,
         status: str | None = None,
         include_archived: bool = False,
+        include_processing: bool = False,
         include_pending_quote: bool = False,
     ) -> DocumentPage:
         assert deployment_id == _DEPLOYMENT_ID
+        _ = (include_processing, include_pending_quote)
         self.calls.append(
             {
                 "limit": limit,

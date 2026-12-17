@@ -3,8 +3,8 @@
     "DELETE /v1/keys/self": "abdcc140844e1413945322c0494ef6f34345393bba67882f246154fe895cd5ab",
     "DELETE /v1/orgs/{org_id}/keys/{key_id}": "82d10619cb84879ebdb193d573a3b41f44b226c79c478f84bfb8fc92c07f053c",
     "DELETE /v1/orgs/{org_id}/mount-sessions/{session_id}": "3569982e6008702d3119c2cfabfe400b76ba0ce4af2f5dab7035208bf8769d3c",
-    "GET /v1/keys/self": "da14b84928ed02d5413ccd0e82a311de8b5de71d47100b35945131dbe48dee0c",
-    "GET /v1/keys/self/project": "8b43bb85f6545c0724e87828a54c6c456471eaa091a9f8695c72437fb613ba8a",
+    "GET /v1/keys/self": "4922d35db1d915011258eb646824307cd2d99bb93f2bb807e452d1863466312b",
+    "GET /v1/keys/self/project": "6b9082a58c9e434021233a6b47d4665d442675acf784ef6433bed57922a246e6",
     "GET /v1/orgs/{org_id}": "c99dde033860373749b56839e668b87f79c15858f1014fc01707aa2a558c2e39",
     "GET /v1/orgs/{org_id}/billing/auto-top-up": "9a6948722f4859f894e198069dc942f422f0641fac9b5012524aa434fbfb6293",
     "GET /v1/orgs/{org_id}/billing/grants": "e5e1b55672bba44663a727ad317a9bedbf5732b13b9555c3a8eedcc459378941",
@@ -18,19 +18,19 @@
     "GET /v1/orgs/{org_id}/keys": "0e5450cb173b51bc517eed2cecfd6e5eb74d97c1f68bfc47f1ebef1d3b8a8f7c",
     "GET /v1/orgs/{org_id}/memory-search-stats": "6d63f2a14d255c7ab7c69c4d8f133276c72b991a85a83c83f90c06ddd1e375a6",
     "GET /v1/orgs/{org_id}/mount-sessions/{session_id}": "3569982e6008702d3119c2cfabfe400b76ba0ce4af2f5dab7035208bf8769d3c",
-    "GET /v1/orgs/{org_id}/projects": "d994c83abc30cd2083555882a439fcb5e0368069eeb876ccfdb199ec5bb78534",
-    "GET /v1/orgs/{org_id}/projects/{project_id}": "74543766d8ebe17b1713cc6ab5b79bfa0ee14269b48e739197e0dce2e8b899a5",
+    "GET /v1/orgs/{org_id}/projects": "27e44385d3cab1c93f678707874cf0740755ec825ff1516f67fff44a7f518260",
+    "GET /v1/orgs/{org_id}/projects/{project_id}": "db39f52fe928e2d158c777cacfe319418a2df3e6ffcf0546dc6d6394452b6a62",
     "GET /v1/orgs/{org_id}/projects/{project_id}/processing-quotes": "724726e272d4f0baf2dca6b8400e8d548eb347c8c31fc576655504947a1be2ee",
     "POST /oauth/revoke": "642055cabd6f8ec3eb73a18af28504618caf0fde20da9cbcf4916c3570dfe6cd",
     "POST /v1/device/authorize": "cd0c2c234988d7802458fe512a32538e85c852754459cecc5e64054215b3676e",
     "POST /v1/orgs/{org_id}/billing/portal-session": "f92171054ba62e202550a4b0ee75318a7d2bfa342446b38f678a6cdcc8a48fe6",
     "POST /v1/orgs/{org_id}/keys": "86fbfc5b31cb4494a803e7c4da739f73f7bfd14a25f6c8bf31503afddf42420f",
     "POST /v1/orgs/{org_id}/mount-sessions": "2723b09a172b278bb73f4aa352a48234cd3009fd1ead03dc985fdddf5c67ec78",
-    "POST /v1/orgs/{org_id}/projects": "996914fa36cf28231f70639f4b881c7311d8760c356c50bf79f4c5f4a0995688",
-    "POST /v1/orgs/{org_id}/projects/{project_id}/activation-checkout": "fe9f8aa8541ddbc9571b3bbf21eaeaea34ed3658f0de2f212c5143e8eeb5425c",
+    "POST /v1/orgs/{org_id}/projects": "3382391c19dc72b643f4e9897ea94d327f1ee2854fb220e3bfa0739f080aca39",
+    "POST /v1/orgs/{org_id}/projects/{project_id}/activation-checkout": "78a3e85fec1087434da917ef8f1ee8157fcd79b4a81eead7c39fb42578401d12",
     "POST /v1/orgs/{org_id}/projects/{project_id}/processing-quotes/{quote_id}/continue": "6d2c7e838ded181ed2e3b1b145e7ea45424264f7e2f34c9d565321bd4117c5ba",
     "POST /v1/orgs/{org_id}/projects/{project_id}/provision": "27ceb640e135f53e91da884f9bedfd7ef7e4321188b918eef7ce6446507760ae",
-    "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap": "b77b14cecb534f49f5bd5ffbb1218aa1b3892e17f7bc34959680c9a927914a1f"
+    "PUT /v1/orgs/{org_id}/projects/{project_id}/spend-cap": "26e5f20b48d46c35c19d59b9368ccc3c0beed336da9884c5c4ea3a64941f6b47"
   },
-  "umc_revision": "62d7d5c610b5623d867fd41f33a3e24bae2e8f86"
+  "umc_revision": "96f04acb5e9052fc886772d0861fc36487672c29"
 }

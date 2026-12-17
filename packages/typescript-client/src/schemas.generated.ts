@@ -5386,6 +5386,14 @@ export default {
       "type": "object",
       "x-extra": "forbid"
     },
+    "ProcessingLevel": {
+      "enum": [
+        "files_only",
+        "sources",
+        "full"
+      ],
+      "type": "string"
+    },
     "QueryErrorCode": {
       "description": "Every public failure code, exactly as bound in design \u00a74.1.",
       "enum": [

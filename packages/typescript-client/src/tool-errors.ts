@@ -40,6 +40,16 @@ const uploadErrors:Record<string,{retryable:boolean;action:string}|undefined>={
   upload_parts_refused:{retryable:true,action:'Nothing was stored; run the same ingest again.'},
   upload_too_large:{retryable:false,action:'The file is over 5 GiB, the largest file a deployment stores.'},
 };
+/** Per-file processing level codes (D185): non-retryable, kept before status rules. */
+const processingErrors:Record<string,string|undefined>={
+  processing_level_conflict:"This file or named source already exists at a different processing level. Omit processing to keep its existing level or ask the user before promoting.",
+  processing_level_unavailable:'The requested processing level is not available on this deployment. Choose a supported level or omit processing.',
+  storage_only_not_supported:'files_only storage is not enabled on this deployment. Choose sources or full, or ask the operator to enable storage-only uploads.',
+  storage_only_admission_required:'Storage-only upload requires managed admission; do not retry unchanged.',
+  processing_level_admission_mismatch:"Retry with an explicit processing level matching this file's existing policy.",
+  processing_levels_unsupported:'This deployment does not support explicit per-file processing selection. Upgrade the deployment or omit processing.',
+  processing_level_unconfirmed:"Inspect the document's actual processing level before retrying; do not assume the requested level was applied.",
+};
 /** Map SDK failures to source-compatible errors without exposing unexpected exception text. */
 export function mapError({error}:{error:unknown}):ToolError {
   if(error instanceof NumericPrecisionError) return new ToolError({code:'local_backend_error',detail:error.detail,status_code:null,retryable:false,agent_action:'Report a composition/contract defect; do not retry the same call.'});
@@ -61,6 +71,8 @@ export function mapError({error}:{error:unknown}):ToolError {
     // D183: kept before every status rule, so an unknown outcome is never "retry" and a storage refusal never blames the key.
     const upload=uploadErrors[code];
     if(error.code&&upload)return new ToolError({...base,code,retryable:upload.retryable,agent_action:upload.action});
+    const processingAction=processingErrors[code];
+    if(error.code&&processingAction)return new ToolError({...base,code,retryable:false,agent_action:processingAction});
     if(status===0) return new ToolError({...base,code:'transport_error',retryable:true,agent_action:'Retry with back-off; check the deployment URL and network.'});
     if(spend.has(code)||detail.startsWith('spend_safety')) return new ToolError({...base,code:'spend_safety',detail:detail||'Spend or reservation safety refused this work.',retryable:false,agent_action:'Surface the spend/reservation refusal to the user/operator; do not busy-retry. Adjust budgets or wait for a new reservation.'});
     if(status===429) return new ToolError({...base,code:['rate_limited','concurrency_limited'].includes(code)?code:'rate_limited',detail:detail||'Too many requests.',retryable:true,retry_after:error instanceof RateLimited?error.retryAfter:undefined,agent_action:'Wait retry_after seconds (if given), then retry; do not retry sooner. Lower the request rate or run fewer calls at once.'});

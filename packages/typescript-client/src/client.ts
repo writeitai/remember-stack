@@ -16,7 +16,7 @@ import { MAX_SINGLE_REQUEST_BYTES, bytesSource, fileSource, uploadLargeFile, typ
 
 export interface RequestOptions {signal?:AbortSignal;}
 export interface ClientOptions {apiKey?:string|null;baseUrl?:string|null;project?:string|null;timeoutMs?:number;client?:HttpClient;transport?:HttpTransport;agents?:ClientAgents;}
-export interface IngestOptions extends RequestOptions {source?:Uint8Array|string;content?:Uint8Array;filename?:string;mime?:string;title?:string|null;sourceKind?:string|null;sourceRef?:string|null;sourceModifiedAt?:string|Date|null;versioningMode?:'snapshot'|'living';sourceVersionRef?:string|null;sourcePath?:string|null;versionKey?:string|null;effectiveFrom?:string|Date|null;effectiveUntil?:string|Date|null;tags?:readonly string[]|null;allowForgotten?:boolean;onProgress?:(progress:UploadProgress)=>void;}
+export interface IngestOptions extends RequestOptions {source?:Uint8Array|string;content?:Uint8Array;filename?:string;mime?:string;title?:string|null;sourceKind?:string|null;sourceRef?:string|null;sourceModifiedAt?:string|Date|null;versioningMode?:'snapshot'|'living';sourceVersionRef?:string|null;sourcePath?:string|null;versionKey?:string|null;effectiveFrom?:string|Date|null;effectiveUntil?:string|Date|null;tags?:readonly string[]|null;allowForgotten?:boolean;processing?:'files_only'|'sources'|'full'|null;onProgress?:(progress:UploadProgress)=>void;}
 export type QueryResultDict = Models.OutputQueryResult;
 type Envelope = Models.OutputEnvelope;
 type ContextBundle = Models.OutputContextBundleV2;
@@ -253,6 +253,8 @@ export class MemoryClient {
   async deploymentBuildInfo({signal}:RequestOptions={}):Promise<Models.OutputDeploymentBuildInfo> {return validateModel({name:'DeploymentBuildInfo',value:await this.json({method:'GET',path:'/deployment',signal}),response:true});}
   /** Read which switchable processing layers (claims, facts) are enabled, backfilling or disabled. */
   async processingLayers({signal}:RequestOptions={}):Promise<Models.OutputProcessingLayerStates> {return validateModel({name:'ProcessingLayerStates',value:await this.json({method:'GET',path:'/processing-layers',signal}),response:true});}
+  /** Read which per-file processing levels this deployment accepts and its default (D185). */
+  async ingestProcessingLevels({signal}:RequestOptions={}):Promise<Models.OutputIngestProcessingLevels> {return validateModel({name:'IngestProcessingLevels',value:await this.json({method:'GET',path:'/ingest/processing-levels',signal}),response:true});}
   /** Inspect exact capabilities for a nonempty set of version identifiers. */
   async pipelineReadiness({versionIds,require,signal}:{versionIds:string[];require:Models.ReadinessRequirements;signal?:AbortSignal}):Promise<Models.OutputPipelineReadinessReport> {
     if(!versionIds.length)throw new InputValidationError({detail:'pipeline readiness requires at least one version_id'});
@@ -321,6 +323,8 @@ export class MemoryClient {
     if(options.signal?.aborted)throw new AbortError({cause:options.signal.reason});
     const request=await this.#ingestRequest(options);
     try {
+      const {processing}=request;
+      if(processing!=null)await this.#preflightProcessingLevel({processing,signal:options.signal});
       if(request.size>MAX_SINGLE_REQUEST_BYTES) {
         const {title,sourcePath,allowForgotten=false,onProgress,signal}=options;
         const owned=this.http?null:nodeHttp();
@@ -328,21 +332,62 @@ export class MemoryClient {
           const uploaded=await uploadLargeFile({
             exchange:options=>this.#exchange(options),checked:checkedResponse,storage:this.http??owned!.transport,
             source:request.file?fileSource({handle:request.file,path:String(options.source),size:request.size}):bytesSource({content:request.bytes!}),
-            mime:request.mime,filename:request.filename,title,sourcePath,allowForgotten,unsupported:request.unsupported,onProgress,signal,timeoutMs:this.timeoutMs,controllers:this.controllers,
+            mime:request.mime,filename:request.filename,title,sourcePath,allowForgotten,processing,unsupported:request.unsupported,onProgress,signal,timeoutMs:this.timeoutMs,controllers:this.controllers,
           });
-          if(uploaded!==null)return uploaded;
+          if(uploaded!==null) {
+            this.#confirmIngestedProcessing({result:uploaded,requested:processing});
+            return uploaded;
+          }
         } finally {owned?.close();}
       }
       return await bounded({signal:options.signal,timeoutMs:this.timeoutMs,controllers:this.controllers,work:async signal=>{
         const bytes=request.bytes??await readFile(request.file!,{signal});
-        return validateModel({name:'IngestedVersion',value:await this.json({method:'POST',path:'/ingest',params:request.params,content:bytes,headers:{'Content-Type':'application/octet-stream'},signal}),response:true});
+        const path=processing!=null?'/ingest/with-processing':'/ingest';
+        const params=processing!=null?[...request.params,['processing',processing] as const]:request.params;
+        const result=validateModel<Models.OutputIngestedVersion>({name:'IngestedVersion',value:await this.json({method:'POST',path,params,content:bytes,headers:{'Content-Type':'application/octet-stream'},signal}),response:true});
+        this.#confirmIngestedProcessing({result,requested:processing});
+        return result;
       }});
     } finally {await request.file?.close();}
   }
+  /** Verify an explicit processing level is supported before uploading bytes. */
+  async #preflightProcessingLevel({processing,signal}:{processing:'files_only'|'sources'|'full';signal?:AbortSignal}):Promise<void> {
+    let supported:{levels:readonly string[]};
+    try {
+      supported=await this.ingestProcessingLevels({signal});
+    } catch(error) {
+      if(error instanceof MemoryApiError&&error.statusCode===404) {
+        throw new MemoryApiError({
+          statusCode:404,code:'processing_levels_unsupported',retryable:false,requestId:error.requestId,
+          detail:'This deployment does not support explicit per-file processing selection (GET /ingest/processing-levels returned 404); nothing was uploaded.',
+        });
+      }
+      throw error;
+    }
+    if(!supported.levels.includes(processing)) {
+      throw new MemoryApiError({
+        statusCode:409,
+        code:processing==='files_only'?'storage_only_not_supported':'processing_level_unavailable',
+        retryable:false,
+        detail:`Processing level '${processing}' is not supported by this deployment (supported: ${supported.levels.join(', ')}); nothing was uploaded.`,
+      });
+    }
+  }
+  /** Fail closed if a server returned 200 without confirming an explicit processing level. */
+  #confirmIngestedProcessing({result,requested}:{result:Models.OutputIngestedVersion;requested:'files_only'|'sources'|'full'|null}):void {
+    const actual=(result as {processing?:string|null}).processing??null;
+    if(requested!=null&&actual!==requested) {
+      throw new MemoryApiError({
+        statusCode:200,code:'processing_level_unconfirmed',retryable:false,
+        detail:`The deployment did not confirm requested processing level '${requested}' (got ${actual===null?'null':`'${actual}'`}). Inspect document ${result.doc_id} / version ${result.version_id}.`,
+      });
+    }
+  }
   /** Validate an ingest and open its file; the size decides the path before anything is read (D183). */
-  async #ingestRequest({source,content,filename,mime,title,sourceKind,sourceRef,sourceModifiedAt,versioningMode='snapshot',sourceVersionRef,sourcePath,versionKey,effectiveFrom,effectiveUntil,tags,allowForgotten=false}:IngestOptions):Promise<{params:(readonly [string,string])[];filename:string;mime:string;size:number;bytes?:Uint8Array;file?:FileHandle;unsupported:string[]}> {
+  async #ingestRequest({source,content,filename,mime,title,sourceKind,sourceRef,sourceModifiedAt,versioningMode='snapshot',sourceVersionRef,sourcePath,versionKey,effectiveFrom,effectiveUntil,tags,allowForgotten=false,processing}:IngestOptions):Promise<{params:(readonly [string,string])[];filename:string;mime:string;size:number;bytes?:Uint8Array;file?:FileHandle;processing:'files_only'|'sources'|'full'|null;unsupported:string[]}> {
     const tagParams=tagList({value:tags,field:'tags'}).map(tag=>['tags',tag] as const);
     if(typeof allowForgotten!=='boolean')throw new InputValidationError({detail:'allowForgotten must be a boolean'});
+    if(processing!=null&&processing!=='files_only'&&processing!=='sources'&&processing!=='full')throw new InputValidationError({detail:"processing must be 'files_only', 'sources', or 'full'"});
     if((sourceKind==null)!==(sourceRef==null))throw new InputValidationError({detail:'sourceKind and sourceRef must be supplied together'});
     if(sourceKind==null&&(sourceModifiedAt!=null||sourceVersionRef!=null||versioningMode!=='snapshot'||versionKey!=null||effectiveFrom!=null||effectiveUntil!=null))throw new InputValidationError({detail:'source timestamps, revisions, and living mode require sourceKind/sourceRef'});
     if(effectiveUntil!=null&&effectiveFrom==null)throw new InputValidationError({detail:'effectiveUntil requires effectiveFrom'});
@@ -367,10 +412,20 @@ export class MemoryClient {
     const ordered=[...Object.entries(params).filter((entry):entry is [string,string]=>entry[1]!=null),...tagParams,...(allowForgotten?[['allow_forgotten','true'] as const]:[])];
     // The options the large-file upload cannot carry (D183).
     const unsupported=Object.entries({sourceKind,sourceRef,sourceModifiedAt,versioningMode:versioningMode==='snapshot'?null:versioningMode,sourceVersionRef,versionKey,effectiveFrom,effectiveUntil,tags:tagParams.length?tags:null}).filter(([,value])=>value!=null).map(([name])=>name);
-    return {params:ordered,filename,mime:params.mime,size:bytes?bytes.byteLength:size,bytes,file,unsupported};
+    return {params:ordered,filename,mime:params.mime,size:bytes?bytes.byteLength:size,bytes,file,processing:processing??null,unsupported};
   }
   /** Read a page of the deployment's documents; archived ones only with includeArchived. */
-  async listDocuments({limit=50,cursor,status,includeArchived=false,signal}:{limit?:number;cursor?:string|null;status?:Models.DocumentStatusFilter|null;includeArchived?:boolean;signal?:AbortSignal}={}):Promise<Models.OutputDocumentPage> {return validateModel({name:'DocumentPage',value:await this.json({method:'GET',path:'/documents',params:{limit,cursor,status,include_archived:includeArchived?'true':null,include_pending_quote:true},signal}),response:true});}
+  async listDocuments({limit=50,cursor,status,processing,includeArchived=false,signal}:{limit?:number;cursor?:string|null;status?:Models.DocumentStatusFilter|null;processing?:'files_only'|'sources'|'full'|null;includeArchived?:boolean;signal?:AbortSignal}={}):Promise<Models.OutputDocumentPage> {
+    if(processing!=null&&processing!=='files_only'&&processing!=='sources'&&processing!=='full')throw new InputValidationError({detail:"processing must be 'files_only', 'sources', or 'full'"});
+    const page=validateModel<Models.OutputDocumentPage>({name:'DocumentPage',value:await this.json({method:'GET',path:'/documents',params:{limit,cursor,status,processing,include_archived:includeArchived?'true':null,include_processing:true,include_pending_quote:true},signal}),response:true});
+    if(processing!=null&&page.documents.some(doc=>((doc.latest as {processing?:string|null}).processing??null)!==processing)) {
+      throw new MemoryApiError({
+        statusCode:200,code:'processing_level_unconfirmed',retryable:false,
+        detail:`GET /documents did not confirm requested processing filter '${processing}'; the deployment may not support filtering documents by processing level.`,
+      });
+    }
+    return page;
+  }
   /** Search documents by name, metadata and content with source-owned defaults. */
   async searchDocuments({query=null,filters={},versions='current',k=20,limit=50,cursor=null,time=null,signal}:{query?:string|null;filters?:Models.DocumentSearchFilters;versions?:'current'|'all';k?:number;limit?:number;cursor?:string|null;time?:Models.ReadTime|null;signal?:AbortSignal}={}):Promise<Models.OutputDocumentSearchPage> {return this.searchDocumentsRequest({request:{query,filters,versions,k,limit,cursor,time},signal});}
   /** Send a prepared document search, excluding recursively default-valued fields. */
@@ -571,13 +626,13 @@ export class AccountApi {
   async createProject({name, monthlySubcapCredits = null, memoryMode, idempotencyKey, signal}: RequestOptions & {
     name: string;
     monthlySubcapCredits?: string | null;
-    memoryMode?: 'full' | 'sources' | null;
+    memoryMode?: 'files_only' | 'sources' | 'full' | null;
     idempotencyKey?: string | null;
   }): Promise<ProjectCreateResult> {
     const body: AccountObject = {name, monthly_subcap_credits: monthlySubcapCredits};
     if (memoryMode != null) {
-      if (memoryMode !== 'full' && memoryMode !== 'sources') {
-        throw new InputValidationError({detail: 'memoryMode must be full or sources'});
+      if (memoryMode !== 'files_only' && memoryMode !== 'sources' && memoryMode !== 'full') {
+        throw new InputValidationError({detail: 'memoryMode must be files_only, sources or full'});
       }
       body.memory_mode = memoryMode;
     }

@@ -100,8 +100,10 @@ from remember.models import IdentityPairDecisionKind
 from remember.models import IdentityPairDecisionRequest
 from remember.models import IdentityUnmerge
 from remember.models import IngestedVersion
+from remember.models import IngestProcessingLevels
 from remember.models import PipelineReadinessReport
 from remember.models import ProcessingLayerStates
+from remember.models import ProcessingLevel
 from remember.models import ProjectCreateResult
 from remember.models import ProjectProvisionResult
 from remember.models import QueryResultDict
@@ -127,6 +129,16 @@ _ModelT = TypeVar("_ModelT", bound=BaseModel)
 #: D156 refusals that keep their code: a duplicate name and a tag limit.
 _TAG_ERROR_CODES: Final = frozenset({"conflict", "tag_limit_exceeded"})
 _FORGET_ERROR_CODES: Final = frozenset({"document_forgotten", "forget_not_complete"})
+#: D185 per-file processing refusals that keep their structured code.
+_PROCESSING_ERROR_CODES: Final = frozenset(
+    {
+        "processing_level_conflict",
+        "processing_level_unavailable",
+        "storage_only_not_supported",
+        "storage_only_admission_required",
+        "processing_level_admission_mismatch",
+    }
+)
 #: The large-file upload's refusals (D183) that keep their code: structured
 #: ``{"code", "message"}`` details, and plain string details.
 _UPLOAD_ERROR_CODES: Final = frozenset({"upload_too_large", "upload_parts_refused"})
@@ -926,6 +938,14 @@ class MemoryClient:
             endpoint="GET /processing-layers",
         )
 
+    def ingest_processing_levels(self) -> IngestProcessingLevels:
+        """Which per-file processing levels this deployment accepts and its default (D185)."""
+        return _validated(
+            IngestProcessingLevels,
+            self._json("GET", "/ingest/processing-levels"),
+            endpoint="GET /ingest/processing-levels",
+        )
+
     def pipeline_readiness(
         self, *, version_ids: tuple[UUID, ...], require: ReadinessRequirements
     ) -> PipelineReadinessReport:
@@ -1054,6 +1074,7 @@ class MemoryClient:
         effective_until: datetime | None = None,
         tags: Sequence[str] | None = None,
         allow_forgotten: bool = False,
+        processing: ProcessingLevel | None = None,
         on_progress: Callable[[int, int], None] | None = None,
     ) -> IngestedVersion:
         """Push bytes through E0, optionally as a stable document lineage.
@@ -1098,6 +1119,12 @@ class MemoryClient:
         """
         if not isinstance(allow_forgotten, bool):
             raise ValueError("allow_forgotten must be a boolean")
+        if processing is not None and processing not in (
+            "files_only",
+            "sources",
+            "full",
+        ):
+            raise ValueError("processing must be 'files_only', 'sources', or 'full'")
         if (source_kind is None) != (source_ref is None):
             raise ValueError("source_kind and source_ref must be supplied together")
         if source_kind is None and (
@@ -1186,6 +1213,8 @@ class MemoryClient:
         params.extend(("tags", str(tag)) for tag in tags or ())
         if allow_forgotten:
             params.append(("allow_forgotten", "true"))
+        if processing is not None:
+            self._preflight_processing_level(processing=processing)
         if body.size > MAX_SINGLE_REQUEST_BYTES:
             unsupported = [
                 name
@@ -1221,25 +1250,85 @@ class MemoryClient:
                     title=title,
                     source_path=source_path,
                     allow_forgotten=allow_forgotten,
+                    processing=processing,
                     unsupported=unsupported,
                     on_progress=on_progress,
                 )
             if uploaded is not None:
+                self._confirm_ingested_processing(result=uploaded, requested=processing)
                 return uploaded
         if payload_bytes is None:
             # No large-file upload here (a self-hosted engine): one request.
             payload_bytes = body.read(offset=0, length=body.size)
-        return _validated(
+        if processing is not None:
+            params.append(("processing", processing))
+            ingest_path = "/ingest/with-processing"
+        else:
+            ingest_path = "/ingest"
+        result = _validated(
             IngestedVersion,
             self._json(
                 "POST",
-                "/ingest",
+                ingest_path,
                 params=tuple(params),
                 content=payload_bytes,
                 headers={"Content-Type": "application/octet-stream"},
             ),
-            endpoint="POST /ingest",
+            endpoint=f"POST {ingest_path}",
         )
+        self._confirm_ingested_processing(result=result, requested=processing)
+        return result
+
+    def _preflight_processing_level(self, *, processing: ProcessingLevel) -> None:
+        """Verify an explicit processing level is supported before uploading bytes."""
+        try:
+            supported = self.ingest_processing_levels()
+        except MemoryApiError as error:
+            if error.status_code == 404:
+                raise MemoryApiError(
+                    status_code=404,
+                    code="processing_levels_unsupported",
+                    detail=(
+                        "This deployment does not support explicit per-file"
+                        " processing selection (GET /ingest/processing-levels"
+                        " returned 404); nothing was uploaded."
+                    ),
+                    retryable=False,
+                    request_id=error.request_id,
+                ) from error
+            raise
+        if processing not in supported.levels:
+            raise MemoryApiError(
+                status_code=409,
+                code=(
+                    "storage_only_not_supported"
+                    if processing == "files_only"
+                    else "processing_level_unavailable"
+                ),
+                detail=(
+                    f"Processing level {processing!r} is not supported by this"
+                    f" deployment (supported: {', '.join(supported.levels)});"
+                    " nothing was uploaded."
+                ),
+                retryable=False,
+            )
+
+    @staticmethod
+    def _confirm_ingested_processing(
+        *, result: IngestedVersion, requested: ProcessingLevel | None
+    ) -> None:
+        """Fail closed if a server returned 200 without confirming an explicit level."""
+        if requested is not None and result.processing != requested:
+            raise MemoryApiError(
+                status_code=200,
+                code="processing_level_unconfirmed",
+                detail=(
+                    f"The deployment did not confirm requested processing level"
+                    f" {requested!r} (got {result.processing!r}). Inspect document"
+                    f" {result.doc_id} / version {result.version_id}."
+                ),
+                retryable=False,
+            )
 
     @contextmanager
     def _storage_client(self) -> Iterator[httpx.Client]:
@@ -1267,28 +1356,53 @@ class MemoryClient:
         limit: int = 50,
         cursor: str | None = None,
         status: DocumentStatusFilter | None = None,
+        processing: ProcessingLevel | None = None,
         include_archived: bool = False,
     ) -> DocumentPage:
         """One page of the deployment's documents, newest lineage first.
 
         Pass the returned ``next_cursor`` back as ``cursor`` to read the next
         page; ``None`` means there are no more. ``status`` filters on each document's newest
-        version, for example ``"failed"``. Archived documents are listed only
-        with ``include_archived=True``.
+        version, for example ``"failed"``. ``processing`` filters on each
+        document's newest version's processing level. Archived documents are
+        listed only with ``include_archived=True``.
         """
+        if processing is not None and processing not in (
+            "files_only",
+            "sources",
+            "full",
+        ):
+            raise ValueError("processing must be 'files_only', 'sources', or 'full'")
         params: dict[str, str | int] = {"limit": limit}
         if cursor is not None:
             params["cursor"] = cursor
         if status is not None:
             params["status"] = status
+        if processing is not None:
+            params["processing"] = processing
         if include_archived:
             params["include_archived"] = "true"
+        params["include_processing"] = "true"
         params["include_pending_quote"] = "true"
-        return _validated(
+        page = _validated(
             DocumentPage,
             self._json("GET", "/documents", params=params),
             endpoint="GET /documents",
         )
+        if processing is not None and any(
+            doc.latest.processing != processing for doc in page.documents
+        ):
+            raise MemoryApiError(
+                status_code=200,
+                code="processing_level_unconfirmed",
+                detail=(
+                    f"GET /documents did not confirm requested processing filter"
+                    f" {processing!r}; the deployment may not support filtering"
+                    " documents by processing level."
+                ),
+                retryable=False,
+            )
+        return page
 
     def search_documents(
         self,
@@ -1999,6 +2113,14 @@ class MemoryClient:
                         # code; the detail keeps the record's forget_id.
                         code = str(public_detail["code"])
                         detail = str(public_detail)
+                    elif public_detail.get("code") in _PROCESSING_ERROR_CODES:
+                        # D185: per-file processing refusals keep their code.
+                        code = str(public_detail["code"])
+                        detail = (
+                            str(public_detail["message"])
+                            if isinstance(public_detail.get("message"), str)
+                            else str(public_detail)
+                        )
                     elif public_detail.get("code") == "invalid_parameter" and (
                         isinstance(public_detail.get("message"), str)
                     ):
@@ -2227,6 +2349,7 @@ class Client(MemoryClient):
         effective_until: datetime | None = None,
         tags: Sequence[str] | None = None,
         allow_forgotten: bool = False,
+        processing: ProcessingLevel | None = None,
         on_progress: Callable[[int, int], None] | None = None,
     ) -> IngestedVersion:
         """Alias for :meth:`ingest` accepting a string file path or :class:`pathlib.Path`."""
@@ -2246,6 +2369,7 @@ class Client(MemoryClient):
             effective_until=effective_until,
             tags=tags,
             allow_forgotten=allow_forgotten,
+            processing=processing,
             on_progress=on_progress,
         )
 
@@ -2291,7 +2415,7 @@ class AccountApi:
         *,
         name: str,
         monthly_subcap_credits: str | None = None,
-        memory_mode: Literal["full", "sources"] | None = None,
+        memory_mode: ProcessingLevel | None = None,
         idempotency_key: str | None = None,
     ) -> ProjectCreateResult:
         """Create Project metadata and verify any explicitly requested memory mode."""
@@ -2300,8 +2424,8 @@ class AccountApi:
             "monthly_subcap_credits": monthly_subcap_credits,
         }
         if memory_mode is not None:
-            if memory_mode not in ("full", "sources"):
-                raise ValueError("memory_mode must be full or sources")
+            if memory_mode not in ("files_only", "sources", "full"):
+                raise ValueError("memory_mode must be files_only, sources or full")
             body["memory_mode"] = memory_mode
         result = self._object(
             "POST",

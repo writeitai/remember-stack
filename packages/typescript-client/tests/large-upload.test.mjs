@@ -23,7 +23,7 @@ afterEach(()=>{rmSync(directory,{recursive:true,force:true});Object.assign(uploa
 function sparse(size,name='big.pdf'){const path=join(directory,name);writeFileSync(path,'');truncateSync(path,size);return path;}
 
 /** An in-process fake of the hosted upload routes and their storage. */
-function host({partSize=10_000_000,start,part,complete}={}) {
+function host({partSize=10_000_000,start,part,complete,processingLevels}={}) {
   const state={log:[],partHeaders:[],stored:new Map(),attempts:new Map(),inFlight:0,mostInFlight:0,completeBodies:[],ingestQueries:[],aborts:0};
   state.request=async({method,url,query,headers,body,signal})=>{
     const target=new URL(url);for(const [name,value] of query??[])target.searchParams.append(name,value);
@@ -43,20 +43,28 @@ function host({partSize=10_000_000,start,part,complete}={}) {
         return new Response(null,{status:200,headers:{ETag:`"etag-${number}"`}});
       } finally {state.inFlight--;}
     }
+    if(method==='GET'&&target.pathname==='/ingest/processing-levels') {
+      if(!processingLevels)return Response.json({detail:'Not Found'},{status:404});
+      return Response.json(processingLevels);
+    }
     if(method==='POST'&&target.pathname==='/uploads') {
       const request=JSON.parse(body);state.start=request;
       if(start)return start(request);
       const count=Math.ceil(request.size/partSize);
       return Response.json({upload_id:'descriptor.mac',part_size:partSize,expires_at:'2026-12-14T18:00:00Z',
+        ...(request.processing?{processing:request.processing}:{}),
         parts:Array.from({length:count},(_,index)=>({part_number:index+1,url:`https://${STORAGE}/raw/k?partNumber=${index+1}&X-Amz-Signature=presigned-secret`}))});
     }
     if(method==='POST'&&target.pathname==='/uploads/descriptor.mac/complete') {
       state.completeBodies.push(JSON.parse(body));
       const answer=complete?.(state.completeBodies.length);
-      return answer??Response.json(version);
+      return answer??Response.json({...version,...(state.start?.processing?{processing:state.start.processing}:{})});
     }
     if(method==='DELETE'&&target.pathname==='/uploads/descriptor.mac'){state.aborts++;return new Response(null,{status:204});}
-    if(method==='POST'&&target.pathname==='/ingest'){state.ingestQueries.push([...target.searchParams]);return Response.json(version);}
+    if(method==='POST'&&(target.pathname==='/ingest'||target.pathname==='/ingest/with-processing')) {
+      state.ingestQueries.push([...target.searchParams]);
+      return Response.json({...version,...(target.pathname==='/ingest/with-processing'?{processing:target.searchParams.get('processing')}:{})});
+    }
     return Response.json({detail:'Not Found'},{status:404});
   };
   return state;
@@ -290,4 +298,97 @@ test('the shared error mapping keeps upload codes ahead of status rules',()=>{
     const mapped=mapError({error:new MemoryApiError({statusCode:status,detail:'d',code})});
     assert.equal(mapped.code,code);assert.equal(mapped.retryable,retryable);
   }
+  for(const [code,status] of [['processing_level_conflict',409],['processing_level_unavailable',409],['storage_only_not_supported',409],['processing_level_admission_mismatch',409],['storage_only_admission_required',403],['processing_levels_unsupported',404],['processing_level_unconfirmed',200]]) {
+    const mapped=mapError({error:new MemoryApiError({statusCode:status,detail:'d',code})});
+    assert.equal(mapped.code,code);assert.equal(mapped.status_code,status);assert.equal(mapped.retryable,false);
+  }
+});
+
+test('explicit processing preflights, routes direct and multipart, and fails closed on legacy',async()=>{
+  const levels={levels:['files_only','sources','full'],default:'full'};
+  // Direct upload uses /ingest/with-processing after preflight.
+  const direct=host({processingLevels:levels});const dc=client(direct);
+  try {
+    const res=await dc.ingest({content:new TextEncoder().encode('hello'),filename:'log.txt',processing:'files_only'});
+    assert.equal(res.processing,'files_only');
+  } finally {dc.close();}
+  assert.deepEqual(direct.log,[['GET','/ingest/processing-levels'],['POST','/ingest/with-processing']]);
+  assert.equal(Object.fromEntries(direct.ingestQueries[0]).processing,'files_only');
+
+  // Multipart sends processing on POST /uploads start only and verifies echo.
+  const multi=host({processingLevels:levels});const mc=client(multi);
+  try {
+    const res=await mc.ingestFile({filePath:sparse(OVER),processing:'files_only'});
+    assert.equal(res.processing,'files_only');
+  } finally {mc.close();}
+  assert.deepEqual(multi.start,{size:OVER,mime:'application/pdf',processing:'files_only'});
+  assert.equal('processing' in multi.completeBodies[0],false);
+  assert.equal(multi.aborts,0);
+
+  // Legacy server (404 on preflight) fails closed without sending bytes.
+  const legacy=host();const lc=client(legacy);
+  try {
+    await assert.rejects(lc.ingest({content:new TextEncoder().encode('hi'),filename:'a.txt',processing:'files_only'}),
+      error=>error instanceof MemoryApiError&&error.statusCode===404&&error.code==='processing_levels_unsupported');
+    await assert.rejects(lc.ingestFile({filePath:sparse(OVER),processing:'files_only'}),
+      error=>error instanceof MemoryApiError&&error.statusCode===404&&error.code==='processing_levels_unsupported');
+  } finally {lc.close();}
+  assert.deepEqual(legacy.log,[['GET','/ingest/processing-levels'],['GET','/ingest/processing-levels']]);
+
+  // Missing echoed processing on POST /uploads aborts before parts.
+  const noEcho=host({processingLevels:levels,start:()=>Response.json({upload_id:'descriptor.mac',part_size:OVER,parts:[{part_number:1,url:`https://${STORAGE}/raw/k?partNumber=1`}]})});
+  const nec=client(noEcho);
+  try {
+    await assert.rejects(nec.ingestFile({filePath:sparse(OVER),processing:'files_only'}),
+      error=>error instanceof MemoryApiError&&error.code==='processing_level_unconfirmed');
+  } finally {nec.close();}
+  assert.equal(noEcho.aborts,1);
+  assert.equal(noEcho.stored.size,0);
+
+  // Self-hosted 404 on /uploads falls back to /ingest/with-processing.
+  const selfhost=host({processingLevels:levels,start:()=>Response.json({detail:'Not Found'},{status:404})});
+  const sc=client(selfhost);
+  try {
+    const res=await sc.ingestFile({filePath:sparse(OVER),processing:'sources'});
+    assert.equal(res.processing,'sources');
+  } finally {sc.close();}
+  assert.deepEqual(selfhost.log,[['GET','/ingest/processing-levels'],['POST','/uploads'],['POST','/ingest/with-processing']]);
+
+  // Mutating options.processing after invoking ingest() cannot silently drop it.
+  const mutable=host({processingLevels:levels});const mutc=client(mutable);
+  try {
+    const opts={source:sparse(12),filename:'note.txt',processing:'files_only'};
+    const promise=mutc.ingest(opts);
+    opts.processing=undefined;
+    const res=await promise;
+    assert.equal(res.processing,'files_only');
+  } finally {mutc.close();}
+  assert.deepEqual(mutable.log,[['GET','/ingest/processing-levels'],['POST','/ingest/with-processing']]);
+
+  // listDocuments sends include_processing=true and fails closed on legacy unfiltered response.
+  const seenParams=[];let sendLevel=true;
+  const docClient=new Client({baseUrl:API,apiKey:'rmb_test-key',transport:{request:async({query})=>{
+    seenParams.push(Object.fromEntries(query??[]));
+    const latest={version_id:'00000000-0000-0000-0000-000000000003',version_no:1,status:'ready',ingested_at:'2026-12-16T00:00:00Z',...(sendLevel?{processing:'files_only'}:{})};
+    return Response.json({documents:[{doc_id:'00000000-0000-0000-0000-000000000002',title:'Note',source_kind:'upload',first_seen_at:'2026-12-16T00:00:00Z',latest,serving:true}]});
+  }}});
+  try {
+    const page=await docClient.listDocuments({processing:'files_only'});
+    assert.equal(seenParams.at(-1).include_processing,'true');
+    assert.equal(seenParams.at(-1).processing,'files_only');
+    assert.equal(page.documents[0].latest.processing,'files_only');
+    sendLevel=false;
+    await assert.rejects(docClient.listDocuments({processing:'files_only'}),
+      error=>error instanceof MemoryApiError&&error.code==='processing_level_unconfirmed');
+    const unfiltered=await docClient.listDocuments();
+    assert.equal(unfiltered.documents[0].latest.processing??null,null);
+  } finally {docClient.close();}
+
+  // Invalid processing rejected locally without network.
+  const unused=host({processingLevels:levels});const uc=client(unused);
+  try {
+    await assert.rejects(uc.ingest({content:new Uint8Array(1),filename:'a.txt',processing:'bogus'}),InputValidationError);
+    await assert.rejects(uc.listDocuments({processing:'bogus'}),InputValidationError);
+  } finally {uc.close();}
+  assert.deepEqual(unused.log,[]);
 });
