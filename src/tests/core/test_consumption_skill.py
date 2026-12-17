@@ -88,7 +88,11 @@ def test_rendered_skill_opens_with_bound_headline_and_open_surface() -> None:
         context=_context(mounted=True, knowledge_page_count=2)
     )
 
-    assert skill.version == CONSUMPTION_SKILL_VERSION == "4.1.0"
+    assert "path stays pinned through promotion" in skill.content
+    assert "parallel with targeted text search" in skill.content
+    assert "cannot exclude unprocessed files" in skill.content
+    assert "without approval" in skill.content
+    assert skill.version == CONSUMPTION_SKILL_VERSION == "4.2.0"
     assert skill.filename == "SKILL.md"
     assert TWO_LAYER_HEADLINE_FULL in skill.content
     assert TWO_LAYER_HEADLINE_NOTE in skill.content

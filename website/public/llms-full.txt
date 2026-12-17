@@ -852,6 +852,19 @@ Follow the receipt's `pipeline.poll_with` to
 `resolve_entity` and `facts_context`. Use `claims_and_sources_context` for the
 original passage.
 
+## Check the scope of an answer
+
+For a quick lookup, start with one query. For a broader question, ask the
+agent to check facts and source passages in parallel and search relevant
+text on an authorized read-only mount. For example, ask it to find a price
+change in decisions, source passages and meeting notes, cite the matching
+versions once and flag any disagreement.
+
+No matches in the index does not rule out unprocessed files. A text scan can
+also miss PDFs or images. Ask which sources were checked and, when needed,
+have the agent list stored documents with `search_documents` to identify
+gaps. A lookup should never trigger new processing.
+
 ## Retry a request
 
 Reads such as `facts_context` and `pipeline_readiness` can be retried after a

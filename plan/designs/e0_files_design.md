@@ -1074,6 +1074,11 @@ new durable revision counter. `served_version` describes authority currency,
 independently of P3 progress. MCP descriptions and the consumption skill teach
 re-resolution after moves.
 
+For broad questions an agent may run independent fact, passage and bounded
+read-only file searches in parallel. The agent reports which sources it checked
+and cites each version once. File listings can establish what was stored when
+needed. Search endpoints need no coverage counts or filesystem access.
+
 ### 6.5 Incremental work, publication order and reader observations
 
 `publish_corpus(doc_id)` is idempotent: each invocation recomputes the desired
