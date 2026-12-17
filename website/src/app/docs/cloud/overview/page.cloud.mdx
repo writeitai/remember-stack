@@ -8,14 +8,15 @@ export const metadata = {
 <AppliesTo products={["remember.dev"]} />
 
 Put a decision, meeting note or specification in a Project and ask your
-agent about it. The agent can use the stored facts and show the passage
-behind its answer.
+agent about it. The agent can show the passage behind its answer. A
+**Full memory** Project also stores claims and facts that the agent can query.
 
 A **Project** is one shared memory. The **deployment** is the part of
 remember.dev that processes and serves that memory. Projects have separate
 databases and file storage. The databases run on a shared PostgreSQL service.
 remember.dev operates the processing workers, model access and upgrades.
-For full control of those pieces, you can
+See [Project modes](/docs/cloud/organisations-and-projects#project-modes)
+for what Full memory and Searchable files index. For full control of those pieces, you can
 [self-host RememberStack](/docs/start/choose), the open-source engine.
 
 ## Next steps

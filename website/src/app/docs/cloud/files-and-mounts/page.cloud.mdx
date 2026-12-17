@@ -8,14 +8,16 @@ export const metadata = {
 <AppliesTo products={["remember.dev"]} />
 
 Mount a Project when you want an agent to open its published files with
-ordinary commands such as `ls` and `cat`. The mount is read-only. Use the
+ordinary commands such as `ls` and `cat`. The mount is read-only. Both
+**Full memory** and **Searchable files** Projects can be mounted once
+setup is complete and corpus mounting is enabled. Use the
 [ingest guide](/docs/guides/ingest-files) to add a file and
-[retrieval](/docs/concepts/retrieval) to find facts, claims or historical
-evidence.
+[retrieval](/docs/concepts/retrieval) to query it.
 
 ## Mount a Project
 
-1. Choose a ready Project in the console and note its name.
+1. Choose a ready Project in the console and note its name. Archived
+   Projects cannot be mounted.
 2. Install the [remember CLI](/docs/reference/cli) and the [mountable.io
    client](https://mountable.io/). On supported Linux and macOS systems,
    install the latter with `uv tool install mountable` or
@@ -60,6 +62,15 @@ For the shared folder layout and version markers, see
 operators publish the same kind of tree to object storage and choose
 their own read-only filesystem tool, credentials and cache settings.
 The hosted mount uses the mountable.io client and a remember.dev session.
+
+## Query the Project
+
+Both modes can search documents and passages through the CLI, SDK and
+[hosted MCP](/docs/cloud/hosted-mcp). Use `search_documents` to find
+documents or `adjacent_chunks` to read around a passage. Use
+`resolve_entity` and `facts_context` with a **Full memory** Project.
+[Hosted compatibility](/docs/cloud/compatibility#served-routes) lists the
+available routes by mode.
 
 ## Stop the mount
 
