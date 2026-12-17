@@ -211,6 +211,11 @@ def test_periodised_history_and_no_edition_preserve_exact_source_handles(
     old = state.source
     raw = b"%PDF-1.7\nNew edition original\n"
     markdown = b"# Current edition\n\n![Plot](media/nested/plot.png)\n"
+    assert (
+        old.conversion_uri is not None
+        and old.representation_id is not None
+        and old.markdown_uri is not None
+    )
     inventory = json.loads(
         state.artifacts.read_bytes(key=ObjectKey(old.conversion_uri))
     )
@@ -233,6 +238,11 @@ def test_periodised_history_and_no_edition_preserve_exact_source_handles(
     )
     state.raw.write_bytes(
         key=ObjectKey(current.raw_uri), content=raw, storage_class="hot"
+    )
+    assert (
+        current.markdown_uri is not None
+        and current.conversion_uri is not None
+        and current.representation_id is not None
     )
     for key, content in (
         (current.markdown_uri, markdown),

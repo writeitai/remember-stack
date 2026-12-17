@@ -34,6 +34,7 @@ from rememberstack.core.corpus_export import CorpusDocument
 from rememberstack.core.corpus_export import CorpusPolicy
 from rememberstack.core.corpus_export import DEFAULT_CORPUS_POLICY
 from rememberstack.core.corpus_export import desired_export_revision
+from rememberstack.core.corpus_export import json_bytes
 from rememberstack.core.corpus_export import render_navigation
 from rememberstack.model import ClaimedWork
 from rememberstack.model import ObjectKey
@@ -59,7 +60,9 @@ from tests.adapters.test_minio_object_operations import _Bucket
 from tests.adapters.test_minio_object_operations import bucket as bucket
 from tests.adapters.test_minio_object_operations import minio_settings as minio_settings
 from tests.corpus_export_support import digest
+from tests.corpus_export_support import files_only_document
 from tests.workers.test_corpus_reader_export_pg import _seed
+from tests.workers.test_corpus_reader_export_pg import _seed_files_only
 from tests.workers.test_corpus_reader_export_pg import corpus as corpus
 from tests.workers.test_corpus_reader_export_pg import engine as engine
 
@@ -1321,6 +1324,7 @@ def test_structure_change_is_transactional_and_retry_does_not_enqueue_again(
         {field: None for field in SkeletonStats.model_fields}
         | {"stats_version": "test", "section_count": 0}
     )
+    assert source.representation_id is not None
     record = SectionTreeRecord(
         doc_id=source.doc_id,
         version_id=source.version_id,
@@ -1385,3 +1389,191 @@ def test_structure_change_is_transactional_and_retry_does_not_enqueue_again(
     assert state.marker() == marker
     assert state.selected()[0].structure_generation_id == record.structure_generation_id
     assert state.assert_tree() == before
+
+
+def test_files_only_publish_promote_in_place_and_archive_unarchive(
+    publication: Publication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D185: publish unconverted original, pin path, promote without second original, archive/restore."""
+    state = publication
+    raw_bytes = b"closed agent session transcript\n"
+    raw_hash = digest(raw_bytes)
+    doc = files_only_document(
+        doc_id=uuid4(),
+        version_id=uuid4(),
+        content_hash=raw_hash,
+        raw_uri="uploads/" + "a" * 32,
+        byte_size=len(raw_bytes),
+    )
+    state.raw.write_bytes(
+        key=ObjectKey(doc.raw_uri), content=raw_bytes, storage_class="cold"
+    )
+    _seed_files_only(state.engine, doc)
+
+    # Publish fixture's pre-seeded document first so assert_tree() reflects the whole DB.
+    assert state.publish()
+
+    # Publish files_only: exact 3 files, pins corpus_pinned_path, zero artifact reads.
+    assert state.publish(doc.doc_id)
+    pinned = doc.path
+    with state.engine.connect() as connection:
+        stored_pin = connection.execute(
+            text("SELECT corpus_pinned_path FROM documents WHERE doc_id = :id"),
+            {"id": doc.doc_id},
+        ).scalar_one()
+    assert stored_pin == pinned
+    folder_keys = {key.root for key in state.bucket.store.iter_keys(prefix=pinned)}
+    assert folder_keys == {
+        f"{pinned}/original.txt",
+        f"{pinned}/document.json",
+        f"{pinned}/_index.md",
+    }
+    assert (
+        state.bucket.store.read_bytes(key=ObjectKey(f"{pinned}/original.txt"))
+        == raw_bytes
+    )
+    assert state.assert_tree()
+
+    # Promote the same version to a converted representation with a new title and topics:
+    # folder MUST stay at pinned path and MUST NOT recopy original.txt.
+    rep_id = uuid4()
+    gen_id = uuid4()
+    markdown = b"# Extracted Formal Title\n\nTranscript body.\n"
+    inventory = json_bytes(
+        {
+            "route": "text",
+            "converter": {"name": "text", "version": "1"},
+            "markdown_sha256": digest(markdown),
+            "derived_assets": [],
+            "coverage": {"policy": "full", "complete": True, "gaps": []},
+            "derivation_ranges": [],
+            "warnings": [],
+        }
+    )
+    pageindex = b'{"generation":"active","sections":[]}\n'
+    md_uri = f"{doc.doc_id}/{raw_hash}/{rep_id}/document.md"
+    conv_uri = f"{doc.doc_id}/{raw_hash}/{rep_id}/conversion.json"
+    pi_uri = f"{doc.doc_id}/{raw_hash}/{rep_id}/structure/{gen_id}/pageindex.json"
+    for uri, body in ((md_uri, markdown), (conv_uri, inventory), (pi_uri, pageindex)):
+        state.artifacts.write_bytes(
+            key=ObjectKey(uri), content=body, storage_class="cold"
+        )
+    with state.engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE document_metadata SET title = 'Extracted Formal Title' "
+                "WHERE version_id = :v"
+            ),
+            {"v": doc.version_id},
+        )
+        connection.execute(
+            text("""INSERT INTO document_representations (representation_id, version_id,
+            route, converter_name, converter_version, blockizer_version, markdown_uri, markdown_hash,
+            conversion_uri, manifest_hash, blocks_uri, meta_uri, pageindex_uri, status)
+            VALUES (:r, :v, 'text', 'test', 'test', 'test', :md, :mh, :conv, :ch,
+            'private/blocks.json', 'private/meta.json', 'legacy/pi.json', 'ready')"""),
+            {
+                "r": rep_id,
+                "v": doc.version_id,
+                "md": md_uri,
+                "mh": digest(markdown),
+                "conv": conv_uri,
+                "ch": digest(inventory),
+            },
+        )
+        connection.execute(
+            text("""INSERT INTO document_structure_generations (structure_generation_id,
+            doc_id, version_id, representation_id, skeleton_version, skeleton_hash,
+            skeleton_producer_family, roles_version, summary_version, placement_version,
+            route_tag, candidate_skeleton_hash, stats_version, stats, pageindex_uri)
+            VALUES (:g, :doc, :v, :r, 'test', 'test', 'N/A', 'test', 'test', 'test',
+            'parser', 'test', 'test', '{}'::jsonb, :pi)"""),
+            {
+                "g": gen_id,
+                "doc": doc.doc_id,
+                "v": doc.version_id,
+                "r": rep_id,
+                "pi": pi_uri,
+            },
+        )
+        connection.execute(
+            text("""INSERT INTO document_sections (section_id, doc_id, version_id,
+            representation_id, structure_generation_id, node_path, block_start, block_end,
+            role, char_start, char_end, ordinal, summary, placement_path, title)
+            VALUES (:g, :doc, :v, :r, :g, '0', 0, 0, 'body', 0, 10, 0,
+            'Promoted summary.', 'Operations/Logs', 'Extracted Formal Title')"""),
+            {"g": gen_id, "doc": doc.doc_id, "v": doc.version_id, "r": rep_id},
+        )
+        connection.execute(
+            text(
+                "UPDATE document_representations SET current_structure_generation_id = :g "
+                "WHERE representation_id = :r"
+            ),
+            {"g": gen_id, "r": rep_id},
+        )
+        connection.execute(
+            text(
+                "UPDATE document_versions SET current_representation_id = :r, processing = 'sources' "
+                "WHERE version_id = :v"
+            ),
+            {"r": rep_id, "v": doc.version_id},
+        )
+
+    written: list[str] = []
+    real_replace = state.bucket.store.replace_stream
+
+    def spy_replace(*, key: ObjectKey, **kwargs: Any) -> Any:
+        written.append(key.root)
+        return real_replace(key=key, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state.bucket.store, "replace_stream", spy_replace)
+        assert state.publish(doc.doc_id)
+
+    assert f"{pinned}/original.txt" not in written
+    promoted_keys = {
+        key.root
+        for key in state.bucket.store.iter_keys(prefix="")
+        if corpus_suffix(doc.doc_id) in key.root
+    }
+    assert promoted_keys == {
+        f"{pinned}/original.txt",
+        f"{pinned}/document.md",
+        f"{pinned}/reader.html",
+        f"{pinned}/pageindex.json",
+        f"{pinned}/document.json",
+        f"{pinned}/_index.md",
+    }
+    assert state.assert_tree()
+
+    # Archive removes the folder while keeping corpus_pinned_path; unarchive republishes at pinned.
+    with state.engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE documents SET archived_at = now(), archived_by = 'caller' "
+                "WHERE doc_id = :id"
+            ),
+            {"id": doc.doc_id},
+        )
+    assert state.publish(doc.doc_id)
+    assert list(state.bucket.store.iter_keys(prefix=pinned)) == []
+    with state.engine.begin() as connection:
+        assert (
+            connection.execute(
+                text("SELECT corpus_pinned_path FROM documents WHERE doc_id = :id"),
+                {"id": doc.doc_id},
+            ).scalar_one()
+            == pinned
+        )
+        connection.execute(
+            text(
+                "UPDATE documents SET archived_at = NULL, archived_by = NULL "
+                "WHERE doc_id = :id"
+            ),
+            {"id": doc.doc_id},
+        )
+    assert state.publish(doc.doc_id)
+    assert {
+        key.root for key in state.bucket.store.iter_keys(prefix=pinned)
+    } == promoted_keys
+    assert state.assert_tree()

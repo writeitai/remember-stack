@@ -194,7 +194,7 @@ def _reader_urls(
     targets = git_targets(refs) if refs and git_targets else {}
     for url, (ref, suffix) in pending.items():
         target = document if ref == document.source_ref else targets.get(ref)
-        if target is not None:
+        if target is not None and target.has_representation:
             links[url] = _corpus_url(folder, target.path + "/" + READER_PAGE) + suffix
     return links
 

@@ -90,31 +90,51 @@ class CorpusReaderCatalog:
 
 _DOCUMENTS = """
 SELECT d.doc_id, d.source_kind, d.source_ref, d.source_uri,
-       d.title AS lineage_title, d.corpus_published_revision,
+       d.title AS lineage_title, d.corpus_pinned_path,
+       d.corpus_published_revision,
        v.version_id, v.version_no, v.content_hash,
        coalesce(v.source_modified_at, v.published_at) AS source_date,
        r.representation_id, r.route, r.markdown_uri, r.markdown_hash,
        r.conversion_uri, r.manifest_hash,
        g.structure_generation_id, g.pageindex_uri,
-       c.raw_uri, c.mime, m.family, m.title, m.file_name,
+       c.raw_uri, c.mime, c.byte_size, m.family,
+       CASE
+         WHEN v.current_representation_id IS NULL AND m.provenance->>'title' = 'source'
+         THEN NULL
+         ELSE m.title
+       END AS title,
+       m.file_name,
        s.summary AS root_summary, s.placement_path
 FROM public.documents d
 JOIN public.document_versions v
   ON v.doc_id = d.doc_id AND v.version_id = d.current_version_id AND v.deleted_at IS NULL
-JOIN public.document_representations r
-  ON r.version_id = v.version_id
- AND r.representation_id = v.current_representation_id
-JOIN public.document_structure_generations g
-  ON g.representation_id = r.representation_id
- AND g.structure_generation_id = r.current_structure_generation_id
 JOIN public.content_objects c
   ON c.content_hash = v.content_hash AND c.purged_at IS NULL
 JOIN public.document_metadata m
   ON m.version_id = v.version_id
-JOIN public.document_sections s
+LEFT JOIN public.document_representations r
+  ON r.version_id = v.version_id
+ AND r.representation_id = v.current_representation_id
+LEFT JOIN public.document_structure_generations g
+  ON g.representation_id = r.representation_id
+ AND g.structure_generation_id = r.current_structure_generation_id
+LEFT JOIN public.document_sections s
   ON s.representation_id = g.representation_id
  AND s.structure_generation_id = g.structure_generation_id AND s.node_path = '0'
 WHERE d.deleted_at IS NULL
   -- D159: the corpus is the current corpus; an archived document leaves it
   AND d.archived_at IS NULL
+  AND (
+    (
+      v.current_representation_id IS NOT NULL
+      AND r.representation_id IS NOT NULL
+      AND g.structure_generation_id IS NOT NULL
+      AND s.section_id IS NOT NULL
+    )
+    OR (
+      v.current_representation_id IS NULL
+      AND v.processing IS NOT NULL
+      AND v.status <> 'ingesting'
+    )
+  )
 """

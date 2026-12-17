@@ -127,12 +127,18 @@ DEFAULT_CORPUS_POLICY: Final = CorpusPolicy()
 
 @dataclass(frozen=True, kw_only=True)
 class CorpusDocument:
-    """One served reading, selected within a consistent database read."""
+    """One served document, selected within a consistent database read.
+
+    A converted reading carries both ``representation_id`` and
+    ``structure_generation_id`` along with its E0 artifact addresses. A served
+    ``files_only`` original (D185) leaves all representation/structure fields
+    ``None`` and exports only the original, ``document.json`` and ``_index.md``.
+    """
 
     doc_id: UUID
     version_id: UUID
-    representation_id: UUID
-    structure_generation_id: UUID
+    representation_id: UUID | None
+    structure_generation_id: UUID | None
     version_no: int
     source_kind: str
     source_ref: str | None
@@ -143,17 +149,44 @@ class CorpusDocument:
     lineage_title: str | None
     mime: str
     family: str
-    route: str
+    route: str | None
     content_hash: str
     raw_uri: str
-    markdown_uri: str
-    markdown_hash: str
-    conversion_uri: str
-    manifest_hash: str
-    pageindex_uri: str
+    markdown_uri: str | None
+    markdown_hash: str | None
+    conversion_uri: str | None
+    manifest_hash: str | None
+    pageindex_uri: str | None
     placement_path: str | None
     root_summary: str | None
+    byte_size: int | None = None
+    corpus_pinned_path: str | None = None
     corpus_published_revision: str | None = None
+
+    def __post_init__(self) -> None:
+        rep_fields = (
+            self.representation_id,
+            self.structure_generation_id,
+            self.route,
+            self.markdown_uri,
+            self.markdown_hash,
+            self.conversion_uri,
+            self.manifest_hash,
+            self.pageindex_uri,
+        )
+        if self.representation_id is None and any(
+            value is not None for value in rep_fields
+        ):
+            raise ValueError(
+                "unconverted corpus document must not carry representation fields"
+            )
+        if self.byte_size is not None and self.byte_size < 0:
+            raise ValueError("corpus document byte_size must be non-negative")
+
+    @property
+    def has_representation(self) -> bool:
+        """Whether this served document has a completed E0 reading."""
+        return self.representation_id is not None
 
     @property
     def display_title(self) -> str:
@@ -168,6 +201,12 @@ class CorpusDocument:
 
     @property
     def path(self) -> str:
+        if self.corpus_pinned_path is not None:
+            if not is_valid_corpus_folder(self.corpus_pinned_path, doc_id=self.doc_id):
+                raise ValueError(
+                    f"invalid corpus_pinned_path: {self.corpus_pinned_path!r}"
+                )
+            return self.corpus_pinned_path
         parts = (
             corpus_type(self),
             *corpus_topics(self.placement_path),
@@ -215,9 +254,31 @@ class DocumentExport:
         return self.document.path
 
 
+_SLUG_PATTERN: Final = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+_CORPUS_PARENT_PATTERN: Final = (
+    rf"(?:{'|'.join(CORPUS_TYPES)})(?:/{_SLUG_PATTERN}){{0,4}}"
+)
+CORPUS_FOLDER_PATTERN: Final = re.compile(
+    rf"{_CORPUS_PARENT_PATTERN}/{_SLUG_PATTERN}--[0-9a-f]{{24}}"
+)
+
+
 def corpus_suffix(doc_id: UUID) -> str:
     """A scrub-independent 96-bit suffix, with no stored allocation."""
     return hashlib.sha256(doc_id.bytes).hexdigest()[:24]
+
+
+def is_valid_corpus_folder(path: str, *, doc_id: UUID) -> bool:
+    """Verify a persisted folder path matches the safe grammar and this doc_id."""
+    if not CORPUS_FOLDER_PATTERN.fullmatch(path):
+        return False
+    if not path.endswith("--" + corpus_suffix(doc_id)):
+        return False
+    parts = path.split("/")
+    leaf_slug = parts[-1].rsplit("--", 1)[0]
+    if len(leaf_slug) > 60 or leaf_slug in _RESERVED:
+        return False
+    return all(len(topic) <= 48 and topic not in _RESERVED for topic in parts[1:-1])
 
 
 def _normalize(value: str, limit: int) -> str:
@@ -355,6 +416,8 @@ def desired_export_revision(
     """
     facts = asdict(document)
     facts.pop("corpus_published_revision")
+    facts.pop("corpus_pinned_path")
+    facts.pop("byte_size")
     # A pending edition can change the lineage's best-effort title. Only the
     # displayed reading's chosen title and normalized topic affect its export.
     facts["title"] = document.display_title
@@ -387,13 +450,12 @@ def render_document(
     document: CorpusDocument,
     *,
     files: Iterable[CopyFile],
-    reader: bytes,
-    disclosure: dict[str, object],
+    reader: bytes | None,
+    disclosure: dict[str, object] | None,
     policy: CorpusPolicy = DEFAULT_CORPUS_POLICY,
 ) -> DocumentExport:
-    """Inventory the reader view and the exact files from the recorded E0 inventory."""
+    """Inventory either a converted E0 reading or an unconverted files_only original."""
     copies = tuple(sorted(files, key=lambda file: file.path))
-    reader_page = GeneratedFile(READER_PAGE, reader)
     revision = desired_export_revision(document, policy=policy)
     inventory = [
         {
@@ -403,55 +465,112 @@ def render_document(
         }
         for file in copies
     ]
-    inventory.append(
-        {
-            "path": reader_page.path,
-            "kind": "reader",
-            "media_type": "text/html",
-            "sha256": reader_page.sha256,
+    if document.has_representation:
+        if reader is None or disclosure is None:
+            raise ValueError(
+                "converted corpus document requires rendered reader and disclosure"
+            )
+        reader_page = GeneratedFile(READER_PAGE, reader)
+        inventory.append(
+            {
+                "path": reader_page.path,
+                "kind": "reader",
+                "media_type": "text/html",
+                "sha256": reader_page.sha256,
+            }
+        )
+        metadata: dict[str, object] = {
+            "doc_id": document.doc_id,
+            "suffix": corpus_suffix(document.doc_id),
+            "version_id": document.version_id,
+            "version_no": document.version_no,
+            "representation_id": document.representation_id,
+            "structure_generation_id": document.structure_generation_id,
+            "title": document.display_title,
+            "type": corpus_type(document),
+            "topics": corpus_topics(document.placement_path),
+            "source_kind": document.source_kind,
+            "source_ref": document.source_ref,
+            "source_uri": document.source_uri,
+            "source_date": document.source_date,
+            "original_mime": document.mime,
+            "original_sha256": document.content_hash,
+            "export_revision": revision,
+            "builder_policy": asdict(policy),
+            "files": inventory,
+            **disclosure,
         }
-    )
-    metadata = {
-        "doc_id": document.doc_id,
-        "suffix": corpus_suffix(document.doc_id),
-        "version_id": document.version_id,
-        "version_no": document.version_no,
-        "representation_id": document.representation_id,
-        "structure_generation_id": document.structure_generation_id,
-        "title": document.display_title,
-        "type": corpus_type(document),
-        "topics": corpus_topics(document.placement_path),
-        "source_kind": document.source_kind,
-        "source_ref": document.source_ref,
-        "source_uri": document.source_uri,
-        "source_date": document.source_date,
-        "original_mime": document.mime,
-        "original_sha256": document.content_hash,
-        "export_revision": revision,
-        "builder_policy": asdict(policy),
-        "files": inventory,
-        **disclosure,
-    }
-    intro = [
-        f"# {_cell(document.display_title)}",
-        "",
-        "State: ready",
-        "",
-        f"doc_id: {document.doc_id}",
-        f"Displayed version: {document.version_id}",
-        f"Export revision: {revision}",
-        f"Source date: {_cell(_date(document))}",
-        "",
-        _cell(document.root_summary or "no summary"),
-        "",
-        f"[Read the document]({READER_PAGE}).",
-        "The original and reader files belong to the displayed completed reading.",
-        "Derivation labels, coverage gaps and warnings are in [document.json](document.json).",
-        "Source offsets are into the exact `document.md` copy. The reading may contain model-derived text.",
-        "",
-        "[Parent](../_index.md)",
-        "",
-    ]
+        intro = [
+            f"# {_cell(document.display_title)}",
+            "",
+            "State: ready",
+            "",
+            f"doc_id: {document.doc_id}",
+            f"Displayed version: {document.version_id}",
+            f"Export revision: {revision}",
+            f"Source date: {_cell(_date(document))}",
+            "",
+            _cell(document.root_summary or "no summary"),
+            "",
+            f"[Read the document]({READER_PAGE}).",
+            "The original and reader files belong to the displayed completed reading.",
+            "Derivation labels, coverage gaps and warnings are in [document.json](document.json).",
+            "Source offsets are into the exact `document.md` copy. The reading may contain model-derived text.",
+            "",
+            "[Parent](../_index.md)",
+            "",
+        ]
+        extra_generated: tuple[GeneratedFile, ...] = (reader_page,)
+    else:
+        if reader is not None or disclosure is not None:
+            raise ValueError(
+                "unconverted corpus document must not include reader or conversion disclosure"
+            )
+        if len(copies) != 1 or copies[0].kind != "original":
+            raise ValueError(
+                "unconverted corpus document must export only its original file"
+            )
+        original_path = copies[0].path
+        metadata = {
+            "doc_id": document.doc_id,
+            "suffix": corpus_suffix(document.doc_id),
+            "version_id": document.version_id,
+            "version_no": document.version_no,
+            "representation_id": None,
+            "structure_generation_id": None,
+            "title": document.display_title,
+            "type": corpus_type(document),
+            "topics": (),
+            "source_kind": document.source_kind,
+            "source_ref": document.source_ref,
+            "source_uri": document.source_uri,
+            "source_date": document.source_date,
+            "original_mime": document.mime,
+            "original_sha256": document.content_hash,
+            "export_revision": revision,
+            "builder_policy": asdict(policy),
+            "files": inventory,
+        }
+        intro = [
+            f"# {_cell(document.display_title)}",
+            "",
+            "State: ready",
+            "",
+            f"doc_id: {document.doc_id}",
+            f"Displayed version: {document.version_id}",
+            f"Export revision: {revision}",
+            f"Source date: {_cell(_date(document))}",
+            "",
+            "Files only: original stored without conversion, summary, or search index.",
+            "",
+            f"[Open the original]({original_path}).",
+            "The original belongs to the displayed stored version; no derived reading is published.",
+            "File inventory and hashes are in [document.json](document.json).",
+            "",
+            "[Parent](../_index.md)",
+            "",
+        ]
+        extra_generated = ()
     indexes = render_document_indexes(
         ((file["path"], file["kind"], file["sha256"]) for file in inventory),
         intro=intro,
@@ -461,7 +580,7 @@ def render_document(
         GeneratedFile("document.json", json_bytes(metadata)),
         *(GeneratedFile(path, content) for path, content in sorted(indexes.items())),
     )
-    return DocumentExport(document, revision, (*copies, reader_page, *generated))
+    return DocumentExport(document, revision, (*copies, *extra_generated, *generated))
 
 
 def render_document_indexes(
@@ -641,7 +760,12 @@ def render_navigation(
                         document.source_kind,
                         _date(document),
                         str(document.version_id),
-                        document.root_summary or "no summary",
+                        document.root_summary
+                        or (
+                            "no summary"
+                            if document.has_representation
+                            else "files only"
+                        ),
                     ),
                 )
             )
@@ -709,11 +833,11 @@ def render_navigation(
     lines = [
         "# Corpus reader",
         "",
-        "One completed reading per live document.",
+        "One served document per live lineage (converted reading or files_only original).",
         "",
         "Read type/topic/navigation _index.md, then a folder's _index.md, then reader.html or its original.",
         "New stored uploads leave the served reading intact until processing completes.",
-        "Folders move when type, topic or title changes. Store doc_id and re-resolve through MCP p3_path.",
+        "Folders move when type, topic or title changes, except files first published as files_only whose folder path stays pinned through promotion. Store doc_id and re-resolve through MCP p3_path.",
         "Offline lookup: sha256(doc_id.bytes).hexdigest()[:24], then",
         "find <root> -type d -name '*--<suffix>'",
         "The suffix is the only stable part of a folder path; navigation pages do not move folders.",

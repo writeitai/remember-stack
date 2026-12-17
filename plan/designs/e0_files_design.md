@@ -856,20 +856,24 @@ full repair reconciles this same live tree, not another snapshot layout.
   ...
 ```
 
-There is exactly one published folder per live completed lineage. Optional topics
-determine its physical path; shard index pages bound navigation (§6.3). The export
-is an allowlist, never a recursive copy of the artifact prefix:
+There is exactly one published folder per live served lineage — either a
+completed converted reading (`sources` or `full`, with an active representation
+and structure generation) or a served `files_only` original (D185, with no
+conversion, representation or structure). Optional topics determine a converted
+folder's physical path unless pinned by an earlier `files_only` publication
+(§6.3); shard index pages bound navigation (§6.3). The export is an allowlist,
+never a recursive copy of the artifact prefix:
 
 | In the folder | Why it belongs |
 |---|---|
-| `original<suffix>` | Byte-identical original of the displayed version, copied from its recorded raw URI; full media included. Choose a safe extension from the validated format registry/MIME, `.bin` on unknown format |
-| `document.md` | Exact immutable Markdown bytes of the displayed representation; no P3 banners, frontmatter edits or offset changes |
-| `reader.html` | Rendered Markdown for navigation, with checked links to corpus files |
-| `pageindex.json` | Exact active structure-generation sidecar: sections, spans, roles and available summaries for reading at section grain |
-| `source_map.json`, when present | Exact representation source map so a reader can relate Markdown spans to original pages, times or regions |
-| `media/<asset-name>` | Every reader asset in the conversion inventory: extracted/page images, crops, thumbnails, keyframes, and timing-preserving transcript/annotation interchange that a reader/player uses, including assets not linked in Markdown |
-| `document.json` | Generated public inventory: `doc_id`, stable suffix, displayed version/representation/structure ids, original MIME/hash, file hashes, relative reader-asset names and locators, derivation labels, coverage gaps/warnings and deterministic publication identity. This is a documented reader record, not a copy of engine `meta.json`/`conversion.json` |
-| `_index.md` | Generated orientation and a member table linking these files, with source date, stored root summary (or explicit absence), derivation disclosure and publication state |
+| `original<suffix>` | Byte-identical original of the displayed version, copied from its recorded raw URI; full media included. Choose a safe extension from the validated format registry/MIME, `.bin` on unknown format. Present for both converted and `files_only` folders |
+| `document.md` | Exact immutable Markdown bytes of the displayed representation; no P3 banners, frontmatter edits or offset changes. Converted readings only |
+| `reader.html` | Rendered Markdown for navigation, with checked links to corpus files. Converted readings only |
+| `pageindex.json` | Exact active structure-generation sidecar: sections, spans, roles and available summaries for reading at section grain. Converted readings only |
+| `source_map.json`, when present | Exact representation source map so a reader can relate Markdown spans to original pages, times or regions. Converted readings only |
+| `media/<asset-name>` | Every reader asset in the conversion inventory: extracted/page images, crops, thumbnails, keyframes, and timing-preserving transcript/annotation interchange that a reader/player uses, including assets not linked in Markdown. Converted readings only |
+| `document.json` | Generated public inventory: `doc_id`, stable suffix, displayed version, optional representation/structure ids (`null` for `files_only`), original MIME/hash, file hashes, deterministic publication identity, and — for converted readings — relative reader-asset names and locators, derivation labels, and coverage gaps/warnings. This is a documented reader record, not a copy of engine `meta.json`/`conversion.json`; never manufacture fake conversion metadata for an unconverted file |
+| `_index.md` | Generated orientation and a member table linking these files, with source date, stored root summary (or explicit absence), publication state, and either derivation disclosure + `reader.html` link (converted) or an explicit original-only notice + `original<suffix>` link (`files_only`) |
 
 The projection's versioned asset-kind registry classifies each converter kind as
 reader or pipeline. Reader kinds include `embedded_image`, `page_image`,
@@ -888,7 +892,9 @@ within that repository. For example, `../decisions.md#d100` from
 `design/designs/foo.md` refers to `design/decisions.md`. Look up the corresponding
 live served lineage by its exact git source reference in the same deployment.
 Generate the path to the destination's `reader.html` from its selected corpus
-folder, carrying the fragment forward. The corpus can choose a different folder
+folder, carrying the fragment forward. If the resolved target is an unconverted
+`files_only` document (no `reader.html`), leave the link label intact rather than
+emitting a broken `reader.html` destination. The corpus can choose a different folder
 structure from the source repository.
 
 Missing and unsafe destinations leave the label or image alternative text in
@@ -910,21 +916,30 @@ links and entity indexes are outside this projection.
 
 ### 6.2 One coherent version, independent of a newer upload
 
-Select `documents.current_version_id` and that version's
-`current_representation_id`, with its active structure generation: the newest
-nondeleted version whose processing completed under the deployment's enabled
-layers (D55/D65/D143). A title, type, topic, original and derivatives always refer
-to that reading. P3 completion is a separate capability and cannot be a prerequisite
+Select `documents.current_version_id`: either a converted version with its
+`current_representation_id` and active structure generation, or a served
+`files_only` version (`status = 'ready'` and `current_representation_id IS NULL`,
+D185). A title, type, topic, original and any derivatives always refer to that
+served version. P3 completion is a separate capability and cannot be a prerequisite
 for committing this pointer, which would create a trigger cycle.
 
-If processed v1 is followed by stored/processing/parked/failed v2, keep **all of
-v1's folder**, including v1's original. When v2 completes, publish its whole
-reading. A lineage with no completed version has no folder; its stored original
-is accessible by version through the existing raw API/`source_open`. This
-explicitly replaces D117's latest-stored-original fields in P3, but retains
-store-and-park, resumability, raw availability and the rule that upload never
-promotes processed currency. Identical-byte metadata observations that merely add
-`document_names` (D134) do not rename the corpus folder.
+If served v1 (whether converted or `files_only`) is followed by stored/processing/parked/failed
+v2, keep **all of v1's folder**, including v1's original. Likewise, when a served
+`files_only` version is promoted to `sources` or `full`, keep its published
+original-only folder intact while conversion and structuring run or if promotion
+pauses/fails — even if promotion starts before the first publication writes
+`corpus_pinned_path`, or if converter metadata merges a source-provenance title
+before `record_section_tree` commits `current_representation_id`. The export
+revision depends only on the served files and pre-conversion title until the
+converted representation commits, so `p3_path` stays available throughout.
+When v2 or the promoted representation completes, publish its whole reading. A
+lineage with no served version (for example, a new `sources`/`full` upload still
+converting, parked or failed) has no folder; its stored original is accessible by
+version through the existing raw API/`source_open`. This explicitly replaces
+D117's latest-stored-original fields in P3, while preserving `files_only`
+read-only publication, store-and-park, resumability, raw availability and the
+rule that an incomplete upload never promotes currency. Identical-byte metadata
+observations that merely add `document_names` (D134) do not rename the corpus folder.
 
 Version deletion republishes the surviving served version, or removes the folder
 if none survives. Lineage/source deletion removes it. Effective-time queries
@@ -1027,8 +1042,19 @@ directory summaries, facets, `documents/<doc_id>/`, `by-source/`, `by-time/`,
 `entities/`, duplicate view stubs, K links or monolithic id-to-path file. The ladder is
 `llms.txt → type/topic/shard _index.md → folder _index.md → reader.html/original`.
 
-Folder paths change only when their type, topic or title changes; index pagination
-does not move them. Consumers store `doc_id` (and a version/representation handle for a citation).
+Folder paths change only when their type, topic or title changes — **unless
+pinned by an earlier `files_only` publication (D185)**; index pagination does
+not move them. When a document is first published without a converted reading,
+the publisher persists its initial validated folder path in nullable
+`documents.corpus_pinned_path` before writing objects. Both publication and
+storage capture reuse that pinned path across promotion (even after converter
+title or topic extraction) and across archive/unarchive, adding `document.md`,
+`reader.html`, `pageindex.json`, `source_map.json` and `media/` alongside the
+one existing `original<suffix>` without creating a second original copy or
+breaking saved links. Documents first published with a converted reading leave
+`corpus_pinned_path` null and keep normal type/topic/title refiling. Hard forget
+deletes the `documents` row, erasing `corpus_pinned_path` with it. Consumers
+store `doc_id` (and a version/representation handle for a citation).
 Resolve through MCP `p3_path`; for offline browsing compute `corpus_suffix(doc_id)`
 and run `find <root> -type d -name '*--<suffix>'`, substituting its 24 hex characters.
 This searches the mounted tree and may cost a full listing; there is no `_paths/`
@@ -1217,13 +1243,15 @@ selected document's digest; unsupported global snapshot time/version fields are
 null, including an aggregate over multiple publications. No new publication-time
 columns are required. A missing local mount does not invalidate a remote publish.
 
-P3 is a **sources-layer** projection with the same shape whether claims/facts are
-on or off. Completion follows the served pointer under D143's enabled-layer rules;
-a facts-setting change alone requires no P3 rebuild or filtering. K keeps its own
-facts-layer gate. Suffixes, publication markers and export metadata enter no
-converter, chunk, Selection, Claimify or embedding identity. Only the placement
-output/schema generation changes to accept successful `null`, reusing stored
-summaries and leaving unchanged text's paid-work identities intact (Rule 4).
+P3 publishes both `files_only` originals (D185) and converted readings (`sources`
+or `full`), with the same converted folder shape whether claims/facts are on or
+off. Completion follows the served pointer under D143/D185's per-version rules;
+a facts-setting change or a `sources -> full` promotion requires no P3 rebuild
+or filtering. K keeps its own facts-layer gate. Suffixes, publication markers,
+pinned paths and export metadata enter no converter, chunk, Selection, Claimify
+or embedding identity. Only the placement output/schema generation changes to
+accept successful `null`, reusing stored summaries and leaving unchanged text's
+paid-work identities intact (Rule 4).
 
 <a id="67-hard-forget-and-restore-erase-the-document-regenerate-indexes"></a>
 

@@ -27,6 +27,7 @@ from tests.corpus_export_support import document
 def _manifest(
     source: CorpusDocument, store: AuthorityStore, **changes: object
 ) -> CorpusDocument:
+    assert source.conversion_uri is not None
     inventory = json.loads(store.objects[source.conversion_uri])
     inventory.update(changes)
     payload = json_bytes(inventory)
@@ -57,6 +58,7 @@ def test_exact_recorded_original_markdown_source_map_and_active_pageindex() -> N
         source.markdown_uri,
         source.pageindex_uri,
     ]
+    assert source.markdown_uri is not None and source.pageindex_uri is not None
     files = _bytes(export, artifacts, raw)
     assert files["original.pdf"] == raw.objects[source.raw_uri]
     assert files["document.md"] == artifacts.objects[source.markdown_uri]
@@ -229,6 +231,7 @@ def test_reader_links_resolve_without_rewriting_markdown(
     files = _bytes(load_document_export(source, artifact_store=store), store, raw)
     reader = html.fromstring(files[READER_PAGE])
     assert reader.xpath("//@href | //@src | //@poster | //@srcset") == urls
+    assert source.markdown_uri is not None
     assert files["document.md"] == store.objects[source.markdown_uri] == markdown
 
 
