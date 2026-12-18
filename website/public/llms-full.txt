@@ -27466,6 +27466,26 @@ published as `rememberstack`.
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
 
+## 0.24.4 (December 2026)
+
+**Choose how much to process for each file.** The Python and TypeScript
+clients, CLI and MCP now support three levels on compatible deployments.
+
+- **Files only** keeps the original available on the read-only mount.
+  It skips conversion, indexing and extraction.
+- **Searchable files** also indexes passages for search.
+- **Full memory** also extracts claims, resolves entities and builds facts.
+
+For example, use `remember ingest notes.md --processing sources` to
+index notes for passage search. Omit `--processing` to use the default
+for new files or keep an existing named source’s policy. An older
+deployment rejects an explicit choice before upload.
+
+**Check what a search covers.** Passage search covers indexed files.
+To include Files only content, also inspect the relevant originals on
+the mount. See [the CLI reference](https://remember.dev/docs/reference/cli#remember-ingest)
+and [MCP tools](https://remember.dev/docs/reference/mcp).
+
 ## 0.24.3 (December 2026)
 
 This client update pairs `remember` 0.24.3 with `@rememberdev/client`
