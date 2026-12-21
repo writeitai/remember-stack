@@ -791,9 +791,10 @@ Source: https://remember.dev/docs/start/skills
 # Remember skill
 
 The Remember skill teaches a coding agent how to look up decisions, cite the
-source, save documents, and recover if it loses a write response. It starts
-with the published CLI, `uvx remember`, for agents with a shell. Agents
-without a shell can use a configured MCP connection.
+source, save documents, and recover if it loses a write response. If your agent
+is already connected to Remember's MCP (Model Context Protocol) tools, the skill
+uses them. Otherwise, an agent with a shell starts with the published CLI,
+`uvx remember`.
 
 ## Install and discover
 
