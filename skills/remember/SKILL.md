@@ -5,8 +5,9 @@ description: Use Remember to look up decisions, architecture, and source evidenc
 
 # Remember
 
-Use the connection for the deployment and project the user selected. If you
-have a shell, start with the published `uvx remember` CLI and run
+Use the connection for the deployment and project the user selected. If the
+Remember MCP tools are already connected, use them. Otherwise, if you have a
+shell, start with the published `uvx remember` CLI and run
 `uvx remember deployment --json` to confirm the connection. Use `--json` for
 machine-readable results and read any error on stderr.
 
