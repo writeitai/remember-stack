@@ -11,9 +11,9 @@ On Monday one coding agent helps you settle how the invoice exporter works.
 A week later another agent, in a new session, knows nothing about it and can
 undo that choice. Keeping notes in plain repository Markdown breaks down once
 old notes mix with current rules or the files outgrow a session's context.
-RememberStack gives your agents one shared memory. You can ask only the
-current decisions, and the claims it returns carry the source line they came
-from.
+RememberStack gives your agents one shared memory. You can query the current
+decisions on their own, and the claims it returns carry the source line they
+came from.
 
 ## Keep two kinds of notes
 
@@ -160,8 +160,10 @@ and claims together, over your decision log. The result has two parts:
   log. Each one has its `document_title`, its date in `asserted_at`, and the
   quoted line in `source_span`. Here that is the line saying the exporter
   writes CSV files.
-- `facts` holds the facts the memory built from those claims. A model builds
-  them, so it words them itself and can miss a line. Read both parts.
+- `facts` holds the facts the decision log supports. A model words them and can
+  miss a line, so read both parts. The tag does not hide disagreement: a
+  competing fact or evidence from a session note can appear marked
+  `in_documents_filter: false`. Do not quote that as a current decision.
 
 Have your agent quote the line and its date in the answer. See
 [Cite the source of an answer](/docs/guides/cite-sources).
