@@ -7847,6 +7847,190 @@ the evidence gate for facts. `sections_live` carries `section_key`.
 
 ---
 
+Source: https://remember.dev/docs/guides/changing-facts
+
+# Handle changing facts, corrections, and superseded decisions
+
+Facts in an agent's memory change for different reasons. A spec is edited in
+place, a new policy edition takes effect on a fixed date, an abandoned proposal
+stops holding, or a past arrangement ends in the world.
+
+RememberStack gives you four ways to model and read those changes. Each
+mechanism decides differently whether an earlier fact stays believed today,
+remains queryable as past truth, or is retracted from current belief.
+
+## Choose how to handle a change
+
+Use this decision table to pick the mechanism that matches what happened to
+the source or the world:
+
+| Mechanism | When to use it | What happens to earlier claims and facts | Returned by `mode: "current"`? | Returned by `mode: "history"`? | Reversible? | Full reference |
+|---|---|---|---|---|---|---|
+| **`living` update** (`versioning_mode="living"`) | One document is edited in place and its latest version is what you stand behind now (specs, roadmaps, READMEs). | Changed lines create new claims that adjudicate against existing facts. Removed lines end old claim currency (`version_superseded`) and retract facts with no other support (`invalidated_at` set). | From this document, only facts supported by the latest version. | Past facts that the latest version or another document still supports. Retracted facts are not returned (audit via SQL `facts_visible_history`). | No. Putting the text back does not reopen the retracted fact. | [Keep a source up to date](https://remember.dev/docs/guides/keep-sources-current) |
+| **Effective-period `snapshot`** (`effective_from`) | Separate dated editions each apply for a declared period (policies, contracts, price lists). | Every edition's claims stay current testimony. Nothing is retracted when a newer edition arrives; `time` selects which editions are in force. | From this document, only facts supported by the edition in force now. | Facts supported by any edition that has been in force up to now. | Update or clear periods with `set_effective_periods` or `clear_effective_time`. | [Read a document as of a date](https://remember.dev/docs/guides/versions-in-force) |
+| **`archive_document`** | A whole document no longer holds (an abandoned draft or retired file) and should leave current belief without erasing history. | Every version's claims stop counting as current testimony (`version_archived`), and facts supported only by this document are retracted (`invalidated_at` set). | Not if this document was their only support. Archived documents leave `GET /documents`, search, and context operations. | Retracted facts stay out of `facts_context` (audit via SQL `facts_visible_history`). | Yes, with `unarchive_document` (permanent erasure uses `forget_document`). | [Archiving a document](https://remember.dev/docs/concepts/documents-and-sources#archiving-a-document) |
+| **`time={"mode": "history"}`** | Read-time query when you need everything that ever held in the world, including ended states and earlier editions. | Reads stored facts without changing data. Includes facts whose world-time `valid_until` has ended. | N/A (read-time option; default is `{"mode": "current"}`). | Yes, for facts whose `valid_until` has ended and earlier editions in force; retracted (`invalidated_at` set) facts stay excluded. | N/A (read-only). | [Ask about the past](https://remember.dev/docs/guides/ask-about-the-past) |
+
+### How incoming claims update existing facts
+
+During ingestion, each new statement is compared with the stored facts about
+the same entity:
+
+- **Add:** the statement is a new proposition, so a new fact is created while
+  earlier facts stay as they were.
+- **Confirm:** the statement matches an existing fact and attaches as
+  supporting evidence (`supports`).
+- **Adjust:** the statement matches an existing fact and updates or clears its
+  world-time window (`valid_from` and `valid_until`).
+- **Contradict:** the statement disputes an existing fact and attaches with
+  stance `contradicts`, counted per stance in `evidence_totals`.
+
+A newer statement does not by itself close `valid_until` on an earlier fact.
+To end a fact's world-time window in a `living` source, state the end date in
+the updated text (or update declared effective periods on a `snapshot` document,
+which triggers `review_fact_windows` to recheck affected fact dates). See
+[How a claim changes the facts](https://remember.dev/docs/concepts/facts#how-a-claim-changes-the-facts).
+
+## Walkthrough: how all four interact
+
+Consider Dana's team running the billing migration. Over one quarter, they edit
+a living spec, publish two dated editions of an approval policy, archive an
+obsolete stopgap proposal, and query the full timeline.
+
+### 1. Update a living spec
+
+Dana ingests `specs/billing-migration.md` in `living` mode
+([Keep a source up to date](https://remember.dev/docs/guides/keep-sources-current)). Version 1
+states:
+
+- "John owns the invoice exporter from 1 January 2026."
+- "Dana is the backup reviewer."
+
+Later, the team hands the exporter to the platform team and drops the backup
+reviewer role. Version 2 keeps the dated history for John and deletes the
+backup reviewer line:
+
+- "John owned the invoice exporter from 1 January 2026 until 1 September 2026. The platform team has owned it since 1 September 2026."
+
+Because `specs/billing-migration.md` is a `living` document:
+
+- Deleting the uncorroborated backup reviewer line ends its claim's currency
+  and retracts that fact (`invalidated_at` set), so it leaves `facts_context`.
+- Keeping the dated past sentence for John lets RememberStack normally match
+  it to the existing fact and update its end date to `2026-09-01` instead of
+  retracting it. In `living` mode, a document must still state a past fact if
+  that fact should stay queryable in `history` without support from another
+  document.
+- If a separate meeting note claims John did not own the exporter, that claim
+  attaches to the fact with stance `contradicts` and shows up in
+  `evidence_totals` (see [Reading a result](https://remember.dev/docs/concepts/reading-results)).
+
+### 2. Publish dated editions of the approval policy
+
+Alongside the spec, Dana keeps `policy/billing-approvals` in `snapshot` mode
+([Read a document as of a date](https://remember.dev/docs/guides/versions-in-force)). `edition-1`
+was ingested with `version_key="edition-1"` and `effective_from` set to
+`2026-01-01T00:00:00Z`. Later, Dana ingests `edition-2` with
+`version_key="edition-2"` and `effective_from` set to `2026-10-01T00:00:00Z`.
+
+Adding `edition-2` does not retract `edition-1`. Before 1 October 2026,
+`mode: "current"` answers from `edition-1`; from 1 October onward,
+`mode: "current"` answers from `edition-2`. Queries pinned with
+`{"mode": "at", "at": "2026-07-01T00:00:00Z"}` still read `edition-1`, and
+`review_fact_windows` checks any fact dates tied to the moving periods.
+
+### 3. Archive an abandoned stopgap proposal
+
+Back in May, John uploaded `proposals/q2-stopgap.md` as a separate document.
+Once the October plan is in place, that whole proposal is obsolete. Dana calls
+`archive_document` on its `doc_id`
+([Archiving a document](https://remember.dev/docs/concepts/documents-and-sources#archiving-a-document)).
+
+Every version of `q2-stopgap.md` stops counting as current evidence
+(`version_archived`), and facts supported only by that proposal are retracted
+(`invalidated_at` set). Facts that another live document also supported stay
+believed with their `evidence_count` reduced by one. If the team later needs
+the proposal active again, `unarchive_document` restores its claims and reopens
+those facts.
+
+### 4. Query the timeline with `mode: "history"`
+
+When a new engineer asks how ownership and approval rules evolved across the
+migration, query `facts_context` with `time={"mode": "history"}`:
+
+**CLI**
+
+```bash
+remember operations run facts_context \
+  --arg query='billing migration ownership and approval rules' \
+  --arg time='{"mode":"history"}'
+```
+
+**Python SDK**
+
+```python
+import remember
+
+client = remember.Client.from_env()
+history = client.facts_context(
+    "billing migration ownership and approval rules",
+    time={"mode": "history"},
+)
+for fact in history.facts:
+    print(fact.label, fact.validity.valid_from, fact.validity.valid_until)
+```
+
+**TypeScript SDK**
+
+```typescript
+import { Client } from '@rememberdev/client';
+
+const client = Client.fromEnv();
+const history = await client.factsContext({
+  query: 'billing migration ownership and approval rules',
+  time: { mode: 'history' },
+});
+for (const fact of history.facts) {
+  console.log(fact.label, fact.validity.valid_from, fact.validity.valid_until);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "billing migration ownership and approval rules", "time": {"mode": "history"}}'
+```
+
+The result can include:
+
+- Dated past facts whose `valid_until` ended, such as John's exporter ownership
+  ending on `2026-09-01`, alongside the platform team's current ownership.
+- Facts from both `edition-1` and `edition-2` of `policy/billing-approvals`,
+  because both editions have been in force up to now.
+
+It does **not** return the retracted backup-reviewer fact or facts unique to
+the archived `q2-stopgap.md` proposal, because those were withdrawn from belief
+rather than given an end date in time. To inspect retracted facts for
+compliance or debugging, query `facts_visible_history` in [SQL](https://remember.dev/docs/guides/sql).
+See [Ask about the past](https://remember.dev/docs/guides/ask-about-the-past) for `at`, `overlap`,
+and `facts_as_of`.
+
+## Next
+
+- [Keep a source up to date](https://remember.dev/docs/guides/keep-sources-current): `living`
+  updates, `source_version_ref`, and folder sync loops.
+- [Read a document as of a date](https://remember.dev/docs/guides/versions-in-force): `version_key`,
+  `effective_from`, withdrawing editions, and section references.
+- [Ask about the past](https://remember.dev/docs/guides/ask-about-the-past): `at`, `overlap`,
+  `history`, and `facts_as_of`.
+- [How a claim changes the facts](https://remember.dev/docs/concepts/facts#how-a-claim-changes-the-facts):
+  adjudication decisions, confidence floors, and stance counts.
+
+---
+
 Source: https://remember.dev/docs/guides/cite-sources
 
 # Cite the source of an answer
