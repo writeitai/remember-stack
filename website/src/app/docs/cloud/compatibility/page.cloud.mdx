@@ -39,12 +39,10 @@ your deployment at `https://api.remember.dev/d/DEPLOYMENT_ID` serves:
 
 SQL queries run over the query space (`memory_v1`): prepared, read-only
 views and functions. Every statement is parsed and checked against that
-query space before it runs, and anything outside it is refused. On a
-**Searchable files** (`sources`) project, source routes (ingest, documents,
-tags, versions in force, readiness, chunk search, adjacent passages, mounts
-and source-layer `memory_v1` views) remain available, while claim, entity and
-fact routes and views are disabled (`409 layer_unavailable`,
-`relation_not_allowed` or `function_not_allowed`). Check
+query space before it runs, and anything outside it is refused. A Project's
+`memory_mode` only sets the default level for new uploads. Every hosted
+Project serves the source, claim, entity and fact routes. Claim and fact
+results cover only files processed at `full`. Check
 `GET /processing-layers` to inspect a deployment's served layers. See
 [Explore memory with SQL](/docs/guides/sql).
 
