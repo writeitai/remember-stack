@@ -9,26 +9,32 @@ export const metadata = {
 
 Work happens across dozens of short coding sessions. Decisions made in
 yesterday's Claude Code thread or last week's Codex run stay buried inside
-local JSONL files on your machine. This guide shows how to collect those
-transcripts into one self-hosted RememberStack deployment so you can ask
-about past decisions later and check the source turn for every answer.
+local JSON Lines (`.jsonl`) transcript files on your machine. Grepping those
+raw files mixes your decisions with pages of tool output and cannot track what
+changed over time.
 
-The runnable script lives in `examples/agent-sessions/` in the
-RememberStack repository.
+This guide shows how to collect those transcripts into one self-hosted
+RememberStack deployment using `examples/agent-sessions/` in the RememberStack
+repository. Collecting sessions into RememberStack turns each conversation into
+dated facts and links every recalled answer back to the exact turn where it
+was said.
 
 ## What the importer reads and keeps
 
-The script reads transcript files from both tools' local directories on
-your machine:
+The script (`examples/agent-sessions/import_sessions.py`) reads transcript files
+from both tools' local directories on your machine:
 
-- **Claude Code:** top-level `*.jsonl` files under `~/.claude/projects/*/`
-- **Codex:** `*.jsonl` files under `~/.codex/sessions/`
+- **Claude Code:** one `.jsonl` session file per conversation inside each
+  project folder under `~/.claude/projects/<project>/`
+- **Codex:** date-ordered `.jsonl` rollout files under `~/.codex/sessions/`
 
-Each session becomes one Markdown document in the turn format described in
+Each session becomes one Markdown document formatted as speaker-labeled turns
+(`User:` and `Claude Code:` or `Codex:` with UTC timestamps), matching
 [Ingest conversations and transcripts](/docs/guides/ingest-conversations).
 Only what the user and the assistant said is kept. Tool calls, tool output,
-system or developer prompts, harness wrapper blocks, sidechain subagent
-logs, and reasoning traces are dropped before rendering.
+system or developer prompts, XML wrapper tags injected by the harness,
+background helper-agent (`sidechain`) logs, and model reasoning traces are
+dropped before rendering.
 
 Before rendering each turn, the script runs a best-effort regex pass to
 redact common secret patterns such as API tokens, `Bearer` headers,
@@ -43,8 +49,9 @@ opt-in, and dry run is the default: the script prints matching sessions,
 turn counts, and rendered byte sizes without calling RememberStack.
 
 Start a self-hosted deployment following the
-[Quickstart](/docs/start/quickstart), install `remember`, and try a dry
-run against the sample sessions included in the example:
+[Quickstart](/docs/start/quickstart), install the `remember` CLI package
+(`pip install remember`), and try a dry run against the synthetic sample
+sessions in `examples/agent-sessions/fixtures/`:
 
 ```bash
 cd examples/agent-sessions
@@ -84,10 +91,11 @@ Waiting for 2 version(s) to become queryable...
 Ready.
 ```
 
-Each session is ingested with `source_kind="agent-session"`, a stable
-`source_ref` (`claude/<session-id>` or `codex/<session-id>`),
-`source_modified_at` set to the newest turn's UTC timestamp, and
-`versioning_mode="living"`.
+To recognize the same session on later runs without creating duplicates, each
+document is ingested with a stable source identity
+(`source_kind="agent-session"` and `source_ref="claude/<session-id>"` or
+`"codex/<session-id>"`), `source_modified_at` set to the newest turn's UTC
+timestamp, and `versioning_mode="living"` so grown transcripts update in place.
 
 When you run the same command again:
 
