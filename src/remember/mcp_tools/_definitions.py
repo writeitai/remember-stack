@@ -130,12 +130,14 @@ class ToolDefinition:
         """The MCP hints every host renders unchanged.
 
         ``openWorldHint`` is false because a memory tool reaches only the
-        caller's own deployment. ``destructiveHint`` is true only for an
-        irreversible erase (``forget_document`` and ``delete_tag``). A
-        reversible write is false: ``ingest`` adds a version, ``archive_document``
-        is undone by ``unarchive_document``, ``unmerge_identity`` reverses one
-        merge, and ``decide_identity_pair`` is undone or overridden by a later
-        merge or unmerge.
+        caller's own deployment. ``destructiveHint`` is false for a read and
+        for an additive write (``ingest``, ``create_tag``,
+        ``unarchive_document``). It is true when the write can delete,
+        overwrite or otherwise change existing memory: ``forget_document``,
+        ``delete_tag``, ``archive_document``, ``update_tag``,
+        ``update_document_tags``, ``unmerge_identity`` and
+        ``decide_identity_pair``. An undo does not by itself make a write
+        non-destructive.
         """
         return {
             "readOnlyHint": not self.mutates,
@@ -1160,6 +1162,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
         permission="memory:write",
         tool_version=1,
         http_route="POST /documents/{doc_id}/archive",
+        destructive=True,
     ),
     ToolDefinition(
         name=UNARCHIVE_DOCUMENT_TOOL_NAME,
@@ -1233,6 +1236,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
         permission="memory:write",
         tool_version=1,
         http_route="PATCH /tags/{tag_id}",
+        destructive=True,
     ),
     ToolDefinition(
         name=DELETE_TAG_TOOL_NAME,
@@ -1252,6 +1256,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
         permission="memory:write",
         tool_version=1,
         http_route="POST /documents/{doc_id}/tags",
+        destructive=True,
     ),
     ToolDefinition(
         name=LIST_IDENTITY_MERGES_TOOL_NAME,
@@ -1270,6 +1275,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
         permission="memory:write",
         tool_version=1,
         http_route="POST /identity/merges/{merge_id}/unmerge",
+        destructive=True,
     ),
     ToolDefinition(
         name=DECIDE_IDENTITY_PAIR_TOOL_NAME,
@@ -1279,6 +1285,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
         permission="memory:write",
         tool_version=1,
         http_route="POST /identity/pairs/decision",
+        destructive=True,
     ),
     ToolDefinition(
         name="resolve_entity",

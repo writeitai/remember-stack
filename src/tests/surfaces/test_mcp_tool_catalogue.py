@@ -150,13 +150,24 @@ def test_rendering_never_shares_the_catalogue_schema() -> None:
     assert "project" not in tool("facts_context").input_schema["properties"]  # type: ignore[operator]
 
 
+_DESTRUCTIVE_TOOLS = {
+    "forget_document",
+    "delete_tag",
+    "archive_document",
+    "update_tag",
+    "update_document_tags",
+    "unmerge_identity",
+    "decide_identity_pair",
+}
+
+
 def test_annotations_follow_permission() -> None:
-    """Read tools are read-only; only forget and delete_tag are destructive."""
+    """Read tools are read-only; writes that change existing memory are destructive."""
     for name, entry in _render().items():
         definition = tool(name)
         assert entry["annotations"] == {
             "readOnlyHint": definition.permission == "memory:read",
-            "destructiveHint": name in {"forget_document", "delete_tag"},
+            "destructiveHint": name in _DESTRUCTIVE_TOOLS,
             "openWorldHint": False,
         }
 
@@ -164,12 +175,12 @@ def test_annotations_follow_permission() -> None:
 def test_every_tool_has_a_title_and_directory_hints() -> None:
     """A listed tool without a title or a hint fails this test.
 
-    OpenAI treats ``destructiveHint`` as irreversible harm. ``forget_document``
-    and ``delete_tag`` erase with no undo. ``ingest`` only adds a version.
-    ``archive_document`` is undone by ``unarchive_document``.
-    ``unmerge_identity`` reverses one merge. ``decide_identity_pair`` is undone
-    by a later unmerge, or overridden by a later merge. ``openWorldHint`` is
-    false because each tool stays inside the caller's own deployment.
+    OpenAI's directory rule (plugin guidelines §6.3) wants an explicit boolean
+    on every hint. ``destructiveHint`` is true when a write can delete,
+    overwrite or change existing memory, even if a later call can undo it.
+    Additive writes stay false: ``ingest``, ``create_tag`` and
+    ``unarchive_document``. ``openWorldHint`` is false because each tool stays
+    inside the caller's own deployment.
     """
     rendered = _render()
     assert len(rendered) == len(memory_tools())

@@ -390,12 +390,12 @@ export default {
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
         "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Archive one document: the memory stops believing it but keeps it readable as history. Use when the user says a document no longer holds (a dead plan, an outdated policy, a replaced price list) \u2014 never to tidy up, and never to change one fact (ingest a correcting document instead). Takes the doc_id that ingest returned or that a claim or source cites. The effect is immediate: its claims stop counting as evidence and facts that no other document supports are closed; facts other documents also support stay. The document leaves search, context and the document list unless a call sets include_archived; it is not erased. unarchive_document undoes it exactly, and a changed version of the document brings it back. Returns archived_at, claims_retired, relations_closed and observations_closed; a repeat returns the same archived_at with zero counts. A document_not_found error means the id is unknown: do not retry it.",
-      "destructive": false,
+      "destructive": true,
       "http_route": "POST /documents/{doc_id}/archive",
       "input_schema": {
         "additionalProperties": false,
@@ -1025,12 +1025,12 @@ export default {
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
         "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Rename or re-describe one tag (by name or tag_id). Documents keep the tag. The old name stops working at once, so only rename when the user asks.",
-      "destructive": false,
+      "destructive": true,
       "http_route": "PATCH /tags/{tag_id}",
       "input_schema": {
         "additionalProperties": false,
@@ -1094,12 +1094,12 @@ export default {
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
         "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Change one document's tags: add and/or remove tags, or set to replace the whole set (an empty set clears it). Tags must be registered (see list_tags); any unknown tag refuses the whole call with unknown_tag. Removing a tag the document does not have is fine. Changing tags never reprocesses the document. Returns the document's tags afterwards.",
-      "destructive": false,
+      "destructive": true,
       "http_route": "POST /documents/{doc_id}/tags",
       "input_schema": {
         "additionalProperties": false,
@@ -1183,12 +1183,12 @@ export default {
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
         "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Undo one entity merge. Retries are safe.",
-      "destructive": false,
+      "destructive": true,
       "http_route": "POST /identity/merges/{merge_id}/unmerge",
       "input_schema": {
         "additionalProperties": false,
@@ -1209,12 +1209,12 @@ export default {
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
         "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Merge two entities or keep them apart; already_merged lists merges to undo.",
-      "destructive": false,
+      "destructive": true,
       "http_route": "POST /identity/pairs/decision",
       "input_schema": {
         "additionalProperties": false,

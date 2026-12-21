@@ -248,15 +248,21 @@ def _remote(*, client: MemoryClient, read_only: bool = False) -> EngineMcpServer
     return EngineMcpServer(client=client, read_only=read_only, path_ingest=True)
 
 
-def test_archive_tools_are_writes_but_not_destructive() -> None:
-    """Archive is reversible: `destructiveHint` is false, `readOnlyHint` too."""
-    for name in ARCHIVE_TOOL_NAMES:
-        definition = tool(name)
-        assert definition.annotations == {
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "openWorldHint": False,
-        }
+def test_archive_is_destructive_and_unarchive_is_not() -> None:
+    """Archive removes a document from search, so its hint is destructive.
+
+    Unarchive only restores one, so its hint stays false. Both are writes.
+    """
+    assert tool("archive_document").annotations == {
+        "readOnlyHint": False,
+        "destructiveHint": True,
+        "openWorldHint": False,
+    }
+    assert tool("unarchive_document").annotations == {
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "openWorldHint": False,
+    }
     assert "delete_document" not in [item.name for item in memory_tools()]
 
 

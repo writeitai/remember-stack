@@ -158,11 +158,16 @@ The module also exports, as the single implementation every host uses:
   `rate_limited`, …); `status_code` is the engine's HTTP status, `0` when no
   answer arrived, and `null` when there was no HTTP exchange (the host refused
   the call itself, or an in-process engine answered).
-- MCP tool annotations on every rendered tool: `readOnlyHint: true` for
-  `memory:read` tools and `false` for `memory:write` tools, and
-  `destructiveHint: true` for `forget_document` (`false` for `archive_document` and
-  `unarchive_document`). Hosts must not alter them;
-  the bridge's read-only mode relies on them (§5.3).
+- MCP tool annotations on every rendered tool: a short `title`;
+  `readOnlyHint: true` for `memory:read` tools and `false` for `memory:write`
+  tools; `openWorldHint: false` on every tool, because each one stays inside
+  the caller's own deployment; and `destructiveHint: true` for
+  `forget_document`, `delete_tag`, `archive_document`, `update_tag`,
+  `update_document_tags`, `unmerge_identity` and `decide_identity_pair`.
+  Additive writes stay false: `ingest`, `create_tag` and
+  `unarchive_document`. An undo does not by itself make a write
+  non-destructive (OpenAI plugin guidelines §6.3, retrieved 2026-12-21).
+  Hosts must not alter them; the bridge's read-only mode relies on them (§5.3).
 - `ToolBackend` — the protocol a host implements to execute a validated call
   (in process, over the engine HTTP API via `MemoryClient`, or by forwarding).
 
