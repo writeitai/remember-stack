@@ -281,7 +281,11 @@ def test_forget_tool_is_destructive_and_needs_confirm() -> None:
     """The catalogue entry the hosts render, and the agent's instructions."""
     definition = tool("forget_document")
     assert definition.permission == "memory:write"
-    assert definition.annotations == {"readOnlyHint": False, "destructiveHint": True}
+    assert definition.annotations == {
+        "readOnlyHint": False,
+        "destructiveHint": True,
+        "openWorldHint": False,
+    }
     assert definition.http_route == "POST /documents/{doc_id}/forget"
     assert definition.input_schema["required"] == ["doc_id", "confirm"]
     assert "confirm with the user" in definition.description

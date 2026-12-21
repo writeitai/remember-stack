@@ -108,8 +108,9 @@ undo a caller's archive; a changed version does (§2.3).
 
 HTTP `POST /documents/{doc_id}/archive` and `/unarchive`; `MemoryClient.archive_document` and
 `unarchive_document`; CLI `remember documents archive|unarchive DOC_ID`; MCP tools
-`archive_document` and `unarchive_document` (omitted by `--read-only`;
-`destructiveHint: false`); `include_archived` on `GET /documents`, search and the context
+`archive_document` (`destructiveHint: true`, because it removes the document from search)
+and `unarchive_document` (`destructiveHint: false`, because it only restores one), both
+omitted by `--read-only`; `include_archived` on `GET /documents`, search and the context
 operations. The TypeScript client exposes the same operations (D141 parity).
 
 ## 3. Forget

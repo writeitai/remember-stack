@@ -38,6 +38,7 @@
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Store a document into this deployment's memory (E0 write). Returns a version_id immediately; indexing is asynchronous and may take minutes. Do NOT call assured recall expecting indexed content until pipeline_readiness reports ready=true (except files_only or parked=\"no_route\", which do not wait on conversion). Prefer source_kind + stable source_ref for durable memory; omit both only for one-shot ingest. Supply exactly one body: text, content_base64, or path (only when offered and REMEMBERSTACK_MCP_INGEST_ROOTS is configured; symlink escapes and non-regular files are rejected). Empty or oversized bodies map to empty_body / body_too_large. version_key and effective_from/effective_until require source_kind/source_ref (UTC offset timestamps). tags adds registered tags (unregistered tags fail with unknown_tag). document_forgotten means the content was forgotten: tell the user and set allow_forgotten=true only after the user confirms. processing optionally selects \"files_only\" (read-only mount without conversion/AI), \"sources\" (passage search without claims/facts), or \"full\" (all stages); omit for the deployment default or existing named-source policy.",
@@ -178,11 +179,13 @@
           },
           "type": "object"
         },
-        "name": "ingest"
+        "name": "ingest",
+        "title": "Save a document"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Inspect whether one or more document version_ids have finished the requested pipeline and serving capabilities and are safe to recall. Call after ingest with the returned version_id. ready=true means assured recall operations may see the content (subject to retrieval relevance). require must explicitly name all four capabilities: pipeline, p1, live_graph, and p3. For ordinary recall polling require pipeline, p1, and live_graph, but set p3=false unless a published CorpusFS snapshot is part of the caller's contract. The live graph is PostgreSQL state and never waits for a projection build. Terminal stop: if any stages[].status is dead_letter, STOP polling and report the version_id and that stage to the user — a dead-lettered stage has used all its retries and never becomes ready by waiting. status=failed is NOT terminal: the last attempt failed and a retry is scheduled with back-off, so keep polling and describe it as retrying. Bounded poll: wait ~30s after ingest, then poll every 30–60s with mild back-off (floor ~15s). After ~20–30 minutes without ready=true and without a dead_letter stage, stop and escalate to the operator (include version_id and last stages[]). An ingest that returned created=false started no new run, but an earlier run of the same bytes may still be processing: poll that version_id the same way.",
@@ -231,11 +234,13 @@
           ],
           "type": "object"
         },
-        "name": "pipeline_readiness"
+        "name": "pipeline_readiness",
+        "title": "Check document readiness"
       },
       {
         "annotations": {
-          "destructiveHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Archive one document: the memory stops believing it but keeps it readable as history. Use when the user says a document no longer holds (a dead plan, an outdated policy, a replaced price list) — never to tidy up, and never to change one fact (ingest a correcting document instead). Takes the doc_id that ingest returned or that a claim or source cites. The effect is immediate: its claims stop counting as evidence and facts that no other document supports are closed; facts other documents also support stay. The document leaves search, context and the document list unless a call sets include_archived; it is not erased. unarchive_document undoes it exactly, and a changed version of the document brings it back. Returns archived_at, claims_retired, relations_closed and observations_closed; a repeat returns the same archived_at with zero counts. A document_not_found error means the id is unknown: do not retry it.",
@@ -253,11 +258,13 @@
           ],
           "type": "object"
         },
-        "name": "archive_document"
+        "name": "archive_document",
+        "title": "Archive a document"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Undo an archive exactly: the document's claims count as evidence again and the facts its archive closed reopen when they have support again. Use only when the user says an archived document holds again. Takes the archived document's doc_id. Its only model call is a best-effort refresh of the entity profiles whose facts changed. Returns claims_restored and facts_reopened; a document that is not archived returns zero counts. A document_not_found error means the id is unknown: do not retry it.",
@@ -275,11 +282,13 @@
           ],
           "type": "object"
         },
-        "name": "unarchive_document"
+        "name": "unarchive_document",
+        "title": "Restore an archived document"
       },
       {
         "annotations": {
           "destructiveHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Forget one document: erase it and everything derived only from it, for good. Use only when the user asks to forget or erase a specific document (it should never have been stored, or must not be kept). Before calling, confirm with the user, naming the document; then pass confirm=true. Never use it to tidy up or to correct a fact (ingest a correcting document instead). Takes the doc_id that ingest returned or that a claim or source cites. The effect is immediate: the document leaves every search, fact, list and SQL result and its doc_id answers as unknown. Copies derived from it are then erased in the background; facts other documents also support stay, reworded from what survives. There is no undo. Returns the forget record: forget_id, doc_id, status (erasing, waiting_for_redaction while an authored knowledge page still cites it, then complete) and requested_at; forgetting the same document again returns the same record. A document_not_found error means the id is unknown: do not retry it.",
@@ -302,11 +311,13 @@
           ],
           "type": "object"
         },
-        "name": "forget_document"
+        "name": "forget_document",
+        "title": "Erase a document"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Find files: documents by name, metadata and content. Use it when the user names or describes a file (\"find Q3_sales_2025.xlsx\", \"the audit report from last spring\", \"emails from Alice\") rather than asking about its content. query matches every name a document was stored under (file name, title, source path; old names too after a rename; partial and misspelled names work) and its text. Filters narrow by family (text, markdown, html, pdf, image, audio, video, office, other), authors, recipients (a name or an address; \"alice\" matches \"Alice Novak\"), created/modified date ranges, language, thread_ref, doc_ids and tags (registered caller tags: {\"all\": [...], \"any\": [...], \"none\": [...]}; call list_tags to see which exist). Archived documents are left out unless include_archived is true; each one returned has archived_at. Each result is a document judged by its current version (versions=\"all\" searches every live version and returns the newest match); it carries doc_id, version_id, file_name, title, family, processing status, authors, recipients, dates and a short overview when one exists. p3_path is the relative corpus folder only when this version is served and its current export has a matching publication marker; otherwise null, including historical, raw-only, updating or failed publications. served_version describes authority currency independently of publication. Resolve with doc_ids again after type/topic/title moves. Offline, compute sha256(UUID(doc_id).bytes).hexdigest()[:24], then run find <root> -type d -name '*--<suffix>'; only the suffix is stable. Verify doc_id and displayed version in document.json. For historical or no-edition-in-force selections retain exact version_id/representation_id source handles; there is no public source_open RPC. A suffix match does not override temporal selection. When a people filter matches several different people, people_matched lists each with a document count: narrow the filter (for example by address) instead of guessing. Without query, results are newest first and limit/cursor page them (next_cursor continues; null ends). With query, k ranks and truncated discloses a cap.",
@@ -523,11 +534,13 @@
           },
           "type": "object"
         },
-        "name": "search_documents"
+        "name": "search_documents",
+        "title": "Find documents"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Follow one section of a document across its versions. A section key is the stable id a heading carries in the source ({#per-diem} in \"## Per-diem allowance {#per-diem}\"). Returns one row per version the time scope selects (default time: history): version_id, version_no, version_key, the version's in-force intervals (effective), and status. status=present carries the section: title, own_content_hash (its own text), subtree_content_hash (including subsections), changed and own_changed against the previous row that held the key (null for the first), and first_chunk_ids to read it. status=absent means that version has no such section (removed); not_indexed means the version has not been indexed for keys yet, so absence is unknown; processing means the version is not readable yet. Rows are ordered by effective start when the document declares effective periods (periodised=true), otherwise by version number. The first page also lists amendments: live references of kind amends that target this section, with change_effective_from and change_date_known. Page with limit/cursor; continue via next_cursor.",
@@ -632,11 +645,13 @@
           ],
           "type": "object"
         },
-        "name": "section_history"
+        "name": "section_history",
+        "title": "Read a section's history"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "List what a passage, section or document references and what references it, across versions and time. Give chunk_id (a passage: its version and section are the source) or doc_id with an optional section_key (the section and its subsections). direction: outgoing, incoming or both (default). time selects the source versions in force (default: current; with chunk_id, the chunk version's own in-force time up to now). Each row is one reference in one source window: kind (refers_to, amends, implements, cites, links_to, attaches, replies_to), binding (floating: whichever target versions are in force; pinned: one named version), source (doc, version, section, window), named_target (the target exactly as the source names it), status and target. A floating reference to a document with effective periods yields one row per target version in force during the source window, with applies_during and concurrent (true when two target versions apply at once). status: resolved (target section readable: first_chunk_ids to read it), target_processing (the version in force is not readable yet), target_unavailable (not ingested, deleted or forgotten), target_not_in_force, section_not_in_version, section_not_indexed, pinned_version_unavailable. too_broad means the section has too many subsections: ask about a narrower one. Page with limit/cursor; a short page with next_cursor means keep paging.",
@@ -769,11 +784,13 @@
           },
           "type": "object"
         },
-        "name": "document_references"
+        "name": "document_references",
+        "title": "List what a document cites"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "List this deployment's registered document tags with their tag_id, name and description. Tags label documents by how the user organizes them (for example project:autoboard or kind:decision); read the descriptions to choose the right one. query keeps tags whose name or description contains it. Use it before tagging a document, and before creating a tag so you reuse an existing one instead of inventing a near-duplicate.",
@@ -789,11 +806,13 @@
           },
           "type": "object"
         },
-        "name": "list_tags"
+        "name": "list_tags",
+        "title": "List tags"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Register a new document tag. Tags must exist before documents can carry them. Check list_tags first and reuse an existing tag when one fits. Prefer a key:value name such as project:autoboard. A name already registered in any letter case is refused with conflict.",
@@ -818,11 +837,13 @@
           ],
           "type": "object"
         },
-        "name": "create_tag"
+        "name": "create_tag",
+        "title": "Create a tag"
       },
       {
         "annotations": {
-          "destructiveHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Rename or re-describe one tag (by name or tag_id). Documents keep the tag. The old name stops working at once, so only rename when the user asks.",
@@ -852,11 +873,13 @@
           ],
           "type": "object"
         },
-        "name": "update_tag"
+        "name": "update_tag",
+        "title": "Rename or describe a tag"
       },
       {
         "annotations": {
           "destructiveHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Delete one tag (by name or tag_id) and remove it from every document that carries it. Use only when the user asks; it cannot be undone.",
@@ -875,11 +898,13 @@
           ],
           "type": "object"
         },
-        "name": "delete_tag"
+        "name": "delete_tag",
+        "title": "Delete a tag"
       },
       {
         "annotations": {
-          "destructiveHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Change one document's tags: add and/or remove tags, or set to replace the whole set (an empty set clears it). Tags must be registered (see list_tags); any unknown tag refuses the whole call with unknown_tag. Removing a tag the document does not have is fine. Changing tags never reprocesses the document. Returns the document's tags afterwards.",
@@ -930,11 +955,13 @@
           ],
           "type": "object"
         },
-        "name": "update_document_tags"
+        "name": "update_document_tags",
+        "title": "Change a document's tags"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Resolve a name to ranked current survivor candidates; never silently guess.",
@@ -951,11 +978,13 @@
           ],
           "type": "object"
         },
-        "name": "resolve_entity"
+        "name": "resolve_entity",
+        "title": "Resolve a name"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "High-recall current claims and confirmed source passages. documents limits both to what matching documents say; call list_tags before filtering by tag.",
@@ -1176,11 +1205,13 @@
           ],
           "type": "object"
         },
-        "name": "claims_and_sources_context"
+        "name": "claims_and_sources_context",
+        "title": "Search claims and sources"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Adjudicated relations and observations under an explicit world-time scope, with bounded live-graph expansion for current or point-in-time entity anchors. documents keeps facts supported by matching documents; their contradictions and competing facts from other documents stay in the answer, marked in_documents_filter=false. Call list_tags before filtering by tag.",
@@ -1418,11 +1449,13 @@
           ],
           "type": "object"
         },
-        "name": "facts_context"
+        "name": "facts_context",
+        "title": "Search facts"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Complete claims-and-sources and neighborhood-aware fact responses side by side in ContextBundle/v2. documents applies to both; call list_tags before filtering by tag.",
@@ -1654,11 +1687,13 @@
           ],
           "type": "object"
         },
-        "name": "combined_context"
+        "name": "combined_context",
+        "title": "Search claims and facts"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Retrieve neighbouring chunks preceding and succeeding a target chunk within the same document to expand conversational or narrative context.",
@@ -1682,11 +1717,13 @@
           ],
           "type": "object"
         },
-        "name": "adjacent_chunks"
+        "name": "adjacent_chunks",
+        "title": "Read neighbouring passages"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Run one sandboxed read-only SQL statement over the memory_v1 query space. Returns QueryResult/v1 (exploratory_tabular).",
@@ -1713,11 +1750,13 @@
           ],
           "type": "object"
         },
-        "name": "query_sql"
+        "name": "query_sql",
+        "title": "Query memory with SQL"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "EXPLAIN (FORMAT JSON) one SQL statement without executing it; same parser, relation, function, and operator gates.",
@@ -1737,11 +1776,13 @@
           ],
           "type": "object"
         },
-        "name": "explain_sql"
+        "name": "explain_sql",
+        "title": "Explain a SQL query"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Manifest-backed exact schema, functions, comments, versions, hashes, and limits. Opens with the bound two-layer headline.",
@@ -1760,11 +1801,13 @@
           },
           "type": "object"
         },
-        "name": "describe_query_space"
+        "name": "describe_query_space",
+        "title": "Describe the query schema"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Search checked-in manifest text (names, comments, tags, examples); never tenant content. k in 1..25.",
@@ -1786,11 +1829,13 @@
           ],
           "type": "object"
         },
-        "name": "search_query_space"
+        "name": "search_query_space",
+        "title": "Search the query schema"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "List saved-query registry metadata. Default lists active versions only; drafts require an explicit status filter.",
@@ -1806,11 +1851,13 @@
           },
           "type": "object"
         },
-        "name": "list_saved_queries"
+        "name": "list_saved_queries",
+        "title": "List saved queries"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Describe one saved-query version: parameters, declared columns, validation state, and hashes.",
@@ -1834,11 +1881,13 @@
           ],
           "type": "object"
         },
-        "name": "describe_saved_query"
+        "name": "describe_saved_query",
+        "title": "Describe a saved query"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Execute one active saved query through the same SQL sandbox. Not a top-level intent operation; returns QueryResult/v1.",
@@ -1872,13 +1921,15 @@
           ],
           "type": "object"
         },
-        "name": "run_saved_query"
+        "name": "run_saved_query",
+        "title": "Run a saved query"
       }
     ],
     "read_only": [
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Inspect whether one or more document version_ids have finished the requested pipeline and serving capabilities and are safe to recall. Call after ingest with the returned version_id. ready=true means assured recall operations may see the content (subject to retrieval relevance). require must explicitly name all four capabilities: pipeline, p1, live_graph, and p3. For ordinary recall polling require pipeline, p1, and live_graph, but set p3=false unless a published CorpusFS snapshot is part of the caller's contract. The live graph is PostgreSQL state and never waits for a projection build. Terminal stop: if any stages[].status is dead_letter, STOP polling and report the version_id and that stage to the user — a dead-lettered stage has used all its retries and never becomes ready by waiting. status=failed is NOT terminal: the last attempt failed and a retry is scheduled with back-off, so keep polling and describe it as retrying. Bounded poll: wait ~30s after ingest, then poll every 30–60s with mild back-off (floor ~15s). After ~20–30 minutes without ready=true and without a dead_letter stage, stop and escalate to the operator (include version_id and last stages[]). An ingest that returned created=false started no new run, but an earlier run of the same bytes may still be processing: poll that version_id the same way.",
@@ -1927,11 +1978,13 @@
           ],
           "type": "object"
         },
-        "name": "pipeline_readiness"
+        "name": "pipeline_readiness",
+        "title": "Check document readiness"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Find files: documents by name, metadata and content. Use it when the user names or describes a file (\"find Q3_sales_2025.xlsx\", \"the audit report from last spring\", \"emails from Alice\") rather than asking about its content. query matches every name a document was stored under (file name, title, source path; old names too after a rename; partial and misspelled names work) and its text. Filters narrow by family (text, markdown, html, pdf, image, audio, video, office, other), authors, recipients (a name or an address; \"alice\" matches \"Alice Novak\"), created/modified date ranges, language, thread_ref, doc_ids and tags (registered caller tags: {\"all\": [...], \"any\": [...], \"none\": [...]}; call list_tags to see which exist). Archived documents are left out unless include_archived is true; each one returned has archived_at. Each result is a document judged by its current version (versions=\"all\" searches every live version and returns the newest match); it carries doc_id, version_id, file_name, title, family, processing status, authors, recipients, dates and a short overview when one exists. p3_path is the relative corpus folder only when this version is served and its current export has a matching publication marker; otherwise null, including historical, raw-only, updating or failed publications. served_version describes authority currency independently of publication. Resolve with doc_ids again after type/topic/title moves. Offline, compute sha256(UUID(doc_id).bytes).hexdigest()[:24], then run find <root> -type d -name '*--<suffix>'; only the suffix is stable. Verify doc_id and displayed version in document.json. For historical or no-edition-in-force selections retain exact version_id/representation_id source handles; there is no public source_open RPC. A suffix match does not override temporal selection. When a people filter matches several different people, people_matched lists each with a document count: narrow the filter (for example by address) instead of guessing. Without query, results are newest first and limit/cursor page them (next_cursor continues; null ends). With query, k ranks and truncated discloses a cap.",
@@ -2148,11 +2201,13 @@
           },
           "type": "object"
         },
-        "name": "search_documents"
+        "name": "search_documents",
+        "title": "Find documents"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Follow one section of a document across its versions. A section key is the stable id a heading carries in the source ({#per-diem} in \"## Per-diem allowance {#per-diem}\"). Returns one row per version the time scope selects (default time: history): version_id, version_no, version_key, the version's in-force intervals (effective), and status. status=present carries the section: title, own_content_hash (its own text), subtree_content_hash (including subsections), changed and own_changed against the previous row that held the key (null for the first), and first_chunk_ids to read it. status=absent means that version has no such section (removed); not_indexed means the version has not been indexed for keys yet, so absence is unknown; processing means the version is not readable yet. Rows are ordered by effective start when the document declares effective periods (periodised=true), otherwise by version number. The first page also lists amendments: live references of kind amends that target this section, with change_effective_from and change_date_known. Page with limit/cursor; continue via next_cursor.",
@@ -2257,11 +2312,13 @@
           ],
           "type": "object"
         },
-        "name": "section_history"
+        "name": "section_history",
+        "title": "Read a section's history"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "List what a passage, section or document references and what references it, across versions and time. Give chunk_id (a passage: its version and section are the source) or doc_id with an optional section_key (the section and its subsections). direction: outgoing, incoming or both (default). time selects the source versions in force (default: current; with chunk_id, the chunk version's own in-force time up to now). Each row is one reference in one source window: kind (refers_to, amends, implements, cites, links_to, attaches, replies_to), binding (floating: whichever target versions are in force; pinned: one named version), source (doc, version, section, window), named_target (the target exactly as the source names it), status and target. A floating reference to a document with effective periods yields one row per target version in force during the source window, with applies_during and concurrent (true when two target versions apply at once). status: resolved (target section readable: first_chunk_ids to read it), target_processing (the version in force is not readable yet), target_unavailable (not ingested, deleted or forgotten), target_not_in_force, section_not_in_version, section_not_indexed, pinned_version_unavailable. too_broad means the section has too many subsections: ask about a narrower one. Page with limit/cursor; a short page with next_cursor means keep paging.",
@@ -2394,11 +2451,13 @@
           },
           "type": "object"
         },
-        "name": "document_references"
+        "name": "document_references",
+        "title": "List what a document cites"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "List this deployment's registered document tags with their tag_id, name and description. Tags label documents by how the user organizes them (for example project:autoboard or kind:decision); read the descriptions to choose the right one. query keeps tags whose name or description contains it. Use it before tagging a document, and before creating a tag so you reuse an existing one instead of inventing a near-duplicate.",
@@ -2414,11 +2473,13 @@
           },
           "type": "object"
         },
-        "name": "list_tags"
+        "name": "list_tags",
+        "title": "List tags"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Resolve a name to ranked current survivor candidates; never silently guess.",
@@ -2435,11 +2496,13 @@
           ],
           "type": "object"
         },
-        "name": "resolve_entity"
+        "name": "resolve_entity",
+        "title": "Resolve a name"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "High-recall current claims and confirmed source passages. documents limits both to what matching documents say; call list_tags before filtering by tag.",
@@ -2660,11 +2723,13 @@
           ],
           "type": "object"
         },
-        "name": "claims_and_sources_context"
+        "name": "claims_and_sources_context",
+        "title": "Search claims and sources"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Adjudicated relations and observations under an explicit world-time scope, with bounded live-graph expansion for current or point-in-time entity anchors. documents keeps facts supported by matching documents; their contradictions and competing facts from other documents stay in the answer, marked in_documents_filter=false. Call list_tags before filtering by tag.",
@@ -2902,11 +2967,13 @@
           ],
           "type": "object"
         },
-        "name": "facts_context"
+        "name": "facts_context",
+        "title": "Search facts"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Complete claims-and-sources and neighborhood-aware fact responses side by side in ContextBundle/v2. documents applies to both; call list_tags before filtering by tag.",
@@ -3138,11 +3205,13 @@
           ],
           "type": "object"
         },
-        "name": "combined_context"
+        "name": "combined_context",
+        "title": "Search claims and facts"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Retrieve neighbouring chunks preceding and succeeding a target chunk within the same document to expand conversational or narrative context.",
@@ -3166,11 +3235,13 @@
           ],
           "type": "object"
         },
-        "name": "adjacent_chunks"
+        "name": "adjacent_chunks",
+        "title": "Read neighbouring passages"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Run one sandboxed read-only SQL statement over the memory_v1 query space. Returns QueryResult/v1 (exploratory_tabular).",
@@ -3197,11 +3268,13 @@
           ],
           "type": "object"
         },
-        "name": "query_sql"
+        "name": "query_sql",
+        "title": "Query memory with SQL"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "EXPLAIN (FORMAT JSON) one SQL statement without executing it; same parser, relation, function, and operator gates.",
@@ -3221,11 +3294,13 @@
           ],
           "type": "object"
         },
-        "name": "explain_sql"
+        "name": "explain_sql",
+        "title": "Explain a SQL query"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Manifest-backed exact schema, functions, comments, versions, hashes, and limits. Opens with the bound two-layer headline.",
@@ -3244,11 +3319,13 @@
           },
           "type": "object"
         },
-        "name": "describe_query_space"
+        "name": "describe_query_space",
+        "title": "Describe the query schema"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Search checked-in manifest text (names, comments, tags, examples); never tenant content. k in 1..25.",
@@ -3270,11 +3347,13 @@
           ],
           "type": "object"
         },
-        "name": "search_query_space"
+        "name": "search_query_space",
+        "title": "Search the query schema"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "List saved-query registry metadata. Default lists active versions only; drafts require an explicit status filter.",
@@ -3290,11 +3369,13 @@
           },
           "type": "object"
         },
-        "name": "list_saved_queries"
+        "name": "list_saved_queries",
+        "title": "List saved queries"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Describe one saved-query version: parameters, declared columns, validation state, and hashes.",
@@ -3318,11 +3399,13 @@
           ],
           "type": "object"
         },
-        "name": "describe_saved_query"
+        "name": "describe_saved_query",
+        "title": "Describe a saved query"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Execute one active saved query through the same SQL sandbox. Not a top-level intent operation; returns QueryResult/v1.",
@@ -3356,13 +3439,15 @@
           ],
           "type": "object"
         },
-        "name": "run_saved_query"
+        "name": "run_saved_query",
+        "title": "Run a saved query"
       }
     ],
     "stdio": [
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Store a document into this deployment's memory (E0 write). Returns a version_id immediately; indexing is asynchronous and may take minutes. Do NOT call assured recall expecting indexed content until pipeline_readiness reports ready=true (except files_only or parked=\"no_route\", which do not wait on conversion). Prefer source_kind + stable source_ref for durable memory; omit both only for one-shot ingest. Supply exactly one body: text, content_base64, or path (only when offered and REMEMBERSTACK_MCP_INGEST_ROOTS is configured; symlink escapes and non-regular files are rejected). Empty or oversized bodies map to empty_body / body_too_large. version_key and effective_from/effective_until require source_kind/source_ref (UTC offset timestamps). tags adds registered tags (unregistered tags fail with unknown_tag). document_forgotten means the content was forgotten: tell the user and set allow_forgotten=true only after the user confirms. processing optionally selects \"files_only\" (read-only mount without conversion/AI), \"sources\" (passage search without claims/facts), or \"full\" (all stages); omit for the deployment default or existing named-source policy.",
@@ -3537,11 +3622,13 @@
           },
           "type": "object"
         },
-        "name": "ingest"
+        "name": "ingest",
+        "title": "Save a document"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Inspect whether one or more document version_ids have finished the requested pipeline and serving capabilities and are safe to recall. Call after ingest with the returned version_id. ready=true means assured recall operations may see the content (subject to retrieval relevance). require must explicitly name all four capabilities: pipeline, p1, live_graph, and p3. For ordinary recall polling require pipeline, p1, and live_graph, but set p3=false unless a published CorpusFS snapshot is part of the caller's contract. The live graph is PostgreSQL state and never waits for a projection build. Terminal stop: if any stages[].status is dead_letter, STOP polling and report the version_id and that stage to the user — a dead-lettered stage has used all its retries and never becomes ready by waiting. status=failed is NOT terminal: the last attempt failed and a retry is scheduled with back-off, so keep polling and describe it as retrying. Bounded poll: wait ~30s after ingest, then poll every 30–60s with mild back-off (floor ~15s). After ~20–30 minutes without ready=true and without a dead_letter stage, stop and escalate to the operator (include version_id and last stages[]). An ingest that returned created=false started no new run, but an earlier run of the same bytes may still be processing: poll that version_id the same way.",
@@ -3590,11 +3677,13 @@
           ],
           "type": "object"
         },
-        "name": "pipeline_readiness"
+        "name": "pipeline_readiness",
+        "title": "Check document readiness"
       },
       {
         "annotations": {
-          "destructiveHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Archive one document: the memory stops believing it but keeps it readable as history. Use when the user says a document no longer holds (a dead plan, an outdated policy, a replaced price list) — never to tidy up, and never to change one fact (ingest a correcting document instead). Takes the doc_id that ingest returned or that a claim or source cites. The effect is immediate: its claims stop counting as evidence and facts that no other document supports are closed; facts other documents also support stay. The document leaves search, context and the document list unless a call sets include_archived; it is not erased. unarchive_document undoes it exactly, and a changed version of the document brings it back. Returns archived_at, claims_retired, relations_closed and observations_closed; a repeat returns the same archived_at with zero counts. A document_not_found error means the id is unknown: do not retry it.",
@@ -3612,11 +3701,13 @@
           ],
           "type": "object"
         },
-        "name": "archive_document"
+        "name": "archive_document",
+        "title": "Archive a document"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Undo an archive exactly: the document's claims count as evidence again and the facts its archive closed reopen when they have support again. Use only when the user says an archived document holds again. Takes the archived document's doc_id. Its only model call is a best-effort refresh of the entity profiles whose facts changed. Returns claims_restored and facts_reopened; a document that is not archived returns zero counts. A document_not_found error means the id is unknown: do not retry it.",
@@ -3634,11 +3725,13 @@
           ],
           "type": "object"
         },
-        "name": "unarchive_document"
+        "name": "unarchive_document",
+        "title": "Restore an archived document"
       },
       {
         "annotations": {
           "destructiveHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Forget one document: erase it and everything derived only from it, for good. Use only when the user asks to forget or erase a specific document (it should never have been stored, or must not be kept). Before calling, confirm with the user, naming the document; then pass confirm=true. Never use it to tidy up or to correct a fact (ingest a correcting document instead). Takes the doc_id that ingest returned or that a claim or source cites. The effect is immediate: the document leaves every search, fact, list and SQL result and its doc_id answers as unknown. Copies derived from it are then erased in the background; facts other documents also support stay, reworded from what survives. There is no undo. Returns the forget record: forget_id, doc_id, status (erasing, waiting_for_redaction while an authored knowledge page still cites it, then complete) and requested_at; forgetting the same document again returns the same record. A document_not_found error means the id is unknown: do not retry it.",
@@ -3661,11 +3754,13 @@
           ],
           "type": "object"
         },
-        "name": "forget_document"
+        "name": "forget_document",
+        "title": "Erase a document"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Find files: documents by name, metadata and content. Use it when the user names or describes a file (\"find Q3_sales_2025.xlsx\", \"the audit report from last spring\", \"emails from Alice\") rather than asking about its content. query matches every name a document was stored under (file name, title, source path; old names too after a rename; partial and misspelled names work) and its text. Filters narrow by family (text, markdown, html, pdf, image, audio, video, office, other), authors, recipients (a name or an address; \"alice\" matches \"Alice Novak\"), created/modified date ranges, language, thread_ref, doc_ids and tags (registered caller tags: {\"all\": [...], \"any\": [...], \"none\": [...]}; call list_tags to see which exist). Archived documents are left out unless include_archived is true; each one returned has archived_at. Each result is a document judged by its current version (versions=\"all\" searches every live version and returns the newest match); it carries doc_id, version_id, file_name, title, family, processing status, authors, recipients, dates and a short overview when one exists. p3_path is the relative corpus folder only when this version is served and its current export has a matching publication marker; otherwise null, including historical, raw-only, updating or failed publications. served_version describes authority currency independently of publication. Resolve with doc_ids again after type/topic/title moves. Offline, compute sha256(UUID(doc_id).bytes).hexdigest()[:24], then run find <root> -type d -name '*--<suffix>'; only the suffix is stable. Verify doc_id and displayed version in document.json. For historical or no-edition-in-force selections retain exact version_id/representation_id source handles; there is no public source_open RPC. A suffix match does not override temporal selection. When a people filter matches several different people, people_matched lists each with a document count: narrow the filter (for example by address) instead of guessing. Without query, results are newest first and limit/cursor page them (next_cursor continues; null ends). With query, k ranks and truncated discloses a cap.",
@@ -3882,11 +3977,13 @@
           },
           "type": "object"
         },
-        "name": "search_documents"
+        "name": "search_documents",
+        "title": "Find documents"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Follow one section of a document across its versions. A section key is the stable id a heading carries in the source ({#per-diem} in \"## Per-diem allowance {#per-diem}\"). Returns one row per version the time scope selects (default time: history): version_id, version_no, version_key, the version's in-force intervals (effective), and status. status=present carries the section: title, own_content_hash (its own text), subtree_content_hash (including subsections), changed and own_changed against the previous row that held the key (null for the first), and first_chunk_ids to read it. status=absent means that version has no such section (removed); not_indexed means the version has not been indexed for keys yet, so absence is unknown; processing means the version is not readable yet. Rows are ordered by effective start when the document declares effective periods (periodised=true), otherwise by version number. The first page also lists amendments: live references of kind amends that target this section, with change_effective_from and change_date_known. Page with limit/cursor; continue via next_cursor.",
@@ -3991,11 +4088,13 @@
           ],
           "type": "object"
         },
-        "name": "section_history"
+        "name": "section_history",
+        "title": "Read a section's history"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "List what a passage, section or document references and what references it, across versions and time. Give chunk_id (a passage: its version and section are the source) or doc_id with an optional section_key (the section and its subsections). direction: outgoing, incoming or both (default). time selects the source versions in force (default: current; with chunk_id, the chunk version's own in-force time up to now). Each row is one reference in one source window: kind (refers_to, amends, implements, cites, links_to, attaches, replies_to), binding (floating: whichever target versions are in force; pinned: one named version), source (doc, version, section, window), named_target (the target exactly as the source names it), status and target. A floating reference to a document with effective periods yields one row per target version in force during the source window, with applies_during and concurrent (true when two target versions apply at once). status: resolved (target section readable: first_chunk_ids to read it), target_processing (the version in force is not readable yet), target_unavailable (not ingested, deleted or forgotten), target_not_in_force, section_not_in_version, section_not_indexed, pinned_version_unavailable. too_broad means the section has too many subsections: ask about a narrower one. Page with limit/cursor; a short page with next_cursor means keep paging.",
@@ -4128,11 +4227,13 @@
           },
           "type": "object"
         },
-        "name": "document_references"
+        "name": "document_references",
+        "title": "List what a document cites"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "List this deployment's registered document tags with their tag_id, name and description. Tags label documents by how the user organizes them (for example project:autoboard or kind:decision); read the descriptions to choose the right one. query keeps tags whose name or description contains it. Use it before tagging a document, and before creating a tag so you reuse an existing one instead of inventing a near-duplicate.",
@@ -4148,11 +4249,13 @@
           },
           "type": "object"
         },
-        "name": "list_tags"
+        "name": "list_tags",
+        "title": "List tags"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Register a new document tag. Tags must exist before documents can carry them. Check list_tags first and reuse an existing tag when one fits. Prefer a key:value name such as project:autoboard. A name already registered in any letter case is refused with conflict.",
@@ -4177,11 +4280,13 @@
           ],
           "type": "object"
         },
-        "name": "create_tag"
+        "name": "create_tag",
+        "title": "Create a tag"
       },
       {
         "annotations": {
-          "destructiveHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Rename or re-describe one tag (by name or tag_id). Documents keep the tag. The old name stops working at once, so only rename when the user asks.",
@@ -4211,11 +4316,13 @@
           ],
           "type": "object"
         },
-        "name": "update_tag"
+        "name": "update_tag",
+        "title": "Rename or describe a tag"
       },
       {
         "annotations": {
           "destructiveHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Delete one tag (by name or tag_id) and remove it from every document that carries it. Use only when the user asks; it cannot be undone.",
@@ -4234,11 +4341,13 @@
           ],
           "type": "object"
         },
-        "name": "delete_tag"
+        "name": "delete_tag",
+        "title": "Delete a tag"
       },
       {
         "annotations": {
-          "destructiveHint": false,
+          "destructiveHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "description": "Change one document's tags: add and/or remove tags, or set to replace the whole set (an empty set clears it). Tags must be registered (see list_tags); any unknown tag refuses the whole call with unknown_tag. Removing a tag the document does not have is fine. Changing tags never reprocesses the document. Returns the document's tags afterwards.",
@@ -4289,11 +4398,13 @@
           ],
           "type": "object"
         },
-        "name": "update_document_tags"
+        "name": "update_document_tags",
+        "title": "Change a document's tags"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Resolve a name to ranked current survivor candidates; never silently guess.",
@@ -4310,11 +4421,13 @@
           ],
           "type": "object"
         },
-        "name": "resolve_entity"
+        "name": "resolve_entity",
+        "title": "Resolve a name"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "High-recall current claims and confirmed source passages. documents limits both to what matching documents say; call list_tags before filtering by tag.",
@@ -4535,11 +4648,13 @@
           ],
           "type": "object"
         },
-        "name": "claims_and_sources_context"
+        "name": "claims_and_sources_context",
+        "title": "Search claims and sources"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Adjudicated relations and observations under an explicit world-time scope, with bounded live-graph expansion for current or point-in-time entity anchors. documents keeps facts supported by matching documents; their contradictions and competing facts from other documents stay in the answer, marked in_documents_filter=false. Call list_tags before filtering by tag.",
@@ -4777,11 +4892,13 @@
           ],
           "type": "object"
         },
-        "name": "facts_context"
+        "name": "facts_context",
+        "title": "Search facts"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Complete claims-and-sources and neighborhood-aware fact responses side by side in ContextBundle/v2. documents applies to both; call list_tags before filtering by tag.",
@@ -5013,11 +5130,13 @@
           ],
           "type": "object"
         },
-        "name": "combined_context"
+        "name": "combined_context",
+        "title": "Search claims and facts"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Retrieve neighbouring chunks preceding and succeeding a target chunk within the same document to expand conversational or narrative context.",
@@ -5041,11 +5160,13 @@
           ],
           "type": "object"
         },
-        "name": "adjacent_chunks"
+        "name": "adjacent_chunks",
+        "title": "Read neighbouring passages"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Run one sandboxed read-only SQL statement over the memory_v1 query space. Returns QueryResult/v1 (exploratory_tabular).",
@@ -5072,11 +5193,13 @@
           ],
           "type": "object"
         },
-        "name": "query_sql"
+        "name": "query_sql",
+        "title": "Query memory with SQL"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "EXPLAIN (FORMAT JSON) one SQL statement without executing it; same parser, relation, function, and operator gates.",
@@ -5096,11 +5219,13 @@
           ],
           "type": "object"
         },
-        "name": "explain_sql"
+        "name": "explain_sql",
+        "title": "Explain a SQL query"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Manifest-backed exact schema, functions, comments, versions, hashes, and limits. Opens with the bound two-layer headline.",
@@ -5119,11 +5244,13 @@
           },
           "type": "object"
         },
-        "name": "describe_query_space"
+        "name": "describe_query_space",
+        "title": "Describe the query schema"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Search checked-in manifest text (names, comments, tags, examples); never tenant content. k in 1..25.",
@@ -5145,11 +5272,13 @@
           ],
           "type": "object"
         },
-        "name": "search_query_space"
+        "name": "search_query_space",
+        "title": "Search the query schema"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "List saved-query registry metadata. Default lists active versions only; drafts require an explicit status filter.",
@@ -5165,11 +5294,13 @@
           },
           "type": "object"
         },
-        "name": "list_saved_queries"
+        "name": "list_saved_queries",
+        "title": "List saved queries"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Describe one saved-query version: parameters, declared columns, validation state, and hashes.",
@@ -5193,11 +5324,13 @@
           ],
           "type": "object"
         },
-        "name": "describe_saved_query"
+        "name": "describe_saved_query",
+        "title": "Describe a saved query"
       },
       {
         "annotations": {
           "destructiveHint": false,
+          "openWorldHint": false,
           "readOnlyHint": true
         },
         "description": "Execute one active saved query through the same SQL sandbox. Not a top-level intent operation; returns QueryResult/v1.",
@@ -5231,7 +5364,8 @@
           ],
           "type": "object"
         },
-        "name": "run_saved_query"
+        "name": "run_saved_query",
+        "title": "Run a saved query"
       }
     ]
   },
@@ -5239,6 +5373,7 @@
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Store a document into this deployment's memory (E0 write). Returns a version_id immediately; indexing is asynchronous and may take minutes. Do NOT call assured recall expecting indexed content until pipeline_readiness reports ready=true (except files_only or parked=\"no_route\", which do not wait on conversion). Prefer source_kind + stable source_ref for durable memory; omit both only for one-shot ingest. Supply exactly one body: text, content_base64, or path (only when offered and REMEMBERSTACK_MCP_INGEST_ROOTS is configured; symlink escapes and non-regular files are rejected). Empty or oversized bodies map to empty_body / body_too_large. version_key and effective_from/effective_until require source_kind/source_ref (UTC offset timestamps). tags adds registered tags (unregistered tags fail with unknown_tag). document_forgotten means the content was forgotten: tell the user and set allow_forgotten=true only after the user confirms. processing optionally selects \"files_only\" (read-only mount without conversion/AI), \"sources\" (passage search without claims/facts), or \"full\" (all stages); omit for the deployment default or existing named-source policy.",
@@ -5379,11 +5514,13 @@
         },
         "type": "object"
       },
-      "name": "ingest"
+      "name": "ingest",
+      "title": "Save a document"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Inspect whether one or more document version_ids have finished the requested pipeline and serving capabilities and are safe to recall. Call after ingest with the returned version_id. ready=true means assured recall operations may see the content (subject to retrieval relevance). require must explicitly name all four capabilities: pipeline, p1, live_graph, and p3. For ordinary recall polling require pipeline, p1, and live_graph, but set p3=false unless a published CorpusFS snapshot is part of the caller's contract. The live graph is PostgreSQL state and never waits for a projection build. Terminal stop: if any stages[].status is dead_letter, STOP polling and report the version_id and that stage to the user — a dead-lettered stage has used all its retries and never becomes ready by waiting. status=failed is NOT terminal: the last attempt failed and a retry is scheduled with back-off, so keep polling and describe it as retrying. Bounded poll: wait ~30s after ingest, then poll every 30–60s with mild back-off (floor ~15s). After ~20–30 minutes without ready=true and without a dead_letter stage, stop and escalate to the operator (include version_id and last stages[]). An ingest that returned created=false started no new run, but an earlier run of the same bytes may still be processing: poll that version_id the same way.",
@@ -5432,11 +5569,13 @@
         ],
         "type": "object"
       },
-      "name": "pipeline_readiness"
+      "name": "pipeline_readiness",
+      "title": "Check document readiness"
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Archive one document: the memory stops believing it but keeps it readable as history. Use when the user says a document no longer holds (a dead plan, an outdated policy, a replaced price list) — never to tidy up, and never to change one fact (ingest a correcting document instead). Takes the doc_id that ingest returned or that a claim or source cites. The effect is immediate: its claims stop counting as evidence and facts that no other document supports are closed; facts other documents also support stay. The document leaves search, context and the document list unless a call sets include_archived; it is not erased. unarchive_document undoes it exactly, and a changed version of the document brings it back. Returns archived_at, claims_retired, relations_closed and observations_closed; a repeat returns the same archived_at with zero counts. A document_not_found error means the id is unknown: do not retry it.",
@@ -5454,11 +5593,13 @@
         ],
         "type": "object"
       },
-      "name": "archive_document"
+      "name": "archive_document",
+      "title": "Archive a document"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Undo an archive exactly: the document's claims count as evidence again and the facts its archive closed reopen when they have support again. Use only when the user says an archived document holds again. Takes the archived document's doc_id. Its only model call is a best-effort refresh of the entity profiles whose facts changed. Returns claims_restored and facts_reopened; a document that is not archived returns zero counts. A document_not_found error means the id is unknown: do not retry it.",
@@ -5476,11 +5617,13 @@
         ],
         "type": "object"
       },
-      "name": "unarchive_document"
+      "name": "unarchive_document",
+      "title": "Restore an archived document"
     },
     {
       "annotations": {
         "destructiveHint": true,
+        "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Forget one document: erase it and everything derived only from it, for good. Use only when the user asks to forget or erase a specific document (it should never have been stored, or must not be kept). Before calling, confirm with the user, naming the document; then pass confirm=true. Never use it to tidy up or to correct a fact (ingest a correcting document instead). Takes the doc_id that ingest returned or that a claim or source cites. The effect is immediate: the document leaves every search, fact, list and SQL result and its doc_id answers as unknown. Copies derived from it are then erased in the background; facts other documents also support stay, reworded from what survives. There is no undo. Returns the forget record: forget_id, doc_id, status (erasing, waiting_for_redaction while an authored knowledge page still cites it, then complete) and requested_at; forgetting the same document again returns the same record. A document_not_found error means the id is unknown: do not retry it.",
@@ -5503,11 +5646,13 @@
         ],
         "type": "object"
       },
-      "name": "forget_document"
+      "name": "forget_document",
+      "title": "Erase a document"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Find files: documents by name, metadata and content. Use it when the user names or describes a file (\"find Q3_sales_2025.xlsx\", \"the audit report from last spring\", \"emails from Alice\") rather than asking about its content. query matches every name a document was stored under (file name, title, source path; old names too after a rename; partial and misspelled names work) and its text. Filters narrow by family (text, markdown, html, pdf, image, audio, video, office, other), authors, recipients (a name or an address; \"alice\" matches \"Alice Novak\"), created/modified date ranges, language, thread_ref, doc_ids and tags (registered caller tags: {\"all\": [...], \"any\": [...], \"none\": [...]}; call list_tags to see which exist). Archived documents are left out unless include_archived is true; each one returned has archived_at. Each result is a document judged by its current version (versions=\"all\" searches every live version and returns the newest match); it carries doc_id, version_id, file_name, title, family, processing status, authors, recipients, dates and a short overview when one exists. p3_path is the relative corpus folder only when this version is served and its current export has a matching publication marker; otherwise null, including historical, raw-only, updating or failed publications. served_version describes authority currency independently of publication. Resolve with doc_ids again after type/topic/title moves. Offline, compute sha256(UUID(doc_id).bytes).hexdigest()[:24], then run find <root> -type d -name '*--<suffix>'; only the suffix is stable. Verify doc_id and displayed version in document.json. For historical or no-edition-in-force selections retain exact version_id/representation_id source handles; there is no public source_open RPC. A suffix match does not override temporal selection. When a people filter matches several different people, people_matched lists each with a document count: narrow the filter (for example by address) instead of guessing. Without query, results are newest first and limit/cursor page them (next_cursor continues; null ends). With query, k ranks and truncated discloses a cap.",
@@ -5724,11 +5869,13 @@
         },
         "type": "object"
       },
-      "name": "search_documents"
+      "name": "search_documents",
+      "title": "Find documents"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Follow one section of a document across its versions. A section key is the stable id a heading carries in the source ({#per-diem} in \"## Per-diem allowance {#per-diem}\"). Returns one row per version the time scope selects (default time: history): version_id, version_no, version_key, the version's in-force intervals (effective), and status. status=present carries the section: title, own_content_hash (its own text), subtree_content_hash (including subsections), changed and own_changed against the previous row that held the key (null for the first), and first_chunk_ids to read it. status=absent means that version has no such section (removed); not_indexed means the version has not been indexed for keys yet, so absence is unknown; processing means the version is not readable yet. Rows are ordered by effective start when the document declares effective periods (periodised=true), otherwise by version number. The first page also lists amendments: live references of kind amends that target this section, with change_effective_from and change_date_known. Page with limit/cursor; continue via next_cursor.",
@@ -5833,11 +5980,13 @@
         ],
         "type": "object"
       },
-      "name": "section_history"
+      "name": "section_history",
+      "title": "Read a section's history"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "List what a passage, section or document references and what references it, across versions and time. Give chunk_id (a passage: its version and section are the source) or doc_id with an optional section_key (the section and its subsections). direction: outgoing, incoming or both (default). time selects the source versions in force (default: current; with chunk_id, the chunk version's own in-force time up to now). Each row is one reference in one source window: kind (refers_to, amends, implements, cites, links_to, attaches, replies_to), binding (floating: whichever target versions are in force; pinned: one named version), source (doc, version, section, window), named_target (the target exactly as the source names it), status and target. A floating reference to a document with effective periods yields one row per target version in force during the source window, with applies_during and concurrent (true when two target versions apply at once). status: resolved (target section readable: first_chunk_ids to read it), target_processing (the version in force is not readable yet), target_unavailable (not ingested, deleted or forgotten), target_not_in_force, section_not_in_version, section_not_indexed, pinned_version_unavailable. too_broad means the section has too many subsections: ask about a narrower one. Page with limit/cursor; a short page with next_cursor means keep paging.",
@@ -5970,11 +6119,13 @@
         },
         "type": "object"
       },
-      "name": "document_references"
+      "name": "document_references",
+      "title": "List what a document cites"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "List this deployment's registered document tags with their tag_id, name and description. Tags label documents by how the user organizes them (for example project:autoboard or kind:decision); read the descriptions to choose the right one. query keeps tags whose name or description contains it. Use it before tagging a document, and before creating a tag so you reuse an existing one instead of inventing a near-duplicate.",
@@ -5990,11 +6141,13 @@
         },
         "type": "object"
       },
-      "name": "list_tags"
+      "name": "list_tags",
+      "title": "List tags"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Register a new document tag. Tags must exist before documents can carry them. Check list_tags first and reuse an existing tag when one fits. Prefer a key:value name such as project:autoboard. A name already registered in any letter case is refused with conflict.",
@@ -6019,11 +6172,13 @@
         ],
         "type": "object"
       },
-      "name": "create_tag"
+      "name": "create_tag",
+      "title": "Create a tag"
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Rename or re-describe one tag (by name or tag_id). Documents keep the tag. The old name stops working at once, so only rename when the user asks.",
@@ -6053,11 +6208,13 @@
         ],
         "type": "object"
       },
-      "name": "update_tag"
+      "name": "update_tag",
+      "title": "Rename or describe a tag"
     },
     {
       "annotations": {
         "destructiveHint": true,
+        "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Delete one tag (by name or tag_id) and remove it from every document that carries it. Use only when the user asks; it cannot be undone.",
@@ -6076,11 +6233,13 @@
         ],
         "type": "object"
       },
-      "name": "delete_tag"
+      "name": "delete_tag",
+      "title": "Delete a tag"
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false,
         "readOnlyHint": false
       },
       "description": "Change one document's tags: add and/or remove tags, or set to replace the whole set (an empty set clears it). Tags must be registered (see list_tags); any unknown tag refuses the whole call with unknown_tag. Removing a tag the document does not have is fine. Changing tags never reprocesses the document. Returns the document's tags afterwards.",
@@ -6131,11 +6290,13 @@
         ],
         "type": "object"
       },
-      "name": "update_document_tags"
+      "name": "update_document_tags",
+      "title": "Change a document's tags"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Resolve a name to ranked current survivor candidates; never silently guess.",
@@ -6152,11 +6313,13 @@
         ],
         "type": "object"
       },
-      "name": "resolve_entity"
+      "name": "resolve_entity",
+      "title": "Resolve a name"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "High-recall current claims and confirmed source passages. documents limits both to what matching documents say; call list_tags before filtering by tag.",
@@ -6377,11 +6540,13 @@
         ],
         "type": "object"
       },
-      "name": "claims_and_sources_context"
+      "name": "claims_and_sources_context",
+      "title": "Search claims and sources"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Adjudicated relations and observations under an explicit world-time scope, with bounded live-graph expansion for current or point-in-time entity anchors. documents keeps facts supported by matching documents; their contradictions and competing facts from other documents stay in the answer, marked in_documents_filter=false. Call list_tags before filtering by tag.",
@@ -6619,11 +6784,13 @@
         ],
         "type": "object"
       },
-      "name": "facts_context"
+      "name": "facts_context",
+      "title": "Search facts"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Complete claims-and-sources and neighborhood-aware fact responses side by side in ContextBundle/v2. documents applies to both; call list_tags before filtering by tag.",
@@ -6855,11 +7022,13 @@
         ],
         "type": "object"
       },
-      "name": "combined_context"
+      "name": "combined_context",
+      "title": "Search claims and facts"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Retrieve neighbouring chunks preceding and succeeding a target chunk within the same document to expand conversational or narrative context.",
@@ -6883,11 +7052,13 @@
         ],
         "type": "object"
       },
-      "name": "adjacent_chunks"
+      "name": "adjacent_chunks",
+      "title": "Read neighbouring passages"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Run one sandboxed read-only SQL statement over the memory_v1 query space. Returns QueryResult/v1 (exploratory_tabular).",
@@ -6914,11 +7085,13 @@
         ],
         "type": "object"
       },
-      "name": "query_sql"
+      "name": "query_sql",
+      "title": "Query memory with SQL"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "EXPLAIN (FORMAT JSON) one SQL statement without executing it; same parser, relation, function, and operator gates.",
@@ -6938,11 +7111,13 @@
         ],
         "type": "object"
       },
-      "name": "explain_sql"
+      "name": "explain_sql",
+      "title": "Explain a SQL query"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Manifest-backed exact schema, functions, comments, versions, hashes, and limits. Opens with the bound two-layer headline.",
@@ -6961,11 +7136,13 @@
         },
         "type": "object"
       },
-      "name": "describe_query_space"
+      "name": "describe_query_space",
+      "title": "Describe the query schema"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Search checked-in manifest text (names, comments, tags, examples); never tenant content. k in 1..25.",
@@ -6987,11 +7164,13 @@
         ],
         "type": "object"
       },
-      "name": "search_query_space"
+      "name": "search_query_space",
+      "title": "Search the query schema"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "List saved-query registry metadata. Default lists active versions only; drafts require an explicit status filter.",
@@ -7007,11 +7186,13 @@
         },
         "type": "object"
       },
-      "name": "list_saved_queries"
+      "name": "list_saved_queries",
+      "title": "List saved queries"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Describe one saved-query version: parameters, declared columns, validation state, and hashes.",
@@ -7035,11 +7216,13 @@
         ],
         "type": "object"
       },
-      "name": "describe_saved_query"
+      "name": "describe_saved_query",
+      "title": "Describe a saved query"
     },
     {
       "annotations": {
         "destructiveHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Execute one active saved query through the same SQL sandbox. Not a top-level intent operation; returns QueryResult/v1.",
@@ -7073,7 +7256,8 @@
         ],
         "type": "object"
       },
-      "name": "run_saved_query"
+      "name": "run_saved_query",
+      "title": "Run a saved query"
     }
   ],
   "operations": [

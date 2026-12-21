@@ -923,6 +923,10 @@
             "annotation": "str",
             "default": null
           },
+          "title": {
+            "annotation": "str",
+            "default": null
+          },
           "description": {
             "annotation": "str",
             "default": null

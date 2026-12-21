@@ -7,7 +7,7 @@ const source=JSON.parse(readFileSync(new URL('../contracts/catalogue.json',impor
 
 test('all twenty-eight definitions preserve metadata, schemas and rendering behavior',()=>{
   const tools=memoryTools();assert.equal(tools.length,28);
-  assert.deepEqual(tools.map(t=>({name:t.name,description:t.description,permission:t.permission,tool_version:t.toolVersion,http_route:t.httpRoute,input_schema:t.inputSchema,destructive:t.destructive,annotations:t.annotations})),source.tools);
+  assert.deepEqual(tools.map(t=>({name:t.name,title:t.title,description:t.description,permission:t.permission,tool_version:t.toolVersion,http_route:t.httpRoute,input_schema:t.inputSchema,destructive:t.destructive,annotations:t.annotations})),source.tools);
   const listed=renderToolsList({readOnly:true,project:true});
   assert.equal(listed.length,18);
   for(const entry of listed)assert.deepEqual(entry.inputSchema.properties.project,source.projectArgument);
