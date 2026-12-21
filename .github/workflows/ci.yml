@@ -635,12 +635,139 @@ jobs:
         if: always()
         run: .github/ci/docker-cleanup.sh
 
+  examples-tests:
+    name: Examples and capabilities
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.examples != 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.12.6"
+          enable-cache: true
+      - name: Set up Python 3.12 for isolated example environments
+        run: uv python install 3.12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.0.0"
+      - name: Run example and capability benchmark checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          dirs=()
+          for d in examples/*; do
+            [ -d "$d" ] && dirs+=("$d")
+          done
+          if [ -d benchmarks/capabilities ]; then
+            if [ -f benchmarks/capabilities/pyproject.toml ] \
+              || [ -f benchmarks/capabilities/requirements.txt ] \
+              || [ -f benchmarks/capabilities/package.json ] \
+              || [ -f benchmarks/capabilities/tsconfig.json ] \
+              || [ -d benchmarks/capabilities/tests ] \
+              || [ -n "$(find benchmarks/capabilities -maxdepth 1 \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit)" ]; then
+              dirs+=("benchmarks/capabilities")
+            fi
+            for d in benchmarks/capabilities/*; do
+              if [ -d "$d" ] && [ "$(basename "$d")" != "tests" ] && { \
+                [ -f "$d/pyproject.toml" ] \
+                || [ -f "$d/requirements.txt" ] \
+                || [ -f "$d/package.json" ] \
+                || [ -f "$d/tsconfig.json" ] \
+                || [ -n "$(find "$d" \( -name .venv -o -name node_modules \) -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit)" ]; \
+              }; then
+                dirs+=("$d")
+              fi
+            done
+          fi
+
+          if [ "${#dirs[@]}" -eq 0 ]; then
+            echo "No examples or capability benchmarks found; passing cleanly."
+            exit 0
+          fi
+
+          repo_root="$PWD"
+          for dir in "${dirs[@]}"; do
+            echo "=== Checking $dir ==="
+            prune=(-name .venv -o -name node_modules)
+            ignore=()
+            for sub in "${dirs[@]}"; do
+              if [[ "$sub" == "$dir"/* ]]; then
+                prune+=(-o -path "$sub")
+                ignore+=("--ignore=${sub#"$dir"/}")
+              fi
+            done
+            has_py_tests="$(find "$dir" \( "${prune[@]}" \) -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit)"
+            if [ -f "$dir/pyproject.toml" ] || [ -f "$dir/requirements.txt" ] || [ -n "$has_py_tests" ]; then
+              venv_dir="$(mktemp -d)"
+              uv venv --python 3.12 "$venv_dir"
+              if [ -f "$dir/uv.lock" ]; then
+                UV_PROJECT_ENVIRONMENT="$venv_dir" uv sync --locked --no-install-project --project "$dir"
+              else
+                if [ -f "$dir/requirements.txt" ]; then
+                  uv pip install --python "$venv_dir/bin/python" -r "$dir/requirements.txt"
+                fi
+                if [ -f "$dir/pyproject.toml" ] && grep -q '^\[project\]' "$dir/pyproject.toml"; then
+                  uv pip install --python "$venv_dir/bin/python" -r "$dir/pyproject.toml"
+                fi
+              fi
+              if ! "$venv_dir/bin/python" -c "import remember" 2>/dev/null; then
+                uv pip install --python "$venv_dir/bin/python" -e "$repo_root"
+              fi
+              if ! "$venv_dir/bin/python" -c "import pytest" 2>/dev/null; then
+                uv pip install --python "$venv_dir/bin/python" pytest
+              fi
+              if [ -n "$has_py_tests" ]; then
+                (
+                  cd "$dir"
+                  if [ ! -f pytest.ini ] && ! grep -qs '^\[tool\.pytest' pyproject.toml; then
+                    "$venv_dir/bin/python" -m pytest -c /dev/null --rootdir . ${ignore[@]+"${ignore[@]}"} -q --tb=short
+                  else
+                    "$venv_dir/bin/python" -m pytest --rootdir . ${ignore[@]+"${ignore[@]}"} -q --tb=short
+                  fi
+                )
+              fi
+              rm -rf "$venv_dir"
+            fi
+
+            if [ -f "$dir/package.json" ] || [ -f "$dir/tsconfig.json" ]; then
+              (
+                cd "$dir"
+                if [ -f package-lock.json ]; then
+                  npm ci
+                elif [ -f package.json ]; then
+                  npm install --no-audit --no-fund
+                fi
+                has_script() {
+                  [ -f package.json ] && node -e "const s=require('./package.json').scripts||{}; process.exit(s['$1']?0:1)"
+                }
+                if has_script typecheck; then
+                  npm run typecheck
+                elif [ -f tsconfig.json ]; then
+                  npx --no-install tsc --noEmit
+                fi
+                if has_script test; then
+                  npm test
+                fi
+              )
+            fi
+          done
+
   # Single always-present required check. The workers and spine integration
   # jobs are required; the other integration path jobs are soft.
   pr-gate:
     name: PR gate
     runs-on: ubuntu-latest
-    needs: [changes, quality, unit, contract-smoke, integration-workers, engine-image-arm64]
+    needs: [changes, quality, unit, contract-smoke, integration-workers, engine-image-arm64, examples-tests]
     if: always()
     steps:
       - name: Require applicable hard lanes
@@ -650,11 +777,13 @@ jobs:
           PYTHON_SCOPE: ${{ needs.changes.outputs.python }}
           WORKERS_SCOPE: ${{ needs.changes.outputs.workers }}
           ARM64_SCOPE: ${{ needs.changes.outputs.arm64 }}
+          EXAMPLES_SCOPE: ${{ needs.changes.outputs.examples }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           UNIT_RESULT: ${{ needs.unit.result }}
           CONTRACT_RESULT: ${{ needs.contract-smoke.result }}
           INTEGRATION_WORKERS_RESULT: ${{ needs.integration-workers.result }}
           ARM64_RESULT: ${{ needs.engine-image-arm64.result }}
+          EXAMPLES_TESTS_RESULT: ${{ needs.examples-tests.result }}
         run: |
           require_check() {
             local name=$1 result=$2 scope=$3
@@ -669,3 +798,4 @@ jobs:
           require_check contract-smoke "$CONTRACT_RESULT" "$PYTHON_SCOPE"
           require_check integration-workers "$INTEGRATION_WORKERS_RESULT" "$WORKERS_SCOPE"
           require_check engine-image-arm64 "$ARM64_RESULT" "$ARM64_SCOPE"
+          require_check examples-tests "$EXAMPLES_TESTS_RESULT" "$EXAMPLES_SCOPE"
