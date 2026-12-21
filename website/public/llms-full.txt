@@ -5385,6 +5385,148 @@ ingest the Markdown.
 
 ---
 
+Source: https://remember.dev/docs/guides/collect-agent-sessions
+
+# Collect Claude Code and Codex sessions
+
+Work happens across dozens of short coding sessions. Decisions made in
+yesterday's Claude Code thread or last week's Codex run stay buried inside
+local JSONL files on your machine. This guide shows how to collect those
+transcripts into one self-hosted RememberStack deployment so you can ask
+about past decisions later and check the source turn for every answer.
+
+The runnable script lives in `examples/agent-sessions/` in the
+RememberStack repository.
+
+## What the importer reads and keeps
+
+The script reads transcript files from both tools' local directories on
+your machine:
+
+- **Claude Code:** top-level `*.jsonl` files under `~/.claude/projects/*/`
+- **Codex:** `*.jsonl` files under `~/.codex/sessions/`
+
+Each session becomes one Markdown document in the turn format described in
+[Ingest conversations and transcripts](https://remember.dev/docs/guides/ingest-conversations).
+Only what the user and the assistant said is kept. Tool calls, tool output,
+system or developer prompts, harness wrapper blocks, sidechain subagent
+logs, and reasoning traces are dropped before rendering.
+
+Before rendering each turn, the script runs a best-effort regex pass to
+redact common secret patterns such as API tokens, `Bearer` headers,
+embedded URL passwords, PEM private keys, and `KEY=value` assignments. That
+redaction is best effort rather than a guarantee, so review the dry-run
+session list before sending anything.
+
+## Opt in with a dry run first
+
+Processing documents with language models costs money. Selection is
+opt-in, and dry run is the default: the script prints matching sessions,
+turn counts, and rendered byte sizes without calling RememberStack.
+
+Start a self-hosted deployment following the
+[Quickstart](https://remember.dev/docs/start/quickstart), install `remember`, and inspect the
+sessions for one project folder or UTC date range:
+
+```bash
+cd examples/agent-sessions
+python import_sessions.py --project ~/code/billing-app
+```
+
+```text
+Dry run — 2 matching session(s) (nothing sent):
+  claude/cc-billing-001 | 2026-09-17T09:31:00Z | 3 turns | 453 bytes | /Users/dev/billing-app
+  codex/cx-billing-001 | 2026-09-18T14:00:25Z | 2 turns | 341 bytes | /Users/dev/billing-app
+Total: 2 session(s), 794 bytes.
+Re-run with --send to ingest (secret redaction is best effort).
+```
+
+You can also filter by tool (`--tool claude` or `--tool codex`), filter by
+UTC date (`--since 2026-09-01 --until 2026-09-30`), or pass `--all` to
+include every local session on disk.
+
+## Send sessions and re-run safely
+
+Once the dry-run list looks right, add `--send` to ingest the matching
+sessions and `--wait` to wait until the new versions are queryable:
+
+```bash
+python import_sessions.py --project ~/code/billing-app --send --wait
+```
+
+```text
+claude/cc-billing-001: new version (doc=b7052fb1-9d51-5bc6-b90b-0467b67ecafd, version=f1ac9d04-3595-48b7-9d4b-534d902ca556)
+codex/cx-billing-001: new version (doc=599b10cb-bfea-5357-929c-7d3bb374b1c3, version=17b2292d-2275-4bb1-ba88-b21ee357caf3)
+Waiting for 2 version(s) to become queryable...
+Ready.
+```
+
+Each session is ingested with `source_kind="agent-session"`, a stable
+`source_ref` (`claude/<session-id>` or `codex/<session-id>`),
+`source_modified_at` set to the newest turn's UTC timestamp, and
+`versioning_mode="living"`.
+
+When you run the same command again:
+
+- **Unchanged sessions** render identical bytes and return `created=False`,
+  so RememberStack skips them without reprocessing.
+- **Sessions with new turns** keep the earlier turns unchanged at the top
+  and send the longer transcript as a new version of the same document.
+
+See [Keep a source up to date](https://remember.dev/docs/guides/keep-sources-current) for how
+`living` documents update facts when new versions arrive.
+
+## Ask about past sessions with sources
+
+Once readiness finishes, query across all imported Claude Code and Codex
+sessions with the `remember` CLI or SDK:
+
+**CLI**
+
+```bash
+remember query 'When does the billing migration go live?'
+remember query text 'invoice exporter' --combined
+```
+
+**Python SDK**
+
+```python
+import remember
+
+client = remember.Client.from_env()
+result = client.facts_context("When does the billing migration go live?")
+for fact in result.facts:
+    print(fact.label)
+```
+
+**TypeScript SDK**
+
+```typescript
+const result = await client.factsContext({
+  query: 'When does the billing migration go live?',
+});
+for (const fact of result.facts) {
+  console.log(fact.label);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
+  -H "Authorization: Bearer $REMEMBER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "When does the billing migration go live?"}'
+```
+
+## Next
+
+- [Ingest conversations and transcripts](https://remember.dev/docs/guides/ingest-conversations)
+- [Keep a source up to date](https://remember.dev/docs/guides/keep-sources-current)
+- [Cite the source of an answer](https://remember.dev/docs/guides/cite-sources)
+
+---
+
 Source: https://remember.dev/docs/guides/keep-sources-current
 
 # Keep a source up to date

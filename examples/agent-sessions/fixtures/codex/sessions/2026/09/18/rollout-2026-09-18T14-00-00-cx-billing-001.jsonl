@@ -1,0 +1,9 @@
+{"type":"session_meta","timestamp":"2026-09-18T14:00:00Z","payload":{"id":"cx-billing-001","cwd":"/Users/dev/billing-app","timestamp":"2026-09-18T14:00:00Z"}}
+{"type":"response_item","timestamp":"2026-09-18T14:00:01Z","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Developer system prompt that must be excluded."}]}}
+{"type":"response_item","timestamp":"2026-09-18T14:00:02Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /Users/dev/billing-app\n\nFollow repo rules."},{"type":"input_text","text":"<environment_context>\n  <cwd>/Users/dev/billing-app</cwd>\n</environment_context>"}]}}
+{"type":"response_item","timestamp":"2026-09-18T14:00:10Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Dana asked whether finance signed off on the October rollout. Token ghp_1234567890abcdef1234567890abcdef was in an old log."}]}}
+{"type":"response_item","timestamp":"2026-09-18T14:00:15Z","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Reasoning trace that must be dropped."}],"encrypted_content":"opaque"}}
+{"type":"response_item","timestamp":"2026-09-18T14:00:16Z","payload":{"type":"custom_tool_call","call_id":"call_1","name":"shell","input":"cat notes.md"}}
+{"type":"response_item","timestamp":"2026-09-18T14:00:17Z","payload":{"type":"custom_tool_call_output","call_id":"call_1","output":"Finance approved the October date."}}
+{"type":"response_item","timestamp":"2026-09-18T14:00:25Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Yes, finance approved the October billing migration date."}]}}
+{"type":"event_msg","timestamp":"2026-09-18T14:00:26Z","payload":{"type":"task_complete"}}
