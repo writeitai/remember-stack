@@ -35,6 +35,7 @@ _XML_TAG_NAMES = (
     "command-name",
     "command-message",
     "local-command-stdout",
+    "bash-input",
     "bash-stdout",
     "bash-stderr",
     "task-notification",
@@ -52,7 +53,7 @@ _XML_BLOCK_PATTERNS = tuple(
     re.compile(rf"<{re.escape(tag)}(?:\s+[^>]*)?>\s*.*?\s*</{re.escape(tag)}>", re.S)
     for tag in _XML_TAG_NAMES
 )
-_UNWRAP_TAG_PATTERN = re.compile(r"</?command-args(?:\s+[^>]*)?>")
+_UNWRAP_TAG_PATTERN = re.compile(r"</?(?:command-args|pasted_content)(?:\s+[^>]*)?>")
 _AGENTS_MD_PREFIX = "# AGENTS.md instructions for "
 
 _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (

@@ -109,6 +109,9 @@ def test_claude_skips_noise_and_keeps_queued_and_command_args() -> None:
     ]
     rendered = import_sessions.render_session_markdown(session)
     assert "Run the migration check for October" in rendered
+    assert "Pasted spec snippet." in rendered
+    assert "<pasted_content" not in rendered
+    assert "</pasted_content>" not in rendered
     assert "Keep the October cutoff." in rendered
     assert "Also notify finance after the check." in rendered
     assert "Compaction summary" not in rendered
@@ -118,6 +121,8 @@ def test_claude_skips_noise_and_keeps_queued_and_command_args() -> None:
     assert "Subagent finished" not in rendered
     assert "Background task output" not in rendered
     assert "Peer agent message" not in rendered
+    assert "<bash-input>" not in rendered
+    assert "echo hi" not in rendered
     assert "<bash-stdout>" not in rendered
     assert "<bash-stderr>" not in rendered
     assert "warn" not in rendered
