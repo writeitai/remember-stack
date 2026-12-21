@@ -245,13 +245,17 @@ Differences on remember.dev:
   does not hold. With no `memory:` permission, it lists no memory tools.
 - The tool runs against the project's own deployment, with the same limits
   and [spend controls](/docs/cloud/spend-controls) as a direct request.
-  When a Project's `memory_mode` is **Searchable files** (`sources`) or
-  **Files only** (`files_only`) and its documents have not been promoted to
-  **Full memory**, tools that need claims or facts return `layer_unavailable`;
-  use source and passage tools (`search_documents`, `claims_and_sources_context`,
-  `adjacent_chunks`, `section_history`, `document_references` and source-layer
-  `query_sql` views) for indexed passages, and inspect `files_only` originals
-  on the read-only mount.
+  A project's `memory_mode` sets the default for new uploads, and one project
+  can hold files at all three processing levels (`files_only`, `sources`, and
+  `full`). Source and passage tools (`search_documents`,
+  `claims_and_sources_context`, `adjacent_chunks`, `section_history`,
+  `document_references`, and source-layer `query_sql` views) search indexed
+  files (`sources` and `full`); `files_only` originals are available on the
+  read-only mount. Claim and fact tools read versions processed at `full`,
+  including promoted versions, and return `layer_unavailable` only when the
+  deployment does not serve that layer (on a `sources` deployment without
+  claims and facts enabled, hosted MCP points the caller to source and passage
+  tools).
   Reads that incur model costs are charged. See [Pricing](/docs/cloud/pricing#reads).
 
 For each call remember.dev signs a separate credential for that one

@@ -64,7 +64,7 @@ Choose a project's default mode for new files when you create it (`memory_mode`)
 | **Searchable files** | `sources` | Originals on the read-only mount, document structure, sections, cross-references, and keyword and semantic passage search | Claim extraction and grounding, claim embeddings, entity resolution, fact adjudication and the entity graph |
 | **Files only** | `files_only` | Originals on the read-only mount | Conversion, OCR, document structure, search indexes, claims, entities and facts |
 
-- **Default:** Every existing project, the bootstrap **Default** project created with an organisation, and any creation request that omits `memory_mode` uses **Full memory**.
+- **Default:** The bootstrap **Default** project created with an organisation and any creation request that omits `memory_mode` use **Full memory**.
 - **Per-file choice:** `memory_mode` sets the default for new uploads, and one Project can contain **Files only**, **Searchable files**, and **Full memory** files. Override the default on an individual upload with `--processing` (CLI), `processing` (SDK or MCP), or the upload selector in the console.
 - **Promotion:** Uploading the same file again keeps its recorded level. Raising an existing **Files only** or **Searchable files** version to a higher level requires a separate promotion; levels are not downgraded.
 
