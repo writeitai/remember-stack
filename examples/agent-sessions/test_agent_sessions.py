@@ -113,6 +113,8 @@ def test_claude_skips_noise_and_keeps_queued_and_command_args() -> None:
     assert "Also notify finance after the check." in rendered
     assert "Compaction summary" not in rendered
     assert "API error message" not in rendered
+    assert "Teammate agent output" not in rendered
+    assert "Request interrupted" not in rendered
     assert "Subagent finished" not in rendered
     assert "Background task output" not in rendered
     assert "Peer agent message" not in rendered
@@ -154,6 +156,9 @@ def test_best_effort_secret_redaction_patterns() -> None:
         "API_KEY=secret_value_123456 "
         "AWS_SECRET_ACCESS_KEY=aws_secret_example_12345 "
         "SECRET_KEY=django_secret_example_12345 "
+        "DB_PASSWORD=Sup3r!Secretvalue99 "
+        "export API_KEY=abcd$efghijklmnop "
+        'PASSWORD="correcthorse$battery#staple" '
         '{"password": "db_password_9876", "api_key": "json_api_key_5678"} '
         "Bearer eyJhbGciOiJIUzI1NiJ9.abcdef "
         "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig123456 "
@@ -168,6 +173,9 @@ def test_best_effort_secret_redaction_patterns() -> None:
         "secret_value_123456",
         "aws_secret_example_12345",
         "django_secret_example_12345",
+        "Sup3r!Secretvalue99",
+        "abcd$efghijklmnop",
+        "correcthorse$battery#staple",
         "db_password_9876",
         "json_api_key_5678",
         "eyJhbGciOiJIUzI1NiJ9.abcdef",

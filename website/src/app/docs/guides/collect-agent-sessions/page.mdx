@@ -43,12 +43,13 @@ opt-in, and dry run is the default: the script prints matching sessions,
 turn counts, and rendered byte sizes without calling RememberStack.
 
 Start a self-hosted deployment following the
-[Quickstart](/docs/start/quickstart), install `remember`, and inspect the
-sessions for one project folder or UTC date range:
+[Quickstart](/docs/start/quickstart), install `remember`, and try a dry
+run against the sample sessions included in the example:
 
 ```bash
 cd examples/agent-sessions
-python import_sessions.py --project ~/code/billing-app
+python import_sessions.py --project /Users/dev/billing-app \
+  --claude-dir fixtures/claude/projects --codex-dir fixtures/codex/sessions
 ```
 
 ```text
@@ -59,7 +60,9 @@ Total: 2 session(s), 794 bytes.
 Re-run with --send to ingest (secret redaction is best effort).
 ```
 
-You can also filter by tool (`--tool claude` or `--tool codex`), filter by
+To inspect your own sessions instead, replace `/Users/dev/billing-app`
+with your project folder and omit `--claude-dir` and `--codex-dir`. You
+can also filter by tool (`--tool claude` or `--tool codex`), filter by
 UTC date (`--since 2026-09-01 --until 2026-09-30`), or pass `--all` to
 include every local session on disk.
 
@@ -69,7 +72,9 @@ Once the dry-run list looks right, add `--send` to ingest the matching
 sessions and `--wait` to wait until the new versions are queryable:
 
 ```bash
-python import_sessions.py --project ~/code/billing-app --send --wait
+python import_sessions.py --project /Users/dev/billing-app \
+  --claude-dir fixtures/claude/projects --codex-dir fixtures/codex/sessions \
+  --send --wait
 ```
 
 ```text

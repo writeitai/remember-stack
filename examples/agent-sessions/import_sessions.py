@@ -38,6 +38,7 @@ _XML_TAG_NAMES = (
     "bash-stdout",
     "bash-stderr",
     "task-notification",
+    "teammate-message",
     "environment_context",
     "permissions instructions",
     "user_instructions",
@@ -89,7 +90,7 @@ _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)[A-Z0-9_]*)"
-            r"([\"']?\s*[=:]\s*[\"']?)([A-Za-z0-9._~+/=-]{8,})([\"']?)"
+            r"([\"']?\s*[=:]\s*[\"']?)(?!\[REDACTED)([^\s\"',;]{8,})([\"']?)"
         ),
         r"\1\2[REDACTED]\4",
     ),
@@ -153,12 +154,22 @@ def _strip_harness_boilerplate(text: str, *, is_user: bool) -> str:
     """Remove tool-injected XML/instruction wrappers from user messages."""
     if not is_user:
         return text.strip()
-    if text.lstrip().startswith(_AGENTS_MD_PREFIX):
+    stripped = text.lstrip()
+    if stripped.startswith(
+        (
+            _AGENTS_MD_PREFIX,
+            "Another Claude session sent a message:",
+            "<teammate-message",
+            "[Request interrupted",
+        )
+    ):
         return ""
     cleaned = text
     for pattern in _XML_BLOCK_PATTERNS:
         cleaned = pattern.sub("", cleaned)
     cleaned = _UNWRAP_TAG_PATTERN.sub(" ", cleaned)
+    if cleaned.lstrip().startswith("[Request interrupted"):
+        return ""
     return cleaned.strip()
 
 
