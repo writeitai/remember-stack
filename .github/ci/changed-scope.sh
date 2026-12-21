@@ -2,7 +2,7 @@
 # Classify the exact tree checked by a PR run. Only explicit false lets a job skip.
 set -euo pipefail
 
-flags=(python workers surfaces adapters compose arm64 compatibility typescript website)
+flags=(python workers surfaces adapters compose arm64 compatibility typescript website examples)
 for flag in "${flags[@]}"; do printf -v "$flag" false; done
 
 need() {
@@ -79,6 +79,12 @@ while IFS= read -r -d '' path; do
       case "$path" in
         compose.yaml | .env.example) need adapters ;;
       esac
+      ;;
+    benchmarks/capabilities/*)
+      need python examples
+      ;;
+    examples/*)
+      need examples
       ;;
     src/remember/* | src/rememberstack/* | src/tests/* | benchmarks/*)
       need python

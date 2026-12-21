@@ -7,7 +7,7 @@ import unittest
 
 SCRIPT = Path(__file__).with_name("changed-scope.sh").resolve()
 FLAGS = set(
-    "python workers surfaces adapters compose arm64 compatibility typescript website".split()
+    "python workers surfaces adapters compose arm64 compatibility typescript website examples".split()
 )
 
 
@@ -185,6 +185,20 @@ class ChangedScopeTest(unittest.TestCase):
         self.assertEqual(
             self.classify("plan/example.md", event="workflow_dispatch"), FLAGS
         )
+
+    def test_examples_run_examples_lane(self):
+        self.assertEqual(
+            self.classify("examples/langgraph-memory/test_agent.py"), {"examples"}
+        )
+
+    def test_capability_benchmarks_run_python_and_examples(self):
+        self.assertEqual(
+            self.classify("benchmarks/capabilities/verify_ingest.py"),
+            {"python", "examples"},
+        )
+
+    def test_other_benchmarks_run_python_only(self):
+        self.assertEqual(self.classify("benchmarks/locomo/run.py"), {"python"})
 
     def test_missing_base_runs_all_checks(self):
         self.assertEqual(self.classify("plan/example.md", missing_base=True), FLAGS)

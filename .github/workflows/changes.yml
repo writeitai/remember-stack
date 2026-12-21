@@ -21,6 +21,8 @@ on:
         value: ${{ jobs.classify.outputs.typescript }}
       website:
         value: ${{ jobs.classify.outputs.website }}
+      examples:
+        value: ${{ jobs.classify.outputs.examples }}
 
 permissions:
   contents: read
@@ -40,6 +42,7 @@ jobs:
       compatibility: ${{ steps.scope.outputs.compatibility }}
       typescript: ${{ steps.scope.outputs.typescript }}
       website: ${{ steps.scope.outputs.website }}
+      examples: ${{ steps.scope.outputs.examples }}
     steps:
       - uses: actions/checkout@v4
         with:
