@@ -115,18 +115,23 @@ uvx remember ingest memory/sessions/2026-09-14-exporter.md \
   --source-modified-at 2026-09-14T10:00:00Z --json
 ```
 
-Each command prints a `version_id`. Wait for both before you ask:
+Each command prints a `version_id`.
+
+<Cloud>
+
+On remember.dev, an upload can wait for you to approve its processing quote,
+and `--wait` does not stop for one. First run `readiness` without `--wait`, as
+the [skill's first workflow](/docs/start/skills#store-and-find-a-note)
+describes, and
+[approve a pending quote](/docs/start/quickstart#if-rememberdev-is-waiting-for-approval).
+
+</Cloud>
+
+Wait for both versions before you ask:
 
 ```bash
 uvx remember readiness --wait VERSION_ID --json
 ```
-
-<Cloud>
-
-On remember.dev, an upload can wait for you to
-[approve its processing quote](/docs/start/quickstart#if-rememberdev-is-waiting-for-approval).
-
-</Cloud>
 
 ## Ask what holds today
 
@@ -215,11 +220,15 @@ This repository keeps its memory in RememberStack. Use the remember skill.
 - When a decision changes, edit memory/decisions.md. Replace the old line.
 - When a session ends, write memory/sessions/<date>-<topic>.md, one turn per
   line: [<turn-id> | <UTC timestamp>] <speaker>: <text>
-- Send each file you changed with uvx remember ingest. Use
-  --source-ref billing-app/<file path>.
-  For decisions.md use --source-kind decision-log --versioning-mode living
-  --tag kind:decision-log. For session notes use --source-kind agent-session.
-  Set --source-modified-at to the time of the change or session.
+- Send each file you changed with uvx remember ingest
+    decisions.md:  --source-kind decision-log
+                   --source-ref billing-app/memory/decisions.md
+                   --versioning-mode living
+                   --tag kind:decision-log
+    session notes: --source-kind agent-session
+                   --source-ref billing-app/memory/sessions/<file name>
+    both:          --source-modified-at <UTC time of the change or session,
+                   like 2026-09-24T15:00:00Z>
 - Never write secrets or personal data into these files.
 ```
 
