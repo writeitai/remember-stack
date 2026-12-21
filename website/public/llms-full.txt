@@ -5479,45 +5479,39 @@ See [Keep a source up to date](https://remember.dev/docs/guides/keep-sources-cur
 ## Ask about past sessions with sources
 
 Once readiness finishes, query across all imported Claude Code and Codex
-sessions with the `remember` CLI or SDK:
-
-**CLI**
+sessions with the `remember` CLI:
 
 ```bash
 remember query 'When does the billing migration go live?'
 remember query text 'invoice exporter' --combined
 ```
 
-**Python SDK**
+`remember query` returns each matching fact in `facts[]`, its linked
+evidence IDs in `fact_evidence[]`, and the source passage in `evidence[]`:
 
-```python
-import remember
-
-client = remember.Client.from_env()
-result = client.facts_context("When does the billing migration go live?")
-for fact in result.facts:
-    print(fact.label)
-```
-
-**TypeScript SDK**
-
-```typescript
-const result = await client.factsContext({
-  query: 'When does the billing migration go live?',
-});
-for (const fact of result.facts) {
-  console.log(fact.label);
+```json
+{
+  "facts": [
+    {
+      "fact_id": "6524ce73-58ef-5a3b-8404-f164a04a7376",
+      "kind": "observation",
+      "label": "Codex said that finance approved the October billing migration date."
+    }
+  ],
+  "evidence": [
+    {
+      "claim_id": "35dea877-d132-4f22-a680-6d0a6a6f99b5",
+      "document_title": "Codex session — billing-app (cx-billing-001)",
+      "asserted_at": "2026-09-18T14:00:25Z",
+      "source_span": "Codex: Yes, finance approved the October billing migration date."
+    }
+  ]
 }
 ```
 
-**curl**
-
-```bash
-curl -fsS "$REMEMBER_API_URL/operations/facts_context" \
-  -H "Authorization: Bearer $REMEMBER_API_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"query": "When does the billing migration go live?"}'
-```
+See [Cite the source of an answer](https://remember.dev/docs/guides/cite-sources) for the
+Python, TypeScript, and curl loops that join `fact_evidence[]` to
+`evidence[]` and print `source_span` beside each fact.
 
 ## Next
 

@@ -34,8 +34,10 @@ _XML_TAG_NAMES = (
     "local-command-caveat",
     "command-name",
     "command-message",
-    "command-args",
     "local-command-stdout",
+    "bash-stdout",
+    "bash-stderr",
+    "task-notification",
     "environment_context",
     "permissions instructions",
     "user_instructions",
@@ -43,11 +45,13 @@ _XML_TAG_NAMES = (
     "collaboration_mode",
     "skills_instructions",
     "turn_aborted",
+    "codex_internal_context",
 )
 _XML_BLOCK_PATTERNS = tuple(
-    re.compile(rf"<{re.escape(tag)}>\s*.*?\s*</{re.escape(tag)}>", re.S)
+    re.compile(rf"<{re.escape(tag)}(?:\s+[^>]*)?>\s*.*?\s*</{re.escape(tag)}>", re.S)
     for tag in _XML_TAG_NAMES
 )
+_UNWRAP_TAG_PATTERN = re.compile(r"</?command-args(?:\s+[^>]*)?>")
 _AGENTS_MD_PREFIX = "# AGENTS.md instructions for "
 
 _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -62,6 +66,9 @@ _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(
             r"\b(?:"
             r"sk-[A-Za-z0-9_-]{16,}"
+            r"|sk_(?:live|test)_[A-Za-z0-9]{12,}"
+            r"|rk_(?:live|test)_[A-Za-z0-9]{12,}"
+            r"|rmb_[A-Za-z0-9_-]{8,}"
             r"|gh[pousr]_[A-Za-z0-9_]{16,}"
             r"|github_pat_[A-Za-z0-9_]{16,}"
             r"|glpat-[A-Za-z0-9_-]{16,}"
@@ -69,16 +76,20 @@ _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
             r"|AIza[0-9A-Za-z_-]{20,}"
             r"|A[KS]IA[0-9A-Z]{16}"
             r"|hf_[A-Za-z0-9]{16,}"
+            r"|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}"
             r")\b"
         ),
         "[REDACTED_TOKEN]",
     ),
     (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}"), r"\1[REDACTED_TOKEN]"),
-    (re.compile(r"(https?://)[^\s/:@]+:[^\s/@]+@"), r"\1[REDACTED_CREDENTIALS]@"),
+    (
+        re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^\s/:@]*:[^\s/@]+@"),
+        r"\1[REDACTED_CREDENTIALS]@",
+    ),
     (
         re.compile(
-            r"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?))"
-            r"(\s*[=:]\s*['\"]?)([A-Za-z0-9._~+/=-]{12,})(['\"]?)"
+            r"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)[A-Z0-9_]*)"
+            r"([\"']?\s*[=:]\s*[\"']?)([A-Za-z0-9._~+/=-]{8,})([\"']?)"
         ),
         r"\1\2[REDACTED]\4",
     ),
@@ -147,6 +158,7 @@ def _strip_harness_boilerplate(text: str, *, is_user: bool) -> str:
     cleaned = text
     for pattern in _XML_BLOCK_PATTERNS:
         cleaned = pattern.sub("", cleaned)
+    cleaned = _UNWRAP_TAG_PATTERN.sub(" ", cleaned)
     return cleaned.strip()
 
 
@@ -230,15 +242,49 @@ def parse_claude_session(path: Path) -> AgentSession | None:
         if cwd is None and isinstance(rec_cwd, str) and rec_cwd.strip():
             cwd = rec_cwd.strip()
 
+        if (
+            record.get("isSidechain")
+            or record.get("isMeta")
+            or record.get("isCompactSummary")
+            or record.get("isApiErrorMessage")
+        ):
+            continue
+
         rec_type = record.get("type")
+        if rec_type == "attachment":
+            att = record.get("attachment")
+            if not isinstance(att, dict):
+                continue
+            if (
+                att.get("type") != "queued_command"
+                or att.get("commandMode") != "prompt"
+            ):
+                continue
+            origin = att.get("origin") or record.get("origin")
+            if not isinstance(origin, dict) or origin.get("kind") != "human":
+                continue
+            text = _extract_text_parts(
+                att.get("prompt"), allowed_block_types=frozenset({"text"}), is_user=True
+            )
+            if not text:
+                continue
+            at = _parse_timestamp(
+                record.get("timestamp") or att.get("timestamp"), fallback=last_time
+            )
+            last_time = at
+            turns.append(Turn(at=at, speaker="User", text=text))
+            continue
+
         if rec_type not in ("user", "assistant"):
             continue
-        if record.get("isSidechain") or record.get("isMeta"):
-            continue
+        is_user = rec_type == "user"
+        if is_user:
+            origin = record.get("origin")
+            if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
+                continue
         message = record.get("message")
         if not isinstance(message, dict):
             continue
-        is_user = rec_type == "user"
         text = _extract_text_parts(
             message.get("content"),
             allowed_block_types=frozenset({"text"}),
@@ -272,6 +318,7 @@ def parse_codex_session(path: Path) -> AgentSession | None:
     cwd: str | None = None
     turns: list[Turn] = []
     last_time = fallback_time
+    saw_meta = False
 
     for record in records:
         rec_type = record.get("type")
@@ -280,6 +327,11 @@ def parse_codex_session(path: Path) -> AgentSession | None:
             continue
 
         if rec_type == "session_meta":
+            if saw_meta:
+                continue
+            saw_meta = True
+            if isinstance(payload.get("source"), dict):
+                return None
             meta_id = payload.get("id") or payload.get("session_id")
             if isinstance(meta_id, str) and meta_id.strip():
                 session_id = meta_id.strip()

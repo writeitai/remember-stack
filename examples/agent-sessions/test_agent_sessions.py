@@ -94,18 +94,92 @@ def test_parse_codex_keeps_only_user_and_assistant_text() -> None:
     assert "[REDACTED_TOKEN]" in rendered
 
 
+def test_claude_skips_noise_and_keeps_queued_and_command_args() -> None:
+    """Drop compact/error/task-notification/bash-stdout; keep queued prompts & args."""
+    session = import_sessions.parse_claude_session(
+        CLAUDE_FIXTURES / "-Users-dev-edge-cases" / "cc-edge-002.jsonl"
+    )
+    assert session is not None
+    assert session.session_id == "cc-edge-002"
+    assert [turn.speaker for turn in session.turns] == [
+        "User",
+        "User",
+        "User",
+        "Claude Code",
+    ]
+    rendered = import_sessions.render_session_markdown(session)
+    assert "Run the migration check for October" in rendered
+    assert "Keep the October cutoff." in rendered
+    assert "Also notify finance after the check." in rendered
+    assert "Compaction summary" not in rendered
+    assert "API error message" not in rendered
+    assert "Subagent finished" not in rendered
+    assert "Background task output" not in rendered
+    assert "Peer agent message" not in rendered
+    assert "<bash-stdout>" not in rendered
+    assert "<bash-stderr>" not in rendered
+    assert "warn" not in rendered
+
+
+def test_codex_keeps_first_session_meta_and_skips_subagents() -> None:
+    """Keep first session_meta ID, strip codex_internal_context, skip subagents."""
+    fork_file = (
+        CODEX_FIXTURES
+        / "2026"
+        / "09"
+        / "19"
+        / "rollout-2026-09-19T10-00-00-cx-fork-002.jsonl"
+    )
+    fork_session = import_sessions.parse_codex_session(fork_file)
+    assert fork_session is not None
+    assert fork_session.session_id == "cx-fork-002"
+    assert fork_session.cwd == "/Users/dev/edge-cases"
+    rendered = import_sessions.render_session_markdown(fork_session)
+    assert "Internal goal wrapper" not in rendered
+    assert "Check the October release checklist." in rendered
+
+    subagent_file = (
+        CODEX_FIXTURES
+        / "2026"
+        / "09"
+        / "19"
+        / "rollout-2026-09-19T10-05-00-cx-subagent-003.jsonl"
+    )
+    assert import_sessions.parse_codex_session(subagent_file) is None
+
+
 def test_best_effort_secret_redaction_patterns() -> None:
-    """Redact common API keys, Bearer headers, URL credentials, and PEM blocks."""
+    """Redact common API keys, Bearer headers, URL credentials, JWTs, and PEM blocks."""
     sample = (
-        "API_KEY=secret_value_123456 Bearer eyJhbGciOiJIUzI1NiJ9.abcdef "
+        "API_KEY=secret_value_123456 "
+        "AWS_SECRET_ACCESS_KEY=aws_secret_example_12345 "
+        "SECRET_KEY=django_secret_example_12345 "
+        '{"password": "db_password_9876", "api_key": "json_api_key_5678"} '
+        "Bearer eyJhbGciOiJIUzI1NiJ9.abcdef "
+        "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig123456 "
+        "sk_live_example1234567890 rmb_example_key_1234 "
+        "postgresql://alice:pgsecret@db.example.com/app "
+        "redis://:redissecret@cache.example.com:6379/0 "
         "https://alice:supersecret@git.example.com/repo.git "
         "-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----"
     )
     redacted = import_sessions.redact_secrets(sample)
-    assert "secret_value_123456" not in redacted
-    assert "eyJhbGciOiJIUzI1NiJ9.abcdef" not in redacted
-    assert "supersecret" not in redacted
-    assert "BEGIN RSA PRIVATE KEY" not in redacted
+    for leaked in (
+        "secret_value_123456",
+        "aws_secret_example_12345",
+        "django_secret_example_12345",
+        "db_password_9876",
+        "json_api_key_5678",
+        "eyJhbGciOiJIUzI1NiJ9.abcdef",
+        "eyJzdWIiOiIxMjM0In0.sig123456",
+        "sk_live_example1234567890",
+        "rmb_example_key_1234",
+        "pgsecret",
+        "redissecret",
+        "supersecret",
+        "BEGIN RSA PRIVATE KEY",
+    ):
+        assert leaked not in redacted
     assert "[REDACTED]" in redacted
     assert "[REDACTED_TOKEN]" in redacted
     assert "[REDACTED_CREDENTIALS]" in redacted
@@ -153,7 +227,7 @@ def test_project_and_date_filters() -> None:
     sessions = import_sessions.discover_sessions(
         tool="all", claude_dir=CLAUDE_FIXTURES, codex_dir=CODEX_FIXTURES
     )
-    assert len(sessions) == 2
+    assert len(sessions) == 4
 
     assert (
         len(
