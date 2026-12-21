@@ -5543,9 +5543,9 @@ On Monday one coding agent helps you settle how the invoice exporter works.
 A week later another agent, in a new session, knows nothing about it and can
 undo that choice. Keeping notes in plain repository Markdown breaks down once
 old notes mix with current rules or the files outgrow a session's context.
-RememberStack gives all your agents one shared memory where active decisions
-stay separate from dated session logs, and every answer quotes the source
-line and date it came from.
+RememberStack gives your agents one shared memory. You can ask only the
+current decisions, and the claims it returns carry the source line they came
+from.
 
 ## Keep two kinds of notes
 
@@ -5563,10 +5563,12 @@ history that recall can still find later.
 ## Connect every agent to one memory
 
 Point the `remember` CLI (`uvx remember`) at one deployment so every agent
-writes to and reads from the same memory:
+writes to and reads from the same memory (`deployment --json` confirms that
+the CLI can reach it):
 
 Start one engine with the [Quickstart](https://remember.dev/docs/start/quickstart), set
-`REMEMBER_API_URL`, and run `deployment --json` to confirm the engine URL:
+`REMEMBER_API_URL`, and run `deployment --json` to check that the CLI can
+reach it:
 
 ```bash
 export REMEMBER_API_URL=http://localhost:8000
@@ -5600,7 +5602,7 @@ At the end of a session, have the agent write a note in
 `memory/sessions/2026-09-14-exporter.md`. Write one line per message using
 `[turn-id | UTC-timestamp] speaker: text` (from
 [Ingest conversations and transcripts](https://remember.dev/docs/guides/ingest-conversations)) so
-RememberStack records who spoke and when:
+each line says who spoke and when:
 
 ```markdown
 # Coding session: invoice exporter, 14 September 2026
@@ -5638,8 +5640,8 @@ uvx remember ingest memory/sessions/2026-09-14-exporter.md \
   --source-modified-at 2026-09-14T10:00:00Z --json
 ```
 
-Each command prints a `version_id` for the uploaded revision. Wait for both
-versions to finish processing before you ask:
+Each command prints a `version_id` for the uploaded revision. Wait for each
+version to finish processing before you ask:
 
 ```bash
 uvx remember readiness --wait VERSION_ID --json
