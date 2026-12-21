@@ -24414,7 +24414,7 @@ client propagates that deployment's refusal.
 
 The base package exports `ToolDefinition`, `Permission`, `memoryTools`, `tool`,
 `renderToolsList`, every catalogue name constant, and `PROJECT_ARGUMENT`.
-Definitions carry routes, versions, permissions, schemas and annotations.
+Definitions carry titles, routes, versions, permissions, schemas and annotations.
 `OPEN_QUERY_TOOL_NAMES`, `OPERATION_TOOL_NAMES` and `MEMORY_WRITE_TOOL_NAMES`
 identify the source-defined groups. Individual constants include
 INGEST_TOOL_NAME, PIPELINE_READINESS_TOOL_NAME, ARCHIVE_DOCUMENT_TOOL_NAME,
@@ -25499,13 +25499,14 @@ the server also leaves out every tool that reads only layers outside the
 selection, and each remaining read uses only the selected layers. A call that
 needs a missing layer fails with `layer_unavailable`.
 
-Every tool carries MCP tool annotations:
-`readOnlyHint` is `true` for a tool that only reads and `false` for
-`ingest`, `archive_document`, `unarchive_document`, `forget_document`, the
-four tag tools that change tags, `unmerge_identity` and
-`decide_identity_pair`, and `destructiveHint` is `true` only for
-`forget_document` and `delete_tag`. Archiving is not destructive: the document
-stays as history and `unarchive_document` undoes it.
+Every tool carries a short title and MCP tool annotations.
+`readOnlyHint` is `true` for a tool that only reads and `false` for a tool
+that writes. `destructiveHint` is `true` for `forget_document`, `delete_tag`,
+`archive_document`, `update_tag`, `update_document_tags`, `unmerge_identity`
+and `decide_identity_pair`. It is `false` for a read and for an additive
+write: `ingest`, `create_tag` and `unarchive_document`. Being able to undo a
+write does not make that hint false. `openWorldHint` is `false` on every
+tool, because each one stays inside your own deployment.
 
 The server serves one deployment, so no tool takes a `project` argument; a
 call that passes one is refused with `project_routing_unavailable`. A call to
