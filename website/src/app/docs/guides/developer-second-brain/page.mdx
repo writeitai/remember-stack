@@ -1,0 +1,255 @@
+export const metadata = {
+  title: "Keep a developer second brain across your coding agents",
+  description: "Save decisions and session notes from your coding agents into one memory, then ask what holds today and get the source line back.",
+};
+
+# Keep a developer second brain across your coding agents
+
+<AppliesTo products={["remember.dev", "self-hosted"]} />
+
+On Monday one coding agent helps you settle how the invoice exporter works.
+A week later another agent, in a new session, knows nothing about it and can
+undo that choice. Keeping notes in plain repository Markdown breaks down once
+old notes mix with current rules or the files outgrow a session's context.
+RememberStack gives your agents one shared memory. You can query the current
+decisions on their own, and the claims it returns carry the source line they
+came from.
+
+## Keep two kinds of notes
+
+Separate current choices from session history by using two
+[versioning modes](/docs/concepts/updating-sources). In `living` mode, you edit
+one file in place so claims from deleted lines stop counting as current. In
+`snapshot` mode (the default), each session note stays as a dated record in
+history that recall can still find later.
+
+| File | What goes in it | Versioning mode |
+|---|---|---|
+| `memory/decisions.md` | The decisions that hold now. You edit it in place. | `living` |
+| `memory/sessions/<date>-<topic>.md` | What happened in one session, and why. You write it once. | `snapshot` (default) |
+
+## Connect every agent to one memory
+
+Point the `remember` CLI (`uvx remember`) at one deployment so every agent
+writes to and reads from the same memory (`deployment --json` confirms that
+the CLI can reach it):
+
+<Tabs>
+
+<Tab cloud label="remember.dev">
+
+Sign in once with `login` and pick the shared project. Then run
+`deployment --json` to check that the CLI can reach it:
+
+```bash
+uvx remember login
+uvx remember deployment --json
+```
+
+</Tab>
+
+<Tab label="Self-hosted">
+
+Start one engine with the [Quickstart](/docs/start/quickstart), set
+`REMEMBER_API_URL`, and run `deployment --json` to check that the CLI can
+reach it:
+
+```bash
+export REMEMBER_API_URL=http://localhost:8000
+uvx remember deployment --json
+```
+
+</Tab>
+</Tabs>
+
+Next, install the [Remember skill](/docs/start/skills) in the repository. It
+adds an instruction file so coding agents know when to run `remember` commands:
+
+```bash
+npx skills add writeitai/remember-stack --skill remember
+```
+
+For API keys, remote engines, or agents without a shell, see
+[Connect your coding agent](/docs/start/connect-your-agent).
+
+## Write the first notes
+
+Put the standing decisions in `memory/decisions.md`, one short sentence per
+line. Name the thing each sentence is about, so the line still makes sense on
+its own.
+
+```markdown
+# Invoice exporter: standing decisions
+
+- The invoice exporter writes CSV files.
+- John owns the invoice exporter.
+```
+
+At the end of a session, have the agent write a note in
+`memory/sessions/2026-09-14-exporter.md`. Write one line per message using
+`[turn-id | UTC-timestamp] speaker: text` (from
+[Ingest conversations and transcripts](/docs/guides/ingest-conversations)) so
+each line says who spoke and when:
+
+```markdown
+# Coding session: invoice exporter, 14 September 2026
+
+Participants: John, coding agent
+
+[t1 | 2026-09-14T10:00:00Z] John: Finance imports CSV, so the invoice exporter should write CSV.
+
+[t2 | 2026-09-14T10:20:00Z] Coding agent: I added the CSV writer and its tests. The rounding of tax lines is still open.
+```
+
+Processing sends the text to the model provider your deployment uses. Keep
+keys, passwords and personal data out of both files.
+
+## Send them
+
+Create a [tag](/docs/guides/tag-documents) for the decision log once so queries
+can target current decisions without pulling in older session notes:
+
+```bash
+uvx remember tags create kind:decision-log --description 'Standing decisions of a repository.'
+```
+
+Send both files. The source reference is the repository name plus the file
+path, so each file stays the same document every time you send it.
+
+```bash
+uvx remember ingest memory/decisions.md \
+  --source-kind decision-log --source-ref billing-app/memory/decisions.md \
+  --versioning-mode living --tag kind:decision-log \
+  --source-modified-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --json
+
+uvx remember ingest memory/sessions/2026-09-14-exporter.md \
+  --source-kind agent-session --source-ref billing-app/memory/sessions/2026-09-14-exporter.md \
+  --source-modified-at 2026-09-14T10:00:00Z --json
+```
+
+Each command prints a `version_id` for the uploaded revision. Wait for each
+version to finish processing before you ask:
+
+```bash
+uvx remember readiness --wait VERSION_ID --json
+```
+
+<Cloud>
+
+On remember.dev, processing can pause until you approve its cost, and `--wait`
+keeps polling without telling you to. First run
+`uvx remember readiness VERSION_ID --json` without `--wait`, repeating it as in
+the [skill's first workflow](/docs/start/skills#store-and-find-a-note),
+[approve any pending quote](/docs/start/quickstart#if-rememberdev-is-waiting-for-approval),
+and then wait.
+
+</Cloud>
+
+## Ask what holds today
+
+```bash
+uvx remember query text --combined "What file format does the invoice exporter write?" \
+  --tag kind:decision-log --json
+```
+
+The command runs
+[`combined_context`](/docs/reference/http-api/operations), which reads facts
+and claims together, over your decision log. The result has two parts:
+
+- `claims_and_sources.evidence` holds claims from the current version of the
+  log. Each one has its `document_title`, its date in `asserted_at`, and the
+  quoted line in `source_span`. Here that is the line saying the exporter
+  writes CSV files.
+- `facts` holds the facts the decision log supports. A model words them and can
+  miss a line, so read both parts. The tag does not hide disagreement: a
+  competing fact or evidence from a session note can appear marked
+  `in_documents_filter: false`. Do not quote that as a current decision.
+
+Have your agent quote the line and its date in the answer. See
+[Cite the source of an answer](/docs/guides/cite-sources).
+
+## Change a decision
+
+Finance moves to a warehouse import. Replace the old line in
+`memory/decisions.md`. Do not add a second line under it.
+
+```markdown
+# Invoice exporter: standing decisions
+
+- The invoice exporter writes Parquet files.
+- John owns the invoice exporter.
+```
+
+Record why in a new session note,
+`memory/sessions/2026-09-24-parquet.md`:
+
+```markdown
+# Coding session: warehouse import, 24 September 2026
+
+Participants: Dana, coding agent
+
+[t1 | 2026-09-24T15:00:00Z] Dana: Finance moved to a warehouse import, so the invoice exporter has to write Parquet.
+
+[t2 | 2026-09-24T15:30:00Z] Coding agent: I replaced the CSV writer with a Parquet writer.
+```
+
+Send the log again with the same command, then send the new note:
+
+```bash
+uvx remember ingest memory/sessions/2026-09-24-parquet.md \
+  --source-kind agent-session --source-ref billing-app/memory/sessions/2026-09-24-parquet.md \
+  --source-modified-at 2026-09-24T15:00:00Z --json
+```
+
+When both versions are ready, ask the log the same question. The evidence now
+quotes the Parquet line. The CSV line left the log, so its claim is no longer
+returned from it.
+
+## Ask how you got there
+
+Leave the tag off to read the session notes too:
+
+```bash
+uvx remember operations run claims_and_sources_context \
+  --arg query='Why does the invoice exporter write Parquet?'
+```
+
+The result holds claims from the decision log and from both session notes,
+each with its `document_title` and `asserted_at`. That includes what John
+said about CSV on 14 September. It is what someone said then, so read the
+date before you treat it as a current decision. For questions about a past
+date, see [Ask about the past](/docs/guides/ask-about-the-past).
+
+## Tell your agents
+
+The skill covers the commands. Add the team's rules to the instruction file
+your agent reads at the start of a session:
+
+```text
+This repository keeps its memory in RememberStack. Use the remember skill.
+
+- Before you rely on an earlier choice, ask the decision log:
+  uvx remember query text --combined "<question>" --tag kind:decision-log --json
+  Quote the source line and its date in your answer.
+- When a decision changes, edit memory/decisions.md. Replace the old line.
+- When a session ends, write memory/sessions/<date>-<topic>.md, one turn per
+  line: [<turn-id> | <UTC timestamp>] <speaker>: <text>
+- Send each file you changed with uvx remember ingest
+    decisions.md:  --source-kind decision-log
+                   --source-ref billing-app/memory/decisions.md
+                   --versioning-mode living
+                   --tag kind:decision-log
+    session notes: --source-kind agent-session
+                   --source-ref billing-app/memory/sessions/<file name>
+    both:          --source-modified-at <UTC time of the change or session,
+                   like 2026-09-24T15:00:00Z>
+- Never write secrets or personal data into these files.
+```
+
+## Next
+
+- [Keep a source up to date](/docs/guides/keep-sources-current): more on
+  `living` documents
+- [Tag documents](/docs/guides/tag-documents): one tag per project when
+  several repositories share a memory
+- [Handle unknowns and ambiguity](/docs/guides/unknowns-and-ambiguity)
