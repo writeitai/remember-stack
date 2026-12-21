@@ -219,7 +219,8 @@ the credential covers.
 ## Memory tools
 
 The memory tools are the tool catalogue of the `remember` package, taken
-unchanged: names, descriptions, input schemas and annotations. remember.dev
+unchanged: names, titles, descriptions, input schemas and annotations.
+remember.dev
 serves the catalogue of the latest release, the same release its deployments
 run (see [What remember.dev serves](/docs/cloud/compatibility)):
 
@@ -245,11 +246,17 @@ Differences on remember.dev:
   does not hold. With no `memory:` permission, it lists no memory tools.
 - The tool runs against the project's own deployment, with the same limits
   and [spend controls](/docs/cloud/spend-controls) as a direct request.
-  On a **Searchable files** (`memory_mode: "sources"`) project, use source and
-  passage tools (`search_documents`, `claims_and_sources_context`,
-  `adjacent_chunks`, `section_history`, `document_references` and source-layer
-  `query_sql` views); tools that need claims or facts return
-  `layer_unavailable`.
+  A project's `memory_mode` sets the default for new uploads, and one project
+  can hold files at all three processing levels (`files_only`, `sources`, and
+  `full`). Passage tools (`claims_and_sources_context`, `adjacent_chunks`,
+  `section_history`, `document_references`, and source-layer `query_sql` views)
+  search indexed files (`sources` and `full`); `search_documents` also finds
+  `files_only` files by name and metadata, while their file contents are on
+  the read-only mount. Claim and fact tools read versions processed at `full`,
+  including promoted versions, and return `layer_unavailable` only when the
+  deployment does not serve that layer (on a `sources` deployment without
+  claims and facts enabled, hosted MCP points the caller to source and passage
+  tools).
   Reads that incur model costs are charged. See [Pricing](/docs/cloud/pricing#reads).
 
 For each call remember.dev signs a separate credential for that one
@@ -259,19 +266,19 @@ never sent to the deployment.
 
 ## Account tools
 
-Account tools exist only on remember.dev. They carry MCP annotations, so a
-client can tell the ones that change something (`create_project`,
+Account tools exist only on remember.dev. Each has a short title and MCP
+annotations, so a client can tell the ones that change something (`create_project`,
 `create_api_key`, `revoke_api_key`, `invite_member`, `remove_member`) from
 the ones that only read.
 
 | Tool | Permission | Arguments | What it does |
 |---|---|---|---|
 | `whoami` | `account:read` | none | Who the credential acts for: the person, the organisation, the role, and the credential's kind, permissions, projects, default project and expiry |
-| `list_projects` | `account:read` | none | Projects you can see, with `memory_mode` (`full` or `sources`), state, hostname, whether this credential covers each, and which is the default |
-| `project_status` | `account:read` | `project` (optional) | Project mode (`memory_mode`), deployment state, and the next step when there is one. It does not touch the memory |
+| `list_projects` | `account:read` | none | Projects you can see, with `memory_mode` (`full`, `sources`, or `files_only`), state, hostname, whether this credential covers each, and which is the default |
+| `project_status` | `account:read` | `project` (optional) | Project default mode (`memory_mode`: `full`, `sources`, or `files_only`), deployment state, and the next step when there is one. It does not touch the memory |
 | `balance_and_usage` | `account:read` | `period` (optional: `current` or `previous` UTC month) | Owners: balance, monthly cap, spend this period, and spend and usage per project. Members: usage of their projects only, with `balance: null` and `reason: "owner_only"` |
 | `get_billing_links` | `account:read` | none | Console links for buying credits, setting the monthly cap, auto top-up and statements |
-| `create_project` | `account:manage`, owners only | `name`, optional `memory_mode` (`full`, default, or `sources`) | Creates a project. The organisation owner can then use Projects to request setup |
+| `create_project` | `account:manage`, owners only | `name`, optional `memory_mode` (`full`, default; `sources`; or `files_only`) | Creates a project with an optional default processing mode for new files. The organisation owner can then use Projects to request setup |
 | `list_api_keys` | `account:manage` | none | Live keys: your own, or every key in the organisation for an owner. Each names the key or connection that created it, if any |
 | `create_api_key` | `account:manage` | `name`, and optional `projects`, `permissions`, `expires_in_days` (7, 30, 90, 180 or 365) | Creates a key and returns its secret once. Defaults: the credential's projects, and its permissions without `account:manage` |
 | `revoke_api_key` | `account:manage` | `key_id` | Revokes a key, and every key created from it. Members revoke their own keys; owners any key in the organisation |

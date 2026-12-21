@@ -1,0 +1,21 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "remember-dev",
+  "displayName": "remember.dev",
+  "version": "1.0.0",
+  "description": "Ask what was decided and why, check the source, and save new notes to a project memory your coding agents share.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "What did we decide about authentication, and which document says so?",
+    "How has our database choice changed over time?",
+    "Save today's decision and its reasons to project memory."
+  ],
+  "author": {
+    "name": "remember.dev",
+    "url": "https://remember.dev"
+  },
+  "homepage": "https://remember.dev",
+  "repository": "https://github.com/writeitai/remember-stack",
+  "license": "Apache-2.0",
+  "keywords": ["memory", "mcp", "decisions", "knowledge"]
+}

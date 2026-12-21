@@ -56,20 +56,21 @@ toward setup.
 
 ### Project modes
 
-Choose a project's mode when you create it (`memory_mode`):
+Choose a project's default mode for new files when you create it (`memory_mode`):
 
 | Mode | `memory_mode` | What is indexed | Work skipped |
 |---|---|---|---|
 | **Full memory** *(default)* | `full` | Originals on the read-only mount, document structure, sections, cross-references, keyword and semantic passage search, grounded claims, resolved entities, observations and relations | None |
 | **Searchable files** | `sources` | Originals on the read-only mount, document structure, sections, cross-references, and keyword and semantic passage search | Claim extraction and grounding, claim embeddings, entity resolution, fact adjudication and the entity graph |
+| **Files only** | `files_only` | Originals on the read-only mount | Conversion, OCR, document structure, search indexes, claims, entities and facts |
 
-- **Default:** Every existing project, the bootstrap **Default** project created with an organisation, and any creation request that omits `memory_mode` uses **Full memory**.
-- **Separate projects for mixed workloads:** There is no per-file switch. Use a **Full memory** project for material where identities and changing facts matter (such as meeting notes or customer records) and a **Searchable files** project for reference libraries where passage search and mounted originals are enough. Both draw from the same organisation Credits.
-- **No downgrade:** A **Full memory** project cannot be switched down to **Searchable files**.
+- **Default:** The bootstrap **Default** project created with an organisation and any creation request that omits `memory_mode` use **Full memory**.
+- **Per-file choice:** `memory_mode` sets the default for new uploads, and one Project can contain **Files only**, **Searchable files**, and **Full memory** files. Override the default on an individual upload with `--processing` (CLI), `processing` (SDK or MCP), or the upload selector in the console.
+- **Promotion:** Uploading the same file again keeps its recorded level. Raising an existing **Files only** or **Searchable files** version to a higher level requires a separate promotion; levels are not downgraded.
 
 ### Creating another project
 
-An organisation owner creates another project from **Projects** (choosing **Full memory** or **Searchable files**). There is no
+An organisation owner creates another project from **Projects** (choosing its default mode: **Full memory**, **Searchable files**, or **Files only**). There is no
 limit on the number of projects: each one is paid from the organisation's
 Credits. Setup depends on available Credits, spending limits and capacity. Use
 **Billing** if you need to add Credits.

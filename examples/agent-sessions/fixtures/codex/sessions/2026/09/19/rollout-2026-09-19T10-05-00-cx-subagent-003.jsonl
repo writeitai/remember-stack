@@ -1,0 +1,3 @@
+{"type":"session_meta","timestamp":"2026-09-19T10:05:00Z","payload":{"id":"cx-subagent-003","cwd":"/Users/dev/edge-cases","source":{"subagent":{"thread_spawn":{"parent_thread_id":"cx-fork-002"}}},"timestamp":"2026-09-19T10:05:00Z"}}
+{"type":"response_item","timestamp":"2026-09-19T10:05:05Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Subagent prompt that must be skipped."}]}}
+{"type":"response_item","timestamp":"2026-09-19T10:05:10Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Subagent response that must be skipped."}]}}

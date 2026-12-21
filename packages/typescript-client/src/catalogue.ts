@@ -35,18 +35,18 @@ export const MEMORY_WRITE_TOOL_NAMES=Object.freeze([INGEST_TOOL_NAME,PIPELINE_RE
 export const PROJECT_ARGUMENT=structuredClone(catalogue.projectArgument);
 /** A source-derived tool contract, independent of any MCP host implementation. */
 export class ToolDefinition {
-  readonly name:string; readonly description:string; readonly permission:Permission; readonly toolVersion:number;
+  readonly name:string; readonly title:string; readonly description:string; readonly permission:Permission; readonly toolVersion:number;
   readonly httpRoute:string; readonly inputSchema:Record<string,unknown>; readonly destructive:boolean;
   /** Preserve all catalogue metadata without duplicating its source schema. */
   constructor({definition}:{definition:typeof catalogue.tools[number]}) {
-    this.name=definition.name;this.description=definition.description;this.permission=definition.permission as Permission;
+    this.name=definition.name;this.title=definition.title;this.description=definition.description;this.permission=definition.permission as Permission;
     this.toolVersion=definition.tool_version;this.httpRoute=definition.http_route;
     this.inputSchema=structuredClone(definition.input_schema);this.destructive=definition.destructive;
   }
   /** Determine whether a host needs write permission. */
   get mutates():boolean {return this.permission==='memory:write';}
-  /** Source-compatible MCP annotations. */
-  get annotations():Record<string,boolean> {return {readOnlyHint:!this.mutates,destructiveHint:this.destructive};}
+  /** Source-compatible MCP annotations. Memory tools stay inside one deployment. */
+  get annotations():Record<string,boolean> {return {readOnlyHint:!this.mutates,destructiveHint:this.destructive,openWorldHint:false};}
 }
 const definitions=catalogue.tools.map(definition=>new ToolDefinition({definition}));
 /** Return every memory-tool definition in the source-defined order. */
@@ -64,7 +64,7 @@ export function renderToolsList({tools=memoryTools(),project=false,pathIngest=fa
     if(readOnly&&definition.mutates)continue;
     const inputSchema=structuredClone(definition.name===INGEST_TOOL_NAME&&!pathIngest?catalogue.ingestWithoutPath:definition.inputSchema);
     if(project)(inputSchema.properties as Record<string,unknown>).project=structuredClone(PROJECT_ARGUMENT);
-    result.push({name:definition.name,description:definition.description,inputSchema,annotations:definition.annotations});
+    result.push({name:definition.name,title:definition.title,description:definition.description,inputSchema,annotations:definition.annotations});
   }
   return result;
 }
