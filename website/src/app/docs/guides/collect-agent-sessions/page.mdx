@@ -1,0 +1,151 @@
+export const metadata = {
+  title: "Collect Claude Code and Codex sessions",
+  description: "Import local Claude Code and Codex transcripts into one self-hosted RememberStack deployment, keep growing sessions current, and ask about them later with sources.",
+};
+
+# Collect Claude Code and Codex sessions
+
+<AppliesTo products={["self-hosted"]} />
+
+Work happens across dozens of short coding sessions. Decisions made in
+yesterday's Claude Code thread or last week's Codex run stay buried inside
+local JSON Lines (`.jsonl`) transcript files on your machine. Grepping those
+raw files mixes your decisions with pages of tool output and cannot track what
+changed over time.
+
+This guide shows how to collect those transcripts into one self-hosted
+RememberStack deployment using `examples/agent-sessions/` in the RememberStack
+repository. Collecting sessions into RememberStack turns each conversation into
+dated facts and links every recalled answer back to the exact turn where it
+was said.
+
+## What the importer reads and keeps
+
+The script (`examples/agent-sessions/import_sessions.py`) reads transcript files
+from both tools' local directories on your machine:
+
+- **Claude Code:** one `.jsonl` session file per conversation inside each
+  project folder under `~/.claude/projects/<project>/`
+- **Codex:** date-ordered `.jsonl` rollout files under `~/.codex/sessions/`
+
+Each session becomes one Markdown document formatted as speaker-labeled turns
+(`User:` and `Claude Code:` or `Codex:` with UTC timestamps), matching
+[Ingest conversations and transcripts](/docs/guides/ingest-conversations).
+Only what the user and the assistant said is kept. Tool calls, tool output,
+system or developer prompts, XML wrapper tags injected by the harness,
+background helper-agent (`sidechain`) logs, and model reasoning traces are
+dropped before rendering.
+
+Before rendering each turn, the script runs a best-effort regex pass to
+redact common secret patterns such as API tokens, `Bearer` headers,
+embedded URL passwords, PEM private keys, and `KEY=value` assignments. That
+redaction is best effort rather than a guarantee, so review the dry-run
+session list before sending anything.
+
+## Opt in with a dry run first
+
+Processing documents with language models costs money. Selection is
+opt-in, and dry run is the default: the script prints matching sessions,
+turn counts, and rendered byte sizes without calling RememberStack.
+
+Start a self-hosted deployment following the
+[Quickstart](/docs/start/quickstart), install the `remember` CLI package
+(`pip install remember`), and try a dry run against the synthetic sample
+sessions in `examples/agent-sessions/fixtures/`:
+
+```bash
+cd examples/agent-sessions
+python import_sessions.py --project /Users/dev/billing-app \
+  --claude-dir fixtures/claude/projects --codex-dir fixtures/codex/sessions
+```
+
+```text
+Dry run — 2 matching session(s) (nothing sent):
+  claude/cc-billing-001 | 2026-09-17T09:31:00Z | 3 turns | 453 bytes | /Users/dev/billing-app
+  codex/cx-billing-001 | 2026-09-18T14:00:25Z | 2 turns | 341 bytes | /Users/dev/billing-app
+Total: 2 session(s), 794 bytes.
+Re-run with --send to ingest (secret redaction is best effort).
+```
+
+To inspect your own sessions instead, replace `/Users/dev/billing-app`
+with your project folder and omit `--claude-dir` and `--codex-dir`. You
+can also filter by tool (`--tool claude` or `--tool codex`), filter by
+UTC date (`--since 2026-09-01 --until 2026-09-30`), or pass `--all` to
+include every local session on disk.
+
+## Send sessions and re-run safely
+
+Once the dry-run list looks right, add `--send` to ingest the matching
+sessions and `--wait` to wait until the new versions are queryable:
+
+```bash
+python import_sessions.py --project /Users/dev/billing-app \
+  --claude-dir fixtures/claude/projects --codex-dir fixtures/codex/sessions \
+  --send --wait
+```
+
+```text
+claude/cc-billing-001: new version (doc=b7052fb1-9d51-5bc6-b90b-0467b67ecafd, version=f1ac9d04-3595-48b7-9d4b-534d902ca556)
+codex/cx-billing-001: new version (doc=599b10cb-bfea-5357-929c-7d3bb374b1c3, version=17b2292d-2275-4bb1-ba88-b21ee357caf3)
+Waiting for 2 version(s) to become queryable...
+Ready.
+```
+
+To recognize the same session on later runs without creating duplicates, each
+document is ingested with a stable source identity
+(`source_kind="agent-session"` and `source_ref="claude/<session-id>"` or
+`"codex/<session-id>"`), `source_modified_at` set to the newest turn's UTC
+timestamp, and `versioning_mode="living"` so grown transcripts update in place.
+
+When you run the same command again:
+
+- **Unchanged sessions** render identical bytes and return `created=False`,
+  so RememberStack skips them without reprocessing.
+- **Sessions with new turns** keep the earlier turns unchanged at the top
+  and send the longer transcript as a new version of the same document.
+
+See [Keep a source up to date](/docs/guides/keep-sources-current) for how
+`living` documents update facts when new versions arrive.
+
+## Ask about past sessions with sources
+
+Once readiness finishes, query across all imported Claude Code and Codex
+sessions with the `remember` CLI:
+
+```bash
+remember query 'When does the billing migration go live?'
+remember query text 'invoice exporter' --combined
+```
+
+`remember query` returns each matching fact in `facts[]`, its linked
+evidence IDs in `fact_evidence[]`, and the source passage in `evidence[]`:
+
+```json
+{
+  "facts": [
+    {
+      "fact_id": "6524ce73-58ef-5a3b-8404-f164a04a7376",
+      "kind": "observation",
+      "label": "Codex said that finance approved the October billing migration date."
+    }
+  ],
+  "evidence": [
+    {
+      "claim_id": "35dea877-d132-4f22-a680-6d0a6a6f99b5",
+      "document_title": "Codex session — billing-app (cx-billing-001)",
+      "asserted_at": "2026-09-18T14:00:25Z",
+      "source_span": "Codex: Yes, finance approved the October billing migration date."
+    }
+  ]
+}
+```
+
+See [Cite the source of an answer](/docs/guides/cite-sources) for the
+Python, TypeScript, and curl loops that join `fact_evidence[]` to
+`evidence[]` and print `source_span` beside each fact.
+
+## Next
+
+- [Ingest conversations and transcripts](/docs/guides/ingest-conversations)
+- [Keep a source up to date](/docs/guides/keep-sources-current)
+- [Cite the source of an answer](/docs/guides/cite-sources)
