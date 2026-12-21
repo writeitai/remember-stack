@@ -8224,13 +8224,18 @@ Source: https://remember.dev/docs/guides/changing-facts
 
 # Handle changing facts, corrections, and superseded decisions
 
-Facts in an agent's memory change for different reasons. A spec is edited in
-place, a new policy edition takes effect on a fixed date, an abandoned proposal
-stops holding, or a past arrangement ends in the world.
+The usual move is to edit the file, or to upload the new copy beside the old
+one. Editing is right when the latest text is what the team stands behind.
+It is the wrong move when each edition still applies on its own dates, or
+when a deleted line is a fact you still need as history: that fact can
+disappear from later answers. Uploading a second document leaves both
+statements believed, so a later question cannot tell which one holds.
 
-RememberStack gives you four ways to model and read those changes. Each
-mechanism decides differently whether an earlier fact stays believed today,
-remains queryable as past truth, or is retracted from current belief.
+Four changes show up in practice. A spec is edited in place. A policy gets a
+dated edition. An abandoned proposal should leave current answers. A role
+ends on a date and the earlier assignment should stay readable. RememberStack
+has one path for each. This page puts those paths side by side so you can
+match what happened, then follow the linked page for the commands.
 
 ## Choose how to handle a change
 
@@ -8289,11 +8294,11 @@ Because `specs/billing-migration.md` is a `living` document:
 
 - Deleting the uncorroborated backup reviewer line ends its claim's currency
   and retracts that fact (`invalidated_at` set), so it leaves `facts_context`.
-- Keeping the dated past sentence for John lets RememberStack normally match
-  it to the existing fact and update its end date to `2026-09-01` instead of
-  retracting it. In `living` mode, a document must still state a past fact if
-  that fact should stay queryable in `history` without support from another
-  document.
+- Keeping the dated past sentence for John lets RememberStack treat it as the
+  same fact with a clearer window and set the end date to `2026-09-01`,
+  instead of retracting it. In `living` mode, a document must still state a
+  past fact if that fact should stay queryable in `history` without support
+  from another document.
 - If a separate meeting note claims John did not own the exporter, that claim
   attaches to the fact with stance `contradicts` and shows up in
   `evidence_totals` (see [Reading a result](https://remember.dev/docs/concepts/reading-results)).
