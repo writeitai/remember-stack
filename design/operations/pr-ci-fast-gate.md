@@ -14,7 +14,7 @@ merge.
 
 | Lane | When | Contents | Required for merge |
 | --- | --- | --- | --- |
-| **PR gate** | every PR, push to main, or manual CI run | Requires the applicable Quality, Unit, Contract smoke, workers and spine integration, and ARM64 image jobs to pass. | **Yes** (check name `PR gate`) |
+| **PR gate** | every PR, push to main, or manual CI run | Requires the applicable Quality, Unit, Contract smoke, workers and spine integration, ARM64 image, and Examples and capabilities jobs to pass. | **Yes** (check name `PR gate`) |
 | **Path integration** | PR when source paths match | Postgres integration suites, each pack split by recorded test duration across parallel shards. Workers and spine run as one pack, `Integration (workers and spine N)`, which the PR gate requires; the surfaces and adapters packs stay soft. | Workers and spine through `PR gate`; others no (soft; failures still visible) |
 | **Compose quickstart** | PR when compose/Docker/selfhost paths match | existing compose cold-start gate | No |
 | **Nightly CI** | schedule or manual Nightly CI run | full matrix 3.12–3.14, full `pytest src/tests --cov`, coverage report, compose quickstart | Release confidence |

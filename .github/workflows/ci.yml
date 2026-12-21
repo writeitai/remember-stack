@@ -645,6 +645,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      UV_PYTHON: "3.12"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -676,7 +678,13 @@ jobs:
               dirs+=("benchmarks/capabilities")
             fi
             for d in benchmarks/capabilities/*; do
-              if [ -d "$d" ] && { [ -f "$d/pyproject.toml" ] || [ -f "$d/requirements.txt" ] || [ -f "$d/package.json" ] || [ -f "$d/tsconfig.json" ]; }; then
+              if [ -d "$d" ] && [ "$(basename "$d")" != "tests" ] && { \
+                [ -f "$d/pyproject.toml" ] \
+                || [ -f "$d/requirements.txt" ] \
+                || [ -f "$d/package.json" ] \
+                || [ -f "$d/tsconfig.json" ] \
+                || [ -n "$(find "$d" \( -name .venv -o -name node_modules \) -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit)" ]; \
+              }; then
                 dirs+=("$d")
               fi
             done
@@ -690,8 +698,8 @@ jobs:
           repo_root="$PWD"
           for dir in "${dirs[@]}"; do
             echo "=== Checking $dir ==="
-            if [ -f "$dir/pyproject.toml" ] || [ -f "$dir/requirements.txt" ] \
-              || [ -n "$(find "$dir" -maxdepth 3 \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit)" ]; then
+            has_py_tests="$(find "$dir" \( -name .venv -o -name node_modules \) -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit)"
+            if [ -f "$dir/pyproject.toml" ] || [ -f "$dir/requirements.txt" ] || [ -n "$has_py_tests" ]; then
               venv_dir="$(mktemp -d)"
               uv venv --python 3.12 "$venv_dir"
               if [ -f "$dir/uv.lock" ]; then
@@ -710,8 +718,15 @@ jobs:
               if ! "$venv_dir/bin/python" -c "import pytest" 2>/dev/null; then
                 uv pip install --python "$venv_dir/bin/python" pytest
               fi
-              if [ -n "$(find "$dir" -maxdepth 3 \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit)" ]; then
-                (cd "$dir" && "$venv_dir/bin/python" -m pytest -q --tb=short)
+              if [ -n "$has_py_tests" ]; then
+                (
+                  cd "$dir"
+                  if [ ! -f pytest.ini ] && ! grep -qs '^\[tool\.pytest' pyproject.toml; then
+                    "$venv_dir/bin/python" -m pytest -c /dev/null --rootdir . -q --tb=short
+                  else
+                    "$venv_dir/bin/python" -m pytest --rootdir . -q --tb=short
+                  fi
+                )
               fi
               rm -rf "$venv_dir"
             fi
