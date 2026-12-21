@@ -698,7 +698,15 @@ jobs:
           repo_root="$PWD"
           for dir in "${dirs[@]}"; do
             echo "=== Checking $dir ==="
-            has_py_tests="$(find "$dir" \( -name .venv -o -name node_modules \) -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit)"
+            prune=(-name .venv -o -name node_modules)
+            ignore=()
+            for sub in "${dirs[@]}"; do
+              if [[ "$sub" == "$dir"/* ]]; then
+                prune+=(-o -path "$sub")
+                ignore+=("--ignore=${sub#"$dir"/}")
+              fi
+            done
+            has_py_tests="$(find "$dir" \( "${prune[@]}" \) -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit)"
             if [ -f "$dir/pyproject.toml" ] || [ -f "$dir/requirements.txt" ] || [ -n "$has_py_tests" ]; then
               venv_dir="$(mktemp -d)"
               uv venv --python 3.12 "$venv_dir"
@@ -722,9 +730,9 @@ jobs:
                 (
                   cd "$dir"
                   if [ ! -f pytest.ini ] && ! grep -qs '^\[tool\.pytest' pyproject.toml; then
-                    "$venv_dir/bin/python" -m pytest -c /dev/null --rootdir . -q --tb=short
+                    "$venv_dir/bin/python" -m pytest -c /dev/null --rootdir . ${ignore[@]+"${ignore[@]}"} -q --tb=short
                   else
-                    "$venv_dir/bin/python" -m pytest --rootdir . -q --tb=short
+                    "$venv_dir/bin/python" -m pytest --rootdir . ${ignore[@]+"${ignore[@]}"} -q --tb=short
                   fi
                 )
               fi
