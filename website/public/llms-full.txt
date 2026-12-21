@@ -27616,6 +27616,25 @@ published as `rememberstack`.
 The engine is pre-1.0. A minor version can change the API; changes that
 need action from you are marked **Action needed**.
 
+## 0.24.5 (December 2026)
+
+**Clearer tool lists in MCP clients.** Each memory tool now has a short
+title, such as "Save a document" or "Search facts". Each also tells the
+client that it reaches only your own deployment (`openWorldHint: false`).
+
+**More tools are marked destructive.** `archive_document`, `update_tag`,
+`update_document_tags`, `unmerge_identity` and `decide_identity_pair`
+now send `destructiveHint: true`, because they change existing memory.
+Your MCP client may ask you to confirm these calls. The calls themselves
+work as before. See [the MCP reference](https://remember.dev/docs/reference/mcp).
+
+**Import past coding sessions.** A new example reads Claude Code and
+Codex session files and ingests them into a self-hosted deployment. See
+[Collect Claude Code and Codex sessions](https://remember.dev/docs/guides/collect-agent-sessions).
+
+This release pairs `remember` 0.24.5 with `@rememberdev/client` 0.1.12.
+The HTTP API and the database schema are unchanged.
+
 ## 0.24.4 (December 2026)
 
 **Choose how much to process for each file.** The Python and TypeScript
