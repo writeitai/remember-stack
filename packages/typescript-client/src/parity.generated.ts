@@ -1137,6 +1137,10 @@ export default {
             "annotation": "Permission",
             "default": null
           },
+          "title": {
+            "annotation": "str",
+            "default": null
+          },
           "tool_version": {
             "annotation": "int",
             "default": null

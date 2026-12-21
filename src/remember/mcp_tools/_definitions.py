@@ -111,6 +111,8 @@ class ToolDefinition:
     """
 
     name: str
+    #: Short human title for ``tools/list``. Hosts display it; it is not a call name.
+    title: str
     description: str
     input_schema: dict[str, object]
     permission: Permission
@@ -125,8 +127,21 @@ class ToolDefinition:
 
     @property
     def annotations(self) -> dict[str, bool]:
-        """The MCP tool annotations every host renders unchanged."""
-        return {"readOnlyHint": not self.mutates, "destructiveHint": self.destructive}
+        """The MCP hints every host renders unchanged.
+
+        ``openWorldHint`` is false because a memory tool reaches only the
+        caller's own deployment. ``destructiveHint`` is true only for an
+        irreversible erase (``forget_document`` and ``delete_tag``). A
+        reversible write is false: ``ingest`` adds a version, ``archive_document``
+        is undone by ``unarchive_document``, ``unmerge_identity`` reverses one
+        merge, and ``decide_identity_pair`` is undone or overridden by a later
+        merge or unmerge.
+        """
+        return {
+            "readOnlyHint": not self.mutates,
+            "destructiveHint": self.destructive,
+            "openWorldHint": False,
+        }
 
 
 #: The routing argument a host serving several deployments adds to every tool
@@ -1121,6 +1136,7 @@ _MAX_ROWS: Final[dict[str, object]] = {
 _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ToolDefinition(
         name=INGEST_TOOL_NAME,
+        title="Save a document",
         description=_INGEST_DESCRIPTION,
         input_schema=_INGEST_INPUT_SCHEMA,
         permission="memory:write",
@@ -1129,6 +1145,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=PIPELINE_READINESS_TOOL_NAME,
+        title="Check document readiness",
         description=_PIPELINE_READINESS_DESCRIPTION,
         input_schema=_PIPELINE_READINESS_INPUT_SCHEMA,
         permission="memory:read",
@@ -1137,6 +1154,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=ARCHIVE_DOCUMENT_TOOL_NAME,
+        title="Archive a document",
         description=_ARCHIVE_DOCUMENT_DESCRIPTION,
         input_schema=_DOCUMENT_ID_INPUT_SCHEMA,
         permission="memory:write",
@@ -1145,6 +1163,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=UNARCHIVE_DOCUMENT_TOOL_NAME,
+        title="Restore an archived document",
         description=_UNARCHIVE_DOCUMENT_DESCRIPTION,
         input_schema=_DOCUMENT_ID_INPUT_SCHEMA,
         permission="memory:write",
@@ -1153,6 +1172,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=FORGET_DOCUMENT_TOOL_NAME,
+        title="Erase a document",
         description=_FORGET_DOCUMENT_DESCRIPTION,
         input_schema=_FORGET_DOCUMENT_INPUT_SCHEMA,
         permission="memory:write",
@@ -1162,6 +1182,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=SEARCH_DOCUMENTS_TOOL_NAME,
+        title="Find documents",
         description=_SEARCH_DOCUMENTS_DESCRIPTION,
         input_schema=_SEARCH_DOCUMENTS_INPUT_SCHEMA,
         permission="memory:read",
@@ -1170,6 +1191,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=SECTION_HISTORY_TOOL_NAME,
+        title="Read a section's history",
         description=_SECTION_HISTORY_DESCRIPTION,
         input_schema=_SECTION_HISTORY_INPUT_SCHEMA,
         permission="memory:read",
@@ -1178,6 +1200,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=DOCUMENT_REFERENCES_TOOL_NAME,
+        title="List what a document cites",
         description=_DOCUMENT_REFERENCES_DESCRIPTION,
         input_schema=_DOCUMENT_REFERENCES_INPUT_SCHEMA,
         permission="memory:read",
@@ -1186,6 +1209,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=LIST_TAGS_TOOL_NAME,
+        title="List tags",
         description=_LIST_TAGS_DESCRIPTION,
         input_schema=_LIST_TAGS_INPUT_SCHEMA,
         permission="memory:read",
@@ -1194,6 +1218,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=CREATE_TAG_TOOL_NAME,
+        title="Create a tag",
         description=_CREATE_TAG_DESCRIPTION,
         input_schema=_CREATE_TAG_INPUT_SCHEMA,
         permission="memory:write",
@@ -1202,6 +1227,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=UPDATE_TAG_TOOL_NAME,
+        title="Rename or describe a tag",
         description=_UPDATE_TAG_DESCRIPTION,
         input_schema=_UPDATE_TAG_INPUT_SCHEMA,
         permission="memory:write",
@@ -1210,6 +1236,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=DELETE_TAG_TOOL_NAME,
+        title="Delete a tag",
         description=_DELETE_TAG_DESCRIPTION,
         input_schema=_DELETE_TAG_INPUT_SCHEMA,
         permission="memory:write",
@@ -1219,6 +1246,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=UPDATE_DOCUMENT_TAGS_TOOL_NAME,
+        title="Change a document's tags",
         description=_UPDATE_DOCUMENT_TAGS_DESCRIPTION,
         input_schema=_UPDATE_DOCUMENT_TAGS_INPUT_SCHEMA,
         permission="memory:write",
@@ -1227,6 +1255,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=LIST_IDENTITY_MERGES_TOOL_NAME,
+        title="List merged entities",
         description=_LIST_IDENTITY_MERGES_DESCRIPTION,
         input_schema=_LIST_IDENTITY_MERGES_INPUT_SCHEMA,
         permission="memory:read",
@@ -1235,6 +1264,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=UNMERGE_IDENTITY_TOOL_NAME,
+        title="Undo an entity merge",
         description=_UNMERGE_IDENTITY_DESCRIPTION,
         input_schema=_UNMERGE_IDENTITY_INPUT_SCHEMA,
         permission="memory:write",
@@ -1243,6 +1273,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=DECIDE_IDENTITY_PAIR_TOOL_NAME,
+        title="Decide if two entities are the same",
         description=_DECIDE_IDENTITY_PAIR_DESCRIPTION,
         input_schema=_DECIDE_IDENTITY_PAIR_INPUT_SCHEMA,
         permission="memory:write",
@@ -1251,6 +1282,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name="resolve_entity",
+        title="Resolve a name",
         description=(
             "Resolve a name to ranked current survivor candidates; never silently guess."
         ),
@@ -1263,6 +1295,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name="claims_and_sources_context",
+        title="Search claims and sources",
         description=(
             "High-recall current claims and confirmed source passages. documents"
             " limits both to what matching documents say; call list_tags before"
@@ -1285,6 +1318,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name="facts_context",
+        title="Search facts",
         description=(
             "Adjudicated relations and observations under an explicit world-time"
             " scope, with bounded live-graph expansion for current or point-in-time"
@@ -1318,6 +1352,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name="combined_context",
+        title="Search claims and facts",
         description=(
             "Complete claims-and-sources and neighborhood-aware fact responses side by side"
             " in ContextBundle/v2. documents applies to both; call list_tags"
@@ -1342,6 +1377,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name=ADJACENT_CHUNKS_TOOL_NAME,
+        title="Read neighbouring passages",
         description=(
             "Retrieve neighbouring chunks preceding and succeeding a target chunk within the"
             " same document to expand conversational or narrative context."
@@ -1370,6 +1406,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name="query_sql",
+        title="Query memory with SQL",
         description=(
             "Run one sandboxed read-only SQL statement over the memory_v1"
             " query space. Returns QueryResult/v1 (exploratory_tabular)."
@@ -1391,6 +1428,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name="explain_sql",
+        title="Explain a SQL query",
         description=(
             "EXPLAIN (FORMAT JSON) one SQL statement without executing it;"
             " same parser, relation, function, and operator gates."
@@ -1405,6 +1443,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name="describe_query_space",
+        title="Describe the query schema",
         description=(
             "Manifest-backed exact schema, functions, comments, versions,"
             " hashes, and limits. Opens with the bound two-layer headline."
@@ -1428,6 +1467,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name="search_query_space",
+        title="Search the query schema",
         description=(
             "Search checked-in manifest text (names, comments, tags,"
             " examples); never tenant content. k in 1..25."
@@ -1445,6 +1485,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name="list_saved_queries",
+        title="List saved queries",
         description=(
             "List saved-query registry metadata. Default lists active"
             " versions only; drafts require an explicit status filter."
@@ -1458,6 +1499,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name="describe_saved_query",
+        title="Describe a saved query",
         description=(
             "Describe one saved-query version: parameters, declared"
             " columns, validation state, and hashes."
@@ -1476,6 +1518,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
     ),
     ToolDefinition(
         name="run_saved_query",
+        title="Run a saved query",
         description=(
             "Execute one active saved query through the same SQL sandbox."
             " Not a top-level intent operation; returns QueryResult/v1."
@@ -1541,6 +1584,7 @@ def render_tools_list(
         rendered.append(
             {
                 "name": definition.name,
+                "title": definition.title,
                 "description": definition.description,
                 "inputSchema": schema,
                 "annotations": definition.annotations,

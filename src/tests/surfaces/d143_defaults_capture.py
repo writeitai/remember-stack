@@ -20,7 +20,8 @@ the three context operations at versions 5, 5 and 6; D159 archive: the
 ``archive_document``/``unarchive_document`` tools replace ``delete_document``,
 and ``include_archived`` moves ``search_documents`` to 5 and the context
 operations to 6, 6 and 7; D182: the query-surface manifest without
-``deployment_id``); ``test_d143_defaults_unchanged.py`` recomputes it.
+``deployment_id``), and MCP tool titles plus ``openWorldHint: false``;
+``test_d143_defaults_unchanged.py`` recomputes it.
 Run as a script to print the JSON.
 """
 

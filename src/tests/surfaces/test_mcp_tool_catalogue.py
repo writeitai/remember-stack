@@ -157,7 +157,30 @@ def test_annotations_follow_permission() -> None:
         assert entry["annotations"] == {
             "readOnlyHint": definition.permission == "memory:read",
             "destructiveHint": name in {"forget_document", "delete_tag"},
+            "openWorldHint": False,
         }
+
+
+def test_every_tool_has_a_title_and_directory_hints() -> None:
+    """A listed tool without a title or a hint fails this test.
+
+    OpenAI treats ``destructiveHint`` as irreversible harm. ``forget_document``
+    and ``delete_tag`` erase with no undo. ``ingest`` only adds a version.
+    ``archive_document`` is undone by ``unarchive_document``.
+    ``unmerge_identity`` reverses one merge. ``decide_identity_pair`` is undone
+    by a later unmerge, or overridden by a later merge. ``openWorldHint`` is
+    false because each tool stays inside the caller's own deployment.
+    """
+    rendered = _render()
+    assert len(rendered) == len(memory_tools())
+    for definition in memory_tools():
+        assert isinstance(definition.title, str) and definition.title.strip()
+        entry = rendered[definition.name]
+        assert entry["title"] == definition.title
+        annotations = entry["annotations"]
+        assert isinstance(annotations, dict)
+        assert set(annotations) == {"readOnlyHint", "destructiveHint", "openWorldHint"}
+        assert all(isinstance(value, bool) for value in annotations.values())
 
 
 def test_permission_matches_the_scope_the_engine_requires() -> None:

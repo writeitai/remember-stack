@@ -17,8 +17,9 @@ from remember.models import DeploymentBuildInfo
 
 _ROOT = Path(__file__).resolve().parents[3]
 # json.dumps on the full descriptor list uses the same encoding as the MCP servers.
-# Baselines: 44,247 HTTP, 44,901 stdio, 48,372 with project routing.
-_MCP_CHARACTER_CAP = 50_000
+# Baselines: 46,013 HTTP, 46,667 stdio, 50,633 with project routing.
+# Titles and openWorldHint on every memory tool raised the project list past 50,000.
+_MCP_CHARACTER_CAP = 52_000
 _MCP_ALLOW_LIST = {
     "ingest": "Save a document supplied in chat.",
     "pipeline_readiness": "Check whether a document just ingested is queryable.",
@@ -97,6 +98,7 @@ def test_public_surface_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
         for descriptor in descriptors:
             assert set(descriptor) == {
                 "name",
+                "title",
                 "description",
                 "inputSchema",
                 "annotations",

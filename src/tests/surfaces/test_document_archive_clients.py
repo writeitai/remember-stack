@@ -255,6 +255,7 @@ def test_archive_tools_are_writes_but_not_destructive() -> None:
         assert definition.annotations == {
             "readOnlyHint": False,
             "destructiveHint": False,
+            "openWorldHint": False,
         }
     assert "delete_document" not in [item.name for item in memory_tools()]
 
