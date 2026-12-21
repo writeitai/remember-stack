@@ -41,16 +41,26 @@ the same entity:
   earlier facts stay as they were.
 - **Confirm:** the statement matches an existing fact and attaches as
   supporting evidence (`supports`).
-- **Adjust:** the statement matches an existing fact and updates or clears its
-  world-time window (`valid_from` and `valid_until`).
-- **Contradict:** the statement disputes an existing fact and attaches with
-  stance `contradicts`, counted per stance in `evidence_totals`.
+- **Adjust:** the statement is the same fact with better dates. A correction
+  of one event, such as moving a cutover from 8 June to 9 June, keeps the fact
+  and replaces its window (`valid_from` and `valid_until`).
+- **Supersede:** the statement is what became true later. The later fact is
+  the successor, and the earlier fact's `valid_until` is set to the
+  successor's start. A `current` query then returns only the successor. A
+  `history` query returns both, each with its window.
+- **Contradict:** the statement disputes an existing fact about the same time
+  and attaches with stance `contradicts`, counted per stance in
+  `evidence_totals`. Both sides stay in a `current` answer.
 
-A newer statement does not by itself close `valid_until` on an earlier fact.
-To end a fact's world-time window in a `living` source, state the end date in
-the updated text (or update declared effective periods on a `snapshot` document,
-which triggers `review_fact_windows` to recheck affected fact dates). See
-[How a claim changes the facts](/docs/concepts/facts#how-a-claim-changes-the-facts).
+A successor closes the earlier window. A correction moves dates on the same
+fact. A statement that only conflicts attaches as `contradicts` and does not
+close the window. Removing a line does not date an end: in a `living` source
+it retracts a fact that has no other support. On a `snapshot` document,
+updating declared effective periods asks `review_fact_windows` to recheck the
+affected dates. See
+[How a claim changes the facts](/docs/concepts/facts#how-a-claim-changes-the-facts)
+and
+[Supersession is not contradiction](/docs/concepts/contradictions#supersession-is-not-contradiction).
 
 ## Walkthrough: how all four interact
 
@@ -77,11 +87,13 @@ Because `specs/billing-migration.md` is a `living` document:
 
 - Deleting the uncorroborated backup reviewer line ends its claim's currency
   and retracts that fact (`invalidated_at` set), so it leaves `facts_context`.
-- Keeping the dated past sentence for John lets RememberStack treat it as the
-  same fact with a clearer window and set the end date to `2026-09-01`,
-  instead of retracting it. In `living` mode, a document must still state a
-  past fact if that fact should stay queryable in `history` without support
-  from another document.
+- The adjudicator decides what the new ownership sentence is. It can
+  supersede John's ownership, closing his window at the successor's start,
+  or treat the dated "until 1 September 2026" as the same fact with a clearer
+  window. Either way the fact stays readable in `history`. Deleting the line
+  without replacing it would retract it. In `living` mode, a document must
+  still state a past fact if that fact should stay queryable in `history`
+  without support from another document.
 - If a separate meeting note claims John did not own the exporter, that claim
   attaches to the fact with stance `contradicts` and shows up in
   `evidence_totals` (see [Reading a result](/docs/concepts/reading-results)).
@@ -201,3 +213,5 @@ and `facts_as_of`.
   `history`, and `facts_as_of`.
 - [How a claim changes the facts](/docs/concepts/facts#how-a-claim-changes-the-facts):
   adjudication decisions, confidence floors, and stance counts.
+- [Supersession is not contradiction](/docs/concepts/contradictions#supersession-is-not-contradiction):
+  a later fact closes the earlier window, and a conflict does not.
