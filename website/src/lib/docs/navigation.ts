@@ -52,7 +52,7 @@ export const docsNavigation: NavItem[] = [
       { title: "Bring your existing data", href: "/docs/guides/bring-your-data" },
       { title: "Ingest files", href: "/docs/guides/ingest-files" },
       { title: "Ingest conversations and transcripts", href: "/docs/guides/ingest-conversations" },
-      { title: "Collect Claude Code and Codex sessions", href: "/docs/guides/collect-agent-sessions" },
+      { title: "Collect coding-agent sessions", href: "/docs/guides/collect-agent-sessions" },
       { title: "Keep a developer second brain", href: "/docs/guides/developer-second-brain" },
       { title: "Keep a source up to date", href: "/docs/guides/keep-sources-current" },
       { title: "Sync a repository docs folder in CI", href: "/docs/guides/batch-ingest" },
