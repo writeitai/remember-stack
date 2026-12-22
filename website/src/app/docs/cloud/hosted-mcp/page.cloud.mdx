@@ -38,9 +38,11 @@ remember setup --cloud
 ```
 
 Cursor, Claude Code and Codex get the URL and sign in through the browser.
-Claude Desktop and Antigravity, which start only local programs, get
-`remember mcp` as a bridge to the URL, using the key from `remember login`.
-See [`remember setup`](/docs/reference/cli#remember-setup).
+Claude Desktop and Antigravity currently get `remember mcp` as a bridge to
+the URL, using the key from `remember login`. For Antigravity CLI (`agy`),
+you can also install the [remember.dev plugin](#antigravity) to connect
+directly over HTTP with browser sign-in. See
+[`remember setup`](/docs/reference/cli#remember-setup).
 
 To add the server by hand:
 
@@ -90,6 +92,23 @@ Open **Settings → Connectors**, choose **Add custom connector**, and enter
 `https://remember.dev/mcp` as the URL. Claude Desktop opens the
 remember.dev sign-in when you connect.
 
+### Antigravity
+
+Install the
+[remember.dev Antigravity plugin](https://github.com/writeitai/remember-stack/tree/main/plugins/antigravity)
+in Antigravity CLI (`agy`), which packages the `https://remember.dev/mcp`
+connection and the `remember` skill:
+
+```bash
+agy plugin install https://github.com/writeitai/remember-stack/tree/main/plugins/antigravity
+```
+
+Then start `agy`, open `/plugin`, expand `remember-dev` under Installed and
+choose **Sign in**. Your browser opens remember.dev, where you approve the
+requested permissions (`memory:read`, `memory:write`, `account:read`) and choose
+which projects the agent may use. Then paste the authorization code into
+`agy`.
+
 ### Which clients are verified
 
 This table records what we have run against the live server, and what we
@@ -99,6 +118,7 @@ have not.
 |---|---|---|
 | Claude Code | Works: sign in, then a tool call (2026-12-20) | Works (2026-12-14) |
 | Codex | Works: sign in, then a tool call (2026-12-20) | Works (2026-12-14) |
+| Antigravity | Works in Antigravity CLI 1.6.1 via the plugin: sign in, then a tool call (2026-12-21; App and IDE not tested) | Not checked |
 | Cursor | Not checked | Lists the tools; a tool call needs a Cursor sign-in (2026-12-14) |
 | Claude (web and desktop), ChatGPT, Gemini, Grok, Meta Muse, Mistral Le Chat, Perplexity | Not checked yet | Not checked |
 
