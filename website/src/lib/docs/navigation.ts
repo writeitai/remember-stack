@@ -101,6 +101,7 @@ export const docsNavigation: NavItem[] = [
       { title: "Requirements", href: "/docs/self-hosting/requirements" },
       { title: "Install with Docker Compose", href: "/docs/self-hosting/install" },
       { title: "Docker Compose for a team", href: "/docs/guides/team-docker-compose" },
+      { title: "Team memory with signed keys", href: "/docs/guides/shared-coding-team-memory" },
       { title: "Configuration", href: "/docs/self-hosting/configuration" },
       { title: "Models and providers", href: "/docs/self-hosting/models" },
       { title: "File formats and converters", href: "/docs/self-hosting/converters" },

@@ -1,0 +1,345 @@
+export const metadata = {
+  title: "Share one team memory with signed read and write keys",
+  description: "Give each teammate or agent a signed key that can only read, only ingest or write, expires, and can be revoked, on one self-hosted RememberStack.",
+};
+
+# Share one team memory with signed read and write keys
+
+<AppliesTo products={["self-hosted"]} />
+
+Your team's coding agents can share one self-hosted RememberStack, the
+open-source memory engine. With a shared secret, everyone who has it can
+read the memory, change it and delete from it. One lost laptop, or one agent
+that misbehaves, then puts the whole team's memory at risk.
+
+This guide gives each person or agent a signed key instead. A signed key is
+a token the engine checks by its signature. It can be limited to reading,
+it expires, and you can revoke it on its own.
+
+Signed keys come from a key issuer, a small service you run next to the
+engine. The engine fetches the issuer's public key and its list of revoked
+keys from it. Here it is one Python file, listed below. If your team already
+shares an engine with a secret, this guide replaces that secret. That setup
+is the [Docker Compose guide for a small engineering team](/docs/guides/team-docker-compose).
+
+## What does not limit access
+
+Coding agents reach the memory through MCP, the protocol they use to call
+tools. Three things look like access control and are not:
+
+| What | What it does | What it does not do |
+|---|---|---|
+| `remember mcp --read-only` | Leaves the tools that change memory out of that one MCP process. | It checks nothing on the server. The same key still writes when used through the CLI, the HTTP API, or an MCP process started without the flag. |
+| [Tags](/docs/guides/tag-documents) | Organize documents and filter queries. | Entities, claims and facts stay shared across tags. A tag does not hide anything from anyone. |
+| The shared secret | Keeps strangers out. | Everyone who has it has full `write` scope. |
+
+The engine enforces access with the scope of the credential. A key with
+`read` scope gets `403` on every route that changes memory, whatever client
+sends it. Scopes are listed in
+[Authentication and scopes](/docs/self-hosting/authentication#scopes).
+
+## Choose a scope for each key
+
+| Scope | Give it to | May do |
+|---|---|---|
+| `read` | A reviewer, a contractor, a dashboard, or an agent that only recalls | Search, query and read documents. |
+| `ingest` | A CI job or a session importer that only uploads | `POST /ingest` and nothing else. It cannot read. |
+| `write` | The teammates and agents that save and correct what the team knows | Everything, including archiving and forgetting documents. |
+
+Mint one key per person or agent, so you can revoke one without touching the
+rest. A key with `write` scope can forget a document for good. Give it only
+to people you trust with that.
+
+A read key reads the whole memory. Material that must stay away from some
+teammates belongs in a separate deployment.
+
+## 1. Point the engine at the issuer
+
+Follow [Install with Docker Compose](/docs/self-hosting/install) through
+[Fill in `.env`](/docs/self-hosting/install#2-fill-in-env), and do not start
+the stack yet. Then add these lines to `.env`. Do not set
+`REMEMBERSTACK_SELFHOST_API_BEARER_TOKEN`, and delete that line if the
+[Docker Compose guide](/docs/guides/team-docker-compose) put it there. A
+shared secret would stay a way around every limit below.
+
+```bash
+# .env
+REMEMBERSTACK_SELFHOST_REQUIRE_API_AUTH=true
+REMEMBERSTACK_SELFHOST_API_PUBLISH_ADDRESS=0.0.0.0
+REMEMBERSTACK_SELFHOST_API_KEY_ISSUER=http://<issuer-host>:9000
+REMEMBERSTACK_SELFHOST_API_KEY_TENANT_ID=my-team
+REMEMBERSTACK_SELFHOST_API_SIGNING_KEYS_URL=http://<issuer-host>:9000/jwks.json
+REMEMBERSTACK_SELFHOST_API_REVOCATION_URL=http://<issuer-host>:9000/revocation
+```
+
+`<issuer-host>` must be an address the `api` container can reach.
+`localhost` and `127.0.0.1` do not work: inside the container they mean the
+container itself. On Docker Desktop and Colima, use `host.docker.internal`.
+On Docker Engine, use the engine machine's network address. The tenant id is any short name
+for your team. It must match the one you give the issuer below. The issuer
+URL is compared exactly with the `iss` claim of every key, so use the same
+text in both places.
+
+The API speaks plain HTTP. On an untrusted network, put a TLS proxy in front
+of it, as described in
+[Opening the API to other machines](/docs/self-hosting/authentication#opening-the-api-to-other-machines).
+
+## 2. Run the issuer
+
+Save this as `issuer.py` in a directory only you can read. It publishes the
+public key and a fresh signed revocation list, and it mints and revokes keys.
+The format it follows is
+[Signed keys](/docs/self-hosting/authentication#signed-keys).
+
+```python
+"""A small key issuer for one self-hosted RememberStack deployment.
+
+    python issuer.py serve                  # publish the public key and revocations
+    python issuer.py mint alice read        # print a key; scopes: read, write, ingest
+    python issuer.py revoke alice           # refuse every key minted for alice
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from jwt.algorithms import OKPAlgorithm
+
+ISSUER = os.environ["ISSUER_URL"]  # REMEMBERSTACK_SELFHOST_API_KEY_ISSUER
+TENANT = os.environ["TENANT_ID"]  # REMEMBERSTACK_SELFHOST_API_KEY_TENANT_ID
+DEPLOYMENT_ID = os.environ["DEPLOYMENT_ID"]  # REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID
+KID = "k1"
+HOME = Path(__file__).resolve().parent
+PEM, ISSUED = HOME / "issuer.pem", HOME / "issued.jsonl"
+
+PERMISSION = {"read": "memory:read", "write": "memory:write", "ingest": "memory:ingest"}
+
+
+def private_key() -> Ed25519PrivateKey:
+    if not PEM.exists():
+        key = Ed25519PrivateKey.generate()
+        PEM.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        PEM.chmod(0o600)
+    return serialization.load_pem_private_key(PEM.read_bytes(), password=None)
+
+
+def issued() -> list[dict]:
+    if not ISSUED.exists():
+        return []
+    return [json.loads(line) for line in ISSUED.read_text().splitlines()]
+
+
+def jwks() -> str:
+    jwk = json.loads(OKPAlgorithm.to_jwk(private_key().public_key()))
+    return json.dumps({"keys": [{**jwk, "kid": KID, "use": "sig"}]})
+
+
+def revocation() -> str:
+    now = time.time()
+    return jwt.encode(
+        {
+            "iss": ISSUER,
+            "aud": DEPLOYMENT_ID,
+            "seq": int(now * 1000),
+            "iat": int(now),
+            "exp": int(now) + 3600,
+            "revoked": [i["jti"] for i in issued() if i.get("revoked")],
+            "active_kids": [KID],
+        },
+        private_key(),
+        algorithm="EdDSA",
+        headers={"kid": KID, "typ": "revocation+jwt"},
+    )
+
+
+def mint(name: str, scope: str, hours: int) -> str:
+    now = int(time.time())
+    jti = str(uuid.uuid4())
+    claims = {
+        "iss": ISSUER,
+        "org": TENANT,
+        "sub": name,
+        "permissions": [PERMISSION[scope]],
+        "iat": now,
+        "nbf": now,
+        "exp": now + hours * 3600,
+        "jti": jti,
+    }
+    if scope == "ingest":  # only a session key may carry the ingest scope
+        claims |= {"kind": "session", "aud": DEPLOYMENT_ID, "projects": [DEPLOYMENT_ID]}
+    else:
+        claims |= {"kind": "key", "aud": f"org:{TENANT}", "projects": [DEPLOYMENT_ID]}
+    with ISSUED.open("a") as f:
+        f.write(json.dumps({"name": name, "scope": scope, "jti": jti}) + "\n")
+    return "team_" + jwt.encode(claims, private_key(), algorithm="EdDSA", headers={"kid": KID})
+
+
+def revoke(name: str) -> int:
+    rows = issued()
+    hits = [r for r in rows if r["name"] == name]
+    for r in hits:
+        r["revoked"] = True
+    ISSUED.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return len(hits)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        pages = {"/jwks.json": jwks, "/revocation": revocation}
+        if self.path not in pages:
+            self.send_error(404)
+            return
+        body = pages[self.path]().encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    serve = sub.add_parser("serve")
+    serve.add_argument("--port", type=int, default=9000)
+    m = sub.add_parser("mint")
+    m.add_argument("name")
+    m.add_argument("scope", choices=PERMISSION)
+    m.add_argument("--hours", type=int, default=720)
+    sub.add_parser("revoke").add_argument("name")
+    args = parser.parse_args()
+    if args.cmd == "serve":
+        ThreadingHTTPServer(("0.0.0.0", args.port), Handler).serve_forever()
+    elif args.cmd == "mint":
+        print(mint(args.name, args.scope, args.hours))
+    else:
+        print(f"revoked {revoke(args.name)} key(s) for {args.name}", file=sys.stderr)
+```
+
+Set three variables, using the values from `.env`, and start it:
+
+```bash
+export ISSUER_URL=http://<issuer-host>:9000
+export TENANT_ID=my-team
+export DEPLOYMENT_ID=<REMEMBERSTACK_SELFHOST_DEPLOYMENT_ID from .env>
+
+uv run --no-project --with "pyjwt[crypto]" issuer.py serve
+```
+
+It listens on port 9000. It serves only the public key and the signed
+revocation list, which are not secret. The private key is in `issuer.pem`,
+next to the script, readable only by you. Back it up with `.env`. If you
+lose it, mint new keys; the old ones stop working.
+
+The list of revoked keys is in `issued.jsonl`, next to it. Back that up too.
+Without it, a key you revoked works again until it expires.
+
+Keep the issuer running. The engine needs a revocation list that is less
+than an hour old, and the issuer signs a new one on every request. When no
+fresh list is available, every signed key gets `401` until the issuer is
+back. Run it as a service of the machine, such as a systemd unit, so it
+restarts with the machine.
+
+Now start the stack. On a stack that is already running, the same command
+restarts the API with the new settings:
+
+```bash
+docker compose up -d --wait
+```
+
+## 3. Mint a key for each person or agent
+
+In another terminal, with the same three variables set:
+
+```bash
+uv run --no-project --with "pyjwt[crypto]" issuer.py mint alice write
+uv run --no-project --with "pyjwt[crypto]" issuer.py mint reviewer-bot read
+uv run --no-project --with "pyjwt[crypto]" issuer.py mint ci ingest
+```
+
+Each command prints one key that starts with `team_`. Send it to its owner
+through a password manager, not through chat. Keys last 30 days. Add
+`--hours 24` for a shorter life.
+
+## 4. Each teammate stores their key
+
+The command is the one from the
+[Docker Compose guide](/docs/guides/team-docker-compose#each-teammate-runs-setup),
+with the person's own key:
+
+```bash
+uvx remember setup --self-hosted \
+  --api-url http://<engine-host>:8000 \
+  --api-key <their key>
+uvx remember doctor
+```
+
+`remember doctor` works with a `read` key. For a `read` key, also change the
+agent's MCP command from `remember mcp` to `remember mcp --read-only`. Setup
+writes the command into the agent's configuration, as described in
+[configuration that `remember setup` writes](/docs/reference/mcp#configuration-that-remember-setup-writes).
+Then the agent does not see tools it could never use. The engine refuses the
+writes either way.
+
+A CI job takes its key from the environment:
+
+```bash
+export REMEMBER_API_URL=http://<engine-host>:8000
+export REMEMBER_API_KEY=<the ingest key>
+uvx remember ingest decision.md
+```
+
+## Check that the limits hold
+
+With a `read` key, reading works:
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" \
+  -H "Authorization: Bearer <read key>" http://<engine-host>:8000/documents
+# 200
+```
+
+With the read key stored, writing is refused:
+
+```bash
+echo "We chose PostgreSQL." > decision.md
+uvx remember ingest decision.md
+# error: API 403: credential may not perform this operation [insufficient_permission, retryable=false]
+```
+
+An `ingest` key does the reverse: `remember ingest` works, and
+`remember documents list` is refused with the same `403`. A request with no
+key, or with an expired or revoked key, gets `401`. The status codes are the
+table in [Authentication and scopes](/docs/self-hosting/authentication#scopes).
+
+## Revoke a key
+
+```bash
+uv run --no-project --with "pyjwt[crypto]" issuer.py revoke alice
+```
+
+This refuses every key minted for `alice`. The engine fetches the revocation
+list every 60 seconds, so the key stops working within about a minute.
+Revoke the key, then mint a new one when the person needs access again.
+
+## Where to go next
+
+- [Authentication and scopes](/docs/self-hosting/authentication) describes
+  every claim a key carries and what the engine checks.
+- [Connect your coding agent](/docs/start/connect-your-agent) shows the MCP
+  tools an agent gets.
+- [Tag documents](/docs/guides/tag-documents) shows how to organize what the
+  team stores.
