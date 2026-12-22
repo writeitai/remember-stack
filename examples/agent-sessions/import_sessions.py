@@ -118,7 +118,7 @@ _CURSOR_TIMESTAMP_BLOCK = re.compile(r"<timestamp>\s*.*?\s*</timestamp>", re.S)
 _GROK_DROPPED_REASONS = frozenset(
     {"system_reminder", "compaction_meta", "task_completed"}
 )
-_ANTIGRAVITY_ASSISTANT_TYPES = frozenset({"PLANNER_RESPONSE", "GENERIC"})
+
 _CHILD_DIR_CACHE: dict[str, tuple[Path, ...]] = {}
 
 
@@ -704,8 +704,9 @@ def parse_antigravity_session(
 ) -> AgentSession | None:
     """Parse one Antigravity brain transcript into an AgentSession.
 
-    Keeps `USER_INPUT` requests and model replies (`PLANNER_RESPONSE` and
-    `GENERIC`). Drops tool steps, thinking, and system messages.
+    Keeps `USER_INPUT` requests and `PLANNER_RESPONSE` text, including a
+    planner step that also recorded tool calls. Drops `GENERIC` steps, which
+    are tool output, plus thinking and system messages.
     """
     records = _iter_jsonl(path)
     if not records:
@@ -726,9 +727,7 @@ def parse_antigravity_session(
                 content, is_user=True
             )
             speaker = "User"
-        elif step_type in _ANTIGRAVITY_ASSISTANT_TYPES and source == "MODEL":
-            if record.get("tool_calls"):
-                continue
+        elif step_type == "PLANNER_RESPONSE" and source == "MODEL":
             content = record.get("content")
             if not isinstance(content, str):
                 continue

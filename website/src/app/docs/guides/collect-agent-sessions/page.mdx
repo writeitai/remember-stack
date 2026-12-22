@@ -73,10 +73,10 @@ python import_sessions.py --project /Users/dev/billing-app \
 Dry run — 5 matching session(s) (nothing sent):
   claude/cc-billing-001 | 2026-09-17T09:31:00Z | 3 turns | 453 bytes | /Users/dev/billing-app
   cursor/cu-billing-001 | 2026-09-17T09:45:00Z | 3 turns | 381 bytes | /Users/dev/billing-app
-  antigravity/ag-billing-001 | 2026-09-17T15:00:30Z | 3 turns | 394 bytes | /Users/dev/billing-app
+  antigravity/ag-billing-001 | 2026-09-17T15:00:20Z | 2 turns | 300 bytes | /Users/dev/billing-app
   codex/cx-billing-001 | 2026-09-18T14:00:25Z | 2 turns | 341 bytes | /Users/dev/billing-app
   grok/gx-billing-001 | 2026-09-19T08:05:00Z | 2 turns | 321 bytes | /Users/dev/billing-app
-Total: 5 session(s), 1890 bytes.
+Total: 5 session(s), 1796 bytes.
 Re-run with --send to ingest (secret redaction is best effort).
 ```
 
@@ -85,9 +85,10 @@ with your project folder and omit the `--*-dir` flags. You can also filter
 by tool (`--tool claude`, `--tool codex`, `--tool cursor`,
 `--tool antigravity`, or `--tool grok`), filter by UTC date
 (`--since 2026-09-01 --until 2026-09-30`), or pass `--all` to include every
-local session on disk. A session whose project folder the script cannot
-read is listed as `unknown`. `--all` and a date filter include it.
-`--project` skips it.
+local session on disk. Cursor's project folder is recovered from the
+directory name, and that recovery was checked on macOS. When the script
+cannot read a session's project folder, it lists the session as `unknown`.
+`--all` and a date filter include it. `--project` skips it.
 
 ## Send sessions and re-run safely
 
