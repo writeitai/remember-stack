@@ -67,8 +67,10 @@ The defaults are `~/.claude/projects`, `~/.codex/sessions`,
 
 Secret redaction uses best-effort pattern matching for common API keys,
 tokens, PEM blocks, and `KEY=value` assignments. It is not a guarantee; review
-what sessions you select before running `--send`. A session whose working
-directory cannot be read is listed as `unknown` and is skipped by `--project`.
+what sessions you select before running `--send`. Cursor's project folder is
+recovered from the directory name, and that recovery was checked on macOS.
+A session whose working directory cannot be read is listed as `unknown` and
+is skipped by `--project`.
 
 ## Query later
 

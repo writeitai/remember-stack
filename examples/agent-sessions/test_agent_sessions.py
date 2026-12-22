@@ -474,7 +474,7 @@ def test_parse_cursor_keeps_user_query_and_drops_tool_calls() -> None:
 
 
 def test_parse_antigravity_keeps_requests_and_model_replies() -> None:
-    """Drop Antigravity tool steps, thinking, and system messages."""
+    """Keep Antigravity requests and planner text. Drop tool output."""
     session = import_sessions.parse_antigravity_session(
         ANTIGRAVITY_FIXTURES
         / "ag-billing-001"
@@ -486,15 +486,12 @@ def test_parse_antigravity_keeps_requests_and_model_replies() -> None:
     )
     assert session is not None
     assert session.tool == "antigravity"
-    assert [turn.speaker for turn in session.turns] == [
-        "User",
-        "Antigravity",
-        "Antigravity",
-    ]
+    assert [turn.speaker for turn in session.turns] == ["User", "Antigravity"]
     rendered = import_sessions.render_session_markdown(session)
     assert "Should the invoice exporter move to October?" in rendered
     assert "Finance approved the October billing migration date." in rendered
-    assert "I recorded the October target" in rendered
+    assert "Created file" not in rendered
+    assert "tool output that must be dropped" not in rendered
     assert "Private chain of thought" not in rendered
     assert "view_file" not in rendered
     assert "System note that must be dropped" not in rendered
