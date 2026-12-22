@@ -1,0 +1,21 @@
+{
+  "name": "remember-typescript-agent-example",
+  "private": true,
+  "version": "0.0.0",
+  "description": "A Node.js project assistant that loads meeting notes with @rememberdev/client.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsc && node --test dist/test/agent.test.js"
+  },
+  "dependencies": {
+    "@rememberdev/client": "0.1.13"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.15",
+    "typescript": "5.9.3"
+  }
+}
