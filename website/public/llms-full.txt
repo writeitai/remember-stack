@@ -10723,7 +10723,7 @@ has read its first document. It uses the `compose.yaml` and `.env.example`
 that ship in the repository. Check [Requirements](https://remember.dev/docs/self-hosting/requirements) first.
 A team that shares this engine follows
 [Run RememberStack in Docker Compose for a small engineering team](https://remember.dev/docs/guides/team-docker-compose)
-after the health check below.
+before the first `docker compose up`.
 
 ## 1. Get the files
 
@@ -10896,54 +10896,43 @@ stack on each laptop would be a separate memory.
 One person runs that engine from the `compose.yaml` in this repository.
 Each teammate points the `remember` client at it.
 
-## One person installs the stack
+## Prepare `.env`, then start once
 
-Follow [Install with Docker Compose](https://remember.dev/docs/self-hosting/install) until
-`/healthz` answers `{"status":"ok"}`. Check out a release tag there, so
-`compose.yaml` stays in step with the image it names.
+Follow [Install with Docker Compose](https://remember.dev/docs/self-hosting/install) through
+[Get the files](https://remember.dev/docs/self-hosting/install#1-get-the-files) and
+[Fill in `.env`](https://remember.dev/docs/self-hosting/install#2-fill-in-env). Check out the
+release tag that page names, so `compose.yaml` matches its image tag.
+Do not run `docker compose up` yet.
 
-Set a short name and a display name in `.env` before the first start.
-`REMEMBERSTACK_SELFHOST_DEPLOYMENT_SLUG` is the short name, for example
-`billing-team`. `REMEMBERSTACK_SELFHOST_DEPLOYMENT_NAME` is the display
-name. The first start records those two values and the deployment id.
-Changing any of them later makes `setup` refuse to run. See
+The first start records the short name, the display name and the deployment
+id. Changing any of them later makes `setup` refuse to run.
+`REMEMBERSTACK_SELFHOST_DEPLOYMENT_SLUG` is the short name.
+`.env.example` ships `local`. `REMEMBERSTACK_SELFHOST_DEPLOYMENT_NAME` is
+the display name. `.env.example` ships `Local memory`. Replace both in
+that `.env` before the first start when those are not the names you want
+to keep. See
 [The deployment id is permanent](https://remember.dev/docs/self-hosting/upgrades#the-deployment-id-is-permanent).
 
 `.env.example` puts a placeholder in `REMEMBERSTACK_OPENROUTER_API_KEY`.
-Replace it with your OpenRouter API key before you send a document.
-OpenRouter is the service the default model configuration calls, and the
-engine uses that key for those calls. Compose can start with the
-placeholder, and every model call fails while it is still there. The other
-variables Compose requires are listed under
-[Fill in `.env`](https://remember.dev/docs/self-hosting/install#2-fill-in-env).
+Replace it in the same edit, before you send a document. OpenRouter is the
+service the default model configuration calls, and the engine uses that key
+for those calls. Compose can start with the placeholder, and every model
+call fails while it is still there.
 
-Leave the API on this machine until the next step sets a token.
-`compose.yaml` publishes the port on `127.0.0.1` unless
-`REMEMBERSTACK_SELFHOST_API_PUBLISH_ADDRESS` names another address.
-`.env.example` sets `REMEMBERSTACK_SELFHOST_API_PORT` to `8000` and leaves
-the publish address commented out, so the loopback default applies.
-
-## Set a token before anyone else connects
-
-A fresh deployment accepts every request that can reach the API. While the
-address stays on loopback, other machines cannot connect on Docker Engine
-28.0.0 or later. On an older engine, other hosts on the same local network
-can still reach a port published on `127.0.0.1`, so set the token below
-before the first start.
+A fresh deployment accepts every request that can reach the API. Teammates
+on other machines need the port published, and that needs a token in the
+same `.env`, before the first start. On Docker Engine older than 28.0.0,
+other hosts on the same local network can reach a port published on
+`127.0.0.1` even when you leave the address alone, so set the token before
+the first start in that case too.
 [Docker and Compose](https://remember.dev/docs/self-hosting/requirements#docker-and-compose)
 states that limit.
 
-Teammates on other machines need the published address changed. Set a
-token first, and require a credential at start, so the API will not start
-on an open port without one.
-
-Generate a secret:
+Generate a secret and add these lines:
 
 ```bash
 openssl rand -hex 32
 ```
-
-Add it to `.env`, require a credential, and publish the port:
 
 ```bash
 # .env
@@ -10956,11 +10945,11 @@ REMEMBERSTACK_SELFHOST_API_PUBLISH_ADDRESS=0.0.0.0
 `REMEMBERSTACK_SELFHOST_REQUIRE_API_AUTH` into the API. The flag defaults
 to `false`. When it is `true`, the API refuses to start unless a credential
 from [Authentication and scopes](https://remember.dev/docs/self-hosting/authentication) is set.
-Apply the file:
-
-```bash
-docker compose up -d --wait
-```
+`compose.yaml` publishes the port on `127.0.0.1` unless
+`REMEMBERSTACK_SELFHOST_API_PUBLISH_ADDRESS` names another address.
+`.env.example` sets `REMEMBERSTACK_SELFHOST_API_PORT` to `8000` and leaves
+the publish address commented out. The lines above publish on every
+interface.
 
 Anyone who has the shared secret can read the memory and change it. Give
 it only to people who should be able to do both. A key that can only read
@@ -10972,6 +10961,18 @@ The API speaks plain HTTP. On a network you do not trust, leave
 `REMEMBERSTACK_SELFHOST_API_PUBLISH_ADDRESS` unset and put a TLS proxy in
 front of the loopback port. The order is
 [Opening the API to other machines](https://remember.dev/docs/self-hosting/authentication#opening-the-api-to-other-machines).
+
+Then start the stack, as in
+[Start the stack](https://remember.dev/docs/self-hosting/install#3-start-the-stack):
+
+```bash
+docker compose up -d --wait
+curl http://127.0.0.1:8000/healthz
+```
+
+`/healthz` answers `{"status":"ok"}` when the API can reach PostgreSQL.
+It does not need the token. Use the value of
+`REMEMBERSTACK_SELFHOST_API_PORT` in that URL when it is not `8000`.
 
 ## Each teammate runs setup
 
@@ -11017,10 +11018,10 @@ and keep `.env` with the copies. The commands are
 schedule backups.
 
 To move to a new release, follow
-[Upgrade step by step](https://remember.dev/docs/self-hosting/upgrades#upgrade-step-by-step).
-Back up first, check out the new release tag, and run
-`docker compose up -d --wait`. Leave the deployment id, the short name and
-the display name as they are.
+[Upgrade step by step](https://remember.dev/docs/self-hosting/upgrades#upgrade-step-by-step)
+in that order, including the release notes, the backup, any new variables,
+stopping the old containers, and pulling the new images. Leave the
+deployment id, the short name and the display name as they are.
 
 Stop and start the stack without deleting the memory:
 
