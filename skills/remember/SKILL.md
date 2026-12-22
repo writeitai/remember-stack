@@ -85,6 +85,48 @@ note, or follow the [MCP ingest reference](https://remember.dev/docs/reference/m
 for a file. Confirm storage with `search_documents`, passing the receipt's
 `doc_id` in `doc_ids`. For indexed content, follow `pipeline.poll_with` to check
 `pipeline_readiness` until it returns `ready: true` before querying.
+Do not expect indexed content from recall before then, except for
+`files_only` versions and `parked: "no_route"`, which do not wait on
+conversion.
+
+Poll `pipeline_readiness` with `require` set to `pipeline`, `p1` and
+`live_graph` true and `p3` false, unless a published CorpusFS snapshot is
+part of the task. Wait about 30 seconds after ingest, then poll every 30 to
+60 seconds with mild back-off (not faster than every 15 seconds). A stage
+with `status: failed` is retrying with back-off: keep polling and say it is
+retrying. A stage with `status: dead_letter` has used all its retries and
+never becomes ready by waiting: stop polling and report the `version_id` and
+that stage to the user. After 20 to 30 minutes with neither `ready: true` nor
+a `dead_letter` stage, stop and report the `version_id` and the last
+`stages`. An ingest that returned `created: false` started no new run, but an
+earlier run of the same bytes may still be processing: poll that `version_id`
+the same way.
+
+## Choose the right write tool
+
+The MCP tool descriptions state only what each tool does. Their usage
+guidance is here:
+
+- `archive_document`: use it when the user says a document no longer holds (a
+  dead plan, an outdated policy, a replaced price list). Never use it to tidy
+  up, and never to change one fact; ingest a correcting document instead.
+  `unarchive_document` is for when the user says an archived document holds
+  again.
+- `forget_document`: use it only when the user asks to forget or erase a
+  specific document. Name the document and confirm with the user first, then
+  pass `confirm: true`. Never use it to tidy up or to correct a fact. If
+  `ingest` returns `document_forgotten`, tell the user and set
+  `allow_forgotten: true` only after the user confirms.
+- Tags: call `list_tags` before tagging a document, before creating a tag
+  (reuse an existing one that fits) and before filtering by tag in
+  `search_documents` or the three context tools. Use `update_tag` to rename
+  and `delete_tag` only when the user asks.
+- A `document_not_found` error means the id is unknown: do not retry it.
+- `search_documents` with a people filter that matches several people returns
+  `people_matched`: narrow the filter (for example by address) instead of
+  guessing.
+- To keep durable memory, pass `source_kind` and a stable `source_ref` to
+  `ingest`; omit both only for a one-shot ingest.
 
 ## Recover from a failed request
 

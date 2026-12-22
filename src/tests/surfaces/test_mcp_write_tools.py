@@ -276,7 +276,7 @@ def _settings_with_root(
 
 
 def test_memory_write_descriptors_are_stable() -> None:
-    """Both tools advertise fixed names, lineage guidance, and terminal-stop rules."""
+    """Both tools advertise fixed names and state their facts, not instructions."""
     descriptors = _write_descriptors()
     assert [item["name"] for item in descriptors] == ["ingest", "pipeline_readiness"]
     ingest = descriptors[0]
@@ -286,16 +286,12 @@ def test_memory_write_descriptors_are_stable() -> None:
     assert "source_ref" in ingest["description"]
     assert "REMEMBERSTACK_MCP_INGEST_ROOTS" in ingest["description"]
     assert isinstance(readiness["description"], str)
-    assert "if any stages[].status is dead_letter, STOP" in readiness["description"]
-    assert "status=failed is NOT terminal" in readiness["description"]
+    assert "stages[].status=dead_letter" in readiness["description"]
+    assert "status=failed is not terminal" in readiness["description"]
     assert "created=false" in readiness["description"]
     assert "may still be processing" in readiness["description"]
     assert "live_graph" in readiness["description"]
-    assert "p3=false" in readiness["description"]
-    assert (
-        "20–30 minutes" in readiness["description"]
-        or "20-30" in readiness["description"]
-    )
+    assert "p3" in readiness["description"]
     ingest_schema = ingest["inputSchema"]
     assert isinstance(ingest_schema, dict)
     assert ingest_schema["additionalProperties"] is False

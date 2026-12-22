@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from datetime import UTC
+import re
 import subprocess
 import sys
 from unittest.mock import MagicMock
@@ -170,6 +171,50 @@ def test_annotations_follow_permission() -> None:
             "destructiveHint": name in _DESTRUCTIVE_TOOLS,
             "openWorldHint": False,
         }
+
+
+#: Phrasing that tells the model what to do. A description states what a tool
+#: does, returns and limits (D186); guidance lives in the skill, the docs and the
+#: error results. Directory reviews reject instructing descriptions.
+_INSTRUCTION_PATTERN = re.compile(
+    r"\b(you|must|should|never|always|stop|prefer|ensure|don't|do not)\b"
+    r"|\bbefore (calling|filtering|tagging|creating)\b"
+    r"|\b(confirm with|ask|tell|inform) the user\b"
+    r"|\bcall list_tags\b"
+    r"|\bonly (after|when) the user\b",
+    re.IGNORECASE,
+)
+
+
+def _descriptions(*, node: object, path: str) -> list[tuple[str, str]]:
+    """Every ``description`` string under ``node``, with where it was found."""
+    found: list[tuple[str, str]] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "description" and isinstance(value, str):
+                found.append((path, value))
+            else:
+                found.extend(_descriptions(node=value, path=f"{path}.{key}"))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            found.extend(_descriptions(node=value, path=f"{path}[{index}]"))
+    return found
+
+
+def test_descriptions_state_facts_and_never_instruct_the_model() -> None:
+    """Tool and parameter descriptions carry no behavioural instruction (D186)."""
+    entries = _render(project=True, path_ingest=True)
+    assert len(entries) == 28
+    offenders: list[str] = []
+    for name, entry in entries.items():
+        found = _descriptions(node=entry["inputSchema"], path=f"{name}.inputSchema")
+        found.append((name, str(entry["description"])))
+        offenders.extend(
+            f"{path}: {match.group(0)!r}"
+            for path, text in found
+            if (match := _INSTRUCTION_PATTERN.search(text))
+        )
+    assert not offenders
 
 
 def test_every_tool_has_a_title_and_directory_hints() -> None:

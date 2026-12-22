@@ -11953,3 +11953,40 @@ Rule 5 / D180).
 **Consequences.** Additive D160-safe migration (`p9_86_0107`), zero reuse-boundary changes
 (Rule 4), zero extra read-path SQL queries or indexes (Rule 5), and clean separation between
 engine invariants, mount publication/capture, and UMC billing/control-plane authorization.
+
+---
+
+## D186. Tool descriptions state facts and never instruct the model
+
+**Date.** 2026-12-22. **Status.** Accepted on reviewed merge. **Authority.** Ticket 0aa9dc7b
+(submit remember.dev to Claude's Connectors Directory). **Amends.** D136's shared tool
+catalogue (its descriptions) and the agent-retrieval-surface rule that each description states
+when to reach for the tool.
+
+**Decision.** The description of an MCP tool, and of each of its parameters, says only what the
+tool does, what it returns, what its parameters mean and its limits and side effects. It never
+tells the model how to behave: no "must", "should", "never", "do not call", "before calling",
+"confirm with the user", "call X first" or "stop polling". A fact such as "returns `ready=false`
+until every stage has finished" or "requires `confirm=true`" stays. Guidance on when and in what
+order to use tools lives in the Remember skill (`skills/remember`), the docs (`/docs/reference/mcp`)
+and the `agent_action` text of error results, which are tool results rather than descriptions.
+`test_descriptions_state_facts_and_never_instruct_the_model` rejects instructing phrases in
+any of the 28 tools' descriptions. Every parameter also carries a JSON-schema `type`
+(`decision` of `decide_identity_pair` and `confirm` of `forget_document` did not).
+
+**Context.** Anthropic's Connectors Directory review ("Avoid prompt-injection patterns") rejects
+descriptions that tell Claude how to behave, call other tools, or follow outside instructions,
+and its submission form asks for an acknowledgment that none do. Other directories apply the same
+rule. Our descriptions carried polling schedules, "STOP polling and report", "confirm with the
+user first" and "call `list_tags` before filtering".
+
+**Consequences.** The four assured operations' descriptions are hashed into the query-space
+manifest, so `memory_v1_manifest.json` was regenerated and `surface_manifest_hash` moved to
+`7e13f28543536bfaac3c6b5a1888301f9afa01e6b87bc20750cd5f46c54445d7`; the LoCoMo protocol pin,
+its tests and the docs that print the hash moved with it. No stage, schema constraint or
+`tool_version` changed. **Benchmark impact.** The LoCoMo MCP arm (`benchmarks/locomo/ablation.py`)
+and WorkspaceBench render these descriptions to the answering model, so the model-visible
+catalogue differs from the one behind the recorded LoCoMo score. The recorded score is a measured
+run of the earlier protocol revision and stays valid for that revision; the claim is not
+re-measured by this change, and no benchmark was run for it. The next LoCoMo run measures the new
+text.

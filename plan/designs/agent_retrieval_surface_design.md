@@ -60,7 +60,8 @@ call budget minimal-effort agents actually spend.*
 6. **Tool descriptions are written in grain-honest question language.**
    Evidence tools say "what sources asserted/reported…", fact tools say
    "what currently holds…" (D41 routing discipline); each description
-   states *when* to reach for the tool. Descriptions never mention any
+   states what the tool answers; when to reach for it is guidance for the
+   docs and the skill, not the description (D186). Descriptions never mention any
    benchmark.
 7. **Honest negatives and bounds.** Every list-returning tool: bounded
    k (JSON-schema bounds per §3), typed negatives per principle 9 and

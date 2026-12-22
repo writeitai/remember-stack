@@ -346,7 +346,7 @@ The refusal and its forget ID reach the caller; E0 deletes nothing in the reques
   suffix, K citations) is therefore disjoint from the forgotten lineage's, so neither a later
   `forget-reapply` of the old record nor a second forget can touch the copy added back. The flag exists only
   per request (HTTP, `MemoryClient`, `remember ingest --allow-forgotten`, MCP `ingest`, whose
-  description tells the agent to set it only after the user confirms). There is no deployment
+  description states the refusal; the docs and the skill say to set it only after the user confirms, D186). There is no deployment
   setting.
 
 ### 3.7 Mounts
@@ -400,7 +400,7 @@ HTTP `POST /documents/{doc_id}/forget`, `GET /forgets`, `GET /forgets/{forget_id
 `MemoryClient.forget_document`, `list_forgets`, `get_forget`; CLI
 `remember documents forget DOC_ID` (asks for confirmation; `--yes` skips it) and
 `remember forget list|status`; the operator command `remember ops forget-reapply`; MCP tool `forget_document` with a required `confirm: true` and a
-description telling the agent to confirm with the user first (omitted by `--read-only`;
+description stating that it requires `confirm=true` (the confirm-with-the-user guidance is in the docs and the skill, D186; omitted by `--read-only`;
 `destructiveHint: true`). TypeScript parity follows D141.
 
 | Code | When |

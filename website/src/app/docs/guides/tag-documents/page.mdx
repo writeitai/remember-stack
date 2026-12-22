@@ -455,7 +455,7 @@ curl -fsS "$REMEMBER_API_URL/operations/combined_context" \
   and come from a tagged document.
 
 Agents connected over MCP get the same `documents` argument on the three
-tools; their descriptions tell them to call `list_tags` first. The whole
+tools; they should call `list_tags` first. The whole
 contract is in
 [The documents filter](/docs/reference/assured-operations#the-documents-filter).
 

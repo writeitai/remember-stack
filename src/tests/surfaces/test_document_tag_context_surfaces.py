@@ -141,7 +141,7 @@ def test_the_three_context_tools_take_the_documents_filter() -> None:
             "tags",
             "include_archived",  # D159
         }
-        assert "list_tags" in definition.description
+        assert "documents" in definition.description
     # the tags selector is the same object search_documents takes
     search = cast("dict[str, dict[str, object]]", tool("search_documents").input_schema)
     facts = cast("dict[str, dict[str, object]]", tool("facts_context").input_schema)

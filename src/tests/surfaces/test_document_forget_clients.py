@@ -278,7 +278,7 @@ def _payload(result: dict[str, object]) -> dict[str, object]:
 
 
 def test_forget_tool_is_destructive_and_needs_confirm() -> None:
-    """The catalogue entry the hosts render, and the agent's instructions."""
+    """The catalogue entry the hosts render; guidance is not in descriptions (D186)."""
     definition = tool("forget_document")
     assert definition.permission == "memory:write"
     assert definition.annotations == {
@@ -288,12 +288,12 @@ def test_forget_tool_is_destructive_and_needs_confirm() -> None:
     }
     assert definition.http_route == "POST /documents/{doc_id}/forget"
     assert definition.input_schema["required"] == ["doc_id", "confirm"]
-    assert "confirm with the user" in definition.description
+    assert "confirm=true" in definition.description
     ingest = tool("ingest")
     assert "allow_forgotten" in cast(
         "dict[str, object]", ingest.input_schema["properties"]
     )
-    assert "only after the user confirms" in ingest.description
+    assert "document_forgotten" in ingest.description
 
 
 def test_remember_mcp_forgets_only_with_confirm(
