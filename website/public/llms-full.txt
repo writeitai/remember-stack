@@ -6325,8 +6325,7 @@ RememberStack stores documents and answers questions from what they say, and
 `remember` is its CLI for ingesting files, checking readiness, querying memory,
 and writing coding-agent MCP configurations.
 
-On a workstation, `remember login` signs you in through a browser and
-`remember setup` asks questions on the terminal before writing agent
+On a workstation, `remember setup` asks questions on the terminal before writing agent
 configuration files. In a CI runner, container, or cron job, there is no browser
 and often no persistent home directory. This guide shows how to authenticate
 `remember` from environment variables, parse `--json` output with `jq`, branch
@@ -6399,7 +6398,7 @@ commit_sha="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 committed_at="$(git log -1 --format=%cI -- "$report_file")"
 
 # 1. Fail fast if the deployment is unreachable or credentials are rejected.
-uvx remember deployment --json | jq -e '.build_revision != null' >/dev/null
+uvx remember deployment --json >/dev/null
 
 # 2. Ingest the report and capture version_id from the single JSON line on stdout.
 ingest_json="$(
@@ -6440,8 +6439,6 @@ Four rules keep scripted calls predictable:
 - **Pass `--yes` for `remember documents forget`.** Without `--yes`, `--json`
   mode exits with status `1` and `confirmation_required` before sending the
   request.
-- **Use array-aware commands cleanly.** `operations list --json` and
-  `connectors list --json` return a JSON array instead of one object per line.
 
 ## Handle exit codes and structured errors
 
@@ -6452,7 +6449,7 @@ Every command sets a process exit status before returning:
 | `0` | Success. | Parse stdout JSON and continue. |
 | `1` | Request failed, credential file has wrong permissions or is a symlink, `doctor` check failed, or `readiness --wait` timed out or hit a `dead_letter` stage (a stage that exhausted its retries). | Inspect stderr JSON (`code`, `retryable`, `retry_after`) before retrying. |
 | `2` | Usage error: unknown command or flag, missing argument, invalid `--parameters` JSON, timestamp missing a UTC offset, or stored credential file refused for a different `--api-url`. | Fix the script or environment; never retry unchanged. |
-| `130` / `143` | Interrupted by `SIGINT` (Ctrl-C) or `SIGTERM`. | Check whether an in-flight upload or job completed before rerunning. |
+| `130` | Interrupted by `SIGINT` (Ctrl-C). | Check whether an in-flight upload or job completed before rerunning. |
 
 When a command fails with `--json`, stderr receives a single-line JSON envelope
 alongside any warnings:
@@ -6469,9 +6466,16 @@ err_file="$(mktemp)"
 trap 'rm -f "$err_file"' EXIT
 
 if ! out="$(uvx remember query "Who owns the billing migration?" --json 2>"$err_file")"; then
-  code="$(jq -r '.error.code // "unknown"' "$err_file" | tail -n 1)"
-  retryable="$(jq -r '.error.retryable // false' "$err_file" | tail -n 1)"
-  retry_after="$(jq -r '.error.retry_after // 5' "$err_file" | tail -n 1)"
+  env_line="$(grep '^{' "$err_file" | tail -n 1 || true)"
+  if [ -n "$env_line" ]; then
+    code="$(printf '%s\n' "$env_line" | jq -r '.error.code // "unknown"')"
+    retryable="$(printf '%s\n' "$env_line" | jq -r '.error.retryable // false')"
+    retry_after="$(printf '%s\n' "$env_line" | jq -r '.error.retry_after // 5')"
+  else
+    code="unknown"
+    retryable="false"
+    retry_after="5"
+  fi
   echo "remember failed: code=$code retryable=$retryable retry_after=$retry_after" >&2
   exit 1
 fi
@@ -6490,9 +6494,9 @@ prompts and does not choose a self-hosted engine by default, so always pass
 
 ### Self-hosted `setup` and `doctor`
 
-Note that `--headless` does **not** exist for `--self-hosted`. Self-hosted setups
-write local standard-input/output (`stdio`) entries with `REMEMBER_API_URL` or
-remote URL entries with `--mcp-url`, never OAuth browser logins:
+Self-hosted setups write local standard-input/output (`stdio`) entries with
+`REMEMBER_API_URL` or remote URL entries with `--mcp-url`, and never start a
+browser sign-in:
 
 ```bash
 # Preview the Cursor configuration without creating or overwriting credentials.json
@@ -6513,16 +6517,12 @@ running `remember mcp --transport http` server instead of spawning a local
 uvx remember setup --mcp-url https://mcp.example.com/mcp --agent cursor --dir "$PWD" --json
 ```
 
-Keep three details in mind when running `setup` in CI:
+Keep two details in mind when running self-hosted `setup` in CI:
 
 - **Credential file side effect:** Without `--dry-run`, `remember setup --self-hosted`
   writes `api_url` (and `--api-key` if passed) into `credentials.json`. It never
   writes `--api-key` into `.cursor/mcp.json`, `.codex/config.toml`, or other
   harness files.
-- **Conflict with a stored remember.dev key:** If a key from `remember login`
-  is already stored in `credentials.json`, `--self-hosted` fails with
-  `hosted_credentials_present` until you run `remember logout` or use a fresh
-  `REMEMBER_CONFIG_DIR`.
 - **Validate in CI:** Run `uvx remember doctor --json` after setup or before an
   agent starts. It checks `PATH`, the credential file, `GET /deployment` (5-second
   timeout), and local harness files, exiting `0` only when `.ok` is `true`.
@@ -6556,7 +6556,7 @@ jobs:
           REMEMBER_API_KEY: ${{ secrets.REMEMBER_API_KEY }}
         run: |
           set -euo pipefail
-          uvx remember deployment --json | jq -e '.build_revision != null' >/dev/null
+          uvx remember deployment --json >/dev/null
           committed_at="$(git log -1 --format=%cI -- docs/architecture-notes.md)"
           version_id="$(
             uvx remember ingest docs/architecture-notes.md \
