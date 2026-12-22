@@ -13,11 +13,12 @@ read the memory, change it and delete from it. One lost laptop, or one agent
 that misbehaves, then puts the whole team's memory at risk.
 
 This guide gives each person or agent a signed key instead. A signed key is
-a token the engine checks without calling anyone. It can be limited to
-reading, it expires, and you can revoke it on its own.
+a token the engine checks by its signature. It can be limited to reading,
+it expires, and you can revoke it on its own.
 
 Signed keys come from a key issuer, a small service you run next to the
-engine. Here it is one Python file, listed below. If your team already
+engine. The engine fetches the issuer's public key and its list of revoked
+keys from it. Here it is one Python file, listed below. If your team already
 shares an engine with a secret, this guide replaces that secret. That setup
 is the [Docker Compose guide for a small engineering team](/docs/guides/team-docker-compose).
 
@@ -57,8 +58,9 @@ teammates belongs in a separate deployment.
 Follow [Install with Docker Compose](/docs/self-hosting/install) through
 [Fill in `.env`](/docs/self-hosting/install#2-fill-in-env), and do not start
 the stack yet. Then add these lines to `.env`. Do not set
-`REMEMBERSTACK_SELFHOST_API_BEARER_TOKEN`: a shared secret would stay a way
-around every limit below.
+`REMEMBERSTACK_SELFHOST_API_BEARER_TOKEN`, and delete that line if the
+[Docker Compose guide](/docs/guides/team-docker-compose) put it there. A
+shared secret would stay a way around every limit below.
 
 ```bash
 # .env
@@ -70,9 +72,10 @@ REMEMBERSTACK_SELFHOST_API_SIGNING_KEYS_URL=http://<issuer-host>:9000/jwks.json
 REMEMBERSTACK_SELFHOST_API_REVOCATION_URL=http://<issuer-host>:9000/revocation
 ```
 
-`<issuer-host>` must be an address the `api` container can reach. That is
-the engine machine's own network address. Docker Desktop and Colima also
-resolve `host.docker.internal` to the host. The tenant id is any short name
+`<issuer-host>` must be an address the `api` container can reach.
+`localhost` and `127.0.0.1` do not work: inside the container they mean the
+container itself. On Docker Desktop and Colima, use `host.docker.internal`.
+On Docker Engine, use the engine machine's network address. The tenant id is any short name
 for your team. It must match the one you give the issuer below. The issuer
 URL is compared exactly with the `iss` claim of every key, so use the same
 text in both places.
@@ -241,13 +244,17 @@ revocation list, which are not secret. The private key is in `issuer.pem`,
 next to the script, readable only by you. Back it up with `.env`. If you
 lose it, mint new keys; the old ones stop working.
 
+The list of revoked keys is in `issued.jsonl`, next to it. Back that up too.
+Without it, a key you revoked works again until it expires.
+
 Keep the issuer running. The engine needs a revocation list that is less
 than an hour old, and the issuer signs a new one on every request. When no
 fresh list is available, every signed key gets `401` until the issuer is
 back. Run it as a service of the machine, such as a systemd unit, so it
 restarts with the machine.
 
-Now start the stack:
+Now start the stack. On a stack that is already running, the same command
+restarts the API with the new settings:
 
 ```bash
 docker compose up -d --wait
@@ -280,16 +287,19 @@ uvx remember setup --self-hosted \
 uvx remember doctor
 ```
 
-`remember doctor` works with a `read` key. For a `read` key, also start the
-agent's MCP server with `remember mcp --read-only`. Then the agent does not
-see tools it could never use. The engine refuses the writes either way.
+`remember doctor` works with a `read` key. For a `read` key, also change the
+agent's MCP command from `remember mcp` to `remember mcp --read-only`. Setup
+writes the command into the agent's configuration, as described in
+[configuration that `remember setup` writes](/docs/reference/mcp#configuration-that-remember-setup-writes).
+Then the agent does not see tools it could never use. The engine refuses the
+writes either way.
 
 A CI job takes its key from the environment:
 
 ```bash
 export REMEMBER_API_URL=http://<engine-host>:8000
 export REMEMBER_API_KEY=<the ingest key>
-uvx remember ingest notes/decision.md
+uvx remember ingest decision.md
 ```
 
 ## Check that the limits hold
@@ -305,7 +315,8 @@ curl -s -o /dev/null -w "%{http_code}\n" \
 With the read key stored, writing is refused:
 
 ```bash
-uvx remember ingest notes/decision.md
+echo "We chose PostgreSQL." > decision.md
+uvx remember ingest decision.md
 # error: API 403: credential may not perform this operation [insufficient_permission, retryable=false]
 ```
 
