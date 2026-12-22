@@ -106,12 +106,14 @@ remember setup --cloud
 ```
 
 Cursor, Claude Code and Codex get the endpoint URL and sign in through the
-browser. Claude Desktop and Antigravity, which only start local programs,
-get `remember mcp` as a bridge to the endpoint, using the key from
-`remember login` (the command runs it first if you are not signed in). On a
-machine without a browser, such as CI, add `--headless`: the agents then
-send the key from `REMEMBER_API_KEY`. No key is written into any agent's
-configuration. See [`remember setup`](/docs/reference/cli#remember-setup).
+browser. Claude Desktop and Antigravity currently get `remember mcp` as a
+bridge to the endpoint, using the key from `remember login` (the command runs
+it first if you are not signed in); to connect Antigravity CLI (`agy`)
+directly over HTTP with browser sign-in instead, install the
+[Antigravity plugin](/docs/cloud/hosted-mcp#antigravity). On a machine without
+a browser, such as CI, add `--headless`: the agents then send the key from
+`REMEMBER_API_KEY`. No key is written into any agent's configuration. See
+[`remember setup`](/docs/reference/cli#remember-setup).
 
 Setup for other clients, signing in with an API key instead, the account
 tools, and how to disconnect are on [Hosted MCP](/docs/cloud/hosted-mcp).
