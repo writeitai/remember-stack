@@ -6378,8 +6378,10 @@ CLI refuses to send the stored key to the new host and exits with status `2`.
 Keep runners clean, always set `REMEMBER_API_KEY`, or point
 `REMEMBER_CONFIG_DIR` to an empty job-scoped directory with mode `0700`.
 
-Set `REMEMBER_TIMEOUT` (or pass `--timeout SECONDS`) when uploads or long
-`readiness --wait` calls need more than the 300-second default HTTP timeout.
+Set `REMEMBER_TIMEOUT` (or pass `--timeout SECONDS`) when uploads or single
+requests need more than the 300-second default HTTP timeout. For
+`readiness --wait`, only `--timeout` changes the polling deadline (default 1,800
+seconds); `REMEMBER_TIMEOUT` does not extend the wait deadline.
 
 ## Parse `--json` output with `jq`
 
@@ -6426,7 +6428,7 @@ uvx remember query "Who owns the billing migration?" --json \
   | jq -r '.facts[] | "\(.label) [support=\(.support)]"'
 ```
 
-Four rules keep scripted calls predictable:
+Three rules keep scripted calls predictable:
 
 - **Use `readiness --wait` even when `created` is `false`.** Identical bytes
   return `created: false` and create no new version, but an earlier run for
