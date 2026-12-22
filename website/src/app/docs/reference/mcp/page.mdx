@@ -76,6 +76,12 @@ read-only and destructive hints. Tool results arrive when you call a tool.
 Each tool has a version number that rises when its arguments change in a way an
 older engine could not handle.
 
+Tool descriptions state facts only: what a tool does, what it returns, what
+its parameters mean and its limits and side effects. They never tell the
+agent how to behave (D186). That guidance is in this page, the
+[Remember skill](https://github.com/writeitai/remember-stack/blob/main/skills/remember/SKILL.md)
+and the `agent_action` text of error results.
+
 Every `tools/list` call reads `GET /deployment` and lists, in this order,
 each tool the deployment reports at the same version:
 
@@ -197,7 +203,7 @@ Give exactly one body: `text`, `content_base64` or `path`.
 | `effective_from` | string | no | Inclusive start of the period this version's text is in force, with a UTC offset. Needs `source_kind`/`source_ref` and `versioning_mode` `"snapshot"`. |
 | `effective_until` | string | no | Exclusive end of that period with a UTC offset, later than `effective_from`. Without it the period lasts until the next declared start. |
 | `tags` | array of strings | no | At most 64, no repeats, each 1–128 characters after Unicode NFC. Registered tags, by name (any letter case) or `tag_id`, to add to the document. Ingest never removes a tag. An unregistered tag refuses the whole call with `unknown_tag` before anything is stored. See [`list_tags`](#list_tags). |
-| `allow_forgotten` | boolean | no | Default `false`. Add back content of a [forgotten](#forget_document) document. Without it such content is refused with `document_forgotten`; with it, it is refused with `forget_not_complete` while that forget is still erasing, and otherwise comes back under a new `doc_id`. The tool description tells the agent to set it only after the user confirms. |
+| `allow_forgotten` | boolean | no | Default `false`. Add back content of a [forgotten](#forget_document) document. Without it such content is refused with `document_forgotten`; with it, it is refused with `forget_not_complete` while that forget is still erasing, and otherwise comes back under a new `doc_id`. Set it only after the user confirms. |
 | `processing` | `"files_only"`, `"sources"`, or `"full"` | no | Optional per-file processing level. `"files_only"` stores and publishes the original read-only without conversion or AI; `"sources"` converts and indexes passages without claims or facts; `"full"` runs all applicable stages. Omit to use the deployment default for new files or inherit an existing named source's policy. |
 
 `ingest` is at tool version 5; the `processing` argument raised it from 4.
@@ -294,10 +300,13 @@ and their `status`), `capabilities`, `model_bindings`, `build_revision`,
 `document_binding_generation`. Field detail:
 [Result types](/docs/reference/result-types).
 
-The tool description tells the agent how to poll: wait about 30 seconds after
-ingest, then every 30–60 seconds; treat a `failed` stage as retrying and
-keep polling; stop at once and report the version and stage when a stage is
-`dead_letter`; stop and report after 20–30 minutes without `ready`. An
+How to poll: wait about 30 seconds after ingest, then every 30–60 seconds;
+treat a `failed` stage as retrying and keep polling; stop at once and report
+the version and stage when a stage is `dead_letter`; stop and report after
+20–30 minutes without `ready`. Do not query for ingested content before
+`ready` is true, except for `files_only` or `no_route` versions, which do
+not wait on conversion. The tool description states only what the tool
+reports; this guidance is not in it. An
 ingest that returned `created: false` is polled the same way, because an
 earlier run of the same bytes may still be processing. See
 [Wait until a document is queryable](/docs/guides/wait-for-readiness#over-mcp).
@@ -319,10 +328,10 @@ The result is a [`DocumentArchive`](/docs/reference/result-types#documentarchive
 `observations_closed`. Archiving an archived document returns the same
 `archived_at` with zero counts.
 
-The tool description tells the agent to archive when the user says a
-document no longer holds (a dead plan, an outdated policy, a replaced price
-list), never to tidy up, and never as a way to correct one fact: to correct
-one, ingest a document that says the right thing. The token needs `write`
+Archive when the user says a document no longer holds (a dead plan, an
+outdated policy, a replaced price list); never to tidy up, and never as a way
+to correct one fact: to correct one, ingest a document that says the right
+thing. An unknown id returns `document_not_found`; do not retry it. The token needs `write`
 scope. See
 [`POST /documents/{doc_id}/archive`](/docs/reference/http-api/ingest#post-documentsdoc_idarchive).
 
@@ -338,8 +347,9 @@ model call is a best-effort refresh of the entity profiles whose facts changed.
 
 The result is a [`DocumentUnarchive`](/docs/reference/result-types#documentunarchive):
 `doc_id`, `claims_restored`, `facts_reopened`. A document that is not
-archived returns zero counts. The tool description tells the agent to use it
-only when the user says an archived document holds again. The token needs
+archived returns zero counts. Use it only when the user says an archived
+document holds again. An unknown id returns `document_not_found`; do not
+retry it. The token needs
 `write` scope. See
 [`POST /documents/{doc_id}/unarchive`](/docs/reference/http-api/ingest#post-documentsdoc_idunarchive).
 
@@ -362,18 +372,20 @@ while an authored knowledge page still cites the document, then `complete`),
 `requested_at`, `completed_at`, `blocking_k_paths` and `last_error`. A repeat
 returns the same record.
 
-The tool description tells the agent to forget only when the user asks to
-forget or erase a specific document, to confirm with the user first, naming
-the document, and only then to pass `confirm: true`; never to tidy up or to
-correct a fact. See
+Forget only when the user asks to forget or erase a specific document.
+Confirm with the user first, naming the document, and only then pass
+`confirm: true`; never use it to tidy up or to correct a fact (ingest a
+correcting document instead). An unknown id returns `document_not_found`; do
+not retry it. See
 [`POST /documents/{doc_id}/forget`](/docs/reference/http-api/ingest#post-documentsdoc_idforget).
 
 ### `search_documents`
 
 Finds documents (files) by the names they were stored under, their general
-metadata and their text. The tool description tells the agent to use it when
-the user names or describes a file ("find Q3_sales_2025.xlsx", "emails from
-Alice") rather than asking about its content.
+metadata and their text. Use it when the user names or describes a file
+("find Q3_sales_2025.xlsx", "emails from Alice") rather than asking about its
+content. Call [`list_tags`](#list_tags) to see which tags exist before
+filtering by tag.
 
 | Parameter | Type | Required | Limits |
 |---|---|---|---|
@@ -400,8 +412,8 @@ raised each by one. Unknown keys are refused. The result is a
 `served_version`, `effective`, `matching_editions`, `overview` and
 `archived_at`),
 `next_cursor`, `truncated`, `as_of`, `people_matched` and `scope_pending`. When a people filter matches several
-different people, `people_matched` lists each with a document count and the
-description tells the agent to narrow the filter instead of guessing. The
+different people, `people_matched` lists each with a document count; narrow
+the filter (for example by address) instead of guessing. The
 token needs `read` scope. How matching and paging work:
 [`POST /documents/search`](/docs/reference/http-api/ingest#post-documentssearch).
 
@@ -473,9 +485,9 @@ refused.
 
 #### `list_tags`
 
-Lists the registered tags. The tool description tells the agent to call it
-before tagging a document, and before registering a tag, so it reuses an
-existing one.
+Lists the registered tags. Call it before tagging a document, and before
+registering a tag, so you reuse an existing one instead of creating a
+near-duplicate.
 
 | Parameter | Type | Required | Limits |
 |---|---|---|---|
@@ -493,7 +505,8 @@ ordered by name. See [`GET /tags`](/docs/reference/http-api/ingest#get-tags).
 | `description` | string | yes | At most 2,000 characters: what the tag means and when to apply it. |
 
 The result is the new [`Tag`](/docs/reference/result-types#tag). A name
-already registered in any letter case is `conflict`. See
+already registered in any letter case is `conflict`; check `list_tags` first
+and reuse an existing tag when one fits. See
 [`POST /tags`](/docs/reference/http-api/ingest#post-tags).
 
 #### `update_tag`
@@ -505,7 +518,8 @@ already registered in any letter case is `conflict`. See
 | `description` | string | no | The new description. |
 
 Give `name`, `description` or both. Documents keep the tag; the old name
-stops working at once. The result is the changed `Tag`.
+stops working at once, so rename only when the user asks. The result is
+the changed `Tag`.
 
 #### `delete_tag`
 
@@ -514,8 +528,7 @@ stops working at once. The result is the changed `Tag`.
 | `tag` | string | yes | The tag's name or `tag_id`, 1–128 characters after Unicode NFC. |
 
 Deletes the tag and removes it from every document that carries it. The
-result is the deleted `Tag`. The tool description tells the agent to use it
-only when the user asks.
+result is the deleted `Tag`. Use it only when the user asks.
 
 #### `update_document_tags`
 
@@ -588,7 +601,7 @@ results: [Assured operations](/docs/reference/assured-operations).
 
 #### `resolve_entity`
 
-Resolves a name to ranked candidate entities; never guesses silently.
+Resolves a name to ranked candidate entities; never guesses silently. When several candidates could change the answer, ask which one the user meant.
 
 | Parameter | Type | Required | Limits |
 |---|---|---|---|
@@ -642,7 +655,7 @@ versions count as evidence: [Text in force](/docs/reference/assured-operations#t
 `created_from`, `created_to`, `modified_from`, `modified_to`, `language`,
 `thread_ref`, `doc_ids`, `tags` (`{"all": [...], "any": [...], "none":
 [...]}`) and `include_archived` (default `false`). Call `list_tags` before
-filtering by tag; an unregistered tag is `unknown_tag`. Archived documents
+filtering by tag, since an unregistered tag is `unknown_tag`. Archived documents
 are left out unless `include_archived` is `true`; then each claim and
 passage from one carries `"archived": true`, and its claims never count as
 current support. Supporting evidence then comes only from matching documents,

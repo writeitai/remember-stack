@@ -59,7 +59,7 @@ EXPECTED_DECISION_VERSIONS: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 EXPECTED_SURFACE_MANIFEST_HASH: Final = (
-    "734e94559bd4726e2767d373f3e5527f7f65b4d91add8755feedf56401d7b834"
+    "7e13f28543536bfaac3c6b5a1888301f9afa01e6b87bc20750cd5f46c54445d7"
 )
 IDENTITY_SETTLE_MAX_WAIT_S: Final = 1800
 """``--max-wait-s`` of the identity settle step (LoCoMo design §5.1)."""

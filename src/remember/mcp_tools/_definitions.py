@@ -169,30 +169,30 @@ _CONTEXT_CANDIDATE_K: Final[dict[str, object]] = {
     "type": "integer",
     "minimum": 1,
     "maximum": MAX_CONTEXT_CANDIDATES,
-    "description": "Internal candidates per search channel; omitted means max(4*k, 60). Must be at least k.",
+    "description": "Internal candidates per search channel; omitted means max(4*k, 60); at least k.",
 }
 
 
 _INGEST_DESCRIPTION: Final = (
     "Store a document into this deployment's memory (E0 write). Returns a"
     " version_id immediately; indexing is asynchronous and may take minutes."
-    " Do NOT call assured recall expecting indexed content until"
-    " pipeline_readiness reports ready=true (except files_only or"
-    ' parked="no_route", which do not wait on conversion).'
-    " Prefer source_kind + stable source_ref for durable memory; omit both"
-    " only for one-shot ingest."
-    " Supply exactly one body: text, content_base64, or path (only when"
+    " Recall sees the content once pipeline_readiness reports ready=true"
+    ' (files_only and parked="no_route" skip the conversion wait).'
+    " source_kind and source_ref come together or not at all: a stable pair"
+    " names a source whose changed bytes add a version to one document, and"
+    " omitting both makes the ingest one-shot."
+    " Takes exactly one body: text, content_base64, or path (only when"
     " offered and REMEMBERSTACK_MCP_INGEST_ROOTS is configured; symlink"
     " escapes and non-regular files are rejected)."
     " Empty or oversized bodies map to empty_body / body_too_large."
     " version_key and effective_from/effective_until require"
     " source_kind/source_ref (UTC offset timestamps)."
     " tags adds registered tags (unregistered tags fail with unknown_tag)."
-    " document_forgotten means the content was forgotten: tell the user and"
-    " set allow_forgotten=true only after the user confirms."
+    " Content of a forgotten document is refused with document_forgotten"
+    " unless allow_forgotten=true."
     ' processing optionally selects "files_only" (read-only mount without'
     ' conversion/AI), "sources" (passage search without claims/facts), or'
-    ' "full" (all stages); omit for the deployment default or existing'
+    ' "full" (all stages); omitted means the deployment default or existing'
     " named-source policy."
 )
 
@@ -229,31 +229,29 @@ _TAG_DESCRIPTION: Final[dict[str, object]] = {
 _LIST_TAGS_DESCRIPTION: Final = (
     "List this deployment's registered document tags with their tag_id, name"
     " and description. Tags label documents by how the user organizes them"
-    " (for example project:autoboard or kind:decision); read the descriptions"
-    " to choose the right one. query keeps tags whose name or description"
-    " contains it. Use it before tagging a document, and before creating a tag"
-    " so you reuse an existing one instead of inventing a near-duplicate."
+    " (for example project:autoboard or kind:decision); each description says"
+    " what the tag means. query keeps tags whose name or description contains"
+    " it."
 )
 _CREATE_TAG_DESCRIPTION: Final = (
-    "Register a new document tag. Tags must exist before documents can carry"
-    " them. Check list_tags first and reuse an existing tag when one fits."
-    " Prefer a key:value name such as project:autoboard. A name already"
+    "Register a new document tag; documents can carry only registered tags."
+    " Names follow a key:value style such as project:autoboard. A name already"
     " registered in any letter case is refused with conflict."
 )
 _UPDATE_TAG_DESCRIPTION: Final = (
     "Rename or re-describe one tag (by name or tag_id). Documents keep the tag."
-    " The old name stops working at once, so only rename when the user asks."
+    " The old name stops working at once."
 )
 _DELETE_TAG_DESCRIPTION: Final = (
     "Delete one tag (by name or tag_id) and remove it from every document that"
-    " carries it. Use only when the user asks; it cannot be undone."
+    " carries it. It cannot be undone."
 )
 _UPDATE_DOCUMENT_TAGS_DESCRIPTION: Final = (
     "Change one document's tags: add and/or remove tags, or set to replace the"
-    " whole set (an empty set clears it). Tags must be registered (see"
-    " list_tags); any unknown tag refuses the whole call with unknown_tag."
-    " Removing a tag the document does not have is fine. Changing tags never"
-    " reprocesses the document. Returns the document's tags afterwards."
+    " whole set (an empty set clears it). Only registered tags are accepted;"
+    " any unknown tag refuses the whole call with unknown_tag."
+    " Removing a tag the document does not have is accepted. Changing tags does not"
+    " reprocess the document. Returns the document's tags afterwards."
 )
 
 _LIST_TAGS_INPUT_SCHEMA: Final[dict[str, object]] = {
@@ -313,86 +311,68 @@ _UPDATE_DOCUMENT_TAGS_INPUT_SCHEMA: Final[dict[str, object]] = {
 }
 
 _PIPELINE_READINESS_DESCRIPTION: Final = (
-    "Inspect whether one or more document version_ids have finished the"
-    " requested pipeline and serving capabilities and are safe to recall."
-    " Call after ingest with the returned version_id."
-    " ready=true means assured recall operations may see the content (subject to retrieval"
-    " relevance)."
-    " require must explicitly name all four capabilities: pipeline, p1,"
-    " live_graph, and p3. For ordinary recall polling require pipeline, p1, and"
-    " live_graph, but set p3=false unless a published CorpusFS snapshot is part"
-    " of the caller's contract. The live graph is PostgreSQL state and never"
-    " waits for a projection build."
-    " Terminal stop: if any stages[].status is dead_letter, STOP polling and"
-    " report the version_id and that stage to the user — a dead-lettered stage"
-    " has used all its retries and never becomes ready by waiting."
-    " status=failed is NOT terminal: the last attempt failed and a retry is"
-    " scheduled with back-off, so keep polling and describe it as retrying."
-    " Bounded poll: wait ~30s after ingest, then poll every 30–60s with mild"
-    " back-off (floor ~15s). After ~20–30 minutes without ready=true and without"
-    " a dead_letter stage, stop and escalate to the operator (include"
-    " version_id and last stages[])."
-    " An ingest that returned created=false started no new run, but an earlier"
-    " run of the same bytes may still be processing: poll that version_id the"
-    " same way."
+    "Report whether one or more document version_ids have finished the"
+    " requested pipeline and serving capabilities. ready=true means assured"
+    " recall operations can see the content (subject to retrieval relevance)."
+    " require names all four capabilities: pipeline, p1, live_graph, and p3."
+    " p3 concerns a published CorpusFS snapshot; the live graph is PostgreSQL"
+    " state and does not wait for a projection build. stages[].status=dead_letter"
+    " means the stage has used all its retries and does not become ready by"
+    " waiting. status=failed is not terminal: the last attempt failed and a"
+    " retry is scheduled with back-off. An ingest that returned created=false"
+    " started no new run, but an earlier run of the same bytes may still be"
+    " processing under that version_id."
 )
 
 _ARCHIVE_DOCUMENT_DESCRIPTION: Final = (
     "Archive one document: the memory stops believing it but keeps it readable"
-    " as history. Use when the user says a document no longer holds (a dead"
-    " plan, an outdated policy, a replaced price list) — never to tidy up, and"
-    " never to change one fact (ingest a correcting document instead). Takes the"
-    " doc_id that ingest returned or that a claim or source cites. The effect is"
-    " immediate: its claims stop counting as evidence and facts that no other"
+    " as history, for a document that no longer holds (a dead plan, an outdated"
+    " policy, a replaced price list). It does not change one fact inside a"
+    " document. Takes the doc_id that ingest returned or that a claim or source"
+    " cites. The effect is"
+    " immediate: its claims no longer count as evidence and facts that no other"
     " document supports are closed; facts other documents also support stay."
     " The document leaves search, context and the document list unless a call"
     " sets include_archived; it is not erased. unarchive_document undoes it"
     " exactly, and a changed version of the document brings it back. Returns"
     " archived_at, claims_retired, relations_closed and observations_closed; a"
-    " repeat returns the same archived_at with zero counts. A document_not_found"
-    " error means the id is unknown: do not retry it."
+    " repeat returns the same archived_at with zero counts. An unknown id"
+    " returns document_not_found."
 )
 
 _UNARCHIVE_DOCUMENT_DESCRIPTION: Final = (
     "Undo an archive exactly: the document's claims count as evidence again and"
-    " the facts its archive closed reopen when they have support again. Use"
-    " only when the user says an archived document holds again. Takes the"
-    " archived document's doc_id. Its only model call is a best-effort refresh"
+    " the facts its archive closed reopen when they have support again. Takes"
+    " the archived document's doc_id. Its only model call is a best-effort refresh"
     " of the entity profiles whose facts changed. Returns claims_restored"
     " and facts_reopened; a document that is not archived returns zero counts."
-    " A document_not_found error means the id is unknown: do not retry it."
+    " An unknown id returns document_not_found."
 )
 
 _FORGET_DOCUMENT_DESCRIPTION: Final = (
-    "Forget one document: erase it and everything derived only from it, for"
-    " good. Use only when the user asks to forget or erase a specific document"
-    " (it should never have been stored, or must not be kept). Before calling,"
-    " confirm with the user, naming the document; then pass confirm=true."
-    " Never use it to tidy up or to correct a fact (ingest a correcting"
-    " document instead). Takes the doc_id that ingest returned or that a claim"
-    " or source cites. The effect is immediate: the document leaves every"
+    "Forget one document: erase it and everything derived only from it,"
+    " permanently. Requires confirm=true. Takes the doc_id that ingest returned"
+    " or that a claim or source cites. The effect is immediate: the document leaves every"
     " search, fact, list and SQL result and its doc_id answers as unknown."
     " Copies derived from it are then erased in the background; facts other"
     " documents also support stay, reworded from what survives. There is no"
     " undo. Returns the forget record: forget_id, doc_id, status (erasing,"
     " waiting_for_redaction while an authored knowledge page still cites it,"
     " then complete) and requested_at; forgetting the same document again"
-    " returns the same record. A document_not_found error means the id is"
-    " unknown: do not retry it."
+    " returns the same record. An unknown id returns document_not_found."
 )
 
 _SEARCH_DOCUMENTS_DESCRIPTION: Final = (
-    "Find files: documents by name, metadata and content. Use it when the user"
-    ' names or describes a file ("find Q3_sales_2025.xlsx", "the audit'
-    ' report from last spring", "emails from Alice") rather than asking'
-    " about its content. query matches every name a document was stored under"
+    "Find files: documents by name, metadata and content, for example"
+    ' "Q3_sales_2025.xlsx", "the audit report from last spring" or "emails'
+    ' from Alice". query matches every name a document was stored under'
     " (file name, title, source path; old names too after a rename; partial and"
     " misspelled names work) and its text. Filters narrow by family (text,"
     " markdown, html, pdf, image, audio, video, office, other), authors,"
     ' recipients (a name or an address; "alice" matches "Alice Novak"),'
     " created/modified date ranges, language, thread_ref, doc_ids and tags"
-    ' (registered caller tags: {"all": [...], "any": [...], "none": [...]};'
-    " call list_tags to see which exist). Archived documents are left out"
+    ' (registered caller tags: {"all": [...], "any": [...], "none": [...]}).'
+    " Archived documents are left out"
     " unless include_archived is true; each one returned has archived_at. Each"
     ' result is a document judged by its current version (versions="all"'
     " searches every live version and returns the newest match); it carries"
@@ -401,18 +381,15 @@ _SEARCH_DOCUMENTS_DESCRIPTION: Final = (
     " relative corpus folder only when this version is served and its current"
     " export has a matching publication marker; otherwise null, including"
     " historical, raw-only, updating or failed publications. served_version"
-    " describes authority currency independently of publication. Resolve with"
-    " doc_ids again after type/topic/title moves."
-    " Offline, compute sha256(UUID(doc_id).bytes).hexdigest()[:24], then run"
-    " find <root> -type d -name '*--<suffix>'; only the suffix is stable."
-    " Verify doc_id and displayed version in document.json. For historical or"
-    " no-edition-in-force selections retain exact version_id/representation_id"
-    " source handles; there is no public source_open RPC. A suffix match"
-    " does not override temporal selection."
-    " When a people"
-    " filter matches several different people, people_matched lists each with"
-    " a document count: narrow the filter (for example by address) instead of"
-    " guessing. Without query, results are newest first and limit/cursor page"
+    " describes authority currency independently of publication. Corpus folder"
+    " names end in --<suffix>, where suffix is"
+    " sha256(UUID(doc_id).bytes).hexdigest()[:24]; only the suffix is stable"
+    " when the folder moves. There is no public source_open RPC: version_id and"
+    " representation_id are the exact source handles, and a suffix match does"
+    " not override temporal selection."
+    " When a people filter matches several different people, people_matched"
+    " lists each with a document count."
+    " Without query, results are newest first and limit/cursor page"
     " them (next_cursor continues; null ends). With query, k ranks and"
     " truncated discloses a cap."
 )
@@ -467,7 +444,7 @@ _TAGS_FILTER: Final[dict[str, object]] = {
         )
     },
     "description": (
-        "Registered tags (name or tag_id; call list_tags first)."
+        "Registered tags (name or tag_id)."
         " Lists combine with AND; an unknown tag is unknown_tag."
     ),
 }
@@ -505,9 +482,9 @@ _DOCUMENTS_FILTER: Final[dict[str, object]] = {
     "description": (
         "Only read what these documents say: the search_documents filters"
         " (family, authors, recipients, created/modified ranges, language,"
-        " thread_ref, doc_ids) and tags. Call list_tags before filtering by"
-        " tag; an unknown tag is unknown_tag. include_archived also reads"
-        " archived documents, whose claims never count as current support."
+        " thread_ref, doc_ids) and tags. An unknown tag is unknown_tag."
+        " include_archived also reads"
+        " archived documents, whose claims are not current support."
     ),
 }
 
@@ -697,8 +674,8 @@ _DOCUMENT_REFERENCES_DESCRIPTION: Final = (
     " version in force is not readable yet), target_unavailable (not ingested,"
     " deleted or forgotten), target_not_in_force, section_not_in_version,"
     " section_not_indexed, pinned_version_unavailable. too_broad means the"
-    " section has too many subsections: ask about a narrower one. Page with"
-    " limit/cursor; a short page with next_cursor means keep paging."
+    " section has too many subsections to list. Page with limit/cursor; a page"
+    " can be short while next_cursor is set, and a null next_cursor ends it."
 )
 
 _DOCUMENT_REFERENCES_TIME_SCHEMA: Final[dict[str, object]] = {
@@ -806,7 +783,7 @@ _DECIDE_IDENTITY_PAIR_INPUT_SCHEMA: Final[dict[str, object]] = {
     "properties": {
         "entity_a": {"type": "string"},
         "entity_b": {"type": "string"},
-        "decision": {"enum": ["merge", "keep_apart"]},
+        "decision": {"type": "string", "enum": ["merge", "keep_apart"]},
     },
 }
 
@@ -821,10 +798,11 @@ _FORGET_DOCUMENT_INPUT_SCHEMA: Final[dict[str, object]] = {
             "description": "The document's UUID (doc_id), as ingest returned it.",
         },
         "confirm": {
+            "type": "boolean",
             "const": True,
             "description": (
-                "Must be true: set it only after the user confirmed that this"
-                " document is to be forgotten."
+                "The only accepted value is true; it asserts that this document is to be erased"
+                " permanently."
             ),
         },
     },
@@ -853,8 +831,8 @@ _PIPELINE_READINESS_INPUT_SCHEMA: Final[dict[str, object]] = {
                 "p3": {"type": "boolean"},
             },
             "description": (
-                "Exhaustive capability request. Ordinary recall polling uses"
-                " pipeline=true, p1=true, live_graph=true, p3=false."
+                "Exhaustive capability request: each of pipeline, p1, live_graph"
+                " and p3 is true (required) or false (not required)."
             ),
         },
     },
@@ -868,8 +846,8 @@ _INGEST_PROPERTIES: Final[dict[str, object]] = {
             "Local filesystem path readable by this MCP process, only when"
             " REMEMBERSTACK_MCP_INGEST_ROOTS is configured. Mutually exclusive"
             " with text and content_base64. Path is resolved fully; symlink"
-            " escape outside a configured root is rejected. Must be a regular"
-            " file (not a directory, FIFO, or device). Size is checked before"
+            " escape outside a configured root is rejected. Only a regular"
+            " file is accepted (not a directory, FIFO, or device). Size is checked before"
             " read. Filename defaults to the path basename; mime is inferred"
             " from the real path name unless mime is supplied (SDK parity)."
         ),
@@ -887,8 +865,8 @@ _INGEST_PROPERTIES: Final[dict[str, object]] = {
         "minLength": 1,
         "description": (
             "Standard base64-encoded bytes (no data: URL prefix). Mutually"
-            " exclusive with path and text. Requires filename. Use for"
-            " binary; for plain text prefer text."
+            " exclusive with path and text. Requires filename. Carries"
+            " binary content; plain text can use text."
         ),
     },
     "filename": {
@@ -907,7 +885,7 @@ _INGEST_PROPERTIES: Final[dict[str, object]] = {
         "minLength": 1,
         "maxLength": MIME_MAX_LEN,
         "description": (
-            "Optional; an explicit value always wins. Default: for path,"
+            "Optional; an explicit value takes precedence. Default: for path,"
             " inferred from the real path name; for content_base64, inferred"
             " from filename (.md → text/markdown, .pdf → application/pdf,"
             " .png → image/png, …), else application/octet-stream; for text,"
@@ -924,8 +902,7 @@ _INGEST_PROPERTIES: Final[dict[str, object]] = {
         "minLength": 1,
         "maxLength": SOURCE_KIND_MAX_LEN,
         "description": (
-            "Lineage class (e.g. agent, cli, feeder). Must be paired with"
-            " source_ref. Prefer setting this for durable agent memory."
+            "Lineage class (e.g. agent, cli, feeder). Requires source_ref."
         ),
     },
     "source_ref": {
@@ -965,7 +942,7 @@ _INGEST_PROPERTIES: Final[dict[str, object]] = {
         "maxLength": VERSION_KEY_MAX_LEN,
         "description": (
             "Optional immutable name for this version, unique within the"
-            " document (e.g. an edition id). A new key always creates a"
+            " document (e.g. an edition id). A new key creates a"
             " version; an existing key is refused unless it re-sends the latest"
             " version's bytes. Requires source_kind/source_ref."
         ),
@@ -994,16 +971,14 @@ _INGEST_PROPERTIES: Final[dict[str, object]] = {
         "uniqueItems": True,
         "description": (
             "Optional registered tags (name or tag_id) to add to the document."
-            " Call list_tags to see which exist."
         ),
     },
     "allow_forgotten": {
         "type": "boolean",
         "default": False,
         "description": (
-            "Add back content of a forgotten document. Set it only after the"
-            " user confirms; without it such content is refused with"
-            " document_forgotten."
+            "Add back content of a forgotten document. Without it such content"
+            " is refused with document_forgotten."
         ),
     },
     "processing": {
@@ -1291,7 +1266,8 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
         name="resolve_entity",
         title="Resolve a name",
         description=(
-            "Resolve a name to ranked current survivor candidates; never silently guess."
+            "Resolve a name to ranked current survivor candidates. An ambiguous"
+            " name returns several candidates and none is chosen."
         ),
         input_schema=_object_schema(
             properties={"name": {"type": "string", "minLength": 1}}, required=("name",)
@@ -1305,8 +1281,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
         title="Search claims and sources",
         description=(
             "High-recall current claims and confirmed source passages. documents"
-            " limits both to what matching documents say; call list_tags before"
-            " filtering by tag."
+            " limits both to what matching documents say."
         ),
         input_schema=_object_schema(
             properties={
@@ -1332,7 +1307,6 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
             " entity anchors. documents keeps facts supported by matching"
             " documents; their contradictions and competing facts from other"
             " documents stay in the answer, marked in_documents_filter=false."
-            " Call list_tags before filtering by tag."
         ),
         input_schema=_object_schema(
             properties={
@@ -1362,8 +1336,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
         title="Search claims and facts",
         description=(
             "Complete claims-and-sources and neighborhood-aware fact responses side by side"
-            " in ContextBundle/v2. documents applies to both; call list_tags"
-            " before filtering by tag."
+            " in ContextBundle/v2. documents applies to both."
         ),
         input_schema=_object_schema(
             properties={
@@ -1477,7 +1450,7 @@ _TOOLS: Final[tuple[ToolDefinition, ...]] = (
         title="Search the query schema",
         description=(
             "Search checked-in manifest text (names, comments, tags,"
-            " examples); never tenant content. k in 1..25."
+            " examples), not tenant content. k is 1 to 25."
         ),
         input_schema=_object_schema(
             properties={

@@ -337,21 +337,21 @@
               "hybrid": true
             }
           },
-          "description": "High-recall current claims and confirmed source passages. documents limits both to what matching documents say; call list_tags before filtering by tag.",
+          "description": "High-recall current claims and confirmed source passages. documents limits both to what matching documents say.",
           "grain": "evidence",
           "implementation_plan_hash": "cb897d871de908ee47b4bd80b313cf3b1df86c6e6d2a83882c3c3c3320ce4278",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
               "candidate_k": {
-                "description": "Internal candidates per search channel; omitted means max(4*k, 60). Must be at least k.",
+                "description": "Internal candidates per search channel; omitted means max(4*k, 60); at least k.",
                 "maximum": 400,
                 "minimum": 1,
                 "type": "integer"
               },
               "documents": {
                 "additionalProperties": false,
-                "description": "Only read what these documents say: the search_documents filters (family, authors, recipients, created/modified ranges, language, thread_ref, doc_ids) and tags. Call list_tags before filtering by tag; an unknown tag is unknown_tag. include_archived also reads archived documents, whose claims never count as current support.",
+                "description": "Only read what these documents say: the search_documents filters (family, authors, recipients, created/modified ranges, language, thread_ref, doc_ids) and tags. An unknown tag is unknown_tag. include_archived also reads archived documents, whose claims are not current support.",
                 "properties": {
                   "authors": {
                     "description": "Any of these authors.",
@@ -416,7 +416,7 @@
                   },
                   "tags": {
                     "additionalProperties": false,
-                    "description": "Registered tags (name or tag_id; call list_tags first). Lists combine with AND; an unknown tag is unknown_tag.",
+                    "description": "Registered tags (name or tag_id). Lists combine with AND; an unknown tag is unknown_tag.",
                     "minProperties": 1,
                     "properties": {
                       "all": {
@@ -2658,21 +2658,21 @@
           "version": 6
         },
         {
-          "description": "Complete claims-and-sources and neighborhood-aware fact responses side by side in ContextBundle/v2. documents applies to both; call list_tags before filtering by tag.",
+          "description": "Complete claims-and-sources and neighborhood-aware fact responses side by side in ContextBundle/v2. documents applies to both.",
           "grain": null,
           "implementation_plan_hash": "d9e9b28cfdf398658459e17839e8f732437c5514aa9927d4f622d9d5175d0f10",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
               "candidate_k": {
-                "description": "Internal candidates per search channel; omitted means max(4*k, 60). Must be at least k.",
+                "description": "Internal candidates per search channel; omitted means max(4*k, 60); at least k.",
                 "maximum": 400,
                 "minimum": 1,
                 "type": "integer"
               },
               "documents": {
                 "additionalProperties": false,
-                "description": "Only read what these documents say: the search_documents filters (family, authors, recipients, created/modified ranges, language, thread_ref, doc_ids) and tags. Call list_tags before filtering by tag; an unknown tag is unknown_tag. include_archived also reads archived documents, whose claims never count as current support.",
+                "description": "Only read what these documents say: the search_documents filters (family, authors, recipients, created/modified ranges, language, thread_ref, doc_ids) and tags. An unknown tag is unknown_tag. include_archived also reads archived documents, whose claims are not current support.",
                 "properties": {
                   "authors": {
                     "description": "Any of these authors.",
@@ -2737,7 +2737,7 @@
                   },
                   "tags": {
                     "additionalProperties": false,
-                    "description": "Registered tags (name or tag_id; call list_tags first). Lists combine with AND; an unknown tag is unknown_tag.",
+                    "description": "Registered tags (name or tag_id). Lists combine with AND; an unknown tag is unknown_tag.",
                     "minProperties": 1,
                     "properties": {
                       "all": {
@@ -5028,21 +5028,21 @@
               ]
             }
           },
-          "description": "Adjudicated relations and observations under an explicit world-time scope, with bounded live-graph expansion for current or point-in-time entity anchors. documents keeps facts supported by matching documents; their contradictions and competing facts from other documents stay in the answer, marked in_documents_filter=false. Call list_tags before filtering by tag.",
+          "description": "Adjudicated relations and observations under an explicit world-time scope, with bounded live-graph expansion for current or point-in-time entity anchors. documents keeps facts supported by matching documents; their contradictions and competing facts from other documents stay in the answer, marked in_documents_filter=false.",
           "grain": "fact",
           "implementation_plan_hash": "88264ee8ce445d7145b6138e8ea97e9c91d441512816186d5d064519499e339f",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
               "candidate_k": {
-                "description": "Internal candidates per search channel; omitted means max(4*k, 60). Must be at least k.",
+                "description": "Internal candidates per search channel; omitted means max(4*k, 60); at least k.",
                 "maximum": 400,
                 "minimum": 1,
                 "type": "integer"
               },
               "documents": {
                 "additionalProperties": false,
-                "description": "Only read what these documents say: the search_documents filters (family, authors, recipients, created/modified ranges, language, thread_ref, doc_ids) and tags. Call list_tags before filtering by tag; an unknown tag is unknown_tag. include_archived also reads archived documents, whose claims never count as current support.",
+                "description": "Only read what these documents say: the search_documents filters (family, authors, recipients, created/modified ranges, language, thread_ref, doc_ids) and tags. An unknown tag is unknown_tag. include_archived also reads archived documents, whose claims are not current support.",
                 "properties": {
                   "authors": {
                     "description": "Any of these authors.",
@@ -5107,7 +5107,7 @@
                   },
                   "tags": {
                     "additionalProperties": false,
-                    "description": "Registered tags (name or tag_id; call list_tags first). Lists combine with AND; an unknown tag is unknown_tag.",
+                    "description": "Registered tags (name or tag_id). Lists combine with AND; an unknown tag is unknown_tag.",
                     "minProperties": 1,
                     "properties": {
                       "all": {
@@ -7366,7 +7366,7 @@
           "version": 6
         },
         {
-          "description": "Resolve a name to ranked current survivor candidates; never silently guess.",
+          "description": "Resolve a name to ranked current survivor candidates. An ambiguous name returns several candidates and none is chosen.",
           "grain": "fact",
           "implementation_plan_hash": "fcf8f8bd08efe28d62af572dbd4f81601b03f1744d993021225454b55748059a",
           "input_schema": {
@@ -47844,5 +47844,5 @@
     }
   },
   "manifest_contract": "memory_v1.manifest/2",
-  "surface_manifest_hash": "734e94559bd4726e2767d373f3e5527f7f65b4d91add8755feedf56401d7b834"
+  "surface_manifest_hash": "7e13f28543536bfaac3c6b5a1888301f9afa01e6b87bc20750cd5f46c54445d7"
 }
