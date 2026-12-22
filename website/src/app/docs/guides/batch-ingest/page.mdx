@@ -29,7 +29,7 @@ how to wait.
 1. **Send every tracked `docs/*.md` file.** The source reference is the
    repository and path, so an edited file becomes a new version of its
    document. A file whose bytes did not change returns `created=False` and
-   stores nothing.
+   creates no new version.
 2. **Archive the documents whose files are gone.** A deleted file never
    announces itself, so the job compares the documents the memory lists with
    the files Git tracks.
@@ -68,6 +68,12 @@ def git(*args: str) -> str:
     return done.stdout
 
 
+# A run that started late must not send an older tree over a newer one.
+tip = git("ls-remote", "origin", "refs/heads/main").split()[0]
+if tip != git("rev-parse", "HEAD").strip():
+    print("This checkout is not the tip of main. A newer run sends the folder.")
+    sys.exit(0)
+
 client = remember.Client.from_env()
 paths = [p for p in git("ls-files", "-z", "--", f"{FOLDER}/*.md").split("\0") if p]
 if not paths:
@@ -75,6 +81,7 @@ if not paths:
 
 problems = []
 version_ids = []
+sent = set()
 for path in paths:
     sha, committed = git("log", "-1", "--format=%H %cI", "--", path).split()
     try:
@@ -90,9 +97,10 @@ for path in paths:
         problems.append(f"{path}: {error.status_code} {error.detail}")
         continue
     version_ids.append(version.version_id)
+    sent.add(f"{REPO}/{path}")
 
 # The repository decides which documents exist: archive the ones whose file
-# is gone and bring back the ones whose file is back. The loop reads every
+# is gone and bring back the ones whose file is back and was just sent. The loop reads every
 # page of the document list, following next_cursor until it is null.
 present = {f"{REPO}/{path}" for path in paths}
 cursor = None
@@ -104,7 +112,7 @@ while True:
             continue
         if uri not in present and document.archived_at is None:
             client.archive_document(doc_id=document.doc_id)
-        elif uri in present and document.archived_at is not None:
+        elif uri in sent and document.archived_at is not None:
             client.unarchive_document(doc_id=document.doc_id)
     if page.next_cursor is None:
         break
@@ -145,7 +153,12 @@ How it behaves:
   still processing, and a version that is already ready returns on the first
   check.
 - **A file the server rejects does not stop the others.** The script
-  collects the problem, sends the rest, and fails at the end.
+  collects the problem, sends the rest, and fails at the end. A file whose
+  ingest failed is neither archived nor brought back, so its document keeps
+  the state it had.
+- **The `ls-remote` check** makes a run that starts late exit without
+  sending anything when `main` has moved on. The newer run sends the whole
+  folder anyway.
 - **The empty-folder check** stops a misconfigured `FOLDER` or a sparse
   checkout from archiving every document at once.
 
@@ -189,12 +202,12 @@ Three lines carry the design:
 - **`fetch-depth: 0`** fetches the whole history. With the default shallow
   checkout every file's last commit is the newest commit, and each new
   document would get the wrong source date.
-- **`concurrency` with `cancel-in-progress: false`** runs one sync at a time
-  and keeps them in merge order. Versions of one document must arrive oldest
-  first. If two merges land while a run is going, GitHub keeps only the newest
-  waiting run, which is enough, because every run sends the whole folder.
-- **`workflow_dispatch`** lets you run the sync by hand, for example after you
-  rotate the key.
+- **`concurrency` with `cancel-in-progress: false`** runs one sync at a time.
+  Versions of one document must arrive one at a time and oldest first. If
+  merges land while a run is going, GitHub keeps only the newest waiting run,
+  which is enough, because every run sends the whole folder.
+- **`workflow_dispatch`** lets you run the sync by hand from `main`, for
+  example after you rotate the key.
 
 Add the key under **Settings → Secrets and variables → Actions** as
 `REMEMBER_API_KEY`.
@@ -251,8 +264,10 @@ purpose.
 The script exits with status 1 and prints one line for each problem:
 
 - **`path: 422 ...`** means the server rejected that file. The message says
-  why, for example a type the deployment cannot read. The other files were
-  still sent.
+  why, for example `content_type_mismatch` when the bytes are not the type
+  the file name claims. The other files were still sent.
+- **`path: 0 ...`** means the request never got an answer, for example a
+  network error. The other files were still sent.
 - **`version: stage is dead_letter`** means the work for that version needs an
   operator. See [Wait until a document is
   queryable](/docs/guides/wait-for-readiness#when-a-version-fails). Rerunning
@@ -260,8 +275,9 @@ The script exits with status 1 and prints one line for each problem:
 - **`Still processing after an hour`** means the versions did not finish in
   time. Run the workflow again: versions that finished are ready at the first
   check, and the others are waited on again.
-- **A network error** from the client stops the script. Run it again. Every
-  call in it is safe to repeat.
+- **A network error in the document list, archive or unarchive calls** stops
+  the script with a traceback. Run it again. Every call in it is safe to
+  repeat.
 
 ## Next
 
