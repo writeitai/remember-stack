@@ -1,0 +1,330 @@
+export const metadata = {
+  title: "Use the remember CLI in headless CI pipelines and automation scripts",
+  description: "Run the remember CLI without prompts in CI runners and shell scripts: pass credentials via environment variables, parse --json output with jq, branch on exit codes, and configure MCP entries non-interactively.",
+};
+
+# Use the remember CLI in headless CI pipelines and automation scripts
+
+<AppliesTo products={["remember.dev", "self-hosted"]} />
+
+RememberStack stores documents and answers questions from what they say, and
+`remember` is its CLI for ingesting files, checking readiness, querying memory,
+and writing coding-agent MCP configurations.
+
+On a workstation, `remember login` signs you in through a browser and
+`remember setup` asks questions on the terminal before writing agent
+configuration files. In a CI runner, container, or cron job, there is no browser
+and often no persistent home directory. This guide shows how to authenticate
+`remember` from environment variables, parse `--json` output with `jq`, branch
+on exit codes, and configure agent MCP files without prompts.
+
+To sync an entire Git `docs/` folder using the Python SDK instead, see
+[Sync a repository docs folder in CI](/docs/guides/batch-ingest). For every flag
+and subcommand, see the [CLI reference](/docs/reference/cli).
+
+## Run without installing globally
+
+CI images rarely ship `remember` preinstalled. Run the CLI on demand without
+modifying the global environment:
+
+- **Python 3.12 or later:** `uvx remember --help` runs the published Python CLI
+  in an isolated environment (use `uv tool install remember` on a long-lived
+  runner to keep it on `PATH`).
+- **Node.js 22 or later:** `npx @rememberdev/client --help` runs the npm CLI.
+  It delegates `setup`, `doctor`, and `mcp` to `uvx`, and relies on
+  `REMEMBER_API_KEY` or `--api-key` on platforms where file locking for the
+  credential file is unavailable.
+
+The examples below use `uvx remember`.
+
+## Authenticate with environment variables
+
+Set connection variables in your CI job environment instead of creating a
+credential file with an interactive sign-in.
+
+<Tabs>
+
+<Tab cloud label="remember.dev">
+
+Create a Project or organisation API key with `memory:write` (to ingest, tag,
+or archive documents) or `memory:read` (for queries and readiness checks). Store
+the key as a masked CI secret named `REMEMBER_API_KEY`.
+
+If the key covers more than one project, also set `REMEMBER_PROJECT` to the
+target project ID or name, or pass `--project`. Leave `REMEMBER_API_URL` unset
+so the CLI resolves the project's deployment from the key. See
+[API keys and sign-in](/docs/cloud/tokens-and-sign-in).
+
+</Tab>
+
+<Tab label="Self-hosted">
+
+Set `REMEMBER_API_URL` to an address the runner can reach (for example
+`https://memory.example.com`; `localhost` only reaches an engine inside the same
+job). When the engine enforces bearer authentication, set `REMEMBER_API_KEY` to
+a token with `write` scope for ingestion or `read` scope for queries. See
+[Authentication and scopes](/docs/self-hosting/authentication).
+
+</Tab>
+
+</Tabs>
+
+The CLI resolves each setting independently in this order:
+
+1. Command flags (`--api-key`, `--api-url`, `--project`) placed after the
+   subcommand.
+2. Environment variables (`REMEMBER_API_KEY`, `REMEMBER_API_URL`,
+   `REMEMBER_PROJECT`).
+3. The [credential file](/docs/reference/cli#credential-file) (`credentials.json`).
+4. Defaults (`http://127.0.0.1:8000` for the engine URL<Cloud>, or the project
+   address returned for a remember.dev key</Cloud>).
+
+<Callout type="warning" title="Avoid leftover credential files on shared runners">
+
+If a credential file already exists on the runner and `REMEMBER_API_URL` (or
+`--api-url`) names a different address while `REMEMBER_API_KEY` is unset, the
+CLI refuses to send the stored key to the new host and exits with status `2`.
+Keep runners clean, always set `REMEMBER_API_KEY`, or point
+`REMEMBER_CONFIG_DIR` to an empty job-scoped directory with mode `0700`.
+
+</Callout>
+
+Set `REMEMBER_TIMEOUT` (or pass `--timeout SECONDS`) when uploads or long
+`readiness --wait` calls need more than the 300-second default HTTP timeout.
+
+## Parse `--json` output with `jq`
+
+Pass `--json` before or after the subcommand. On success, stdout receives one
+JSON value; warnings, upload progress, and diagnostics go to stderr.
+
+The script below confirms connectivity, ingests a build report under a stable
+source reference, waits until the version is queryable, and reads facts back:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+report_file="reports/billing-migration.md"
+commit_sha="${GITHUB_SHA:-$(git rev-parse HEAD)}"
+committed_at="$(git log -1 --format=%cI -- "$report_file")"
+
+# 1. Fail fast if the deployment is unreachable or credentials are rejected.
+uvx remember deployment --json | jq -e '.build_revision != null' >/dev/null
+
+# 2. Ingest the report and capture version_id from the single JSON line on stdout.
+ingest_json="$(
+  uvx remember ingest "$report_file" \
+    --source-kind ci-report \
+    --source-ref "acme/billing-migration/$report_file" \
+    --source-modified-at "$committed_at" \
+    --source-version-ref "git:$commit_sha" \
+    --versioning-mode living \
+    --json
+)"
+version_id="$(printf '%s\n' "$ingest_json" | jq -r '.version_id')"
+parked="$(printf '%s\n' "$ingest_json" | jq -r '.parked // empty')"
+if [ "$parked" = "no_route" ]; then
+  echo "Stored without a converter route; skipping readiness wait." >&2
+  exit 1
+fi
+
+# 3. Wait up to 30 minutes for pipeline, search index, and live graph readiness.
+uvx remember readiness "$version_id" --wait --timeout 1800 --json \
+  | jq -e '.ready == true' >/dev/null
+
+# 4. Query facts and extract labels.
+uvx remember query "Who owns the billing migration?" --json \
+  | jq -r '.facts[] | "\(.label) [support=\(.support)]"'
+```
+
+Four rules keep scripted calls predictable:
+
+- **Use `readiness --wait` even when `created` is `false`.** Identical bytes
+  return `created: false` and create no new version, but an earlier run for
+  those bytes may still be processing. A ready version returns on the first
+  check.
+- **Check `termination_reason` on `remember query sql`.** Rejected or failed SQL
+  statements still return HTTP `200` and exit `0` with `termination_reason` set
+  to `"rejected"` or `"failed"` and an `error_code`. Check
+  `jq -e '.termination_reason == "completed"'` before reading `.rows`.
+- **Pass `--yes` for `remember documents forget`.** Without `--yes`, `--json`
+  mode exits with status `1` and `confirmation_required` before sending the
+  request.
+- **Use array-aware commands cleanly.** `operations list --json` and
+  `connectors list --json` return a JSON array instead of one object per line.
+
+## Handle exit codes and structured errors
+
+Every command sets a process exit status before returning:
+
+| Exit code | Meaning | What a pipeline should do |
+|---|---|---|
+| `0` | Success. | Parse stdout JSON and continue. |
+| `1` | Request failed, credential file has wrong permissions or is a symlink, `doctor` check failed, or `readiness --wait` timed out or hit a `dead_letter` stage (a stage that exhausted its retries).<Cloud> Also returned when remember.dev cannot resolve the project.</Cloud> | Inspect stderr JSON (`code`, `retryable`, `retry_after`) before retrying. |
+| `2` | Usage error: unknown command or flag, missing argument, invalid `--parameters` JSON, timestamp missing a UTC offset, or stored credential file refused for a different `--api-url`. | Fix the script or environment; never retry unchanged. |
+| `130` / `143` | Interrupted by `SIGINT` (Ctrl-C) or `SIGTERM`. | Check whether an in-flight upload or job completed before rerunning. |
+
+When a command fails with `--json`, stderr receives a single-line JSON envelope
+alongside any warnings:
+
+```json
+{"error":{"code":"rate_limited","status_code":429,"detail":"Rate limit exceeded.","retryable":true,"agent_action":"Wait 5 seconds and retry.","retry_after":5.0}}
+```
+
+Capture stderr so your script can inspect `retryable` and `retry_after` instead
+of blindly looping on every failure:
+
+```bash
+err_file="$(mktemp)"
+trap 'rm -f "$err_file"' EXIT
+
+if ! out="$(uvx remember query "Who owns the billing migration?" --json 2>"$err_file")"; then
+  code="$(jq -r '.error.code // "unknown"' "$err_file" | tail -n 1)"
+  retryable="$(jq -r '.error.retryable // false' "$err_file" | tail -n 1)"
+  retry_after="$(jq -r '.error.retry_after // 5' "$err_file" | tail -n 1)"
+  echo "remember failed: code=$code retryable=$retryable retry_after=$retry_after" >&2
+  exit 1
+fi
+```
+
+<Cloud>
+
+On remember.dev, spend refusals (`423` with `dispatch_parked:<reason>`, or `403`
+when an organisation spend ceiling is reached) return `retryable: false`. Fail
+the job rather than retrying in a loop until the underlying balance or cap is
+resolved. See [Errors and status codes](/docs/reference/errors#spend-refusals-rememberdev).
+
+</Cloud>
+
+`remember readiness --wait` already retries connection failures, timeouts, and
+HTTP `502`, `503`, `504`, and `524` responses with backoff until `--timeout`. It
+stops immediately with exit `1` on `dead_letter` stages (`pipeline_dead_lettered`)
+or non-retryable `4xx` errors.
+
+## Configure agent MCP entries in CI
+
+When standard input is not a terminal, `remember setup` skips interactive
+prompts and does not choose a self-hosted engine by default, so always pass
+`--self-hosted`, `--api-url`, or `--mcp-url` for a self-hosted engine.<Cloud>
+Without those flags, it selects remember.dev (`--cloud`).</Cloud>
+
+### Self-hosted `setup` and `doctor`
+
+Note that `--headless` does **not** exist for `--self-hosted`. Self-hosted setups
+write local standard-input/output (`stdio`) entries with `REMEMBER_API_URL` or
+remote URL entries with `--mcp-url`, never OAuth browser logins:
+
+```bash
+# Preview the Cursor configuration without creating or overwriting credentials.json
+uvx remember setup --self-hosted \
+  --api-url "$REMEMBER_API_URL" \
+  --agent cursor \
+  --dir "$PWD" \
+  --json \
+  --dry-run
+```
+
+To point agents that accept remote MCP URLs (Cursor, Claude Code, Codex) at a
+running `remember mcp --transport http` server instead of spawning a local
+`remember mcp` subprocess per agent, pass `--mcp-url` (which implies
+`--self-hosted`):
+
+```bash
+uvx remember setup --mcp-url https://mcp.example.com/mcp --agent cursor --dir "$PWD" --json
+```
+
+Keep three details in mind when running `setup` in CI:
+
+- **Credential file side effect:** Without `--dry-run`, `remember setup --self-hosted`
+  writes `api_url` (and `--api-key` if passed) into `credentials.json`. It never
+  writes `--api-key` into `.cursor/mcp.json`, `.codex/config.toml`, or other
+  harness files.
+- **Conflict with a stored remember.dev key:** If a key from `remember login`
+  is already stored in `credentials.json`, `--self-hosted` fails with
+  `hosted_credentials_present` until you run `remember logout` or use a fresh
+  `REMEMBER_CONFIG_DIR`.
+- **Validate in CI:** Run `uvx remember doctor --json` after setup or before an
+  agent starts. It checks `PATH`, the credential file, `GET /deployment` (5-second
+  timeout), and local harness files, exiting `0` only when `.ok` is `true`.
+
+<Cloud>
+
+### Hosted headless setup (`--cloud --headless`)
+
+On remember.dev, pass `--cloud --headless` so agents read `REMEMBER_API_KEY` from
+their environment instead of starting a browser login:
+
+```bash
+export REMEMBER_API_KEY="$MY_PROJECT_KEY"
+uvx remember setup --cloud --headless --agent cursor --dir "$PWD" --json
+```
+
+When `CI` is set to a truthy value (such as `CI=true` in GitHub Actions),
+`--cloud` enables `--headless` automatically. With `--cloud --json` and no
+stored key, omitting both `--headless` and `--dry-run` fails immediately with
+`missing_credentials` instead of waiting for a browser flow.
+
+</Cloud>
+
+## GitHub Actions example
+
+This workflow checks deployment reachability, ingests a generated Markdown
+artifact, and waits for readiness using `uvx remember`:
+
+```yaml
+name: Publish build notes to memory
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["docs/architecture-notes.md"]
+
+jobs:
+  publish-memory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: Ingest architecture notes and wait for readiness
+        env:
+          REMEMBER_API_URL: ${{ vars.REMEMBER_API_URL }}
+          REMEMBER_API_KEY: ${{ secrets.REMEMBER_API_KEY }}
+        run: |
+          set -euo pipefail
+          uvx remember deployment --json | jq -e '.build_revision != null' >/dev/null
+          committed_at="$(git log -1 --format=%cI -- docs/architecture-notes.md)"
+          version_id="$(
+            uvx remember ingest docs/architecture-notes.md \
+              --source-kind git \
+              --source-ref "${GITHUB_REPOSITORY}/docs/architecture-notes.md" \
+              --source-modified-at "$committed_at" \
+              --source-version-ref "git:${GITHUB_SHA}" \
+              --versioning-mode living \
+              --json | jq -r '.version_id'
+          )"
+          uvx remember readiness "$version_id" --wait --timeout 1800 --json \
+            | jq -e '.ready == true' >/dev/null
+```
+
+<Cloud>
+
+If the job targets remember.dev instead of a self-hosted engine, omit
+`REMEMBER_API_URL` from `env` and set `REMEMBER_API_KEY` (plus `REMEMBER_PROJECT`
+if the key covers multiple projects).
+
+</Cloud>
+
+## Next
+
+- [Sync a repository docs folder in CI](/docs/guides/batch-ingest): full-folder
+  Git sync with deletions and archives using the Python SDK.
+- [Wait until a document is queryable](/docs/guides/wait-for-readiness): polling
+  intervals, retry behavior, and `dead_letter` recovery.
+- [CLI reference](/docs/reference/cli): every command, flag, and environment
+  variable.
+- [Errors and status codes](/docs/reference/errors): complete HTTP, SQL, and
+  structured CLI error tables.
