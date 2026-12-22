@@ -1,0 +1,8 @@
+{"type":"system","content":"You are a coding agent. System prompt that must be dropped."}
+{"type":"user","content":[{"type":"text","text":"<user_info>cwd /Users/dev/billing-app</user_info>"}]}
+{"type":"user","content":[{"type":"text","text":"<user_query>Should the invoice exporter move to October? Token sk-proj-example1234567890abcdef was in an old log.</user_query>"}]}
+{"type":"reasoning","id":"r1","summary":[],"encrypted_content":"opaque","status":"done"}
+{"type":"assistant","content":"","tool_calls":[{"id":"c1","name":"shell"}]}
+{"type":"tool_result","tool_call_id":"c1","content":"tool output that must be dropped"}
+{"type":"assistant","content":"Yes. Finance approved the October billing migration date."}
+{"type":"user","synthetic_reason":"system_reminder","content":"<system-reminder>Reminder that must be dropped.</system-reminder>"}

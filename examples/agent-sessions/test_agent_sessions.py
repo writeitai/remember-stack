@@ -1,4 +1,4 @@
-"""Offline tests for the Claude Code and Codex session importer example."""
+"""Offline tests for the coding-agent session importer example."""
 
 from __future__ import annotations
 
@@ -25,6 +25,9 @@ class _IngestCall(TypedDict):
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 CLAUDE_FIXTURES = FIXTURES_DIR / "claude" / "projects"
 CODEX_FIXTURES = FIXTURES_DIR / "codex" / "sessions"
+CURSOR_FIXTURES = FIXTURES_DIR / "cursor" / "projects"
+ANTIGRAVITY_FIXTURES = FIXTURES_DIR / "antigravity" / "brain"
+GROK_FIXTURES = FIXTURES_DIR / "grok" / "sessions"
 
 
 def _copy_fixtures(tmp_path: Path) -> tuple[Path, Path]:
@@ -224,15 +227,24 @@ def test_opt_in_required_and_dry_run_makes_no_requests(
             str(CLAUDE_FIXTURES),
             "--codex-dir",
             str(CODEX_FIXTURES),
+            "--cursor-dir",
+            str(CURSOR_FIXTURES),
+            "--antigravity-dir",
+            str(ANTIGRAVITY_FIXTURES),
+            "--grok-dir",
+            str(GROK_FIXTURES),
         ],
         client_factory=fail_factory,
     )
     assert code == 0
     assert not called
     out = capsys.readouterr().out
-    assert "Dry run — 2 matching session(s) (nothing sent):" in out
+    assert "Dry run — 5 matching session(s) (nothing sent):" in out
     assert "claude/cc-billing-001" in out
+    assert "cursor/cu-billing-001" in out
+    assert "antigravity/ag-billing-001" in out
     assert "codex/cx-billing-001" in out
+    assert "grok/gx-billing-001" in out
 
 
 def test_project_and_date_filters() -> None:
@@ -355,6 +367,12 @@ def test_send_deduplicates_unchanged_and_updates_grown_sessions(
         str(claude_dir),
         "--codex-dir",
         str(codex_dir),
+        "--cursor-dir",
+        str(tmp_path / "no-cursor"),
+        "--antigravity-dir",
+        str(tmp_path / "no-antigravity"),
+        "--grok-dir",
+        str(tmp_path / "no-grok"),
         "--send",
         "--wait",
     ]
@@ -414,3 +432,144 @@ def test_send_deduplicates_unchanged_and_updates_grown_sessions(
     assert unchanged_call["created"] is False
     assert len(readiness_calls) == 2
     assert len(readiness_calls[1]) == 1
+
+
+def test_parse_cursor_keeps_user_query_and_drops_tool_calls() -> None:
+    """Drop Cursor tool calls, the tool catalog, and timestamps. Keep the query."""
+    session = import_sessions.parse_cursor_session(
+        CURSOR_FIXTURES
+        / "Users-dev-billing-app"
+        / "agent-transcripts"
+        / "cu-billing-001"
+        / "cu-billing-001.jsonl"
+    )
+    assert session is not None
+    assert session.tool == "cursor"
+    assert session.session_id == "cu-billing-001"
+    assert session.cwd == "/Users/dev/billing-app"
+    assert [turn.speaker for turn in session.turns] == ["User", "Cursor", "User"]
+    rendered = import_sessions.render_session_markdown(session)
+    assert "[t1 | 2026-09-17T09:30:00Z] User:" in rendered
+    assert "[t2 | 2026-09-17T09:30:00Z] Cursor:" in rendered
+    assert "invoice exporter moves to October" in rendered
+    assert "pytest -q" not in rendered
+    assert "tool output that must be dropped" not in rendered
+    assert "<user_query>" not in rendered
+    assert "sk-proj-example" not in rendered
+    assert "[REDACTED_TOKEN]" in rendered
+
+    edge = import_sessions.parse_cursor_session(
+        CURSOR_FIXTURES
+        / "Users-dev-edge-cases"
+        / "agent-transcripts"
+        / "cu-edge-002"
+        / "cu-edge-002.jsonl"
+    )
+    assert edge is not None
+    assert [turn.speaker for turn in edge.turns] == ["User", "Cursor"]
+    edge_rendered = import_sessions.render_session_markdown(edge)
+    assert "Keep the October cutoff." in edge_rendered
+    assert "available_subagent_types" not in edge_rendered
+    assert "explore" not in edge_rendered
+
+
+def test_parse_antigravity_keeps_requests_and_model_replies() -> None:
+    """Drop Antigravity tool steps, thinking, and system messages."""
+    session = import_sessions.parse_antigravity_session(
+        ANTIGRAVITY_FIXTURES
+        / "ag-billing-001"
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl",
+        cwd="/Users/dev/billing-app",
+        session_id="ag-billing-001",
+    )
+    assert session is not None
+    assert session.tool == "antigravity"
+    assert [turn.speaker for turn in session.turns] == [
+        "User",
+        "Antigravity",
+        "Antigravity",
+    ]
+    rendered = import_sessions.render_session_markdown(session)
+    assert "Should the invoice exporter move to October?" in rendered
+    assert "Finance approved the October billing migration date." in rendered
+    assert "I recorded the October target" in rendered
+    assert "Private chain of thought" not in rendered
+    assert "view_file" not in rendered
+    assert "System note that must be dropped" not in rendered
+    assert "<USER_REQUEST>" not in rendered
+
+
+def test_parse_grok_drops_harness_and_skips_subagents() -> None:
+    """Keep Grok user queries and assistant text. Skip subagent sessions."""
+    session = import_sessions.parse_grok_session(
+        GROK_FIXTURES / "billing-app" / "gx-billing-001" / "chat_history.jsonl"
+    )
+    assert session is not None
+    assert session.tool == "grok"
+    assert session.session_id == "gx-billing-001"
+    assert session.cwd == "/Users/dev/billing-app"
+    assert [turn.speaker for turn in session.turns] == ["User", "Grok"]
+    rendered = import_sessions.render_session_markdown(session)
+    assert "[t1 | 2026-09-19T08:05:00Z] User:" in rendered
+    assert "Finance approved the October billing migration date." in rendered
+    assert "You are a coding agent" not in rendered
+    assert "<user_info>" not in rendered
+    assert "tool output that must be dropped" not in rendered
+    assert "Reminder that must be dropped" not in rendered
+    assert "sk-proj-example" not in rendered
+    assert "[REDACTED_TOKEN]" in rendered
+    assert (
+        import_sessions.parse_grok_session(
+            GROK_FIXTURES / "edge-cases" / "gx-subagent-002" / "chat_history.jsonl"
+        )
+        is None
+    )
+
+
+def test_cursor_slug_resolves_one_directory_and_rejects_two(tmp_path: Path) -> None:
+    """Resolve a Cursor project slug only when one workspace directory matches."""
+    root = tmp_path / "Users"
+    (root / "dev" / "billing-app").mkdir(parents=True)
+    found = import_sessions.resolve_cursor_project_dir(
+        "Users-dev-billing-app", anchors=[(root, "dev-billing-app")]
+    )
+    assert found == str((root / "dev" / "billing-app").resolve())
+
+    ambiguous = tmp_path / "ambiguous"
+    (ambiguous / "core_6").mkdir(parents=True)
+    (ambiguous / "core-6").mkdir()
+    assert (
+        import_sessions.resolve_cursor_project_dir(
+            "Users-core-6", anchors=[(ambiguous, "core-6")]
+        )
+        is None
+    )
+
+
+def test_discover_reads_new_tools_and_project_metadata() -> None:
+    """Discover Cursor, Antigravity, and Grok fixtures with their workspace paths."""
+    sessions = import_sessions.discover_sessions(
+        tool="all",
+        claude_dir=CLAUDE_FIXTURES,
+        codex_dir=CODEX_FIXTURES,
+        cursor_dir=CURSOR_FIXTURES,
+        antigravity_dirs=[ANTIGRAVITY_FIXTURES],
+        grok_dir=GROK_FIXTURES,
+    )
+    by_ref = {session.source_ref: session for session in sessions}
+    assert by_ref["cursor/cu-billing-001"].cwd == "/Users/dev/billing-app"
+    assert by_ref["antigravity/ag-billing-001"].cwd == "/Users/dev/billing-app"
+    assert by_ref["grok/gx-billing-001"].cwd == "/Users/dev/billing-app"
+    assert "grok/gx-subagent-002" not in by_ref
+    billing = import_sessions.filter_sessions(
+        sessions, projects=["/Users/dev/billing-app"], since=None, until=None
+    )
+    assert [item.source_ref for item in billing] == [
+        "claude/cc-billing-001",
+        "cursor/cu-billing-001",
+        "antigravity/ag-billing-001",
+        "codex/cx-billing-001",
+        "grok/gx-billing-001",
+    ]

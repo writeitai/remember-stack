@@ -1,17 +1,16 @@
 export const metadata = {
-  title: "Collect Claude Code and Codex sessions",
-  description: "Import local Claude Code and Codex transcripts into one self-hosted RememberStack deployment, keep growing sessions current, and ask about them later with sources.",
+  title: "Collect coding-agent sessions",
+  description: "Import local Claude Code, Codex, Cursor, Antigravity, and Grok transcripts into one self-hosted RememberStack deployment, keep growing sessions current, and ask about them later with sources.",
 };
 
-# Collect Claude Code and Codex sessions
+# Collect coding-agent sessions
 
 <AppliesTo products={["self-hosted"]} />
 
-Work happens across dozens of short coding sessions. Decisions made in
-yesterday's Claude Code thread or last week's Codex run stay buried inside
-local JSON Lines (`.jsonl`) transcript files on your machine. Grepping those
-raw files mixes your decisions with pages of tool output and cannot track what
-changed over time.
+Claude Code, Codex, Cursor, Antigravity, and Grok each save a local transcript
+of a coding session as JSON Lines (`.jsonl`). A decision from yesterday's
+session stays in that file on your machine. Grepping the raw file mixes the
+decision with pages of tool output and cannot track what changed over time.
 
 This guide shows how to collect those transcripts into one self-hosted
 RememberStack deployment using `examples/agent-sessions/` in the RememberStack
@@ -22,19 +21,26 @@ was said.
 ## What the importer reads and keeps
 
 The script (`examples/agent-sessions/import_sessions.py`) reads transcript files
-from both tools' local directories on your machine:
+from each tool's local directory on your machine:
 
 - **Claude Code:** one `.jsonl` session file per conversation inside each
   project folder under `~/.claude/projects/<project>/`
-- **Codex:** date-ordered `.jsonl` rollout files under `~/.codex/sessions/`
+- **Codex:** session files under `~/.codex/sessions/`
+- **Cursor:** agent transcripts under
+  `~/.cursor/projects/<project>/agent-transcripts/`
+- **Antigravity:** one transcript per conversation under
+  `~/.gemini/antigravity-cli/brain/<id>/` and
+  `~/.gemini/antigravity/brain/<id>/`
+- **Grok:** CLI transcripts under `~/.grok/sessions/`
 
 Each session becomes one Markdown document formatted as speaker-labeled turns
-(`User:` and `Claude Code:` or `Codex:` with UTC timestamps), matching
+(`User:` and `Claude Code:`, `Codex:`, `Cursor:`, `Antigravity:`, or `Grok:`
+with UTC timestamps), matching
 [Ingest conversations and transcripts](/docs/guides/ingest-conversations).
 Only what the user and the assistant said is kept. Tool calls, tool output,
-system or developer prompts, XML wrapper tags injected by the harness,
-background helper-agent (`sidechain`) logs, and model reasoning traces are
-dropped before rendering.
+system or developer prompts, XML wrapper tags the tool inserts, logs from a
+background helper agent, and model reasoning traces are dropped before
+rendering. Grok's own helper-agent transcripts are skipped.
 
 Before rendering each turn, the script runs a best-effort regex pass to
 redact common secret patterns such as API tokens, `Bearer` headers,
@@ -50,28 +56,38 @@ turn counts, and rendered byte sizes without calling RememberStack.
 
 Start a self-hosted deployment following the
 [Quickstart](/docs/start/quickstart), install the `remember` CLI package
-(`pip install remember`), and try a dry run against the synthetic sample
+(`pip install remember`), and try a dry run against the sample
 sessions in `examples/agent-sessions/fixtures/`:
 
 ```bash
 cd examples/agent-sessions
 python import_sessions.py --project /Users/dev/billing-app \
-  --claude-dir fixtures/claude/projects --codex-dir fixtures/codex/sessions
+  --claude-dir fixtures/claude/projects \
+  --codex-dir fixtures/codex/sessions \
+  --cursor-dir fixtures/cursor/projects \
+  --antigravity-dir fixtures/antigravity/brain \
+  --grok-dir fixtures/grok/sessions
 ```
 
 ```text
-Dry run — 2 matching session(s) (nothing sent):
+Dry run — 5 matching session(s) (nothing sent):
   claude/cc-billing-001 | 2026-09-17T09:31:00Z | 3 turns | 453 bytes | /Users/dev/billing-app
+  cursor/cu-billing-001 | 2026-09-17T09:45:00Z | 3 turns | 381 bytes | /Users/dev/billing-app
+  antigravity/ag-billing-001 | 2026-09-17T15:00:30Z | 3 turns | 394 bytes | /Users/dev/billing-app
   codex/cx-billing-001 | 2026-09-18T14:00:25Z | 2 turns | 341 bytes | /Users/dev/billing-app
-Total: 2 session(s), 794 bytes.
+  grok/gx-billing-001 | 2026-09-19T08:05:00Z | 2 turns | 321 bytes | /Users/dev/billing-app
+Total: 5 session(s), 1890 bytes.
 Re-run with --send to ingest (secret redaction is best effort).
 ```
 
 To inspect your own sessions instead, replace `/Users/dev/billing-app`
-with your project folder and omit `--claude-dir` and `--codex-dir`. You
-can also filter by tool (`--tool claude` or `--tool codex`), filter by
-UTC date (`--since 2026-09-01 --until 2026-09-30`), or pass `--all` to
-include every local session on disk.
+with your project folder and omit the `--*-dir` flags. You can also filter
+by tool (`--tool claude`, `--tool codex`, `--tool cursor`,
+`--tool antigravity`, or `--tool grok`), filter by UTC date
+(`--since 2026-09-01 --until 2026-09-30`), or pass `--all` to include every
+local session on disk. A session whose project folder the script cannot
+read is listed as `unknown`. `--all` and a date filter include it.
+`--project` skips it.
 
 ## Send sessions and re-run safely
 
@@ -80,22 +96,27 @@ sessions and `--wait` to wait until the new versions are queryable:
 
 ```bash
 python import_sessions.py --project /Users/dev/billing-app \
-  --claude-dir fixtures/claude/projects --codex-dir fixtures/codex/sessions \
+  --claude-dir fixtures/claude/projects \
+  --codex-dir fixtures/codex/sessions \
+  --cursor-dir fixtures/cursor/projects \
+  --antigravity-dir fixtures/antigravity/brain \
+  --grok-dir fixtures/grok/sessions \
   --send --wait
 ```
 
-```text
-claude/cc-billing-001: new version (doc=b7052fb1-9d51-5bc6-b90b-0467b67ecafd, version=f1ac9d04-3595-48b7-9d4b-534d902ca556)
-codex/cx-billing-001: new version (doc=599b10cb-bfea-5357-929c-7d3bb374b1c3, version=17b2292d-2275-4bb1-ba88-b21ee357caf3)
-Waiting for 2 version(s) to become queryable...
-Ready.
-```
+The script prints one line per session. A new transcript prints
+`new version (doc=<document id>, version=<version id>)`. An unchanged
+transcript prints `unchanged, skipped` with the same ids. With `--wait` it
+then prints how many new versions it is waiting for, and `Ready.` when they
+can be queried. The ids come from your deployment.
 
 To recognize the same session on later runs without creating duplicates, each
 document is ingested with a stable source identity
-(`source_kind="agent-session"` and `source_ref="claude/<session-id>"` or
-`"codex/<session-id>"`), `source_modified_at` set to the newest turn's UTC
-timestamp, and `versioning_mode="living"` so grown transcripts update in place.
+(`source_kind="agent-session"` and `source_ref` such as
+`"claude/<session-id>"`, `"codex/<session-id>"`, `"cursor/<session-id>"`,
+`"antigravity/<session-id>"`, or `"grok/<session-id>"`),
+`source_modified_at` set to the newest turn's UTC timestamp, and
+`versioning_mode="living"` so grown transcripts update in place.
 
 When you run the same command again:
 
@@ -109,8 +130,8 @@ See [Keep a source up to date](/docs/guides/keep-sources-current) for how
 
 ## Ask about past sessions with sources
 
-Once readiness finishes, query across all imported Claude Code and Codex
-sessions with the `remember` CLI:
+Once readiness finishes, query across the imported sessions with the
+`remember` CLI:
 
 ```bash
 remember query 'When does the billing migration go live?'

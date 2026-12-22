@@ -1,0 +1,16 @@
+{
+  "conversations": {
+    "ag-billing-001": {
+      "summary": {
+        "ID": "ag-billing-001",
+        "WorkspaceURIs": ["file:///Users/dev/billing-app"]
+      }
+    },
+    "ag-edge-002": {
+      "summary": {
+        "ID": "ag-edge-002",
+        "WorkspaceURIs": ["file:///Users/dev/edge-cases"]
+      }
+    }
+  }
+}
