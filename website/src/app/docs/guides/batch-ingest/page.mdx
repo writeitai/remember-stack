@@ -68,10 +68,11 @@ def git(*args: str) -> str:
     return done.stdout
 
 
-# A run that started late must not send an older tree over a newer one.
-tip = git("ls-remote", "origin", "refs/heads/main").split()[0]
-if tip != git("rev-parse", "HEAD").strip():
-    print("This checkout is not the tip of main. A newer run sends the folder.")
+# A run that started late must not send older docs over newer ones. The newer
+# docs commit has its own run, which sends the folder.
+git("fetch", "--quiet", "origin", "main")
+if git("diff", "--name-only", "HEAD", "origin/main", "--", FOLDER).strip():
+    print(f"{FOLDER}/ has changed on main since this checkout. A newer run sends it.")
     sys.exit(0)
 
 client = remember.Client.from_env()
@@ -156,9 +157,10 @@ How it behaves:
   collects the problem, sends the rest, and fails at the end. A file whose
   ingest failed is neither archived nor brought back, so its document keeps
   the state it had.
-- **The `ls-remote` check** makes a run that starts late exit without
-  sending anything when `main` has moved on. The newer run sends the whole
-  folder anyway.
+- **The `fetch` and `diff` check** makes a run that starts late exit without
+  sending anything when `docs/` has changed on `main` since its checkout.
+  That change started its own run, which sends the whole folder. A later
+  commit that leaves `docs/` alone does not stop the run.
 - **The empty-folder check** stops a misconfigured `FOLDER` or a sparse
   checkout from archiving every document at once.
 
