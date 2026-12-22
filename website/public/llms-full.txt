@@ -6050,6 +6050,255 @@ them instead.
 
 ---
 
+Source: https://remember.dev/docs/guides/batch-ingest
+
+# Sync a repository docs folder in CI
+
+RememberStack is a memory for AI agents: you send it documents, and it
+answers questions from what they say. A CI job can keep that memory in step
+with the `docs/` folder of a Git repository. On every merge it sends each Markdown file as a version
+of the same document, archives the documents whose files are gone, and
+fails when processing fails. A run with nothing new changes nothing, so you
+can run it as often as you like.
+
+Without a job like this, someone uploads the folder by hand, and the memory
+lags behind the repository. A plan that was removed in March keeps
+answering questions in April.
+
+Setup is in the [Quickstart](https://remember.dev/docs/start/quickstart). The model behind this
+page is in [Keep a source up to date](https://remember.dev/docs/guides/keep-sources-current),
+and the ingest fields are in [Ingest files](https://remember.dev/docs/guides/ingest-files). This
+page adds the CI parts: where the dates come from, how to remove a file, and
+how to wait.
+
+## What each run does
+
+1. **Send every tracked `docs/*.md` file.** The source reference is the
+   repository and path, so an edited file becomes a new version of its
+   document. A file whose bytes did not change returns `created=False` and
+   stores nothing.
+2. **Archive the documents whose files are gone.** A deleted file never
+   announces itself, so the job compares the documents the memory lists with
+   the files Git tracks.
+3. **Wait until every version is queryable.** A failed stage fails the job.
+
+The job sends the whole folder every time, not only the files in the merge's
+diff. That is deliberate. If a run fails halfway, a diff-based job never
+sends the files it missed, because the next merge's diff does not contain
+them. A whole-folder run finishes the work on the next merge, and the
+content hash keeps it cheap.
+
+## The script
+
+Save this as `scripts/sync_docs.py`. It reads each file's last commit from
+Git, so the source date and revision are the ones in your history, not the
+time of the CI run.
+
+```python
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import remember
+from remember import MemoryApiError
+
+REPO = os.environ["GITHUB_REPOSITORY"]  # for example acme/billing-migration
+FOLDER = "docs"
+KIND = "git"
+PREFIX = f"{REPO}/{FOLDER}/"
+
+def git(*args: str) -> str:
+    done = subprocess.run(["git", *args], check=True, capture_output=True, text=True)
+    return done.stdout
+
+client = remember.Client.from_env()
+paths = [p for p in git("ls-files", "-z", "--", f"{FOLDER}/*.md").split("\0") if p]
+if not paths:
+    sys.exit(f"No tracked {FOLDER}/*.md files; refusing to archive the whole folder.")
+
+problems = []
+version_ids = []
+for path in paths:
+    sha, committed = git("log", "-1", "--format=%H %cI", "--", path).split()
+    try:
+        version = client.ingest(
+            Path(path),
+            source_kind=KIND,
+            source_ref=f"{REPO}/{path}",
+            source_modified_at=datetime.fromisoformat(committed),
+            versioning_mode="living",
+            source_version_ref=f"git:{sha}",
+        )
+    except MemoryApiError as error:
+        problems.append(f"{path}: {error.status_code} {error.detail}")
+        continue
+    version_ids.append(version.version_id)
+
+# The repository decides which documents exist: archive the ones whose file
+# is gone and bring back the ones whose file is back. The loop reads every
+# page of the document list, following next_cursor until it is null.
+present = {f"{REPO}/{path}" for path in paths}
+cursor = None
+while True:
+    page = client.list_documents(cursor=cursor, include_archived=True)
+    for document in page.documents:
+        uri = document.source_uri or ""
+        if document.source_kind != KIND or not uri.startswith(PREFIX):
+            continue
+        if uri not in present and document.archived_at is None:
+            client.archive_document(doc_id=document.doc_id)
+        elif uri in present and document.archived_at is not None:
+            client.unarchive_document(doc_id=document.doc_id)
+    if page.next_cursor is None:
+        break
+    cursor = page.next_cursor
+
+# A readiness check takes at most 1,000 versions.
+try:
+    for start in range(0, len(version_ids), 1000):
+        client.wait_for_readiness(version_ids[start : start + 1000], timeout=3600)
+except remember.PipelineDeadLettered as error:
+    for version_id, stage, status in error.dead_lettered:
+        problems.append(f"{version_id}: {stage} is {status}")
+except TimeoutError as error:
+    problems.append(f"Still processing after an hour: {error}")
+
+if problems:
+    sys.exit("\n".join(problems))
+print(f"Synced {len(paths)} files.")
+```
+
+How it behaves:
+
+- **`source_ref` is `repository/path`.** Two repositories that both have a
+  `docs/plan.md` stay two documents, and one memory can hold both.
+  `source_kind` is `git`, so the archive pass looks only at documents this
+  job sent.
+- **`living` mode.** A spec is what its author currently stands behind, so a
+  passage you remove from a file stops counting as current testimony. Use
+  `snapshot` for files that are records of their day, such as a changelog. See
+  [Choose snapshot or living](https://remember.dev/docs/guides/keep-sources-current#choose-snapshot-or-living).
+  The mode is fixed by a document's first ingest.
+- **`source_modified_at` and `source_version_ref`** come from `git log -1`
+  for that file: the committer date of its last commit, with its UTC offset,
+  and that commit's hash. Re-sending identical bytes from a later commit
+  creates no version, but the stored revision label moves to the new commit.
+- **The job waits on every file's version,** including those with
+  `created=False`. An earlier run may have timed out while that version was
+  still processing, and a version that is already ready returns on the first
+  check.
+- **A file the server rejects does not stop the others.** The script
+  collects the problem, sends the rest, and fails at the end.
+- **The empty-folder check** stops a misconfigured `FOLDER` or a sparse
+  checkout from archiving every document at once.
+
+## The workflow
+
+This GitHub Actions workflow runs the script on every merge that touches
+`docs/`. Save it as `.github/workflows/sync-docs.yml`.
+
+```yaml
+name: Sync docs to memory
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", "scripts/sync_docs.py", ".github/workflows/sync-docs.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: sync-docs-to-memory
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install remember
+      - run: python scripts/sync_docs.py
+        env:
+          REMEMBER_API_KEY: ${{ secrets.REMEMBER_API_KEY }}
+```
+
+Three lines carry the design:
+
+- **`fetch-depth: 0`** fetches the whole history. With the default shallow
+  checkout every file's last commit is the newest commit, and each new
+  document would get the wrong source date.
+- **`concurrency` with `cancel-in-progress: false`** runs one sync at a time
+  and keeps them in merge order. Versions of one document must arrive oldest
+  first. If two merges land while a run is going, GitHub keeps only the newest
+  waiting run, which is enough, because every run sends the whole folder.
+- **`workflow_dispatch`** lets you run the sync by hand, for example after you
+  rotate the key.
+
+Add the key under **Settings → Secrets and variables → Actions** as
+`REMEMBER_API_KEY`.
+
+The runner must reach your deployment, so a deployment bound to `localhost`
+does not work. Set `REMEMBER_API_URL` under `env` to an address the runner
+can reach, and use a token with the `write` scope, which ingests and
+archives. See [Authentication and scopes](https://remember.dev/docs/self-hosting/authentication)
+and [Before you expose it](https://remember.dev/docs/self-hosting/install#before-you-expose-it).
+
+## Renames, deletions and reverts
+
+The source reference is the path, so what Git calls a rename is a new
+document to the memory.
+
+- **Deleted file.** Its document is archived. Its claims stop counting, and
+  facts only it supported are closed. The document stays readable as history.
+- **Renamed or moved file.** The old path is archived like a deleted file. The
+  new path becomes a new document with no earlier versions. Keep a file's
+  path stable when you want its history to stay in one document.
+- **Restored file.** The document comes back. If the file has the bytes of
+  its last version, ingest alone would leave the document archived, so the
+  script unarchives it. If the file changed, the new version brings it back by
+  itself.
+- **Hand-archived document whose file still exists.** The next run brings it
+  back, because the repository is the source of truth here. To retire a
+  document for good, delete its file.
+
+See [Archiving a document](https://remember.dev/docs/concepts/documents-and-sources#archiving-a-document)
+for what archiving does and
+[Keep a source up to date](https://remember.dev/docs/guides/keep-sources-current#removing-a-file)
+for a version of the archive pass that never undoes an archive you made on
+purpose.
+
+## When the job fails
+
+The script exits with status 1 and prints one line for each problem:
+
+- **`path: 422 ...`** means the server rejected that file. The message says
+  why, for example a type the deployment cannot read. The other files were
+  still sent.
+- **`version: stage is dead_letter`** means the work for that version needs an
+  operator. See [Wait until a document is
+  queryable](https://remember.dev/docs/guides/wait-for-readiness#when-a-version-fails). Rerunning
+  does not restart it, because identical bytes are a no-op.
+- **`Still processing after an hour`** means the versions did not finish in
+  time. Run the workflow again: versions that finished are ready at the first
+  check, and the others are waited on again.
+- **A network error** from the client stops the script. Run it again. Every
+  call in it is safe to repeat.
+
+## Next
+
+- [Keep a source up to date](https://remember.dev/docs/guides/keep-sources-current)
+- [Wait until a document is queryable](https://remember.dev/docs/guides/wait-for-readiness)
+- [Ingest files](https://remember.dev/docs/guides/ingest-files)
+
+---
+
 Source: https://remember.dev/docs/guides/tag-documents
 
 # Tag documents

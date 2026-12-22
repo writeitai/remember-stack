@@ -55,6 +55,7 @@ export const docsNavigation: NavItem[] = [
       { title: "Collect Claude Code and Codex sessions", href: "/docs/guides/collect-agent-sessions" },
       { title: "Keep a developer second brain", href: "/docs/guides/developer-second-brain" },
       { title: "Keep a source up to date", href: "/docs/guides/keep-sources-current" },
+      { title: "Sync a repository docs folder in CI", href: "/docs/guides/batch-ingest" },
       { title: "Tag documents", href: "/docs/guides/tag-documents" },
       { title: "Wait until a document is queryable", href: "/docs/guides/wait-for-readiness" },
       { title: "Give an agent context", href: "/docs/guides/agent-context" },
