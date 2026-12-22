@@ -1,0 +1,341 @@
+export const metadata = {
+  title: "Test and verify citation accuracy in your memory-backed agent",
+  description: "Write deterministic pytest checks with httpx.MockTransport to test entity disambiguation, character-span citations, and abstention on missing evidence.",
+};
+
+# Test and verify citation accuracy in your memory-backed agent
+
+<AppliesTo products={["remember.dev", "self-hosted"]} />
+
+RememberStack is an open-source memory engine for AI agents, and
+`remember` is its Python client. When a memory-backed agent guesses a
+person's identity, invents a citation ID, or answers when the memory has
+no evidence, those bugs pass silently unless your test suite checks for
+them. Calling a live deployment and a chat model on every commit is slow
+and expensive, so CI needs deterministic checks that exercise the real
+client and Pydantic response validation without network calls.
+
+This guide shows how to test a memory-backed Python agent with `pytest`
+and `httpx.MockTransport` (an `httpx` hook that intercepts HTTP requests
+in memory). It builds on [Build a memory-backed
+agent](/docs/guides/build-an-agent), [Cite the source of an
+answer](/docs/guides/cite-sources), and [Handle unknowns and
+ambiguity](/docs/guides/unknowns-and-ambiguity). The complete runnable
+code is in `examples/test-agent-memory/` in the RememberStack
+repository.
+
+## What you need
+
+- Python 3.12 or later.
+- Pinned dependencies from `examples/test-agent-memory/requirements.txt`
+  (`remember`, `httpx`, `pydantic`, and `pytest`).
+- No running RememberStack server or model key is needed for the
+  offline suite.
+
+`remember.Client` accepts a custom `httpx.BaseTransport` via its
+`transport` argument. Passing `httpx.MockTransport(handler)` lets your
+tests construct `Envelope` objects (RememberStack's typed response
+wrapper from `remember.models`), serialize them as JSON, and run the
+real client request, URL, and response validation code in milliseconds.
+
+## 1. Test entity resolution ambiguity handling
+
+When a question names a person such as `"Dana"`, calling
+`resolve_entity` can return more than one match in `entities` (for
+example, Dana Rivera in product and Dana Chen in finance, both tier
+`T0`). Your agent must stop and ask for clarification—or narrow the
+candidates with `context_entity_ids`—instead of picking the first row.
+
+```python
+def resolve_focus_entity(
+    client: remember.Client,
+    *,
+    name: str,
+    context_entity_ids: tuple[UUID, ...] = (),
+) -> EntityResolution:
+    """Resolve one entity name and stop if zero or multiple candidates match."""
+    envelope = (
+        client.resolve(name=name, context_entity_ids=context_entity_ids)
+        if context_entity_ids
+        else client.resolve_entity(name)
+    )
+    if envelope.negative is not None:
+        return EntityResolution(
+            status="abstain",
+            message=_format_negative(envelope.negative, subject=name),
+            negative=envelope.negative,
+        )
+    if not envelope.entities:
+        return EntityResolution(
+            status="abstain",
+            message=f'No entity found matching "{name}".',
+        )
+    if len(envelope.entities) == 1:
+        return EntityResolution(status="resolved", entity=envelope.entities[0])
+    lines = [f'More than one entity matches "{name}". Choose one:']
+    for candidate in envelope.entities:
+        lines.append(
+            f"  - {candidate.canonical_name} ({candidate.tier}, id={candidate.entity_id})"
+        )
+    return EntityResolution(
+        status="ambiguous",
+        message="\n".join(lines),
+        candidates=envelope.entities,
+    )
+```
+
+In `pytest`, return an `Envelope` with two `EntityCandidate` entries from
+`/operations/resolve_entity` and assert that the agent stops before
+calling `/operations/facts_context` or the answer model:
+
+```python
+def test_ambiguous_entity_stops_for_disambiguation() -> None:
+    seen_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        if request.url.path == "/operations/resolve_entity":
+            return _envelope_json(
+                Envelope(
+                    grain=Grain.FACT,
+                    temporal_scope=_scope(),
+                    entities=(
+                        EntityCandidate(
+                            entity_id=DANA_PRODUCT_ID,
+                            canonical_name="Dana Rivera",
+                            tier="T0",
+                        ),
+                        EntityCandidate(
+                            entity_id=DANA_FINANCE_ID,
+                            canonical_name="Dana Chen",
+                            tier="T0",
+                        ),
+                    ),
+                    freshness=_freshness(),
+                )
+            )
+        raise AssertionError(f"Unexpected request path: {request.url.path}")
+
+    with _make_client(handler) as client:
+        result = agent.answer_question(
+            client,
+            question="What did Dana agree to?",
+            focus_name="Dana",
+            ask_model=lambda q, ctx: pytest.fail("ask_model must not be called"),
+        )
+
+    assert result.status == "ambiguous"
+    assert len(result.candidates) == 2
+    assert seen_paths == ["/operations/resolve_entity"]
+```
+
+To test context-ranked resolution, pass `context_entity_ids` (such as
+the billing migration project ID) and verify that `client.resolve(...)`
+sends `GET /resolve` with those query parameters.
+
+## 2. Verify cited character spans against source passages
+
+Every claim in `envelope.evidence` carries `source_span`, `char_start`,
+`char_end`, and `chunk_id`. Those positions are half-open character
+offsets inside the version's converted Markdown text (`document.md`).
+Because `adjacent_chunks` returns `ChunkEvidenceResult` passage records
+carrying each chunk's own `char_start`, `char_end`, and `chunk_text`,
+your verifier can confirm two things before showing an answer:
+
+1. Every citation ID in the model's reply (such as `[C1]`) exists in the
+   citation map sent to the model.
+2. Slicing `chunk.chunk_text` at
+   `[claim.char_start - chunk.char_start : claim.char_end - chunk.char_start]`
+   equals `claim.source_span` character for character.
+
+```python
+def verify_citations(
+    client: remember.Client,
+    *,
+    reply: str,
+    citations: dict[str, EvidenceResult],
+) -> CitationCheck:
+    """Verify every bracketed citation ID exists and its character span matches chunk text."""
+    seen: set[str] = set()
+    used_ids: list[str] = []
+    for match in re.findall(r"\[(C\d+)\]", reply):
+        if match not in seen:
+            seen.add(match)
+            used_ids.append(match)
+    used_ids.sort(key=lambda key: int(key[1:]))
+
+    invented = [cid for cid in used_ids if cid not in citations]
+    mismatches: list[str] = []
+    chunk_cache: dict[UUID, Envelope] = {}
+
+    for cid in used_ids:
+        claim = citations.get(cid)
+        if claim is None:
+            continue
+        if claim.chunk_id not in chunk_cache:
+            chunk_cache[claim.chunk_id] = client.adjacent_chunks(
+                chunk_id=claim.chunk_id, window=1
+            )
+        around = chunk_cache[claim.chunk_id]
+        chunks_by_id = {chunk.chunk_id: chunk for chunk in around.chunks}
+        target_chunk = chunks_by_id.get(claim.chunk_id)
+        if target_chunk is None:
+            mismatches.append(f"{cid}: missing chunk {claim.chunk_id}")
+            continue
+        if not (
+            target_chunk.char_start
+            <= claim.char_start
+            < claim.char_end
+            <= target_chunk.char_end
+        ):
+            mismatches.append(
+                f"{cid}: span [{claim.char_start}:{claim.char_end}] outside chunk"
+                f" [{target_chunk.char_start}:{target_chunk.char_end}]"
+            )
+            continue
+        rel_start = claim.char_start - target_chunk.char_start
+        rel_end = claim.char_end - target_chunk.char_start
+        actual_text = target_chunk.chunk_text[rel_start:rel_end]
+        if actual_text != claim.source_span:
+            mismatches.append(
+                f"{cid}: chunk slice {actual_text!r} != source_span {claim.source_span!r}"
+            )
+
+    return CitationCheck(
+        ok=not invented and not mismatches and bool(used_ids),
+        used_ids=tuple(used_ids),
+        invented_ids=tuple(invented),
+        span_mismatches=tuple(mismatches),
+    )
+```
+
+In your tests, cover both the passing path and two failure regressions:
+one where the model cites an unknown `[C99]` ID, and one where the chunk
+substring at `[char_start:char_end]` does not match `claim.source_span`.
+
+```python
+def test_citation_rejects_mismatched_character_span() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/operations/facts_context":
+            return _envelope_json(
+                _facts_envelope(
+                    source_span="The billing migration moves from June to November."
+                )
+            )
+        if request.url.path == f"/chunks/{CHUNK_ID}/adjacent":
+            return _envelope_json(_chunk_envelope())
+        raise AssertionError(f"Unexpected request path: {request.url.path}")
+
+    with _make_client(handler) as client:
+        result = agent.answer_question(
+            client,
+            question="When does the billing migration go live?",
+            ask_model=lambda q, ctx: "It ships in November [C1].",
+        )
+
+    assert result.status == "citation_error"
+    assert result.citation_check is not None
+    assert len(result.citation_check.span_mismatches) == 1
+```
+
+Notice that `adjacent_chunks` enforces a minimum `window` of `1`
+(returning the target chunk and up to one neighbor on each side), and
+caches per `chunk_id` so multiple citations from the same passage only
+make one HTTP request. See [Evidence and
+provenance](/docs/concepts/evidence) for how `evidence_spans` locates
+multi-sentence support.
+
+## 3. Assert abstention when memory has no evidence
+
+RememberStack reports why a lookup came back empty through
+`envelope.negative` with one of three `NegativeKind` values:
+
+- `unknown_entity`: the name or ID does not match any current entity.
+- `known_empty`: the query is valid, and nothing matching is recorded.
+- `boundary`: a budget or dependency stopped the lookup; return the
+  `workaround` instead of claiming nothing exists.
+
+Your agent should also abstain when `facts` is empty or when facts arrive
+without supporting claims in `evidence`. Parameterize those cases in
+`pytest` and assert that `ask_model` is never called:
+
+```python
+@pytest.mark.parametrize(
+    ("negative_kind", "explanation", "workaround", "expected_fragment"),
+    [
+        (
+            NegativeKind.UNKNOWN_ENTITY,
+            "No entity named 'Project Apollo' exists.",
+            None,
+            "does not recognize",
+        ),
+        (
+            NegativeKind.KNOWN_EMPTY,
+            "No facts recorded about refund policy.",
+            None,
+            "Nothing is recorded",
+        ),
+        (
+            NegativeKind.BOUNDARY,
+            "The live graph budget expired.",
+            "Retry with hops=1.",
+            "Workaround: Retry with hops=1.",
+        ),
+    ],
+)
+def test_abstains_on_typed_negatives_without_calling_model(
+    negative_kind: NegativeKind,
+    explanation: str,
+    workaround: str | None,
+    expected_fragment: str,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/operations/facts_context":
+            return _envelope_json(
+                Envelope(
+                    grain=Grain.FACT,
+                    temporal_scope=_scope(),
+                    freshness=_freshness(),
+                    negative=Negative(
+                        kind=negative_kind,
+                        explanation=explanation,
+                        workaround=workaround,
+                    ),
+                )
+            )
+        raise AssertionError(f"Unexpected request path: {request.url.path}")
+
+    with _make_client(handler) as client:
+        result = agent.answer_question(
+            client,
+            question="Who approved the refund policy?",
+            ask_model=lambda q, ctx: pytest.fail("ask_model must not be called"),
+        )
+
+    assert result.status == "abstain"
+    assert result.negative is not None
+    assert result.negative.kind is negative_kind
+    assert expected_fragment in result.text
+```
+
+## Run the checks
+
+From `examples/test-agent-memory/`:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pytest -c /dev/null --rootdir . -q
+```
+
+All checks run locally against `httpx.MockTransport` with zero network
+requests, so you can include them in pull-request CI alongside your
+agent code.
+
+## Next
+
+- [Cite the source of an answer](/docs/guides/cite-sources)
+- [Handle unknowns and ambiguity](/docs/guides/unknowns-and-ambiguity)
+- [Build a memory-backed agent](/docs/guides/build-an-agent)
+- [Reading a result](/docs/concepts/reading-results)

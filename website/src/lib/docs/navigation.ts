@@ -69,6 +69,7 @@ export const docsNavigation: NavItem[] = [
       { title: "Saved queries", href: "/docs/guides/saved-queries" },
       { title: "Build a memory-backed agent", href: "/docs/guides/build-an-agent" },
       { title: "Build a memory-backed agent in TypeScript", href: "/docs/guides/build-an-agent-typescript" },
+      { title: "Test and verify citation accuracy", href: "/docs/guides/test-agent-memory" },
     ],
   },
   ...(process.env.DOCS_CLOUD === "1"
