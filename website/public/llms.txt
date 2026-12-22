@@ -54,6 +54,7 @@ Agents with a shell use the published CLI with `uvx remember`. Use `query` for f
 
 - [Requirements](https://remember.dev/docs/self-hosting/requirements): What you need to run RememberStack yourself — PostgreSQL 18, S3-compatible storage, Docker, a model key — and how to size disk and database connections.
 - [Install with Docker Compose](https://remember.dev/docs/self-hosting/install): Start a self-hosted RememberStack with Docker Compose, check that it is healthy, send a first document, and stop, restart or reset it.
+- [Run RememberStack in Docker Compose for a small engineering team](https://remember.dev/docs/guides/team-docker-compose): One person starts the Compose stack, sets a shared token, and each teammate runs remember setup --self-hosted against that engine.
 - [Configuration](https://remember.dev/docs/self-hosting/configuration): How a self-hosted RememberStack reads its settings, how they reach the containers, which ones you need to change, and which are fixed after the first start.
 - [Models and providers](https://remember.dev/docs/self-hosting/models): Which model each pipeline step uses, how to change it, how RememberStack routes calls through OpenRouter, and what changing the embedding model does.
 - [File formats and converters](https://remember.dev/docs/self-hosting/converters): Which file types a self-hosted RememberStack accepts, how to route more types to converters, and what happens to a file no converter accepts.

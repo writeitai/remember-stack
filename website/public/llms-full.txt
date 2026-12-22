@@ -10721,6 +10721,9 @@ Source: https://remember.dev/docs/self-hosting/install
 This page takes you from an empty machine to a running RememberStack that
 has read its first document. It uses the `compose.yaml` and `.env.example`
 that ship in the repository. Check [Requirements](https://remember.dev/docs/self-hosting/requirements) first.
+A team that shares this engine follows
+[Run RememberStack in Docker Compose for a small engineering team](https://remember.dev/docs/guides/team-docker-compose)
+after the health check below.
 
 ## 1. Get the files
 
@@ -10877,6 +10880,162 @@ network can reach a port published on `127.0.0.1`, so set
 set a token and then the address to publish on
 (`REMEMBERSTACK_SELFHOST_API_PUBLISH_ADDRESS`); see
 [Opening the API to other machines](https://remember.dev/docs/self-hosting/authentication#opening-the-api-to-other-machines).
+
+---
+
+Source: https://remember.dev/docs/guides/team-docker-compose
+
+# Run RememberStack in Docker Compose for a small engineering team
+
+A coding agent on one laptop cannot see a decision a teammate's agent made
+on another. RememberStack is an open-source memory engine. It keeps what
+each source said, what is held true now, and the passage
+an answer came from. One shared engine is one memory. A separate Compose
+stack on each laptop would be a separate memory.
+
+One person runs that engine from the `compose.yaml` in this repository.
+Each teammate points the `remember` client at it.
+
+## One person installs the stack
+
+Follow [Install with Docker Compose](https://remember.dev/docs/self-hosting/install) until
+`/healthz` answers `{"status":"ok"}`. Check out a release tag there, so
+`compose.yaml` stays in step with the image it names.
+
+Set a short name and a display name in `.env` before the first start.
+`REMEMBERSTACK_SELFHOST_DEPLOYMENT_SLUG` is the short name, for example
+`billing-team`. `REMEMBERSTACK_SELFHOST_DEPLOYMENT_NAME` is the display
+name. The first start records those two values and the deployment id.
+Changing any of them later makes `setup` refuse to run. See
+[The deployment id is permanent](https://remember.dev/docs/self-hosting/upgrades#the-deployment-id-is-permanent).
+
+`.env.example` puts a placeholder in `REMEMBERSTACK_OPENROUTER_API_KEY`.
+Replace it with your OpenRouter API key before you send a document.
+OpenRouter is the service the default model configuration calls, and the
+engine uses that key for those calls. Compose can start with the
+placeholder, and every model call fails while it is still there. The other
+variables Compose requires are listed under
+[Fill in `.env`](https://remember.dev/docs/self-hosting/install#2-fill-in-env).
+
+Leave the API on this machine until the next step sets a token.
+`compose.yaml` publishes the port on `127.0.0.1` unless
+`REMEMBERSTACK_SELFHOST_API_PUBLISH_ADDRESS` names another address.
+`.env.example` sets `REMEMBERSTACK_SELFHOST_API_PORT` to `8000` and leaves
+the publish address commented out, so the loopback default applies.
+
+## Set a token before anyone else connects
+
+A fresh deployment accepts every request that can reach the API. While the
+address stays on loopback, other machines cannot connect on Docker Engine
+28.0.0 or later. On an older engine, other hosts on the same local network
+can still reach a port published on `127.0.0.1`, so set the token below
+before the first start.
+[Docker and Compose](https://remember.dev/docs/self-hosting/requirements#docker-and-compose)
+states that limit.
+
+Teammates on other machines need the published address changed. Set a
+token first, and require a credential at start, so the API will not start
+on an open port without one.
+
+Generate a secret:
+
+```bash
+openssl rand -hex 32
+```
+
+Add it to `.env`, require a credential, and publish the port:
+
+```bash
+# .env
+REMEMBERSTACK_SELFHOST_API_BEARER_TOKEN=<the secret>
+REMEMBERSTACK_SELFHOST_REQUIRE_API_AUTH=true
+REMEMBERSTACK_SELFHOST_API_PUBLISH_ADDRESS=0.0.0.0
+```
+
+`compose.yaml` passes the token and
+`REMEMBERSTACK_SELFHOST_REQUIRE_API_AUTH` into the API. The flag defaults
+to `false`. When it is `true`, the API refuses to start unless a credential
+from [Authentication and scopes](https://remember.dev/docs/self-hosting/authentication) is set.
+Apply the file:
+
+```bash
+docker compose up -d --wait
+```
+
+Anyone who has the shared secret can read the memory and change it. Give
+it only to people who should be able to do both. A key that can only read
+is a [signed key](https://remember.dev/docs/self-hosting/authentication#signed-keys).
+How the secret is checked, and how to keep only its digest on the server,
+is [A shared secret](https://remember.dev/docs/self-hosting/authentication#a-shared-secret).
+
+The API speaks plain HTTP. On a network you do not trust, leave
+`REMEMBERSTACK_SELFHOST_API_PUBLISH_ADDRESS` unset and put a TLS proxy in
+front of the loopback port. The order is
+[Opening the API to other machines](https://remember.dev/docs/self-hosting/authentication#opening-the-api-to-other-machines).
+
+## Each teammate runs setup
+
+On each machine, store this engine's address and key. `uvx remember` needs
+no separate install. A `remember` binary on `PATH` takes the same flags.
+
+```bash
+uvx remember setup --self-hosted \
+  --api-url http://<engine-host>:8000 \
+  --api-key <the secret>
+```
+
+Use the host the engine is published on, and the value of
+`REMEMBERSTACK_SELFHOST_API_PORT` when it is not `8000`. `--api-url`
+implies `--self-hosted`. Without it, setup uses `http://127.0.0.1:8000`,
+which is this engine only when it runs on that same machine.
+
+`--api-key` goes into the credential file. It is not written into agent
+configuration. The command replaces whatever self-hosted address was stored,
+so later `remember` commands talk to this engine.
+
+Check that the machine can see the engine:
+
+```bash
+uvx remember doctor
+curl http://<engine-host>:8000/healthz
+```
+
+`/healthz` does not need the token. `remember doctor` calls
+`GET /deployment` with the stored key. Client install options are in the
+[Quickstart](https://remember.dev/docs/start/quickstart#2-choose-a-client).
+
+`--agent` chooses which coding agents receive a configuration entry that
+starts `remember` for them. The default is `all`. The files it writes are under
+[configuration that `remember setup` writes](https://remember.dev/docs/reference/mcp#configuration-that-remember-setup-writes),
+and the flags are in the [CLI reference](https://remember.dev/docs/reference/cli#remember-setup).
+
+## Back up, upgrade and operate
+
+Back up the database volume and the object-store volume at the same moment,
+and keep `.env` with the copies. The commands are
+[Back up](https://remember.dev/docs/self-hosting/upgrades#back-up). RememberStack does not
+schedule backups.
+
+To move to a new release, follow
+[Upgrade step by step](https://remember.dev/docs/self-hosting/upgrades#upgrade-step-by-step).
+Back up first, check out the new release tag, and run
+`docker compose up -d --wait`. Leave the deployment id, the short name and
+the display name as they are.
+
+Stop and start the stack without deleting the memory:
+
+```bash
+docker compose stop
+docker compose up -d --wait
+```
+
+`docker compose down -v` deletes the volumes, and with them the memory.
+The rest of that table is
+[Stop, start and reset](https://remember.dev/docs/self-hosting/install#stop-start-and-reset).
+
+To see pipeline work, replay a failed item, or set a spend budget, run
+`remember ops` inside the `api` container. The commands are on
+[Operating the pipeline](https://remember.dev/docs/self-hosting/operating).
 
 ---
 
