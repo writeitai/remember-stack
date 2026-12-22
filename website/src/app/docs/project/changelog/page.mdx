@@ -24,6 +24,24 @@ Project serves with `GET /deployment`. See
 
 </Cloud>
 
+## 0.24.6 (December 2026)
+
+**Tool descriptions say what a tool does.** The descriptions and parameter
+descriptions of the MCP tools no longer carry instructions to the model, such
+as when to poll, when to confirm with you or which tool to call first. They
+state what each tool does, returns and limits. That guidance is in the
+[Remember skill](/docs/start/skills) and [the MCP reference](/docs/reference/mcp).
+Two parameters, `decision` of `decide_identity_pair` and `confirm` of
+`forget_document`, now declare their JSON type. No call changes meaning.
+
+**Antigravity plugin.** `plugins/antigravity` packages the Remember skill and
+the remember.dev connection for Antigravity.
+
+This release pairs `remember` 0.24.6 with `@rememberdev/client` 0.1.13. The
+HTTP API and the database schema are unchanged. The query-space
+`surface_manifest_hash` changes because it covers the four assured operations'
+descriptions.
+
 ## 0.24.5 (December 2026)
 
 **Clearer tool lists in MCP clients.** Each memory tool now has a short
