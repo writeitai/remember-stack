@@ -18,10 +18,10 @@ from claude_agent_sdk import UserMessage
 import pytest
 
 
-def test_build_options_allows_only_remember_mcp_tools(
+def test_build_options_uses_read_only_mcp_and_explicit_allowlist(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Verify built-in tools are disabled and only `remember mcp` is wired."""
+    """Verify read-only recall options disable built-in tools and expose only read tools."""
     monkeypatch.setenv("REMEMBER_API_URL", "http://127.0.0.1:8000")
     monkeypatch.setenv("REMEMBER_API_KEY", "rmb_local_test")
     monkeypatch.setenv("REMEMBER_CONFIG_DIR", str(tmp_path))
@@ -29,7 +29,9 @@ def test_build_options_allows_only_remember_mcp_tools(
     options = agent.build_options(remember_command="/usr/local/bin/remember")
 
     assert options.tools == []
-    assert options.allowed_tools == ["mcp__remember__*"]
+    assert options.allowed_tools == list(agent.READ_ALLOWED_TOOLS)
+    assert "mcp__remember__ingest" not in options.allowed_tools
+    assert "mcp__remember__forget_document" not in options.allowed_tools
     assert options.strict_mcp_config is True
     assert options.setting_sources == []
     assert options.permission_mode == "dontAsk"
@@ -38,7 +40,7 @@ def test_build_options_allows_only_remember_mcp_tools(
         "remember": {
             "type": "stdio",
             "command": "/usr/local/bin/remember",
-            "args": ["mcp"],
+            "args": ["mcp", "--read-only"],
             "env": {
                 "REMEMBER_API_URL": "http://127.0.0.1:8000",
                 "REMEMBER_API_KEY": "rmb_local_test",
@@ -48,10 +50,10 @@ def test_build_options_allows_only_remember_mcp_tools(
     }
 
 
-def test_store_decision_captures_mcp_ingest_and_waits(
+def test_store_decision_allows_only_ingest_and_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify Run 1 calls `mcp__remember__ingest` and waits on the returned version."""
+    """Verify Run 1 allows only `mcp__remember__ingest` and waits on the version."""
     seen_options: list[ClaudeAgentOptions] = []
     waited_versions: list[str] = []
 
@@ -60,7 +62,7 @@ def test_store_decision_captures_mcp_ingest_and_waits(
         yield SystemMessage(
             subtype="init",
             data={
-                "tools": ["mcp__remember__ingest", "mcp__remember__facts_context"],
+                "tools": ["mcp__remember__ingest"],
                 "mcp_servers": [{"name": "remember", "status": "connected"}],
             },
         )
@@ -113,7 +115,7 @@ def test_store_decision_captures_mcp_ingest_and_waits(
 
     result = asyncio.run(
         agent.store_decision(
-            text="Dana Rivera moved the billing migration to October.",
+            text="On 17 September 2026, Dana Rivera decided the billing migration moves from June to October.",
             title="Billing migration cutover",
             source_ref="billing-cutover",
             api_url="http://127.0.0.1:8000",
@@ -122,17 +124,18 @@ def test_store_decision_captures_mcp_ingest_and_waits(
 
     assert len(seen_options) == 1
     assert seen_options[0].tools == []
-    assert seen_options[0].allowed_tools == ["mcp__remember__*"]
+    assert seen_options[0].allowed_tools == ["mcp__remember__ingest"]
+    assert seen_options[0].mcp_servers["remember"]["args"] == ["mcp"]
     assert result.doc_id == "4399074d-2747-5091-8e10-e9bb89c172c3"
     assert result.version_id == "6aa6a582-3be3-4252-8c31-a80d213ab186"
     assert result.tool_calls == ("mcp__remember__ingest",)
     assert waited_versions == ["6aa6a582-3be3-4252-8c31-a80d213ab186"]
 
 
-def test_ask_memory_runs_fresh_session_with_citations(
+def test_ask_memory_runs_fresh_read_only_session_with_citations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify Run 2 starts a fresh non-resumed session and returns the recalled answer."""
+    """Verify Run 2 starts a fresh non-resumed read-only session and returns citations."""
     seen_options: list[ClaudeAgentOptions] = []
 
     async def fake_query(*, prompt: str, options: ClaudeAgentOptions) -> Any:
@@ -177,6 +180,8 @@ def test_ask_memory_runs_fresh_session_with_citations(
     assert len(seen_options) == 1
     assert seen_options[0].resume is None
     assert seen_options[0].continue_conversation is False
+    assert seen_options[0].mcp_servers["remember"]["args"] == ["mcp", "--read-only"]
+    assert seen_options[0].allowed_tools == list(agent.READ_ALLOWED_TOOLS)
     assert result.tool_calls == (
         "mcp__remember__resolve_entity",
         "mcp__remember__combined_context",

@@ -23,7 +23,14 @@ from claude_agent_sdk import UserMessage
 import remember
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
-ALLOWED_MEMORY_TOOLS: tuple[str, ...] = ("mcp__remember__*",)
+STORE_ALLOWED_TOOLS: tuple[str, ...] = ("mcp__remember__ingest",)
+READ_ALLOWED_TOOLS: tuple[str, ...] = (
+    "mcp__remember__resolve_entity",
+    "mcp__remember__facts_context",
+    "mcp__remember__claims_and_sources_context",
+    "mcp__remember__combined_context",
+    "mcp__remember__search_documents",
+)
 
 SYSTEM_PROMPT = """\
 You are a project memory assistant with access only to RememberStack MCP tools.
@@ -70,6 +77,7 @@ def build_mcp_server_config(
     api_key: str | None = None,
     config_dir: str | None = None,
     remember_command: str | None = None,
+    read_only: bool = False,
 ) -> dict[str, Any]:
     """Build the stdio MCP server configuration for `remember mcp`."""
     resolved_url = api_url or os.environ.get("REMEMBER_API_URL") or DEFAULT_API_URL
@@ -82,10 +90,11 @@ def build_mcp_server_config(
         env["REMEMBER_API_KEY"] = resolved_key
     if resolved_config_dir:
         env["REMEMBER_CONFIG_DIR"] = resolved_config_dir
+    args = ["mcp", "--read-only"] if read_only else ["mcp"]
     return {
         "type": "stdio",
         "command": resolve_remember_command(remember_command),
-        "args": ["mcp"],
+        "args": args,
         "env": env,
     }
 
@@ -96,11 +105,18 @@ def build_options(
     api_key: str | None = None,
     config_dir: str | None = None,
     remember_command: str | None = None,
+    read_only: bool = True,
+    allowed_tools: tuple[str, ...] | None = None,
     model: str | None = None,
     max_turns: int = 8,
 ) -> ClaudeAgentOptions:
-    """Create ClaudeAgentOptions with only `remember mcp` memory tools enabled."""
+    """Create ClaudeAgentOptions with least-privilege RememberStack MCP tools."""
     resolved_model = model if model is not None else (os.environ.get("CLAUDE_MODEL") or None)
+    tools_to_allow = (
+        list(allowed_tools)
+        if allowed_tools is not None
+        else list(READ_ALLOWED_TOOLS if read_only else STORE_ALLOWED_TOOLS)
+    )
     return ClaudeAgentOptions(
         model=resolved_model,
         system_prompt=SYSTEM_PROMPT,
@@ -111,9 +127,10 @@ def build_options(
                 api_key=api_key,
                 config_dir=config_dir,
                 remember_command=remember_command,
+                read_only=read_only,
             )
         },
-        allowed_tools=list(ALLOWED_MEMORY_TOOLS),
+        allowed_tools=tools_to_allow,
         strict_mcp_config=True,
         setting_sources=[],
         permission_mode="dontAsk",
@@ -179,6 +196,8 @@ async def store_decision(
         api_key=api_key,
         config_dir=config_dir,
         remember_command=remember_command,
+        read_only=False,
+        allowed_tools=STORE_ALLOWED_TOOLS,
         model=model,
     )
     modified_line = (
@@ -252,12 +271,14 @@ async def ask_memory(
     remember_command: str | None = None,
     model: str | None = None,
 ) -> AskResult:
-    """Run a fresh agent session that recalls an answer with its source."""
+    """Run a fresh read-only agent session that recalls an answer with its source."""
     options = build_options(
         api_url=api_url,
         api_key=api_key,
         config_dir=config_dir,
         remember_command=remember_command,
+        read_only=True,
+        allowed_tools=READ_ALLOWED_TOOLS,
         model=model,
     )
     prompt = (

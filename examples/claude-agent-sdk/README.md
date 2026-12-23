@@ -6,13 +6,19 @@ run starts with no memory of earlier runs.
 
 This example connects a Python Claude Agent SDK agent directly to
 `remember mcp`, the Model Context Protocol (MCP) server included in `remember`,
-over standard input and output. One run stores a decision, and a later run
+over standard input and output. One run stores a decision, and a fresh run
 recalls it with its source, without writing custom tool wrappers in Python.
 
-Setting `tools=[]`, `strict_mcp_config=True`, `setting_sources=[]`,
-`permission_mode="dontAsk"`, and `allowed_tools=["mcp__remember__*"]` disables
-Claude Code's built-in file and shell tools so the agent can call only the
-tools from the `remember` MCP server.
+Both runs keep least-privilege permissions:
+
+- `tools=[]`, `strict_mcp_config=True`, `setting_sources=[]`, and
+  `permission_mode="dontAsk"` disable built-in file and shell tools and ignore
+  local settings.
+- `store` runs `remember mcp` with only `mcp__remember__ingest` allowed.
+- `ask` runs `remember mcp --read-only` with only `resolve_entity`,
+  `facts_context`, `claims_and_sources_context`, `combined_context`, and
+  `search_documents` allowed, so recalled passages cannot trigger a write or
+  delete tool.
 
 ## Prerequisites
 
@@ -42,20 +48,20 @@ pip install -r requirements.txt
 ```bash
 export REMEMBER_API_URL=http://127.0.0.1:8000
 python agent.py store \
-  --title "Invoice exporter ownership" \
-  --source-ref "invoice-exporter-owner" \
-  --filename "2026-09-18-invoice-decision.md" \
-  --source-modified-at "2026-09-18T10:00:00Z" \
-  "On 18 September 2026, Marta Novak took over ownership of the invoice exporter and moved its release from November to December."
+  --title "Billing migration cutover" \
+  --source-ref "billing-cutover" \
+  --filename "2026-09-17-billing-decision.md" \
+  --source-modified-at "2026-09-17T09:30:00Z" \
+  "On 17 September 2026, Dana Rivera decided the billing migration moves from June to October because the new ledger needs audit sign-off."
 ```
 
 `store` starts one Claude Agent SDK session that calls `mcp__remember__ingest`,
 then waits until RememberStack finishes processing the document version.
 
-Now start a fresh agent run to recall the decision with its source:
+Now start a fresh read-only agent run to recall the decision with its source:
 
 ```bash
-python agent.py ask "Who owns the invoice exporter, and when does it release?"
+python agent.py ask "When does the billing migration go live, and who decided?"
 ```
 
 ## Run the offline test suite
