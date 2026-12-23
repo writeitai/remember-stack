@@ -70,6 +70,7 @@ export const docsNavigation: NavItem[] = [
       { title: "Build a memory-backed agent", href: "/docs/guides/build-an-agent" },
       { title: "Build a memory-backed agent in TypeScript", href: "/docs/guides/build-an-agent-typescript" },
       { title: "Claude Agent SDK over MCP", href: "/docs/guides/claude-agent-sdk" },
+      { title: "OpenClaw over MCP", href: "/docs/guides/openclaw" },
       { title: "Test and verify citation accuracy", href: "/docs/guides/test-agent-memory" },
     ],
   },
