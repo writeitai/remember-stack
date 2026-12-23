@@ -1,0 +1,134 @@
+export const metadata = {
+  title: "Claude Agent SDK over MCP",
+  description: "Connect a Python Claude Agent SDK agent to self-hosted RememberStack through remember mcp with only memory tools allowed.",
+};
+
+# Claude Agent SDK over MCP
+
+<AppliesTo products={["self-hosted"]} />
+
+RememberStack is an open-source memory engine for AI agents. Each
+[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/mcp) run starts
+with no memory of earlier runs, so decisions made in one run are missing in
+the next. Storing notes in a flat Markdown file breaks down once facts change
+or you need to cite who decided what and when.
+
+This guide connects a Python Claude Agent SDK agent to `remember mcp`, the
+Model Context Protocol (MCP) server included in the `remember` package, so one
+run stores a decision and a fresh run recalls it with its source. Because the
+SDK calls `remember mcp` directly, you do not write Python tool wrappers by
+hand, unlike [Build a memory-backed agent](/docs/guides/build-an-agent), which
+calls RememberStack's Python SDK (`remember.Client`) to pre-fetch a context
+block before calling the Anthropic Messages API.
+
+## What you need
+
+- Python 3.12 or later, with `claude-agent-sdk==0.2.204` and `remember==0.24.6`.
+- A self-hosted RememberStack deployment running from the
+  [Quickstart](/docs/start/quickstart), with `REMEMBER_API_URL` set (default
+  `http://127.0.0.1:8000`) and `REMEMBER_API_KEY` set if your deployment
+  requires a token.
+- An Anthropic API key (`ANTHROPIC_API_KEY`), or an Anthropic-compatible
+  endpoint (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` with
+  `ANTHROPIC_API_KEY=""`).
+
+The complete runnable example and offline tests live in
+`examples/claude-agent-sdk/` in the RememberStack repository.
+
+## Allow only RememberStack MCP tools
+
+Claude Agent SDK names tools from a server registered under `"remember"` with
+the prefix `mcp__remember__`. Pass `remember mcp` as a stdio server in
+`mcp_servers`, disable built-in tools with `tools=[]`, and allow only
+`mcp__remember__*`:
+
+```python
+from claude_agent_sdk import ClaudeAgentOptions
+
+options = ClaudeAgentOptions(
+    system_prompt=SYSTEM_PROMPT,
+    tools=[],
+    mcp_servers={
+        "remember": {
+            "type": "stdio",
+            "command": remember_command,
+            "args": ["mcp"],
+            "env": {"REMEMBER_API_URL": api_url},
+        }
+    },
+    allowed_tools=["mcp__remember__*"],
+    strict_mcp_config=True,
+    setting_sources=[],
+    permission_mode="dontAsk",
+    env={"ENABLE_TOOL_SEARCH": "false"},
+    max_turns=8,
+)
+```
+
+These settings keep the agent limited to memory tools:
+
+- `tools=[]` disables built-in file, shell, and web tools so the agent sees
+  only the `remember` MCP server's tools.
+- `strict_mcp_config=True` and `setting_sources=[]` stop the SDK from loading
+  other MCP servers or user settings from disk.
+- `ENABLE_TOOL_SEARCH="false"` loads the `remember mcp` tool schemas directly
+  instead of hiding them behind tool search.
+
+See [MCP tools](/docs/reference/mcp) for the tools that `remember mcp` exposes
+and their parameters.
+
+## Store a decision, then recall it in a fresh run
+
+`examples/claude-agent-sdk/agent.py` splits storing and recalling into two
+separate `query()` calls:
+
+1. `store_decision` runs an agent session that calls `mcp__remember__ingest`
+   with `versioning_mode="living"`, reads the `version_id` from the MCP tool
+   result, and polls RememberStack until the version is ready.
+2. `ask_memory` starts a fresh `query()` call without resuming the earlier
+   session, queries memory through MCP, and returns the answer with its source.
+
+Run both commands against a local Docker Compose deployment:
+
+```bash
+export REMEMBER_API_URL=http://127.0.0.1:8000
+python agent.py store \
+  --title "Invoice exporter ownership" \
+  --source-ref "invoice-exporter-owner" \
+  --filename "2026-09-18-invoice-decision.md" \
+  --source-modified-at "2026-09-18T10:00:00Z" \
+  "On 18 September 2026, Marta Novak took over ownership of the invoice exporter and moved its release from November to December."
+```
+
+Output:
+
+```text
+Tools: mcp__remember__ingest
+Stored doc_id=31a989b1-1e5e-5711-aad9-386e183a31ef version_id=90d95c38-d725-4839-8c71-f47acc86327e
+Ready for recall.
+```
+
+Now run a fresh session to ask about the decision:
+
+```bash
+python agent.py ask "Who owns the invoice exporter, and when does it release?"
+```
+
+Output:
+
+```text
+Tools: mcp__remember__search_documents, mcp__remember__claims_and_sources_context
+Based on the memory:
+
+**Owner:** Marta Novak  
+**Release:** December
+
+**Source:** "Invoice exporter ownership" document (2026-09-18)
+
+**Exact quoted passage:** "On 18 September 2026, Marta Novak took over ownership of the invoice exporter and moved its release from November to December."
+```
+
+If you previously ran `remember login` to save credentials for another
+deployment, set `REMEMBER_CONFIG_DIR` to an empty directory when connecting to
+an unauthenticated local Compose deployment so `remember mcp` does not try to
+apply that saved key.

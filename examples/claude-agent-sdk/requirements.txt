@@ -1,0 +1,3 @@
+claude-agent-sdk==0.2.204
+pytest==9.1.1
+remember==0.24.6
