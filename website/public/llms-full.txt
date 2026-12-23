@@ -5557,6 +5557,331 @@ Python, TypeScript, and curl loops that join `fact_evidence[]` to
 
 ---
 
+Source: https://remember.dev/docs/guides/session-timeline
+
+# Query imported coding-agent sessions by date and project
+
+RememberStack is an open-source memory engine that extracts dated claims and
+facts from your documents. When you work across several coding agents and
+repositories, you often need to know which sessions ran last week on a given
+project and what decisions came out of them—without grepping raw transcript
+files one by one.
+
+This guide builds on [Collect coding-agent sessions](https://remember.dev/docs/guides/collect-agent-sessions),
+which imports local transcripts from Claude Code, Codex, Cursor, Antigravity,
+and Grok into a self-hosted RememberStack deployment. Because the session
+importer writes no project tags, querying by date and project takes two API
+calls without writing SQL: first find matching session documents by date range
+and project name, then ask RememberStack for facts or quoted conversation turns
+from only those documents.
+
+## How the session importer stores metadata
+
+Each imported transcript is stored as one Markdown document by the script in
+`examples/agent-sessions/import_sessions.py`. That script sets three pieces of
+metadata that your queries rely on:
+
+- **Title:** `"<Tool> session — <project> (<id>)"` (for example,
+  `"Claude Code session — billing-app (cc-billing-001)"`), where `<project>` is
+  the folder name of the session's working directory.
+- **Modified timestamp:** `source_modified_at` is set to the newest turn's UTC
+  timestamp and saved on the document as `modified_at`.
+- **Source identity:** `source_kind` is `"agent-session"` and `source_ref` is
+  `"<tool>/<session-id>"`. The script sets no document tags.
+
+To try the queries below without ingesting your own history, ingest the nine
+synthetic test sessions in `examples/agent-sessions/fixtures/`. Those fixtures
+cover two projects (`billing-app` and `edge-cases`) between
+`2026-09-17T09:31:00Z` and `2026-09-19T10:00:20Z`.
+
+## Find sessions by date and project
+
+Use [`POST /documents/search`](https://remember.dev/docs/reference/http-api/ingest#post-documentssearch)
+(or the `remember documents search` CLI command) to find which sessions ran
+during a date range. Pass `modified_from` and `modified_to` as inclusive UTC
+timestamps (`ISO 8601` with a time zone) to match each session's `modified_at`
+value.
+
+Keep two behaviors in mind when filtering sessions:
+
+- **No `source_kind` filter:** `POST /documents/search` does not filter by
+  `source_kind`. If your deployment also holds unrelated documents in the same
+  date window, include `"session"` or the project name in `query` so unrelated
+  files rank below matching sessions or drop out.
+- **Browse mode vs. search mode:** When you omit `query`, the endpoint lists
+  every document matching the date window, newest ingested first, and returns a
+  `next_cursor` token to read further pages. When you pass `query` (such as
+  `"billing-app"`), it ranks documents matching that word in their title,
+  filename, path, or text, returns up to `k` results (`--limit` in the CLI),
+  and sets `next_cursor` to `null`.
+
+The examples below first list every session modified on 17–18 September 2026,
+then narrow the same window to `billing-app`:
+
+**CLI**
+
+```bash
+# 1. List every document modified in the UTC window (filter-only, paged)
+remember documents search \
+  --modified-from 2026-09-17T00:00:00Z \
+  --modified-to 2026-09-18T23:59:59Z \
+  --limit 50
+
+# 2. Match project "billing-app" in the same UTC window (ranked, top k)
+remember documents search "billing-app" \
+  --modified-from 2026-09-17T00:00:00Z \
+  --modified-to 2026-09-18T23:59:59Z \
+  --limit 20
+```
+
+**Python SDK**
+
+```python
+from datetime import datetime, timezone
+from remember import Client, DocumentSearchFilters
+
+client = Client.from_env()
+window = DocumentSearchFilters(
+    modified_from=datetime(2026, 9, 17, 0, 0, tzinfo=timezone.utc),
+    modified_to=datetime(2026, 9, 18, 23, 59, 59, tzinfo=timezone.utc),
+)
+
+# 1. List every document modified in the UTC window
+all_in_window = client.search_documents(filters=window, limit=50)
+
+# 2. Match project "billing-app" in the same UTC window
+billing_sessions = client.search_documents("billing-app", filters=window, k=20)
+for doc in billing_sessions.documents:
+    print(doc.lineage_title, doc.modified_at, doc.doc_id)
+```
+
+**TypeScript SDK**
+
+```typescript
+import { Client } from '@rememberdev/client';
+
+const client = Client.fromEnv();
+const window = {
+  modified_from: '2026-09-17T00:00:00Z',
+  modified_to: '2026-09-18T23:59:59Z',
+};
+
+// 1. List every document modified in the UTC window
+const allInWindow = await client.searchDocuments({ filters: window, limit: 50 });
+
+// 2. Match project "billing-app" in the same UTC window
+const billingSessions = await client.searchDocuments({
+  query: 'billing-app',
+  filters: window,
+  k: 20,
+});
+for (const doc of billingSessions.documents) {
+  console.log(doc.lineage_title, doc.modified_at, doc.doc_id);
+}
+```
+
+**curl**
+
+```bash
+# 1. List every document modified in the UTC window
+curl -fsS -X POST "$REMEMBER_API_URL/documents/search" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "filters": {
+      "modified_from": "2026-09-17T00:00:00Z",
+      "modified_to": "2026-09-18T23:59:59Z"
+    },
+    "limit": 50
+  }'
+
+# 2. Match project "billing-app" in the same UTC window
+curl -fsS -X POST "$REMEMBER_API_URL/documents/search" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "query": "billing-app",
+    "filters": {
+      "modified_from": "2026-09-17T00:00:00Z",
+      "modified_to": "2026-09-18T23:59:59Z"
+    },
+    "k": 20
+  }'
+```
+
+Against the nine synthetic test sessions, the second call returns only the four
+`billing-app` sessions from 17–18 September. It leaves out the `edge-cases`
+sessions and excludes `grok/gx-billing-001` (`2026-09-19T08:05:00Z`), which
+falls after `modified_to`:
+
+```text
+Antigravity session — billing-app (ag-billing-001) | 2026-09-17T15:00:20Z
+Codex session — billing-app (cx-billing-001)       | 2026-09-18T14:00:25Z
+Cursor session — billing-app (cu-billing-001)      | 2026-09-17T09:45:00Z
+Claude Code session — billing-app (cc-billing-001) | 2026-09-17T09:31:00Z
+```
+
+If your self-hosted deployment requires an API key, add
+`-H "Authorization: Bearer $REMEMBER_API_KEY"` to `curl` commands (the CLI and
+SDKs read `REMEMBER_API_KEY` automatically). Coding agents connected over the
+Model Context Protocol (MCP) can call the `search_documents` tool with the same
+`query`, `modified_from`, and `modified_to` arguments
+([MCP tools](https://remember.dev/docs/reference/mcp#search_documents)).
+
+## Recall decisions and passages across a period
+
+Once you have matching session `doc_id` values from document search, you can
+restrict retrieval to those sessions. RememberStack provides two context
+operations for this step:
+
+- **`facts_context`** returns facts that the memory currently holds true (or
+  held true during a time window), along with supporting evidence.
+- **`claims_and_sources_context`** returns individual claims extracted from the
+  sessions along with the exact source turn line (`source_span`) where each
+  statement appeared.
+
+Both operations accept two separate date-related arguments, and keeping them
+distinct prevents empty results:
+
+- **`documents`** (`doc_ids`, or `modified_from` and `modified_to`) selects
+  **which documents** to read from, using each session's `modified_at` date
+  (`source_modified_at`). Pass `doc_ids` from the previous step to isolate one
+  project, or pass `modified_from` and `modified_to` directly to read every
+  session in a date range.
+- **`time`** selects **world-time validity** — when a fact held true in the
+  world, not when the coding session ran. See
+  [Ask about the past](https://remember.dev/docs/guides/ask-about-the-past) for all `time` modes
+  (`current`, `at`, `overlap`, `history`).
+
+The examples below run `facts_context` with an `overlap` window over October
+2026 (checking what was planned or true in October), and run
+`claims_and_sources_context` with `history` mode to inspect every statement and
+turn line from the `billing-app` sessions:
+
+**CLI**
+
+```bash
+# Recall facts overlapping October 2026 from sessions modified 17-19 September
+remember operations run facts_context \
+  --arg query='invoice exporter migration' \
+  --arg time='{"mode":"overlap","from":"2026-10-01T00:00:00Z","to":"2026-10-31T23:59:59Z"}' \
+  --arg documents='{"modified_from":"2026-09-17T00:00:00Z","modified_to":"2026-09-19T23:59:59Z"}'
+
+# Recall claims and quoted turns from specific billing-app doc_ids
+remember operations run claims_and_sources_context \
+  --arg query='invoice exporter' \
+  --arg time='{"mode":"history"}' \
+  --arg documents="{\"doc_ids\":[\"$DOC_ID_1\",\"$DOC_ID_2\"]}"
+```
+
+**Python SDK**
+
+```python
+doc_ids = [str(doc.doc_id) for doc in billing_sessions.documents]
+
+facts = client.facts_context(
+    "invoice exporter migration",
+    documents={"doc_ids": doc_ids},
+    time={
+        "mode": "overlap",
+        "from": "2026-10-01T00:00:00Z",
+        "to": "2026-10-31T23:59:59Z",
+    },
+)
+for fact in facts.facts:
+    print(fact.label, fact.temporal_match)
+
+claims = client.claims_and_sources_context(
+    "invoice exporter",
+    documents={"doc_ids": doc_ids},
+    time={"mode": "history"},
+)
+for claim in claims.evidence:
+    print(claim.document_title, claim.asserted_at, claim.source_span)
+```
+
+**TypeScript SDK**
+
+```typescript
+const docIds = billingSessions.documents.map(doc => doc.doc_id);
+
+const facts = await client.factsContext({
+  query: 'invoice exporter migration',
+  documents: { doc_ids: docIds },
+  time: {
+    mode: 'overlap',
+    from: '2026-10-01T00:00:00Z',
+    to: '2026-10-31T23:59:59Z',
+  },
+});
+for (const fact of facts.facts) {
+  console.log(fact.label, fact.temporal_match);
+}
+
+const claims = await client.claimsAndSourcesContext({
+  query: 'invoice exporter',
+  documents: { doc_ids: docIds },
+  time: { mode: 'history' },
+});
+for (const claim of claims.evidence) {
+  console.log(claim.document_title, claim.asserted_at, claim.source_span);
+}
+```
+
+**curl**
+
+```bash
+curl -fsS -X POST "$REMEMBER_API_URL/operations/facts_context" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "query": "invoice exporter migration",
+    "documents": {
+      "modified_from": "2026-09-17T00:00:00Z",
+      "modified_to": "2026-09-19T23:59:59Z"
+    },
+    "time": {
+      "mode": "overlap",
+      "from": "2026-10-01T00:00:00Z",
+      "to": "2026-10-31T23:59:59Z"
+    }
+  }'
+
+curl -fsS -X POST "$REMEMBER_API_URL/operations/claims_and_sources_context" \
+  -H 'Content-Type: application/json' \
+  -d "{
+    \"query\": \"invoice exporter\",
+    \"documents\": {\"doc_ids\": [\"$DOC_ID_1\", \"$DOC_ID_2\"]},
+    \"time\": {\"mode\": \"history\"}
+  }"
+```
+
+If a fact extracted from a session has no explicit start or end date,
+`facts_context` still returns it under `overlap` or `at`, marked with
+`temporal_match: "possible"`. In `claims_and_sources_context`, each item in
+`evidence[]` includes `document_title`, `asserted_at` (set to the session's
+`source_modified_at`), and `source_span` (the verbatim turn line, such as
+`[t2 | 2026-09-17T09:30:20Z] Claude Code: Yes, John agreed we move the invoice exporter migration from June to October.`).
+
+Both `facts_context` and `claims_and_sources_context` accept the same
+`documents` and `time` arguments when called as MCP tools
+([MCP tools](https://remember.dev/docs/reference/mcp)).
+
+## Structured timelines in SQL
+
+Document search and the context operations do not filter directly by
+`source_kind` or aggregate session counts by day. When you need structured
+queries over imported sessions—such as selecting documents whose `source_kind`
+is `'agent-session'` or sorting claims by when they were made (`asserted_at`)—use
+read-only SQL queries against the prepared `memory_v1` query-space views in
+[Explore memory with SQL](https://remember.dev/docs/guides/sql).
+
+## Next
+
+- [Collect coding-agent sessions](https://remember.dev/docs/guides/collect-agent-sessions)
+- [Ask about the past](https://remember.dev/docs/guides/ask-about-the-past)
+- [Explore memory with SQL](https://remember.dev/docs/guides/sql)
+- [`POST /documents/search`](https://remember.dev/docs/reference/http-api/ingest#post-documentssearch)
+
+---
+
 Source: https://remember.dev/docs/guides/developer-second-brain
 
 # Keep a developer second brain across your coding agents

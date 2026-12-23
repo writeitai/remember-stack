@@ -53,6 +53,7 @@ export const docsNavigation: NavItem[] = [
       { title: "Ingest files", href: "/docs/guides/ingest-files" },
       { title: "Ingest conversations and transcripts", href: "/docs/guides/ingest-conversations" },
       { title: "Collect coding-agent sessions", href: "/docs/guides/collect-agent-sessions" },
+      { title: "Query imported coding-agent sessions by date and project", href: "/docs/guides/session-timeline" },
       { title: "Keep a developer second brain", href: "/docs/guides/developer-second-brain" },
       { title: "Keep a source up to date", href: "/docs/guides/keep-sources-current" },
       { title: "Sync a repository docs folder in CI", href: "/docs/guides/batch-ingest" },
