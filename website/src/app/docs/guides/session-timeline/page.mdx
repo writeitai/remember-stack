@@ -200,10 +200,15 @@ Both operations accept two separate date-related arguments, and keeping them
 distinct prevents empty results:
 
 - **`documents`** (`doc_ids`, or `modified_from` and `modified_to`) selects
-  **which documents** to read from, using each session's `modified_at` date
+  **which documents** count as support using each session's `modified_at` date
   (`source_modified_at`). Pass `doc_ids` from the previous step to isolate one
-  project, or pass `modified_from` and `modified_to` directly to read every
-  session in a date range.
+  project, or pass `modified_from` and `modified_to` directly to cover every
+  session in a date range. In `claims_and_sources_context`, every returned
+  claim and passage comes from those documents; in `facts_context`, any fact
+  supported by those documents is included, and contradicting evidence or
+  competing facts from other documents still appear marked
+  `in_documents_filter: false` (see
+  [The documents filter](/docs/reference/assured-operations#the-documents-filter)).
 - **`time`** selects **world-time validity** — when a fact held true in the
   world, not when the coding session ran. See
   [Ask about the past](/docs/guides/ask-about-the-past) for all `time` modes
@@ -225,7 +230,7 @@ remember operations run facts_context \
   --arg time='{"mode":"overlap","from":"2026-10-01T00:00:00Z","to":"2026-10-31T23:59:59Z"}' \
   --arg documents='{"modified_from":"2026-09-17T00:00:00Z","modified_to":"2026-09-19T23:59:59Z"}'
 
-# Recall claims and quoted turns from specific billing-app doc_ids
+# Recall claims and quoted turns from billing-app doc_ids returned by the search above
 remember operations run claims_and_sources_context \
   --arg query='invoice exporter' \
   --arg time='{"mode":"history"}' \
@@ -310,6 +315,7 @@ curl -fsS -X POST "$REMEMBER_API_URL/operations/facts_context" \
     }
   }'
 
+# Set DOC_ID_1 and DOC_ID_2 to doc_id values returned by the billing-app search above
 curl -fsS -X POST "$REMEMBER_API_URL/operations/claims_and_sources_context" \
   -H 'Content-Type: application/json' \
   -d "{
