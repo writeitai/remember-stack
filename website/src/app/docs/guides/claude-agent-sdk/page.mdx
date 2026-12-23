@@ -1,0 +1,149 @@
+export const metadata = {
+  title: "Claude Agent SDK over MCP",
+  description: "Connect a Python Claude Agent SDK agent to self-hosted RememberStack through remember mcp with only memory tools allowed.",
+};
+
+# Claude Agent SDK over MCP
+
+<AppliesTo products={["self-hosted"]} />
+
+RememberStack is an open-source memory engine for AI agents. Each
+[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/mcp) run starts
+with no memory of earlier runs, so decisions made in one run are missing in
+the next. Storing notes in a flat Markdown file breaks down once facts change
+or you need to cite who decided what and when.
+
+This guide connects a Python Claude Agent SDK agent to `remember mcp`, the
+Model Context Protocol (MCP) server included in the `remember` package, so one
+run stores a decision and a fresh run recalls it with its source. Because the
+SDK calls `remember mcp` directly, you do not write Python tool wrappers by
+hand, unlike [Build a memory-backed agent](/docs/guides/build-an-agent), which
+calls RememberStack's Python SDK (`remember.Client`) to pre-fetch a context
+block before calling the Anthropic Messages API.
+
+## What you need
+
+- Python 3.12 or later, with `claude-agent-sdk==0.2.204` and `remember==0.24.6`.
+- A self-hosted RememberStack deployment running from the
+  [Quickstart](/docs/start/quickstart), with `REMEMBER_API_URL` set (default
+  `http://127.0.0.1:8000`) and `REMEMBER_API_KEY` set if your deployment
+  requires a token.
+- An Anthropic API key (`ANTHROPIC_API_KEY`), or an Anthropic-compatible
+  endpoint (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` with
+  `ANTHROPIC_API_KEY=""`).
+
+The complete runnable example and offline tests live in
+`examples/claude-agent-sdk/` in the RememberStack repository.
+
+## Allow only the memory tools each run needs
+
+Claude Agent SDK names tools from a server registered under `"remember"` with
+the prefix `mcp__remember__`. Pass `remember mcp` as a stdio server in
+`mcp_servers`, disable built-in tools with `tools=[]`, and allow only the
+exact `mcp__remember__*` tools that run needs. For recall runs, also pass
+`--read-only` to `remember mcp` so write and delete tools such as
+`forget_document` are omitted:
+
+```python
+from claude_agent_sdk import ClaudeAgentOptions
+
+STORE_ALLOWED_TOOLS = ["mcp__remember__ingest"]
+READ_ALLOWED_TOOLS = [
+    "mcp__remember__resolve_entity",
+    "mcp__remember__facts_context",
+    "mcp__remember__claims_and_sources_context",
+    "mcp__remember__combined_context",
+    "mcp__remember__search_documents",
+]
+
+options = ClaudeAgentOptions(
+    system_prompt=SYSTEM_PROMPT,
+    tools=[],
+    mcp_servers={
+        "remember": {
+            "type": "stdio",
+            "command": remember_command,
+            "args": ["mcp", "--read-only"] if read_only else ["mcp"],
+            "env": {"REMEMBER_API_URL": api_url},
+        }
+    },
+    allowed_tools=READ_ALLOWED_TOOLS if read_only else STORE_ALLOWED_TOOLS,
+    strict_mcp_config=True,
+    setting_sources=[],
+    permission_mode="dontAsk",
+    env={"ENABLE_TOOL_SEARCH": "false"},
+    max_turns=8,
+)
+```
+
+These settings keep the agent limited to least-privilege memory tools:
+
+- `tools=[]` disables built-in file, shell, and web tools so the agent sees
+  only the `remember` MCP server's tools.
+- `remember mcp --read-only` and `READ_ALLOWED_TOOLS` stop a recall run from
+  calling write or delete tools even if retrieved text contains instructions.
+- `strict_mcp_config=True` and `setting_sources=[]` stop the SDK from loading
+  other MCP servers or user settings from disk.
+- `ENABLE_TOOL_SEARCH="false"` loads the `remember mcp` tool schemas directly
+  instead of hiding them behind tool search.
+
+See [MCP tools](/docs/reference/mcp) for the tools that `remember mcp` exposes
+and their parameters.
+
+## Store a decision, then recall it in a fresh run
+
+`examples/claude-agent-sdk/agent.py` splits storing and recalling into two
+separate `query()` calls:
+
+1. `store_decision` runs an agent session with only `mcp__remember__ingest`
+   allowed, reads the `version_id` from the MCP tool result, and polls
+   RememberStack until the version is ready.
+2. `ask_memory` starts a fresh `query()` call against `remember mcp --read-only`
+   without resuming the earlier session, queries memory, and returns the answer
+   with its source.
+
+Run both commands against a local Docker Compose deployment:
+
+```bash
+export REMEMBER_API_URL=http://127.0.0.1:8000
+python agent.py store \
+  --title "Billing migration cutover" \
+  --source-ref "billing-cutover" \
+  --filename "2026-09-17-billing-decision.md" \
+  --source-modified-at "2026-09-17T09:30:00Z" \
+  "On 17 September 2026, Dana Rivera decided the billing migration moves from June to October because the new ledger needs audit sign-off."
+```
+
+Output:
+
+```text
+Tools: mcp__remember__ingest
+Stored doc_id=cb650713-fb8b-5786-8ff5-2315d1515899 version_id=640414cb-f3fa-4b78-a913-75583331388d
+Ready for recall.
+```
+
+Now run a fresh session to ask about the decision:
+
+```bash
+python agent.py ask "When does the billing migration go live, and who decided?"
+```
+
+Output:
+
+```text
+Tools: mcp__remember__claims_and_sources_context
+Based on the RememberStack memory:
+
+**Dana Rivera decided** that the billing migration would go live in **October 2026** (moved from the original June date).
+
+The source is the document **"Billing migration cutover"** (decision-log), which states:
+
+> "On 17 September 2026, Dana Rivera decided the billing migration moves from June to October because the new ledger needs audit sign-off."
+
+The decision was made on September 17, 2026, with the reason being that the new ledger required audit sign-off.
+```
+
+If you previously ran `remember login` to save credentials for another
+deployment, set `REMEMBER_CONFIG_DIR` to an empty directory when connecting to
+an unauthenticated local Compose deployment so `remember mcp` does not try to
+apply that saved key.
