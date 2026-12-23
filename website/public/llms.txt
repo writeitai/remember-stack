@@ -52,6 +52,7 @@ Agents with a shell use the published CLI with `uvx remember`. Use `query` for f
 - [Build a memory-backed agent](https://remember.dev/docs/guides/build-an-agent): A complete project assistant that loads a folder of meeting notes into RememberStack and answers questions with checked citations.
 - [Build a memory-backed agent in TypeScript](https://remember.dev/docs/guides/build-an-agent-typescript): A Node.js project assistant that loads meeting notes into RememberStack and answers with checked citations.
 - [Claude Agent SDK over MCP](https://remember.dev/docs/guides/claude-agent-sdk): Connect a Python Claude Agent SDK agent to self-hosted RememberStack through remember mcp with only memory tools allowed.
+- [OpenClaw over MCP](https://remember.dev/docs/guides/openclaw): Point OpenClaw at self-hosted RememberStack through remember mcp, store one decision, and recall it with the source sentence.
 - [Test and verify citation accuracy in your memory-backed agent](https://remember.dev/docs/guides/test-agent-memory): Write deterministic pytest checks with httpx.MockTransport to test entity disambiguation, character-span citations, and abstention on missing evidence.
 
 ## Self-hosting

@@ -11355,6 +11355,152 @@ apply that saved key.
 
 ---
 
+Source: https://remember.dev/docs/guides/openclaw
+
+# OpenClaw over MCP
+
+RememberStack is an open-source memory engine. It stores a note, then
+answers a later question with the passage that answer came from. A new
+OpenClaw run cannot ask that question about a decision that lived only
+in an earlier chat.
+
+[OpenClaw](https://docs.openclaw.ai/tools/mcp) is a coding agent. Each
+run starts without the notes from earlier runs. Pasting the old chat
+into the next prompt, or repeating the decision there, works only while
+you still have that text. A loose file does not record who decided it
+or the passage to cite.
+
+OpenClaw can start another program and call its tools over MCP (Model
+Context Protocol). This page uses `remember mcp`, the server in the
+`remember` package. That server writes the note into RememberStack. The next
+run calls `claims_and_sources_context`, the tool that returns the claim
+and the source passage, and quotes that passage. A plugin is not
+required, because OpenClaw already starts MCP servers.
+
+The commands below were run with OpenClaw 2026.12.18, Node 24.24.0, and
+`remember` 0.24.6 against a local [Quickstart](https://remember.dev/docs/start/quickstart)
+deployment at `http://127.0.0.1:8000`. They use that self-hosted API only.
+
+## What you need
+
+- OpenClaw 2026.12.18.
+- Python 3.12 or later, and `remember` 0.24.6 installed so the shell
+  finds the `remember` command. That command is how OpenClaw talks to
+  RememberStack.
+- A self-hosted RememberStack API at `http://127.0.0.1:8000`.
+- A model already chosen in your OpenClaw config. `openclaw agent exec`
+  sends the turn to that model. This page does not set the model.
+
+`remember mcp` is how OpenClaw reaches RememberStack. OpenClaw starts that
+command and exchanges messages on standard input and output. Parameters for
+each tool are in [MCP tools](https://remember.dev/docs/reference/mcp).
+
+## Register the server
+
+`openclaw mcp add` writes the server into `~/.openclaw/openclaw.json`.
+`--include` is the allow-list of Remember tool names for this server.
+
+```bash
+openclaw mcp add remember \
+  --command remember \
+  --arg mcp \
+  --env REMEMBER_API_URL=http://127.0.0.1:8000 \
+  --include ingest,pipeline_readiness,claims_and_sources_context,search_documents
+```
+
+The command saved a server named `remember` with this body:
+
+```json
+{
+  "command": "remember",
+  "args": ["mcp"],
+  "env": {
+    "REMEMBER_API_URL": "http://127.0.0.1:8000"
+  },
+  "toolFilter": {
+    "include": [
+      "ingest",
+      "pipeline_readiness",
+      "claims_and_sources_context",
+      "search_documents"
+    ]
+  }
+}
+```
+
+Check that OpenClaw can start it:
+
+```bash
+openclaw mcp probe remember
+```
+
+The probe printed:
+
+```text
+- remember: 4 tools, Codex approval auto
+```
+
+`Codex approval auto` on that line is OpenClaw's status for the server,
+not a RememberStack setting.
+
+The four names in the `include` array are the tools OpenClaw loaded.
+The store turn later calls `remember__ingest`, and the recall turn calls
+`remember__claims_and_sources_context`.
+
+## Store one decision
+
+With the server registered, ask one OpenClaw turn to call `ingest` once,
+then stop. The arguments are the note from this run.
+
+```bash
+openclaw agent exec --thinking off --timeout 150 --json \
+  "Call the remember MCP ingest tool once and then stop. Use these arguments exactly: filename=2026-09-17-billing-decision.md, title=Billing migration cutover, mime=text/markdown, source_kind=decision-log, source_ref=billing-cutover, source_modified_at=2026-09-17T09:30:00Z, text=On 17 September 2026, Dana Rivera decided the billing migration moves from June to October because the new ledger needs audit sign-off. Reply with the doc_id and version_id from the tool result."
+```
+
+The agent's reply:
+
+```text
+The document has been ingested with `doc_id`: "1d881486-3331-5fc5-82c2-279150bf3a9c" and `version_id`: "e5a4e1f8-b94c-47e9-a19c-400a6e0810a0". The ingestion was a no-op as the document already existed. The pipeline is not yet ready for recall.
+```
+
+The same `source_kind` and `source_ref` were already stored, so `ingest`
+returned that document and version and did not write a new one. `ingest`
+returns as soon as the note is accepted. Processing continues after that,
+so the reply's sentence about the pipeline is the model's guess, not a
+readiness report. Use the `version_id` in the reply for the wait below.
+
+## Wait for that version
+
+```bash
+remember readiness e5a4e1f8-b94c-47e9-a19c-400a6e0810a0 \
+  --wait --timeout 600 --poll-interval 15 --json
+```
+
+The report's `ready` field was `true` for version
+`e5a4e1f8-b94c-47e9-a19c-400a6e0810a0`. What the stages in that report
+mean is in [Wait until a document is queryable](https://remember.dev/docs/guides/wait-for-readiness).
+
+## Recall it in a new turn
+
+Start a new `openclaw agent exec`. It does not resume the turn that stored
+the note.
+
+```bash
+openclaw agent exec --thinking off --timeout 150 --json \
+  "Call the remember MCP tool claims_and_sources_context once with query set to: When does the billing migration go live, and who decided? Answer only from that tool result. Name who decided, the month the migration goes live, and quote the source sentence."
+```
+
+The agent's reply:
+
+```text
+On 17 September 2026, Dana Rivera decided the billing migration moves from June to October because the new ledger needs audit sign-off.
+```
+
+That turn called `claims_and_sources_context`. The reply is the source
+sentence from the stored note.
+
+---
+
 Source: https://remember.dev/docs/guides/test-agent-memory
 
 # Test and verify citation accuracy in your memory-backed agent
