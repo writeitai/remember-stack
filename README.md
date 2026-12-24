@@ -259,7 +259,7 @@
 | src/rememberstack/spine/fact\_applications.py                                                  |      143 |        6 |       40 |        6 |     93.4% |153, 178, 274, 282, 336, 671 |
 | src/rememberstack/spine/fact\_catalog.py                                                       |      165 |       28 |       24 |        4 |     81.0% |50, 64, 89-90, 103-\>exit, 155, 327-\>329, 349, 360-365, 371-372, 381-382, 405-416, 422-431, 453-463 |
 | src/rememberstack/spine/fact\_graph\_contract.py                                               |       56 |        2 |       20 |        1 |     96.1% |     94-98 |
-| src/rememberstack/spine/fact\_window\_review.py                                                |      169 |        8 |       38 |        7 |     92.8% |186, 193, 242, 244, 346-355, 433, 497 |
+| src/rememberstack/spine/fact\_window\_review.py                                                |      169 |        7 |       38 |        6 |     93.7% |186, 193, 242, 346-355, 433, 497 |
 | src/rememberstack/spine/file\_promotion.py                                                     |      289 |       71 |      116 |       26 |     69.6% |145, 187, 266, 303-304, 313-329, 343-344, 378-\>385, 409-414, 417-422, 427-432, 434-441, 483-490, 496-501, 508-515, 535-\>542, 571-\>618, 577-584, 591-599, 608-616, 624-631, 634-640, 659-681, 713, 716-721, 726, 729-735, 746-752, 756-771 |
 | src/rememberstack/spine/forget.py                                                              |      377 |       10 |       52 |        5 |     96.0% |138, 206-209, 389-390, 507-508, 595-\>exit, 1039 |
 | src/rememberstack/spine/graph\_catalog.py                                                      |      122 |       12 |       44 |       10 |     86.7% |126-129, 141, 180, 184-\>186, 188, 315-316, 319, 336-337, 349, 428 |
@@ -475,7 +475,7 @@
 | src/rememberstack/workers/section\_orientation.py                                              |       48 |        4 |       18 |        4 |     87.9% |46, 83, 95, 97 |
 | src/rememberstack/workers/stored\_values.py                                                    |       12 |        1 |        0 |        0 |     91.7% |        21 |
 | src/rememberstack/workers/sync.py                                                              |       84 |        0 |       18 |        0 |    100.0% |           |
-| **TOTAL**                                                                                      | **57854** | **3950** | **15526** | **2196** | **90.9%** |           |
+| **TOTAL**                                                                                      | **57854** | **3949** | **15526** | **2195** | **90.9%** |           |
 
 
 ## Setup coverage badge
