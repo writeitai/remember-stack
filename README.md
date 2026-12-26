@@ -255,7 +255,7 @@
 | src/rememberstack/spine/entity\_registry.py                                                    |       49 |        6 |        4 |        1 |     83.0% |62-\>80, 115, 119-125 |
 | src/rememberstack/spine/extension\_packs.py                                                    |       39 |        1 |       16 |        1 |     96.4% |       100 |
 | src/rememberstack/spine/fact\_adjudication.py                                                  |      290 |       19 |       98 |       17 |     90.7% |172, 215, 217, 300, 343-\>348, 354-\>408, 366-\>370, 380, 384-\>408, 422-424, 449, 481-484, 569, 580, 592, 597, 599, 657, 703, 718, 798-\>817 |
-| src/rememberstack/spine/fact\_application\_inputs.py                                           |      129 |        7 |       40 |        8 |     91.1% |67, 94, 180, 255, 284, 425, 507, 509-\>508 |
+| src/rememberstack/spine/fact\_application\_inputs.py                                           |      129 |        6 |       40 |        7 |     92.3% |67, 94, 255, 284, 425, 507, 509-\>508 |
 | src/rememberstack/spine/fact\_applications.py                                                  |      143 |        6 |       40 |        6 |     93.4% |153, 178, 274, 282, 336, 671 |
 | src/rememberstack/spine/fact\_catalog.py                                                       |      165 |       28 |       24 |        4 |     81.0% |50, 64, 89-90, 103-\>exit, 155, 327-\>329, 349, 360-365, 371-372, 381-382, 405-416, 422-431, 453-463 |
 | src/rememberstack/spine/fact\_graph\_contract.py                                               |       56 |        2 |       20 |        1 |     96.1% |     94-98 |
@@ -263,7 +263,7 @@
 | src/rememberstack/spine/file\_promotion.py                                                     |      289 |       71 |      116 |       26 |     69.6% |145, 187, 266, 303-304, 313-329, 343-344, 378-\>385, 409-414, 417-422, 427-432, 434-441, 483-490, 496-501, 508-515, 535-\>542, 571-\>618, 577-584, 591-599, 608-616, 624-631, 634-640, 659-681, 713, 716-721, 726, 729-735, 746-752, 756-771 |
 | src/rememberstack/spine/forget.py                                                              |      377 |       10 |       52 |        5 |     96.0% |138, 206-209, 389-390, 507-508, 595-\>exit, 1039 |
 | src/rememberstack/spine/graph\_catalog.py                                                      |      122 |       12 |       44 |       10 |     86.7% |126-129, 141, 180, 184-\>186, 188, 315-316, 319, 336-337, 349, 428 |
-| src/rememberstack/spine/identity\_convergence.py                                               |     1165 |       21 |      380 |       17 |     97.5% |301, 1275, 1329, 1521, 1920-\>1913, 1985-\>1987, 2039-2046, 2072-2074, 2172, 2188, 2392, 2405-2406, 2556, 2713, 2944, 3091, 3138, 3291, 3302-\>3299 |
+| src/rememberstack/spine/identity\_convergence.py                                               |     1165 |       20 |      380 |       16 |     97.7% |301, 1329, 1521, 1920-\>1913, 1985-\>1987, 2039-2046, 2072-2074, 2172, 2188, 2392, 2405-2406, 2556, 2713, 2944, 3091, 3138, 3291, 3302-\>3299 |
 | src/rememberstack/spine/identity\_decisions.py                                                 |       85 |        2 |       20 |        2 |     96.2% |   81, 190 |
 | src/rememberstack/spine/identity\_merges.py                                                    |      141 |        6 |       30 |        6 |     93.0% |72, 75, 91, 241, 275, 372 |
 | src/rememberstack/spine/identity\_surface.py                                                   |       91 |        2 |       14 |        2 |     96.2% |  218, 225 |
@@ -271,7 +271,7 @@
 | src/rememberstack/spine/layer\_upgrade.py                                                      |      249 |       30 |       86 |       19 |     84.2% |158, 188, 195, 200, 207, 227, 230-231, 244, 301, 307-317, 401, 512-514, 530, 536-537, 551-552, 554-555, 557-558, 571-572, 575-576 |
 | src/rememberstack/spine/lifecycle.py                                                           |      375 |        4 |       42 |        4 |     98.1% |171, 527, 564, 858 |
 | src/rememberstack/spine/live\_carriage.py                                                      |        8 |        0 |        0 |        0 |    100.0% |           |
-| src/rememberstack/spine/managed\_metering.py                                                   |      526 |       47 |      196 |       35 |     88.4% |85, 254, 409, 411, 427, 432, 434, 436, 438, 440, 442, 480, 549, 552-\>565, 615, 659, 663, 720-723, 725-728, 746, 816, 819, 821, 823, 825, 828-832, 841, 844, 848, 852, 857, 867, 1009-1010, 1018-1019, 1143, 1161-\>1171, 1188-1190 |
+| src/rememberstack/spine/managed\_metering.py                                                   |      526 |       47 |      196 |       36 |     88.2% |85, 254, 409, 411, 427, 432, 434, 436, 438, 440, 442, 480, 549, 552-\>565, 615, 659, 663, 720-723, 725-728, 746, 816, 819, 821, 823, 825, 828-832, 841, 844, 848, 852, 857, 867, 987-\>929, 1009-1010, 1018-1019, 1143, 1161-\>1171, 1188-1190 |
 | src/rememberstack/spine/migrations/\_\_init\_\_.py                                             |        0 |        0 |        0 |        0 |    100.0% |           |
 | src/rememberstack/spine/migrations/\_helpers.py                                                |      154 |        8 |       88 |        4 |     94.2% |172-177, 198-200, 207-\>211, 213-\>215 |
 | src/rememberstack/spine/migrations/env.py                                                      |       71 |        2 |       14 |        3 |     94.1% |42, 62, 69-\>exit |
@@ -475,7 +475,7 @@
 | src/rememberstack/workers/section\_orientation.py                                              |       48 |        4 |       18 |        4 |     87.9% |46, 83, 95, 97 |
 | src/rememberstack/workers/stored\_values.py                                                    |       12 |        1 |        0 |        0 |     91.7% |        21 |
 | src/rememberstack/workers/sync.py                                                              |       84 |        0 |       18 |        0 |    100.0% |           |
-| **TOTAL**                                                                                      | **57854** | **3950** | **15526** | **2195** | **90.9%** |           |
+| **TOTAL**                                                                                      | **57854** | **3948** | **15526** | **2194** | **90.9%** |           |
 
 
 ## Setup coverage badge
