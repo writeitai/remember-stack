@@ -255,7 +255,7 @@
 | src/rememberstack/spine/entity\_registry.py                                                    |       49 |        6 |        4 |        1 |     83.0% |62-\>80, 115, 119-125 |
 | src/rememberstack/spine/extension\_packs.py                                                    |       39 |        1 |       16 |        1 |     96.4% |       100 |
 | src/rememberstack/spine/fact\_adjudication.py                                                  |      290 |       19 |       98 |       17 |     90.7% |172, 215, 217, 300, 343-\>348, 354-\>408, 366-\>370, 380, 384-\>408, 422-424, 449, 481-484, 569, 580, 592, 597, 599, 657, 703, 718, 798-\>817 |
-| src/rememberstack/spine/fact\_application\_inputs.py                                           |      129 |        6 |       40 |        7 |     92.3% |67, 94, 255, 284, 425, 507, 509-\>508 |
+| src/rememberstack/spine/fact\_application\_inputs.py                                           |      129 |        7 |       40 |        8 |     91.1% |67, 94, 180, 255, 284, 425, 507, 509-\>508 |
 | src/rememberstack/spine/fact\_applications.py                                                  |      143 |        6 |       40 |        6 |     93.4% |153, 178, 274, 282, 336, 671 |
 | src/rememberstack/spine/fact\_catalog.py                                                       |      165 |       28 |       24 |        4 |     81.0% |50, 64, 89-90, 103-\>exit, 155, 327-\>329, 349, 360-365, 371-372, 381-382, 405-416, 422-431, 453-463 |
 | src/rememberstack/spine/fact\_graph\_contract.py                                               |       56 |        2 |       20 |        1 |     96.1% |     94-98 |
@@ -475,7 +475,7 @@
 | src/rememberstack/workers/section\_orientation.py                                              |       48 |        4 |       18 |        4 |     87.9% |46, 83, 95, 97 |
 | src/rememberstack/workers/stored\_values.py                                                    |       12 |        1 |        0 |        0 |     91.7% |        21 |
 | src/rememberstack/workers/sync.py                                                              |       84 |        0 |       18 |        0 |    100.0% |           |
-| **TOTAL**                                                                                      | **57854** | **3948** | **15526** | **2194** | **90.9%** |           |
+| **TOTAL**                                                                                      | **57854** | **3949** | **15526** | **2195** | **90.9%** |           |
 
 
 ## Setup coverage badge
